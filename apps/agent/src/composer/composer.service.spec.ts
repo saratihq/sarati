@@ -196,6 +196,7 @@ function makeCtx(
       offerPending: false,
     },
     fixAttempts: new Map(),
+    wrongFills: new Map(),
     lastFailedNodeId: null,
   };
   const emitted: ComposerEvent[] = [];
@@ -1774,6 +1775,68 @@ describe('A4 tools: find_trigger / need_connection / fill_params', () => {
     expect(applyOps.mock.calls[0]![1]).toEqual([
       { op: 'update_node', node_id: 'post_slack', parameters: { channel: '{{$vars.channel}}' } },
     ]);
+  });
+
+  describe('fill_params: what its answer ends with, and when to stop', () => {
+    const type = 'slack.send_channel_message';
+    const parameters = { channel: { type: 'DROPDOWN', required: true } };
+    const entry = { type, name: 'Send', category: '', description: '', auth: 'none', parameters };
+
+    /** Fills "Post" in with each of `channels` in turn, saving warning of `warnings`. */
+    async function fills(channels: string[], warnings: string[] = []): Promise<string[]> {
+      const nodes = [{ id: 'post', name: 'Post', node_type: type, parameters: {} }];
+      const landed = {
+        ok: true,
+        ir: { nodes, edges: [] },
+        applied: ['updated post'],
+        warnings,
+        refusals: [],
+      };
+      const { context } = makeCtx(
+        {
+          applyOps: () => Promise.resolve(landed as never),
+          getActionSchema: () => Promise.resolve(entry),
+          runAs: () => Promise.resolve([]),
+          loadOptions: () => Promise.resolve([{ label: '#social', value: 'C1' }]),
+        },
+        nodes,
+      );
+      const answers: string[] = [];
+      for (const channel of channels) {
+        const paramCompleter = () => Promise.resolve(JSON.stringify({ channel }));
+        const { content } = await runFillParams({ ...context, paramCompleter }, 'post', 'post it');
+        answers.push(content[0]!.text);
+      }
+      return answers;
+    }
+    const set = (channel: string) => `Parameters set on "post": {"channel":"${channel}"}`;
+    const stopped = expect.stringContaining('stop here') as string;
+
+    it('only the values when there is nothing to say, however often', async () => {
+      expect(await fills(['C1', 'C1', 'C1'])).toEqual([set('C1'), set('C1'), set('C1')]);
+    });
+
+    it('what became of a dropdown value, and to stop after two that are no option', async () => {
+      const stored = 'channel: "#social" is the label of "C1" — stored the value.';
+      const none = (channel: string) => `channel: "${channel}" is not one of the options (#social).`;
+      const right = `${set('#social')}\n${stored}`;
+      expect(await fills(['#social', '#social', '#social'])).toEqual([right, right, right]);
+
+      const answers = await fills(['#a', '#social', '#b', '#c', '#social']);
+      expect(answers.slice(0, 3)).toEqual([
+        `${set('#a')}\n${none('#a')}`,
+        right,
+        `${set('#b')}\n${none('#b')}`,
+      ]);
+      expect(answers[3]!.split('\n')).toEqual([set('#c'), none('#c'), stopped]);
+      expect(answers[4]).toEqual(stopped);
+    });
+
+    it('a warning about another step is told too, and is no reason to stop', async () => {
+      const [first, , third] = await fills(['C1', 'C1', 'C1'], ['"Post it" references its own output']);
+      expect(first).toContain('- "Post it" references its own output');
+      expect(third).toBe(first);
+    });
   });
 
   it('fill_params surfaces validation failure after the bounded retry, canvas untouched', async () => {

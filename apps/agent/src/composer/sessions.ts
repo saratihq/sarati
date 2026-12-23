@@ -66,6 +66,8 @@ export interface ComposerSession {
   snapshot: MutableSnapshot;
   /** node id → failed-test count THIS turn (the two-fix bound; reset at turn start). */
   fixAttempts: Map<string, number>;
+  /** node id → fills in a row THIS turn that left a value of it wrong (the two-fill bound; reset at turn start). */
+  wrongFills: Map<string, number>;
   /** The last run_result failure's node (run_draft's fix-bound check). */
   lastFailedNodeId: string | null;
 }
@@ -260,6 +262,7 @@ export class SessionStore implements OnApplicationShutdown {
         offerPending: false,
       },
       fixAttempts: new Map(),
+      wrongFills: new Map(),
       lastFailedNodeId: null,
     };
     this.sessions.set(session.id, session);

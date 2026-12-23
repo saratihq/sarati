@@ -326,7 +326,7 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
       'concrete values you know, and the {{$vars.name}} to use for a variable: only what you write here ' +
       'reaches the step) and the parameters are generated, checked against the schema, and ' +
       'applied to the canvas. Use it for every catalog action instead of writing parameters by hand. ' +
-      'Control steps (orchestr:*) you still set directly via apply_ops.',
+      'Control steps (orchestr:*) you still set directly via apply_ops. The answer ends as one of apply_ops does.',
     {
       node_id: z.string().min(1).describe('The draft step to fill'),
       intent: z
@@ -374,7 +374,7 @@ interface ToolResult {
 
 type LandedBatch = Extract<ApplyOpsResult, { ok: true }>;
 
-/** What saving would say of the draft now, as the end of an apply_ops answer: its new warnings, then why it is refused; nothing when it says neither. */
+/** What saving would say of the draft now, as the end of an answer: its new warnings, then why it is refused; nothing when it says neither. */
 function saidBySaving({ warnings, mayBeOlder, refusals }: LandedBatch): string[] {
   const lead = mayBeOlder
     ? "Saving would warn of this. The draft couldn't be checked when their message came in, so some of it may be older than your changes:"
@@ -392,22 +392,33 @@ const listed = (lead: string, lines: string[]): string[] =>
  */
 export async function runApplyOps(ctx: ToolContext, ops: ComposeOp[]): Promise<ToolResult> {
   try {
-    const { ops: settled, notes } = await settleDropdownValues(ctx, ops);
-    const { draftIr, workflowId, turnKnown: known } = ctx.session;
-    const against = { workflowId, known };
-    const result = await ctx.client.applyOps(draftIr, settled, against, sessionCaller(ctx.session));
-    if (!result.ok) {
-      return { content: [{ type: 'text', text: `Batch rejected: ${result.detail}` }], isError: true };
-    }
-    ctx.session.draftIr = result.ir;
-    ctx.session.turnKnown = result.known;
-    ctx.emit({ event: 'op_applied', data: { ops: settled, ir: result.ir } });
-    const said = saidBySaving(result);
-    const text = [summarizeDraft(result.ir), ...result.applied, ...notes, ...said].join('\n');
+    const batch = await landBatch(ctx, ops);
+    if ('rejected' in batch) return batch.rejected;
+    const { ir, applied } = batch.landed;
+    const text = [summarizeDraft(ir), ...applied, ...batch.heard].join('\n');
     return { content: [{ type: 'text', text }] };
   } catch (err) {
     return toolError(err);
   }
+}
+
+/** Lands one batch on the draft and the canvas. `heard` ends the answer of every tool that does: what became of dropdown values, then what saving would say. */
+async function landBatch(
+  ctx: ToolContext,
+  ops: ComposeOp[],
+): Promise<{ landed: LandedBatch; heard: string[]; unmatched: string[] } | { rejected: ToolResult }> {
+  const { ops: settled, notes, unmatched } = await settleDropdownValues(ctx, ops);
+  const { draftIr, workflowId, turnKnown: known } = ctx.session;
+  const against = { workflowId, known };
+  const landed = await ctx.client.applyOps(draftIr, settled, against, sessionCaller(ctx.session));
+  if (!landed.ok) {
+    const text = `Batch rejected: ${landed.detail}`;
+    return { rejected: { content: [{ type: 'text', text }], isError: true } };
+  }
+  ctx.session.draftIr = landed.ir;
+  ctx.session.turnKnown = landed.known;
+  ctx.emit({ event: 'op_applied', data: { ops: settled, ir: landed.ir } });
+  return { landed, heard: [...notes, ...saidBySaving(landed)], unmatched };
 }
 
 // Every entry is an object: the client's canvas reaches the draft only through normalizeCanvas.
@@ -476,9 +487,10 @@ async function connectionForNode(
 async function settleDropdownValues(
   ctx: ToolContext,
   ops: ComposeOp[],
-): Promise<{ ops: ComposeOp[]; notes: string[] }> {
+): Promise<{ ops: ComposeOp[]; notes: string[]; unmatched: string[] }> {
   const settled: ComposeOp[] = [];
   const notes: string[] = [];
+  const unmatched: string[] = [];
   for (const op of ops) {
     const parameters = op.parameters ?? (op.node as Record<string, unknown> | undefined)?.parameters;
     const nodeType = opNodeType(ctx, op);
@@ -498,13 +510,14 @@ async function settleDropdownValues(
       return ctx.client.loadOptions(nodeType, prop, connectionId, sessionCaller(ctx.session));
     });
     notes.push(...resolution.notes);
+    unmatched.push(...resolution.unmatched);
     settled.push(
       op.op === 'add_node'
         ? { ...op, node: { ...(op.node as Record<string, unknown>), parameters: resolution.parameters } }
         : { ...op, parameters: resolution.parameters },
     );
   }
-  return { ops: settled, notes };
+  return { ops: settled, notes, unmatched };
 }
 
 /** The post_brief handler: emit the (replacing) plan card; chat stays primary, so keep talking too. */
@@ -1158,6 +1171,12 @@ function isAppTrigger(node: Record<string, unknown>): boolean {
   return type.includes('.') && (metadata?.trigger === true || /trigger$/i.test(type));
 }
 
+/** What to say instead of filling `nodeId` in again this turn; null while it may be. */
+function filledEnough(ctx: ToolContext, nodeId: string): string | null {
+  if ((ctx.session.wrongFills.get(nodeId) ?? 0) < MAX_FIX_ATTEMPTS) return null;
+  return `You've filled in "${nodeId}" ${MAX_FIX_ATTEMPTS} times this turn and it still isn't right — stop here. Tell them plainly what is wrong, what you tried, and what you need from them; once they've answered, set it with update_node.`;
+}
+
 /**
  * The fill_params handler (A4): a focused secondary completion fills ONE
  * step's parameters from its real schema, validated in code, then applied
@@ -1196,6 +1215,8 @@ export async function runFillParams(ctx: ToolContext, nodeId: string, intent: st
       isError: true,
     };
   }
+  const enough = filledEnough(ctx, nodeId);
+  if (enough) return { content: [{ type: 'text', text: enough }], isError: true };
   try {
     const entry = await ctx.client.getActionSchema(type, sessionCaller(ctx.session));
     if (!entry) {
@@ -1220,13 +1241,15 @@ export async function runFillParams(ctx: ToolContext, nodeId: string, intent: st
         isError: true,
       };
     }
-    const applied = await runApplyOps(ctx, [
-      { op: 'update_node', node_id: nodeId, parameters: filled.params },
-    ]);
-    if (applied.isError) return applied;
-    return {
-      content: [{ type: 'text', text: `Parameters set on "${nodeId}": ${capJson(filled.params)}` }],
-    };
+    const batch = await landBatch(ctx, [{ op: 'update_node', node_id: nodeId, parameters: filled.params }]);
+    if ('rejected' in batch) return batch.rejected;
+    // Every warning about a value begins with its step's name.
+    const named = `"${typeof node.name === 'string' && node.name ? node.name : nodeId}" `;
+    const wrong = batch.unmatched.length > 0 || batch.landed.warnings.some((line) => line.startsWith(named));
+    ctx.session.wrongFills.set(nodeId, wrong ? (ctx.session.wrongFills.get(nodeId) ?? 0) + 1 : 0);
+    const stop = filledEnough(ctx, nodeId);
+    const set = `Parameters set on "${nodeId}": ${capJson(filled.params)}`;
+    return { content: [{ type: 'text', text: [set, ...batch.heard, ...(stop ? [stop] : [])].join('\n') }] };
   } catch (err) {
     return toolError(err);
   }

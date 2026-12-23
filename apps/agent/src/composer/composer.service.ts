@@ -414,9 +414,10 @@ export class ComposerService implements BeforeApplicationShutdown {
    */
   private async runTurn(session: ComposerSession, message: string, missing: CanvasStep[]): Promise<void> {
     const startedAt = Date.now();
-    // Per-turn state: the two-fix bound counts within one turn; a new message
+    // Per-turn state: the two-fix and two-fill bounds count within one turn; a new message
     // also supersedes any standing save offer.
     session.fixAttempts = new Map();
+    session.wrongFills = new Map();
     session.lastFailedNodeId = null;
     session.snapshot.offerPending = false;
     session.turnAbort = new AbortController();

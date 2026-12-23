@@ -22,10 +22,17 @@ interface Fill {
   intent: string;
 }
 
+interface Block {
+  type: string;
+  tool_use_id?: string;
+  /** Plain text from a tool that refused. */
+  content?: string | { text: string }[];
+}
+
 interface Asked {
   model: string;
   system: unknown;
-  messages: { content: string | { type: string; tool_use_id?: string; content?: { text: string }[] }[] }[];
+  messages: { content: string | Block[] }[];
 }
 
 /** A made-up model that keeps to its instructions: it makes its change, puts right each warning about a step it placed, and tells the person the others. It knows only what it is sent. */
@@ -61,7 +68,9 @@ class Model {
       .at(-1)!
       .messages.flatMap(({ content }) => (typeof content === 'string' ? [] : content))
       .filter(({ type, tool_use_id: id }) => type === 'tool_result' && this.calls.includes(id!))
-      .map(({ content = [] }) => content.map(({ text }) => text).join('\n'));
+      .map(({ content = [] }) =>
+        typeof content === 'string' ? content : content.map(({ text }) => text).join('\n'),
+      );
   }
 
   private async answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -71,10 +80,15 @@ class Model {
     this.asked.push(asked);
     const results = this.results();
     const warned = results.map((result) => result.match(/(?<=^- ).+/gm) ?? []);
-    const mine = (warning: string): boolean => warning.startsWith('"Reply"');
+    const { change } = this;
+    const mine = (warning: string): boolean =>
+      warning.startsWith(Array.isArray(change) ? '"Reply"' : '"Alert"');
     const last = warned.at(-1) ?? [];
-    const write = (text: string) => [{ op: 'update_node', node_id: 'reply', parameters: { texts: [text] } }];
-    if (results.length === 0) this.edit(res, this.change);
+    const write = (text: string) =>
+      Array.isArray(change)
+        ? [{ op: 'update_node', node_id: 'reply', parameters: { texts: [text] } }]
+        : { ...change, intent: text };
+    if (results.length === 0) this.edit(res, change);
     else if (last.some(mine)) this.edit(res, write(this.tries.shift()!));
     else this.say(res, ['Done.', ...last].join(' '));
   }
@@ -307,6 +321,25 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
     expect(JSON.stringify(model.asked.at(-1)!.system)).toContain(
       'write it out, with its ??, in what the step should do',
     );
+  }, 60_000);
+
+  it('hears what a save would warn of after filling a step in, and after two wrong fills is to tell the person', async () => {
+    const intent = 'Say {{gone.text}}';
+    const fill = { node_id: 'alert', intent };
+    const { edits, session } = await turn(priced, fill, { tries: [intent, intent] });
+    const set = `Parameters set on "alert": {"texts":["${intent}"],"separator":""}`;
+    const lead = "Saving would now warn of this, and didn't when their message came in:";
+    const gone = '- "Alert" references {{gone.text}}, but no step "gone" exists — the run would fail there';
+    const enough = expect.stringMatching(/2 times this turn .* stop here\. Tell them plainly what is wrong/);
+    expect(model.results().map((result) => result.split('\n'))).toEqual([
+      [set, lead, gone],
+      [set, lead, gone, enough],
+      [enough],
+    ]);
+    expect(edits).toHaveLength(2);
+
+    await turn(priced, { ...fill, intent: 'No price.' }, { session });
+    expect(model.results()).toEqual(['Parameters set on "alert": {"texts":["No price."],"separator":""}']);
   }, 60_000);
 
   it('hears that an agent it drew is not given its tool, and nothing of one drawn before it came', async () => {
