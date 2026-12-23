@@ -39,7 +39,9 @@ const BEGIN = `
   SELECT starts, before, failed, unclean FROM this`;
 
 // Gives a strike to each step at work when the start $1 ended: only of a kind that is refused for it, not one that waits,
-// be it for its next try, and of a called workflow its own step, not the step that called it.
+// be it for its next try, and of a called workflow its own step, not the step that called it, whose count then begins again.
+// One that calls begins before what it calls does: cut off in between, it gets none while a step inside was at work in the start before,
+// so only a service that goes down each time as it takes the called run up again gives it up.
 const STRIKE = `
   WITH RECURSIVE unfinished AS (
     SELECT id, parent_run_id, parent_step_key FROM runtime_runs WHERE parent_run_id IS NULL AND ${UNFINISHED}
@@ -47,20 +49,23 @@ const STRIKE = `
     SELECT r.id, r.parent_run_id, r.parent_step_key FROM runtime_runs r JOIN unfinished u ON r.parent_run_id = u.id
      WHERE r.${UNFINISHED}
   ), open AS (
-    SELECT s.id, s.run_id, s.step_key, s.kind, s.next_try_at
+    SELECT s.id, s.run_id, s.step_key, s.kind, s.next_try_at, s.begun_in
       FROM unfinished u JOIN runtime_run_steps s ON s.run_id = u.id
-     WHERE s.status = 'running' AND s.begun_in = $1
-  ), struck AS (
-    UPDATE runtime_run_steps s SET strikes = s.strikes + 1 FROM open o
-     WHERE s.id = o.id AND o.kind IN ('action', 'code', 'agent', 'callWorkflow') AND o.next_try_at IS NULL
-       AND NOT EXISTS (
+     WHERE s.status = 'running' AND s.begun_in >= $1::bigint - 1
+  ), at_work AS (
+    SELECT o.id, EXISTS (
          SELECT 1 FROM unfinished called JOIN open within ON within.run_id = called.id
           WHERE called.parent_run_id = o.run_id
             AND (called.parent_step_key = o.step_key
-                 OR (o.kind = 'agent' AND starts_with(called.parent_step_key, o.step_key || '#'))))
-    RETURNING 1
+                 OR (o.kind = 'agent' AND starts_with(called.parent_step_key, o.step_key || '#')))) AS inside
+      FROM open o
+     WHERE o.begun_in = $1::bigint AND o.kind IN ('action', 'code', 'agent', 'callWorkflow') AND o.next_try_at IS NULL
+  ), counted AS (
+    UPDATE runtime_run_steps s SET strikes = CASE WHEN a.inside THEN 0 ELSE s.strikes + 1 END FROM at_work a
+     WHERE s.id = a.id AND (NOT a.inside OR s.strikes > 0)
+    RETURNING s.strikes
   )
-  SELECT count(*)::int AS struck FROM struck`;
+  SELECT count(*) FILTER (WHERE strikes > 0)::int AS struck FROM counted`;
 
 // Every step with a strike in a run tree that goes on, ended called runs of it included, with the tree's root.
 const STRUCK = `

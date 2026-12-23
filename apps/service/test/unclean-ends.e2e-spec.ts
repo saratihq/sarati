@@ -197,8 +197,10 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
 
     for (let down = 1; down <= 3; down++) {
       await Promise.all(['/bad', '/round-2', '/inner'].map((path) => fixture.untilHit(path, down)));
-      // The step that calls begins again a moment before the one asleep: a crash between the two is one at work in the call.
+      // The step that calls begins again a moment before the one asleep, and the second crash comes in between.
       await until(asleep, 'the called run asleep again');
+      if (down === 2)
+        await db.query(`UPDATE runtime_run_steps SET begun_in = begun_in - 1 WHERE step_key = 'nap'`);
       await service.crash();
       await boot();
     }
@@ -763,5 +765,87 @@ describe('the rounds of a step given up (e2e)', () => {
     expect(await refusal('calls', other, 'calls other')).toBeNull();
     expect(await refusal('calls')).toBeNull();
     expect(await refusal('calls on', called, 'calls on next')).toBeNull();
+  });
+});
+
+describe('a step that calls a workflow in which one sleeps (e2e)', () => {
+  let database: DataSource;
+  let user = '';
+
+  beforeAll(async () => {
+    database = await new DataSource({
+      type: 'postgres',
+      url: await createE2eDatabase(ADMIN_URL),
+    }).initialize();
+    user = newId();
+    await database.query(`INSERT INTO users (id, email, name) VALUES ($1, 'calls@example.com', 'Calls')`, [
+      user,
+    ]);
+  }, 120_000);
+
+  afterAll(() => database.destroy());
+
+  /** Where a crash finds the call: before the called run's step has begun again, or with that asleep. */
+  type Crash = 'before' | 'asleep';
+  const [before, asleep] = ['before', 'asleep'] as const;
+
+  /** The strikes of a call in a run of its own after `crashes`, one start each, and whether it was given up. */
+  const after = async (
+    crashes: readonly Crash[],
+    kind = 'callWorkflow',
+    depth = 1,
+  ): Promise<[number, boolean]> => {
+    const root = newId();
+    const calls = Array.from({ length: depth }, (_, i) => (i === 0 ? root : `${root}-${i}`));
+    const called = `${root}-${depth}`;
+    const calledBy = kind === 'agent' ? 'call#1:tool:toolu_1' : 'call';
+    for (const [i, id] of [...calls, called].entries()) {
+      await database.query(
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, parent_run_id, parent_step_key)
+         VALUES ($1, $1, $2, 'p', 'running', $3, $4)`,
+        [id, user, i === 0 ? null : calls[i - 1], i === 0 ? null : calledBy],
+      );
+    }
+    const begins = (run: string, step: string, itsKind: string) =>
+      database.query(
+        `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, begun_in)
+         SELECT $1, $2, $3, $3, $4, 'running', starts FROM instance_state
+         ON CONFLICT (run_id, step_key) DO UPDATE SET begun_in = EXCLUDED.begun_in`,
+        [newId(), run, step, itsKind],
+      );
+    await new UncleanEnds(database).begin(5_000);
+    for (const crash of crashes) {
+      await begins(calls.at(-1)!, 'call', kind);
+      for (const id of calls.slice(0, -1)) await begins(id, 'call', kind);
+      if (crash === 'asleep') await begins(called, 'nap', 'waitForDuration');
+      await new UncleanEnds(database).begin(5_000);
+    }
+    const rows = await database.query<Array<{ strikes: number; given_up: boolean }>>(
+      `SELECT strikes, given_up FROM runtime_run_steps WHERE run_id = $1 AND step_key = 'call'`,
+      [calls.at(-1)],
+    );
+    return [rows[0]!.strikes, rows[0]!.given_up];
+  };
+
+  it.each<[string, Crash[], number]>([
+    ['none from a crash before that one has begun again', [asleep, before], 0],
+    [
+      'none from any number of them, with that one asleep in between',
+      Array(8).fill([asleep, before]).flat(),
+      0,
+    ],
+    ['one from a second in a row', [asleep, before, before], 1],
+    ['none any more once that one is asleep again', [asleep, before, before, before, asleep], 0],
+    ['one from a crash before anything began inside', [before], 1],
+  ])('gets %s', async (_, crashes, strikes) => {
+    expect(await after(crashes)).toEqual([strikes, false]);
+    expect(await after(crashes, 'agent')).toEqual([strikes, false]);
+    expect(await after(crashes, 'callWorkflow', 2)).toEqual([strikes, false]);
+  });
+
+  it('is given up where the service goes down each time it takes the called run up again', async () => {
+    expect(await after([before, before, before])).toEqual([3, true]);
+    expect(await after([asleep, before, before, before])).toEqual([2, false]);
+    expect(await after([asleep, before, before, before, before])).toEqual([3, true]);
   });
 });
