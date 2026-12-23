@@ -284,6 +284,9 @@ export default function WorkflowDiffPage() {
     setParams(next);
   };
 
+  const backToOverview = () =>
+    router.push(`/workflows/${workflowId}/overview${branchName !== "main" ? `?branch=${encodeURIComponent(branchName)}` : ""}`);
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: "var(--orchestr-surface)" }}>
@@ -324,7 +327,7 @@ export default function WorkflowDiffPage() {
             </>
           )}
         </div>
-        <Button variant="secondary" size="sm" onClick={() => router.push(`/workflows/${workflowId}/overview`)}>
+        <Button variant="secondary" size="sm" onClick={backToOverview}>
           ← Back to overview
         </Button>
       </div>
@@ -336,9 +339,7 @@ export default function WorkflowDiffPage() {
       <PageHeader
         title="Compare versions"
         backLabel="Back to workflow"
-        onBack={() =>
-          router.push(`/workflows/${workflowId}/overview${branchName !== "main" ? `?branch=${encodeURIComponent(branchName)}` : ""}`)
-        }
+        onBack={backToOverview}
       >
         <div className="ml-2 flex items-center gap-2">
           {isCrossBranch ? (

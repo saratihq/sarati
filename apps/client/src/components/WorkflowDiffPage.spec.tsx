@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowDiffPage from "@/components/WorkflowDiffPage";
@@ -69,6 +69,18 @@ describe("WorkflowDiffPage on a branch", () => {
 
     await waitFor(() => expect(nav.router.replace).toHaveBeenCalled());
     expect(chosen()).toEqual({ branch: "lane", base: "1", head: "2" });
+  });
+
+  it.each([
+    ["lane", "/workflows/wf-1/overview?branch=lane"],
+    ["main", "/workflows/wf-1/overview"],
+  ])("goes back to the overview of %s when that branch has too few versions to compare", async (branch, overview) => {
+    nav.search = `branch=${branch}`;
+    laneHolds(forkedFrom(1));
+    render(<WorkflowDiffPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Back to overview/ }));
+    expect(nav.router.push.mock.calls).toEqual([[overview]]);
   });
 
   it("asks for the version it was cut from by id, as its number is not one of the branch's", async () => {
