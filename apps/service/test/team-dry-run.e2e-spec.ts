@@ -31,7 +31,20 @@ const HELD_BACK = { dry_run: true, withheld: 'account' };
 
 const gmail = gmailFake({ 'tok-member': MAILBOX, 'tok-inline': 'inline@e2e.local' });
 const asked: string[] = [];
-const gmailFetch: FetchLike = (input, init) => {
+const answers = (body: unknown): ReturnType<FetchLike> =>
+  Promise.resolve({
+    status: 200,
+    headers: { forEach: (cb) => cb('application/json', 'content-type') },
+    text: () => Promise.resolve(JSON.stringify(body)),
+    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+  });
+const SHOP = 'https://shop.example/orders';
+const appFetch: FetchLike = (input, init) => {
+  if (String(input) === SHOP) {
+    const { authorization } = Object.fromEntries(new Headers(init?.headers as Record<string, string>));
+    asked.push(`shop ${init?.method} ${authorization}`);
+    return answers({ orders: 2 });
+  }
   asked.push(`gmail ${init?.headers?.authorization ?? ''}`);
   return gmail.fetch(input, init);
 };
@@ -46,12 +59,7 @@ const claudeFetch: FetchLike = (_input, init) => {
   const content = tool
     ? [{ type: 'tool_use', id: 'call-1', name: tool.name, input: {} }]
     : [{ type: 'text', text: 'done' }];
-  return Promise.resolve({
-    status: 200,
-    headers: { forEach: (cb) => cb('application/json', 'content-type') },
-    text: () => Promise.resolve(JSON.stringify({ content, usage: { input_tokens: 1, output_tokens: 1 } })),
-    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
-  });
+  return answers({ content, usage: { input_tokens: 1, output_tokens: 1 } });
 };
 
 const node = (id: string, node_type: string, parameters: Record<string, unknown> = {}) => ({
@@ -141,7 +149,7 @@ describe('a team key’s dry run and its person’s accounts (e2e, real MCP clie
     await db.connect();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SDK_ACTIONS_FETCH)
-      .useValue(gmailFetch)
+      .useValue(appFetch)
       .overrideProvider(AGENT_MODEL_FETCH)
       .useValue(claudeFetch)
       .compile();
@@ -198,6 +206,25 @@ describe('a team key’s dry run and its person’s accounts (e2e, real MCP clie
       expect(output_summary.after).toBe('went on');
       expect(asked).toEqual([]);
     }
+  });
+
+  it('still sends a web request that only reads, with what is typed into its headers, and holds back one that changes something', async () => {
+    const ask = (id: string, method: string) =>
+      node(id, 'http.send_request', {
+        method,
+        url: SHOP,
+        headers: { Authorization: 'Bearer typed-in' },
+      });
+    const { output_summary } = await dryRun(
+      await teamKey(WITHOUT_ACCOUNTS),
+      chain('asks', ask('look', 'GET'), ask('order', 'POST'), after),
+    );
+    expect(output_summary).toMatchObject({
+      look: { body: { orders: 2 } },
+      order: { dry_run: true, withheld: 'write' },
+      after: 'went on',
+    });
+    expect(asked).toEqual(['shop GET Bearer typed-in']);
   });
 
   it('says the same whether or not its person has such an account', async () => {
