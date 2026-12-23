@@ -106,8 +106,13 @@ describe("ConflictResolver", () => {
     setup([
       fieldConflict({ kind: "edit_delete", field_path: null, deleted_on: "source", ancestor_value: undefined }),
     ]);
-    expect(screen.getByText(/was edited on/)).toHaveTextContent("was edited on main and deleted on lane");
+    expect(screen.getByText(/was edited or connected/)).toHaveTextContent(
+      "was edited or connected to something on main and deleted on lane",
+    );
     expect(screen.getByRole("radio", { name: /Keep the edited node/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(
+      "A step only it led to then runs on every start.",
+    );
   });
 
   it("does not report a merge when the server still returns conflicts", async () => {
