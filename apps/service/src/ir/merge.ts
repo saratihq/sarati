@@ -52,6 +52,14 @@ export interface LedStep {
   node_name: string;
   /** The others that lead to it: it keeps something before it while one of them stays. */
   also_from: string[];
+  /** Picks that keep something before it, each on its own: the version of `node_id`, a step both branches added, that this side gave it, or one written by hand. */
+  unless_picked: SidePick[];
+}
+
+/** One side's version of a step both branches added; the connections that side gave the step come with it. */
+export interface SidePick {
+  node_id: string;
+  side: 'source' | 'target';
 }
 
 export type ResolutionChoice = 'source' | 'target' | 'custom' | 'keep' | 'delete';

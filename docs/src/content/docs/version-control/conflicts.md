@@ -96,7 +96,8 @@ two choices:
 **From v0.2.38 on**, connecting something to the step counts as an edit too. If you accept the deletion, what
 only that step led to has nothing before it any more and runs on every start, so connect it again.
 **From v0.2.39 on**, **Accept the deletion** names those steps before you pick it. If two deleted steps
-led to the same one, its name shows up on one once you have accepted the other.
+led to the same one, its name shows up on one once you have accepted the other. If both branches added
+the step, the note follows the version you pick.
 
 A step both branches deleted, or one deleted and the other left alone, goes without asking.
 

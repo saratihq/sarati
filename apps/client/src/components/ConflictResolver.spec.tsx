@@ -151,7 +151,7 @@ describe("ConflictResolver", () => {
   describe("names the steps a deletion leaves with nothing before them", () => {
     const deletion = (id: string, leads_to: ConflictInfo["leads_to"]) =>
       fieldConflict({ node_id: id, node_name: id, kind: "edit_delete", field_path: null, deleted_on: "source", leads_to });
-    const led = (id: string, also_from: string[] = []) => ({ node_id: id, node_name: `Tell ${id}`, also_from });
+    const led = (id: string, also_from: string[] = [], unless_picked: Array<{ node_id: string; side: "source" | "target" }> = []) => ({ node_id: id, node_name: `Tell ${id}`, also_from, unless_picked });
     const accept = (at = 0) => screen.getAllByRole("radio", { name: /Accept the deletion/ })[at];
 
     it("before the person picks, one or several", () => {
@@ -169,6 +169,16 @@ describe("ConflictResolver", () => {
       expect(accept(1)).toHaveTextContent('"Tell maya" then has nothing before it');
       await userEvent.click(screen.getAllByRole("radio", { name: /Keep the edited node/ })[0]);
       expect(accept(1)).not.toHaveTextContent("Tell maya");
+    });
+
+    it("on a step both branches added only while the version without anything else before it is picked", async () => {
+      const mail = fieldConflict({ node_id: "mail", node_name: "mail", field_path: null, source_value: { name: "Mail Ben", node_type: "a.b" }, target_value: { name: "Mail Ana", node_type: "a.b" } });
+      setup([deletion("check", [led("mail", [], [{ node_id: "mail", side: "target" }])]), mail]);
+      expect(accept()).not.toHaveTextContent("Tell mail");
+      await userEvent.click(screen.getByRole("radio", { name: /Use theirs/ }));
+      expect(accept()).toHaveTextContent('"Tell mail" then has nothing before it');
+      await userEvent.click(screen.getByRole("radio", { name: /Use current/ }));
+      expect(accept()).not.toHaveTextContent("Tell mail");
     });
 
     it("not a step whose own deletion is accepted", async () => {

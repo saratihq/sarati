@@ -60,9 +60,15 @@ function jsonError(text: string): string | null {
 
 /** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
 function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[]): string[] {
-  const deleted = new Set(conflicts.filter((_, i) => decisions[i].choice === "delete").map((c) => c.node_id));
+  // A step's own choice, not one on a field of it.
+  const choiceOn = new Map(conflicts.flatMap((c, i) => (c.field_path === null ? [[c.node_id, decisions[i].choice]] : [])));
+  const isDeleted = (id: string) => choiceOn.get(id) === "delete";
+  const isOtherPicked = ({ node_id, side }: { node_id: string; side: string }) => {
+    const choice = choiceOn.get(node_id);
+    return choice !== undefined && choice !== side && choice !== "custom";
+  };
   return (deletion.leads_to ?? [])
-    .filter((step) => !deleted.has(step.node_id) && step.also_from.every((id) => deleted.has(id)))
+    .filter((step) => !isDeleted(step.node_id) && step.also_from.every(isDeleted) && step.unless_picked.every(isOtherPicked))
     .map((step) => `"${step.node_name}"`);
 }
 
