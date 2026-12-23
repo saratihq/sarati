@@ -148,7 +148,8 @@ run takes `workflow:read` — a key without it is told so instead of being point
 cannot see.
 
 A key holding only `workflow:invoke` can run those automations and see nothing of how they are
-built.
+built. When one fails, it gets the error and the run's id, and an AI Agent's answer comes without the
+tool calls it made. The steps are for a key that also holds `workflow:read`. The same goes for `POST /api/workflows/<id>/invoke`.
 
 ## Call limit
 

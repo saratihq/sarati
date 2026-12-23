@@ -8,6 +8,8 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
+import { AGENT_MODEL_CALL } from '../src/runtime/agent';
+import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
 import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
@@ -208,7 +210,17 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
     process.env.MOCK_AUTH = 'false';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(AGENT_MODEL_CALL)
+      .useValue(
+        new ScriptedAgentModel([
+          { text: 'thinking', toolCalls: [{ id: 'c1', name: 'lookup', input: {} }] },
+          { text: 'greeted', toolCalls: [] },
+          { text: 'thinking', toolCalls: [{ id: 'c2', name: 'lookup', input: {} }] },
+          { text: 'greeted', toolCalls: [] },
+        ]),
+      )
+      .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
@@ -308,6 +320,77 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
       .set('Authorization', `Bearer ${invokeOnlyKey}`)
       .set('X-Org-Id', orgA)
       .expect(403);
+  });
+
+  it('a call that fails tells a key holding ONLY workflow:invoke why and which run, without its steps', async () => {
+    const failing = toolDoc('published');
+    const nodes = failing.nodes as Array<Record<string, unknown>>;
+    nodes[2] = {
+      ...nodes[2],
+      node_type: 'orchestr:code',
+      parameters: { code: 'throw new Error("no such customer")' },
+    };
+    const id = (await asA(http().post('/api/deploy').send({ workflow_json: failing })).expect(201)).body
+      .workflow_id as string;
+    const call = { arguments: { customer: 'ada' } };
+
+    const reader = (await invoke(id, call).expect(400)).body as Record<string, unknown>;
+    expect(reader.failed_node_id).toBe('sink');
+    expect((reader.steps as Array<{ node_id: string }>).map((s) => s.node_id)).toEqual(['step', 'sink']);
+
+    const told = await http()
+      .post(`/api/workflows/${id}/invoke`)
+      .set('Authorization', `Bearer ${invokeOnlyKey}`)
+      .set('X-Org-Id', orgA)
+      .send(call)
+      .expect(400);
+    const { run_id: runId, detail } = told.body as { run_id: string; detail: string };
+    expect(told.body).toEqual({ run_id: runId, detail, ...(reader.code ? { code: reader.code } : {}) });
+    expect(detail).toContain('no such customer');
+    const run = (await asA(http().get(`/api/runs/${runId}`)).expect(200)).body as { status: string };
+    expect(run.status).toBe('error');
+  });
+
+  it('an AI Agent’s answer reaches a key holding ONLY workflow:invoke without the agent’s steps', async () => {
+    const at = { type_version: 1, position: { x: 0, y: 0 }, metadata: {} };
+    const agent = {
+      ...at,
+      id: 'agent',
+      name: 'Agent',
+      node_type: 'orchestr:agent',
+      parameters: {
+        model: { provider: 'claude', model: 'claude-opus-4-8' },
+        input: '{{trigger.customer}}',
+        max_steps: 4,
+      },
+    };
+    const lookup = {
+      ...at,
+      id: 'lookup',
+      name: 'Look up',
+      node_type: 'text.concat',
+      parameters: { tool_name: 'lookup', texts: ['tool-ran'], separator: '' },
+    };
+    const agentDoc = doc(
+      'greeting agent',
+      [toolTrigger, agent, lookup],
+      [edge('tool', 'agent'), { ...edge('agent', 'lookup'), port_type: 'tool' }],
+    );
+    const id = (await asA(http().post('/api/deploy').send({ workflow_json: agentDoc })).expect(201)).body
+      .workflow_id as string;
+    const call = { arguments: { customer: 'ada' } };
+
+    const reader = (await invoke(id, call).expect(200)).body as { output: { text: string } };
+    expect(reader.output.text).toBe('greeted');
+    expect(JSON.stringify(reader.output)).toContain('tool-ran');
+
+    const told = await http()
+      .post(`/api/workflows/${id}/invoke`)
+      .set('Authorization', `Bearer ${invokeOnlyKey}`)
+      .set('X-Org-Id', orgA)
+      .send(call)
+      .expect(200);
+    expect(told.body.output).toEqual({ text: 'greeted', usage: expect.any(Object) as unknown });
   });
 
   it('a workflow with no production pointer is refused — never a fall back to a branch head', async () => {
