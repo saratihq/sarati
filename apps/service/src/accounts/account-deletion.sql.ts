@@ -31,8 +31,9 @@ export const namesMaker = (alias: string): string =>
 export const namesStarter = (alias: string): string =>
   `(${alias}.started_by_kind <> 'person' AND ${alias}.started_by_id <> ${alias}.user_id)`;
 
-/** SQL true for an event `alias` that says which key or agent did it. */
-export const namesActor = (alias: string): string => `(${alias}.payload ->> 'credential_id') IS NOT NULL`;
+/** SQL true for an event `alias` that says which key or agent did it; it reads no other's payload, where an earlier release may have left text Postgres can't read. */
+export const namesActor = (alias: string): string =>
+  `CASE WHEN ${alias}.actor_type IN ('api_key', 'agent') THEN ${alias}.payload ->> 'credential_id' END IS NOT NULL`;
 
 /** SQL true for a record `alias` of {@link CREDENTIAL_EVENTS} that says which key or agent of the account `user` it is about; its types are written out, as its index has them. */
 export const namesCredential = (alias: string, user: string): string =>

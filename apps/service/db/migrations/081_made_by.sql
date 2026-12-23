@@ -46,7 +46,8 @@ BEGIN
     CREATE INDEX IF NOT EXISTS ix_runtime_runs_named_starter
         ON public.runtime_runs USING btree (user_id) WHERE started_by_kind <> 'person' AND started_by_id <> user_id;
     CREATE INDEX IF NOT EXISTS ix_domain_events_named_actor
-        ON public.domain_events USING btree (actor_user_id) WHERE (payload ->> 'credential_id') IS NOT NULL;
+        ON public.domain_events USING btree (actor_user_id)
+        WHERE CASE WHEN actor_type IN ('api_key', 'agent') THEN payload ->> 'credential_id' END IS NOT NULL;
     CREATE INDEX IF NOT EXISTS ix_domain_events_named_credential
         ON public.domain_events USING btree ((payload ->> 'user_id'))
         WHERE type IN ('agent.connected', 'agent.disconnected', 'api_key.created', 'api_key.revoked')

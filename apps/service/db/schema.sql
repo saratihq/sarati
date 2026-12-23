@@ -1145,7 +1145,11 @@ CREATE INDEX ix_domain_events_type ON public.domain_events USING btree (type);
 -- Name: ix_domain_events_named_actor; Type: INDEX; Schema: public; Owner: orchestr
 --
 
-CREATE INDEX ix_domain_events_named_actor ON public.domain_events USING btree (actor_user_id) WHERE ((payload ->> 'credential_id'::text) IS NOT NULL);
+CREATE INDEX ix_domain_events_named_actor ON public.domain_events USING btree (actor_user_id) WHERE (
+CASE
+    WHEN ((actor_type)::text = ANY ((ARRAY['api_key'::character varying, 'agent'::character varying])::text[])) THEN (payload ->> 'credential_id'::text)
+    ELSE NULL::text
+END IS NOT NULL);
 
 
 --

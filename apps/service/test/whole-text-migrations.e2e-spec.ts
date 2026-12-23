@@ -154,6 +154,20 @@ describe.each(ENCODINGS)(
       await upgrade();
       expect(await versionsOfRows()).toEqual(before);
     }, 60_000);
+
+    it('an earlier release can still write it after this one was here, and coming back repairs it', async () => {
+      await upgrade();
+      const late = randomUUID();
+      await db.query(
+        `INSERT INTO domain_events (id, actor_type, type, payload, created_at) VALUES ($1, 'user', 'late', $2::json, now())`,
+        [late, String.raw`{"name":"cut \ud83d"}`],
+      );
+      await upgrade();
+      const { rows } = await db.query(`SELECT payload::text AS text FROM domain_events WHERE id = $1`, [
+        late,
+      ]);
+      expect(rows).toEqual([{ text: '{"name":"cut �"}' }]);
+    }, 60_000);
   },
 );
 
