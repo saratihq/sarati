@@ -354,6 +354,10 @@ session: a copy of its cookies stops working at once.
 
 There is no migration and no new setting, and v0.2.36's data works as it is.
 
+**Known fault, fixed in v0.2.38:** after you copy and paste a step, pressing Delete or Backspace
+removes the original instead of the copy. Click the copy before you press it. **Undo** brings the original
+back.
+
 #### Only a reference written in the workflow is filled in
 
 [Text that comes in with a run](/build/data/#insert-a-reference) — a form, a chat message, an app's
