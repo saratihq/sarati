@@ -8,7 +8,8 @@ const END_KEYS = `
          SELECT id FROM api_keys WHERE org_id = $1 AND ($2::uuid IS NULL OR user_id = $2) ORDER BY id FOR UPDATE),
        ended AS (
          DELETE FROM api_keys k USING ending WHERE k.id = ending.id
-         RETURNING k.id, k.user_id, k.org_id, k.name, k.revoked_at IS NULL AS live)
+         RETURNING k.id, k.user_id, k.org_id, k.name,
+                   k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at >= now()) AS live)
   SELECT * FROM ended`;
 
 const END_AGENTS = `

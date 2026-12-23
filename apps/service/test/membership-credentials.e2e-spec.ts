@@ -26,13 +26,18 @@ describe('a membership’s keys and agents (e2e, isolated DB)', () => {
   const team = async (by: Account): Promise<string> =>
     (await app.get(OrgManagementService).createOrg(by.id, 'Team')).id;
 
-  /** One of each: a live and a revoked key, a connected agent and one whose code nobody redeemed. */
+  /** One of each: a live, a revoked and an expired key, a connected agent and one whose code nobody redeemed. */
   const hold = async (who: Account, orgId: string): Promise<void> => {
     await insertApiKey(db, who.id, orgId, { name: 'live key' });
     await insertApiKey(db, who.id, orgId, { name: 'revoked key' });
     await db.query(`UPDATE api_keys SET revoked_at = now() WHERE name = 'revoked key' AND org_id = $1`, [
       orgId,
     ]);
+    await insertApiKey(db, who.id, orgId, { name: 'expired key' });
+    await db.query(
+      `UPDATE api_keys SET expires_at = now() - interval '1 day' WHERE name = 'expired key' AND org_id = $1`,
+      [orgId],
+    );
     await insertAgent(db, who.id, orgId, { name: 'connected' });
     await insertAgent(db, who.id, orgId, { name: 'never connected', redeemed: false });
   };
