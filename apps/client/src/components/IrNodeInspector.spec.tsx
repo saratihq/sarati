@@ -303,6 +303,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
     await userEvent.click(screen.getByRole("button", { name: "Use it as JSON" }));
     expect(sent()).toEqual({ other: "kept", field: { "X-A": value } });
     expect(textHint()).toBeNull();
+    expect(await field()).toHaveFocus();
   });
 
   const longNumber = (n: string) => `Put quotes around ${n}, or its last digits change.`;

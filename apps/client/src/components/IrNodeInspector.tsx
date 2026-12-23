@@ -290,7 +290,11 @@ function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text:
           {" "}
           <button
             type="button"
-            onClick={() => onUse(json)}
+            onClick={(e) => {
+              // The button goes with the hint; its field stays.
+              e.currentTarget.closest("p")?.parentElement?.querySelector<HTMLElement>("textarea, input")?.focus();
+              onUse(json);
+            }}
             className="bg-transparent border-none p-0 cursor-pointer underline text-[10px]"
             style={{ color: "inherit" }}
           >

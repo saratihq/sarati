@@ -84,6 +84,70 @@ describe("a step copied together with the step it reads", () => {
   });
 });
 
+describe("a copy's id is never a name that means something else", () => {
+  const named = (id: string, name: string, parameters = {}, type?: string) => step(id, parameters, type, name);
+  const start = step("start", {}, "orchestr:trigger");
+
+  it("not the trigger's", () => {
+    open([start]);
+    expect(paste([named("begin", "Trigger"), step("b", { field: "{{begin.x}} {{trigger.x}}" })])).toEqual(["trigger_2", "b"]);
+    expect(held("b")).toEqual({ field: "{{trigger_2.x}} {{trigger.x}}" });
+  });
+
+  it.each([
+    ["a loop on the canvas", [step("each", {}, "orchestr:loop")], [], "Item", "item_2"],
+    ["the word a loop on the canvas is given", [step("each", { item_var: "row" }, "orchestr:loop")], [], "Row", "row_2"],
+    ["a loop pasted with it", [], [named("each", "Each", { item_var: "row" }, "orchestr:loop")], "Row", "row_2"],
+    ["a loop added later", [], [], "Item", "item_2"],
+    ["no loop here", [], [], "Row", "row"],
+  ])("not a loop's own: %s", (_, canvas, along, name, id) => {
+    open(canvas);
+    paste([...along, named("a", name), step("b", { field: "{{a.x}}" })]);
+    expect(held("b")).toEqual({ field: `{{${id}.x}}` });
+  });
+
+  it.each([
+    ["a field", step("b", { list: [{ field: "{{fetch.x}} {{ fetch_2.x }}" }] }), { list: [{ field: "{{fetch.x}} {{ fetch_3.x }}" }] }],
+    ["code", code("return [steps.fetch.x, steps['fetch_2'].x];"), { code: "return [steps.fetch.x, steps['fetch_3'].x];" }],
+    ["code that names it another way", code("const { fetch } = steps; return [fetch.x, steps.fetch_2.x];"), { code: "const { fetch } = steps; return [fetch.x, steps.fetch_3.x];" }],
+  ])("nor that of a step left behind, which the pasted ones read in %s", (_, reader, copied) => {
+    open([start, step("fetch_2")]);
+    expect(paste([named("fetch_2", "Fetch"), reader])).toEqual(["fetch_3", "b"]);
+    expect(held("b")).toEqual(copied);
+  });
+
+  it("but keeps the plain one where the step it named came along, or where nothing reads it", () => {
+    open([]);
+    expect(paste([named("fetch", "Fetch"), named("fetch_2", "Fetch"), step("b", { field: "{{fetch.x}} {{fetch_2.x}}" })])).toEqual(["fetch", "fetch_2", "b"]);
+    open([]);
+    expect(paste([named("fetch_2", "Fetch"), code("return fetch;")])).toEqual(["fetch", "b"]);
+  });
+});
+
+describe("a copied step whose own id is a name the run fills in", () => {
+  const reader = step("b", { field: "{{item.id}} {{trigger.x}}" });
+
+  it.each([
+    ["a field", reader],
+    ["code", code("return steps.item.id;")],
+  ])("is named, as its reader's %s may still mean the original", (_, b) => {
+    open([step("each", {}, "orchestr:loop"), step("item"), b]);
+    paste([step("item"), b, step("c", { field: "{{b.x}}" })]);
+    expect(held("b_2")).toEqual(b.parameters);
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('Check "item" in the pasted "b"', expect.stringContaining("A loop or the trigger uses that name too"));
+  });
+
+  it.each([
+    ["the trigger step itself", step("trigger", {}, "orchestr:trigger"), code("// steps holds earlier outputs, trigger the firing event\nreturn steps;")],
+    ["an app's trigger", { ...step("trigger", {}, "gmail.new_email"), metadata: { trigger: true } }, reader],
+    ["a step nothing reads", step("item"), step("b", { field: "{{trigger.x}}" })],
+  ])("but not %s", (_, a, b) => {
+    open([step("each", {}, "orchestr:loop"), a, b]);
+    paste([a, b]);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+});
+
 describe("wires copied together with their steps", () => {
   it("get the ids they would have if they were drawn, so no two between the same steps share one", () => {
     const lanes = [["main", 0], ["main", 1], ["error", 0], ["tool", 0]] as const;
@@ -142,4 +206,10 @@ describe("a Code step copied together with the step it reads", () => {
       expect(toast.warning).toHaveBeenCalledExactlyOnceWith('Check the code of the pasted "b"', expect.stringContaining("not the copy"));
     },
   );
+
+  it("says nothing where the copy has the id its code names", () => {
+    open([]);
+    expect(paste([step("a"), code("const { a } = steps; return a;")])).toEqual(["a", "b"]);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
 });
