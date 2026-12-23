@@ -398,7 +398,7 @@ async function codeStep(user: ReturnType<typeof userEvent.setup>, pending = PEND
   requestEmailChange.mockResolvedValue(pending);
   const dialog = await openChange(user);
   await user.type(within(dialog).getByLabelText("New email"), `${NEW}{Enter}`);
-  expect(await within(dialog).findByLabelText("Verification code")).toHaveFocus();
+  await waitFor(() => expect(within(dialog).getByLabelText("Verification code")).toHaveFocus());
   return dialog;
 }
 
@@ -819,12 +819,12 @@ describe("ProfileSettingsPage: an address an invite vouched for", () => {
     expect(dialog).toHaveTextContent("We'll send a code to ada@example.com.");
     expect(within(dialog).queryByLabelText("New email")).not.toBeInTheDocument();
     const send = within(dialog).getByRole("button", { name: "Send code" });
-    expect(send).toHaveFocus();
+    await waitFor(() => expect(send).toHaveFocus());
     expect(send).toHaveAttribute("data-variant", "ai");
     await user.keyboard("{Enter}");
 
     expect(requestEmailChange).toHaveBeenCalledWith("ada@example.com");
-    expect(await within(dialog).findByLabelText("Verification code")).toHaveFocus();
+    await waitFor(() => expect(within(dialog).getByLabelText("Verification code")).toHaveFocus());
     expect(dialog).toHaveTextContent("Enter the 6-digit code we sent to ada@example.com");
     await user.keyboard("123456");
     expect(verifyEmailChange).toHaveBeenCalledWith("ch1", "123456");
@@ -873,7 +873,7 @@ describe("ProfileSettingsPage: an address an invite vouched for", () => {
     await user.click(await screen.findByRole("button", { name: "Confirm email" }));
     const dialog = screen.getByRole("dialog", { name: "Confirm your email" });
     await user.click(within(dialog).getByRole("button", { name: "Send code" }));
-    expect(await within(dialog).findByLabelText("Verification code")).toHaveFocus();
+    await waitFor(() => expect(within(dialog).getByLabelText("Verification code")).toHaveFocus());
     return dialog;
   };
 
