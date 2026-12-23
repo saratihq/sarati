@@ -203,6 +203,7 @@ const FACTS: AuthoringFacts = {
   authOf: () => 'none',
   isTriggerType: () => false,
   offersTrigger: () => true,
+  variables: new Set(),
 };
 
 /** Why this drawing can't be saved as a version; a second trigger, which is refused for itself, left out. */
