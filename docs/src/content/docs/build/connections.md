@@ -155,15 +155,34 @@ type and status.
 That holds for both kinds. A managed Slack connection runs a real action against the workspace, and
 the OAuth token appears nowhere in the API surface.
 
-Testing a connection checks that the stored secret is readable, **not** that the provider accepts
-it:
+## Is the key right?
+
+When you paste a key for **Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion or Stripe**, Sarati
+asks the app at once whether it takes the key, with one request that only reads. **Test** under
+**Integrations** asks again. The key is saved whatever the app answers:
+
+| The app | The connection |
+|---|---|
+| accepts the key | is active |
+| refuses it | is marked **Failed**: steps and triggers don't run as it until you **Reconnect** it or a **Test** finds it working |
+| knows it, but won't let it read what Sarati asks for | stays active and says what the key may not read |
+| gives no clear answer within 10 seconds | stays as it was and says that the key couldn't be checked |
+
+Over the API, `POST /api/connections/<id>/test` does the same:
+
+```json
+{"ok":false,"status":"failed",
+ "detail":"The app refuses this key — connect again with a new one."}
+```
+
+For any other app, a test only checks that the stored key can be read, **not** that the app accepts it:
 
 ```json
 {"ok":true,"status":"active",
  "detail":"The API key is stored and readable; it is verified with the provider when a step runs."}
 ```
 
-So a typo'd token still tests `active`. The first real check is the first real step.
+There a mistyped key still tests `active`, and the first step that uses it shows whether it works.
 
 ## Losing the key
 

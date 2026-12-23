@@ -2546,7 +2546,7 @@ export interface Connection {
   auth_type: string;
   /** Managed rows start `pending`; any row can later flip to expired/failed on a renewal or health-check failure. */
   status?: "pending" | "active" | "expired" | "failed";
-  /** Plain-language reason when the connection is expired/failed; null otherwise. */
+  /** Plain-language reason when the connection is expired/failed; of an active one, what its last check left open, if anything. */
   status_reason?: string | null;
   /** ISO time health was last verified (Test button, connect poll, or a run-time renewal). */
   last_checked_at?: string | null;
@@ -2688,6 +2688,7 @@ export async function deleteConnection(
 
 /** Outcome of the liveness probe — POST /connections/:id/test. */
 export interface ConnectionTestResult {
+  /** Nothing was found wrong or left open; false beside an `active` status when the check didn't settle it. */
   ok: boolean;
   /** The connection's (possibly updated) status after the probe. */
   status: string;

@@ -399,6 +399,18 @@ it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade
 - **On a Gmail connection with your own credentials,** *New email* with a label and no search text now also
   starts for mail you send to yourself. What you send to others still starts nothing.
 
+#### A pasted key is checked with its app
+
+- **For Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion and Stripe,** Sarati now asks the app
+  whether it takes a key, when you paste it and on each **Test** under **Integrations**. Until now a test said
+  only that the key was stored.
+- **A key the app refuses is marked Failed,** and nothing runs as that connection until it works again. The
+  upgrade checks no key by itself: one you connected before is asked about when you test it.
+- **Reconnect on a connection with a pasted key** now asks for the new key. Until now it opened one-click
+  sign-in.
+
+[What each answer means](/build/connections/#is-the-key-right).
+
 #### Runs that wait no longer hold up a stop
 
 A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval

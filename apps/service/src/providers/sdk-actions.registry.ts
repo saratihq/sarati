@@ -34,6 +34,11 @@ export function sdkAction(type: string): AnyAction | undefined {
   return REGISTRY.get(type);
 }
 
+/** How `app` signs in on our own steps, or undefined when it has none that need an account. */
+export function sdkAuthScheme(app: string): AuthScheme | undefined {
+  return CATALOG_ACTIONS.find(({ type, auth }) => appSlugOf(type) === app && auth.type !== 'none')?.auth;
+}
+
 /** What an SDK action declares of one field, as far as filling it in before a run goes. */
 export interface DeclaredProp {
   required: boolean;

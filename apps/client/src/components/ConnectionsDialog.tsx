@@ -94,6 +94,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     null,
   );
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
+  /** The connection whose pasted key a new one is being entered for. */
+  const [replacing, setReplacing] = useState<{ connection: Connection; asked: number }>();
   // `managedAvailable` picks the lead surface; `mode` stays null until known so nothing flashes.
   const [managedAvailable, setManagedAvailable] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
@@ -237,6 +239,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         toast.success(`${label} is working`, named?.detail ?? res.detail);
         const identity = named?.account;
         if (identity) setAccounts((prev) => ({ ...prev, [c.id]: identity }));
+      } else if (res.status === "active") {
+        toast.warning(`${label} is still connected`, res.detail);
       } else {
         toast.error(`${label} needs attention`, res.detail);
       }
@@ -248,9 +252,14 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     }
   };
 
-  // Reconnect re-runs the hosted connect flow, then retires the dead row the fresh account supersedes.
+  // Reconnect asks for a new key where one was pasted; else it re-runs the hosted connect flow, then retires the dead row the fresh account supersedes.
   const reconnect = async (c: Connection) => {
     if (reconnectingId) return;
+    if (c.auth_type === "token") {
+      setReplacing((before) => ({ connection: c, asked: (before?.asked ?? 0) + 1 }));
+      setMode("byo");
+      return;
+    }
     setReconnectingId(c.id);
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
@@ -428,10 +437,19 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                 </div>
               ) : (
                 <ByoConnectForm
+                  key={replacing?.asked}
+                  replaces={replacing?.connection}
                   apps={byoApps}
                   envProviders={envProviders}
                   onConnected={refreshConnections}
-                  onBack={managedAvailable ? () => setMode("managed") : undefined}
+                  onBack={
+                    managedAvailable
+                      ? () => {
+                          setReplacing(undefined);
+                          setMode("managed");
+                        }
+                      : undefined
+                  }
                 />
               )}
             </RetryRegion>
@@ -592,7 +610,7 @@ function ConnectionChip({
           aria-hidden
           title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
           className="w-1.5 h-1.5 rounded-full shrink-0"
-          style={{ background: meta ? meta.color : "var(--orchestr-success)" }}
+          style={{ background: meta ? meta.color : connection.status_reason ? "var(--orchestr-warning)" : "var(--orchestr-success)" }}
         />
         <NodeIcon nodeType={`${connection.provider}.connection`} size={14} />
         <span className="text-[11.5px] min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink)" }}>
@@ -672,6 +690,11 @@ function ConnectionChip({
           <X size={12} />
         </button>
       </span>
+      {connection.status_reason && (
+        <span className="basis-full pb-0.5 text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {connection.status_reason}
+        </span>
+      )}
     </span>
   );
 }

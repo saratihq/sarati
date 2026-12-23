@@ -1,13 +1,15 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionTestResult } from "@/api/client";
 import ByoConnectForm from "@/components/ByoConnectForm";
 import type { ByoApp } from "@/lib/byoConnect";
+import { useToasts } from "@/lib/toast";
 
 vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
 const { createTokenConnection, testConnection } = vi.hoisted(() => ({
   createTokenConnection: vi.fn(async () => ({ id: "c1" })),
-  testConnection: vi.fn(async () => ({ ok: true })),
+  testConnection: vi.fn(async (): Promise<ConnectionTestResult> => ({ ok: true, status: "active" })),
 }));
 vi.mock("@/api/client", () => ({ createTokenConnection, testConnection }));
 
@@ -96,5 +98,51 @@ describe("ByoConnectForm, a token made in the app", () => {
     expect(screen.getByTestId("byo-client-id")).toBeVisible();
     expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Paste a token instead" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ByoConnectForm, once a key is saved", () => {
+  const HUBSPOT: ByoApp = {
+    slug: "hubspot",
+    name: "HubSpot",
+    scheme: { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer " },
+  };
+  const said = () => useToasts.getState().toasts.map(({ kind, title, description }) => ({ kind, title, description }));
+
+  beforeEach(() => useToasts.setState({ toasts: [] }));
+
+  async function connect(check: () => Promise<ConnectionTestResult>) {
+    testConnection.mockImplementationOnce(check);
+    const onConnected = vi.fn();
+    render(<ByoConnectForm apps={[HUBSPOT]} envProviders={new Set()} onConnected={onConnected} />);
+    await userEvent.click(screen.getByTestId("byo-app-hubspot"));
+    await userEvent.type(screen.getByTestId("byo-token"), "made-up-key");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    return onConnected;
+  }
+
+  it("lists it at once, and calls it connected only once its check found nothing", async () => {
+    const answer = Promise.withResolvers<ConnectionTestResult>();
+    const onConnected = await connect(() => answer.promise);
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    expect(said()).toEqual([]);
+
+    await act(async () => answer.resolve({ ok: true, status: "active", detail: "The app accepts this key." }));
+    expect(said()).toEqual([{ kind: "success", title: "Connected HubSpot", description: undefined }]);
+  });
+
+  it.each([
+    { what: "the app refuses it", status: "failed", kind: "error", title: "HubSpot is saved, but doesn't work" },
+    { what: "the check settled nothing", status: "active", kind: "warning", title: "HubSpot is saved" },
+  ])("doesn't call it connected when $what, and has the list say why", async ({ status, kind, title }) => {
+    const onConnected = await connect(async () => ({ ok: false, status, detail: "Why." }));
+    await waitFor(() => expect(said()).toEqual([{ kind, title, description: "Why." }]));
+    expect(onConnected).toHaveBeenCalledTimes(2);
+  });
+
+  it("says it is saved but not checked when the check itself fails", async () => {
+    await connect(() => Promise.reject(new Error("offline")));
+    await waitFor(() => expect(said()).toMatchObject([{ kind: "warning", title: "HubSpot is saved" }]));
+    expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
   });
 });

@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Check, ChevronLeft, Copy, Search } from "lucide-react";
 import * as api from "@/api/client";
-import type { ByoOAuthClient } from "@/api/client";
+import type { ByoOAuthClient, Connection } from "@/api/client";
 import {
   connectByoOAuth,
   personalTokenOf,
@@ -20,6 +20,7 @@ import NodeIcon from "./NodeIcon";
 export default function ByoConnectForm({
   apps,
   envProviders,
+  replaces,
   onConnected,
   onBack,
 }: {
@@ -27,12 +28,25 @@ export default function ByoConnectForm({
   apps: ByoApp[];
   /** App slugs that also have an env-configured OAuth app (offer our one-click). */
   envProviders: Set<string>;
-  /** New connection stored — refresh the list. */
+  /** The connection a new one takes the place of: its app's form opens at once. */
+  replaces?: Connection;
+  /** A connection stored, or its state changed — refresh the list. */
   onConnected: () => void;
   /** Optional "back to the managed grid" affordance (cloud only). */
   onBack?: () => void;
 }) {
-  const [chosen, setChosen] = useState<ByoApp | null>(null);
+  const [chosen, setChosen] = useState<ByoApp | null>(
+    () => apps.find((app) => app.slug === replaces?.provider) ?? null,
+  );
+  const [replaced, setReplaced] = useState(chosen ? replaces : undefined);
+  const replace = async () => {
+    if (replaced) {
+      setReplaced(undefined);
+      // Best-effort: one an environment still uses stays.
+      await api.deleteConnection(replaced.id).catch(() => undefined);
+    }
+    onConnected();
+  };
 
   if (!chosen) {
     return <AppPicker apps={apps} onPick={setChosen} onBack={onBack} />;
@@ -41,8 +55,13 @@ export default function ByoConnectForm({
     <AppCredentialForm
       app={chosen}
       hasEnvProvider={envProviders.has(chosen.slug)}
-      onBack={() => setChosen(null)}
-      onConnected={onConnected}
+      name={replaced?.display_name ?? ""}
+      onBack={() => {
+        setChosen(null);
+        setReplaced(undefined);
+      }}
+      onConnected={replace}
+      onChecked={onConnected}
     />
   );
 }
@@ -161,17 +180,23 @@ type OAuthWay = "sign-in" | "token" | "own-app";
 function AppCredentialForm({
   app,
   hasEnvProvider,
+  name,
   onBack,
   onConnected,
+  onChecked,
 }: {
   app: ByoApp;
   hasEnvProvider: boolean;
+  /** What the connection is called unless the person changes it. */
+  name: string;
   onBack: () => void;
-  onConnected: () => void;
+  onConnected: () => Promise<void>;
+  /** Its check left something to say on it. */
+  onChecked: () => void;
 }) {
   const { scheme } = app;
   const personalToken = personalTokenOf(app);
-  const [displayName, setDisplayName] = useState("");
+  const [displayName, setDisplayName] = useState(name);
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -203,6 +228,22 @@ function AppCredentialForm({
     scheme.type === "oauth2" ? scheme.scopes.join(" ") : "",
   );
 
+  // Says a pasted key works only once its app was asked; the connection is saved whatever the answer.
+  const tellOfCheck = async (id: string) => {
+    try {
+      const res = await api.testConnection(id);
+      if (res.ok) {
+        toast.success(`Connected ${app.name}`, displayName.trim() || undefined);
+        return;
+      }
+      if (res.status === "active") toast.warning(`${app.name} is saved`, res.detail);
+      else toast.error(`${app.name} is saved, but doesn't work`, res.detail);
+      onChecked();
+    } catch {
+      toast.warning(`${app.name} is saved`, "It couldn't be checked just now. Test it under Connected.");
+    }
+  };
+
   // Creates a token connection (apiKey / basic / custom / a personal token), then probes it for an immediate verdict.
   const saveToken = async () => {
     const credential = shapeDirectCredential(scheme, {
@@ -218,15 +259,8 @@ function AppCredentialForm({
         credential,
         display_name: displayName.trim() || undefined,
       });
-      toast.success(`Connected ${app.name}`, displayName.trim() || undefined);
-      onConnected();
-      try {
-        const res = await api.testConnection(conn.id);
-        if (!res.ok)
-          toast.warning(`${app.name} saved, but the check failed`, res.detail);
-      } catch {
-        /* the connection is saved regardless; the band's Test can re-check */
-      }
+      await onConnected();
+      await tellOfCheck(conn.id);
     } catch (e) {
       toast.error(
         `Couldn't connect ${app.name}`,
@@ -244,7 +278,7 @@ function AppCredentialForm({
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
         toast.success(`Connected ${app.name}`);
-        onConnected();
+        await onConnected();
       } else if (outcome.reason === "blocked") {
         toast.error(
           "Sign-in popup was blocked",

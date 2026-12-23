@@ -1,6 +1,6 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { ActionError } from '@sarati/actions-sdk';
+import { ActionError, type AuthScheme, checkKey, type FetchLike } from '@sarati/actions-sdk';
 import { ILike, In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 
@@ -21,6 +21,8 @@ import {
 } from './run-as-account';
 import { lockConnectionsForDelete, lockOrgForWrite } from '../orgs/org-row-lock';
 import type { PlatformKeyScope } from '../platform/platform-keys.service';
+import { toDirectCredential } from '../providers/direct-credential';
+import { sdkAuthScheme } from '../providers/sdk-actions.registry';
 import { isAppSlug } from '../runtime/app-slug';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import {
@@ -42,6 +44,20 @@ const REASON_BROKEN = 'This connection stopped working — reconnect this accoun
 const REASON_UNREADABLE =
   'The stored credential can no longer be read — remove this connection and connect again.';
 
+const REASON_KEY_REFUSED = 'The app refuses this key — connect again with a new one.';
+
+/** What an active connection says of a key its app didn't confirm. */
+const NOTE_KEY_UNCHECKED =
+  "This key couldn't be checked, because the app gave no clear answer — test it again later.";
+const noteKeyLimited = (scheme: AuthScheme | undefined): string => {
+  const check = scheme && 'keyCheck' in scheme ? scheme.keyCheck : undefined;
+  const reads = check?.reads ?? 'the account it belongs to';
+  return `The app knows this key, but it may not read ${reads} — steps that need a right it lacks will fail.`;
+};
+
+/** Test-only fetch in place of the SDK's SSRF-guarded one, for asking an app about a pasted key. */
+export const KEY_CHECK_FETCH = Symbol('KEY_CHECK_FETCH');
+
 /** Deliberately-unusable placeholder a managed row resolves to — Composio masks the real token, so none can leak. */
 export const MANAGED_TOKEN_PREFIX = '__ORCHESTR_MANAGED__:';
 
@@ -54,7 +70,7 @@ export interface ConnectionSummary {
   created_at: string | null;
   /** `pending` | `active` | `expired` | `failed` — flips both ways as renewals/health checks succeed or fail. */
   status: string;
-  /** Plain-language reason when status is expired/failed; null otherwise. */
+  /** Plain-language reason when status is expired/failed; of an active one, what its last check left open, if anything. */
   status_reason: string | null;
   /** ISO time health was last verified (test probe, poll flip, or run-time renewal). */
   last_checked_at: string | null;
@@ -84,6 +100,7 @@ export type ConnectionHealthStatus = 'active' | 'expired' | 'failed';
 
 /** Outcome of the liveness probe (POST /api/connections/:id/test). */
 export interface ConnectionTestResult {
+  /** Nothing was found wrong or left open; false beside an `active` status when the check didn't settle it. */
   ok: boolean;
   /** The connection's (possibly updated) status after the probe. */
   status: string;
@@ -164,6 +181,7 @@ export class ConnectionsService implements RunAsAccounts {
     @Optional() private readonly oauthProviders?: OAuthProvidersService,
     // Absent → deleting a managed row skips the (best-effort anyway) Composio account cleanup.
     @Optional() private readonly composio?: ComposioProvider,
+    @Optional() @Inject(KEY_CHECK_FETCH) private readonly keyCheckFetch?: FetchLike,
   ) {}
 
   /** Whether the managed rail (Composio) is configured for this scope — the client's managed-first vs BYO-only signal. */
@@ -218,7 +236,7 @@ export class ConnectionsService implements RunAsAccounts {
     };
   }
 
-  /** Persist a health transition; `active` clears the reason and `last_checked_at` records the verification. */
+  /** Persist a health transition; `last_checked_at` records the verification. */
   async setStatus(id: string, status: ConnectionHealthStatus, reason: string | null = null): Promise<void> {
     // One statement reads the status it replaces under the row lock, so a concurrent change is never missed.
     const [written] = await rawMutateReturning<{ before: string }>(
@@ -228,7 +246,7 @@ export class ConnectionsService implements RunAsAccounts {
          FROM (SELECT id, status FROM connections WHERE id = $1 FOR NO KEY UPDATE) old
         WHERE c.id = old.id
        RETURNING old.status AS before`,
-      [id, status, status === 'active' ? null : reason, now()],
+      [id, status, reason, now()],
     );
     if (written && written.before !== status) {
       const em = this.dataSource.manager;
@@ -589,13 +607,7 @@ export class ConnectionsService implements RunAsAccounts {
     const row = await this.dataSource.manager.findOne(ConnectionEntity, { where: { id, userId } });
     if (!row) return null;
     if (row.authType === 'managed') return await this.managedCredential(row);
-    const decrypted = this.encryption.decryptToken(row.credential);
-    let credential: unknown;
-    try {
-      credential = JSON.parse(decrypted) as unknown;
-    } catch {
-      return decrypted;
-    }
+    const credential = parsedCredential(this.encryption.decryptToken(row.credential));
     if (row.authType !== 'oauth2' || credential === null || typeof credential !== 'object') {
       return credential;
     }
@@ -846,20 +858,61 @@ export class ConnectionsService implements RunAsAccounts {
     };
   }
 
-  /** token/API-key rows: shape only — stored and decryptable. Honest about the depth. */
+  /** token/API-key rows: the app is asked where it has a read for that, else shape only. Honest about the depth. */
   private async probeStored(row: ConnectionEntity): Promise<ConnectionTestResult> {
+    let credential: unknown;
     try {
-      if (!this.encryption.decryptToken(row.credential)) throw new Error('empty credential');
+      const decrypted = this.encryption.decryptToken(row.credential);
+      if (!decrypted) throw new Error('empty credential');
+      credential = parsedCredential(decrypted);
     } catch {
-      await this.setStatus(row.id, 'failed', REASON_UNREADABLE);
-      return { ok: false, status: 'failed', detail: REASON_UNREADABLE };
+      return this.notOk(row, 'failed', REASON_UNREADABLE);
+    }
+    const scheme = sdkAuthScheme(row.provider);
+    const key = scheme && toDirectCredential(scheme, credential);
+    const verdict = key ? await checkKey(scheme, key, { fetchImpl: this.keyCheckFetch }) : null;
+
+    if (verdict === 'refused') return this.notOk(row, 'failed', REASON_KEY_REFUSED);
+    if (verdict === 'limited') return this.notOk(row, 'active', noteKeyLimited(scheme));
+    if (verdict === 'unknown') {
+      await this.noteUnchecked(row.id);
+      return { ok: false, status: row.status, detail: NOTE_KEY_UNCHECKED };
     }
     await this.setStatus(row.id, 'active');
     return {
       ok: true,
       status: 'active',
-      detail: 'The API key is stored and readable; it is verified with the provider when a step runs.',
+      detail: verdict
+        ? 'The app accepts this key.'
+        : 'The API key is stored and readable; it is verified with the provider when a step runs.',
     };
+  }
+
+  private async notOk(
+    row: ConnectionEntity,
+    status: 'active' | 'failed',
+    detail: string,
+  ): Promise<ConnectionTestResult> {
+    await this.setStatus(row.id, status, detail);
+    return { ok: false, status, detail };
+  }
+
+  // Nothing was learned, so an active connection only says that, unless its last check left something to say; any other keeps its status and reason.
+  private async noteUnchecked(id: string): Promise<void> {
+    await rawQuery(
+      this.dataSource.manager,
+      `UPDATE connections SET status_reason = $2 WHERE id = $1 AND status = 'active' AND status_reason IS NULL`,
+      [id, NOTE_KEY_UNCHECKED],
+    );
+  }
+}
+
+/** A stored credential as its rail takes it: an object, or a bare token. */
+function parsedCredential(decrypted: string): unknown {
+  try {
+    return JSON.parse(decrypted) as unknown;
+  } catch {
+    return decrypted;
   }
 }
 

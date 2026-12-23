@@ -21,7 +21,7 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { ConnectionsService, MANAGED_TOKEN_PREFIX } from '../connections/connections.service';
 import type { ProviderStore } from './provider-store';
-import { extractToken, toDirectCredential, unusableCredential } from './sdk-auth';
+import { extractToken, toDirectCredential, unusableCredential } from './direct-credential';
 
 /** Shared glue for the two IN-PROCESS SDK trigger rails — credential resolution, the store adapter, the catalog row. */
 

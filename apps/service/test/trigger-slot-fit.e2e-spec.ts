@@ -18,7 +18,7 @@ import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
 import { ComposioProvider } from '../src/connections/composio.provider';
-import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionsService, KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import { ACTIVATION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { RuntimeTriggerActivationEntity } from '../src/database/entities/runtime-trigger-activation.entity';
 import { WorkflowVersionEntity } from '../src/database/entities/workflow-version.entity';
@@ -350,6 +350,8 @@ async function boot(pgBoss: boolean): Promise<void> {
 // Starts the service on the suite's database, its providers faked before it boots, once every reconcile its boot queued has settled.
 async function start(): Promise<void> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(KEY_CHECK_FETCH)
+    .useValue(() => Promise.resolve(json(200, {})))
     .overrideProvider(SDK_POLLING_FETCH)
     .useValue(pollingFetch)
     .overrideProvider(SDK_WEBHOOK_FETCH)

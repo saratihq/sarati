@@ -1,10 +1,11 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ConnectionsDialog from "@/components/ConnectionsDialog";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import * as byo from "@/lib/byoConnect";
+import { useToasts } from "@/lib/toast";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -13,6 +14,10 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getConnectionCapabilities: vi.fn(),
   listIntegrationProviders: vi.fn(),
   getNodeIconsBatch: vi.fn(),
+  createTokenConnection: vi.fn(),
+  testConnection: vi.fn(),
+  deleteConnection: vi.fn(async () => undefined),
+  connectionAccount: vi.fn(async () => ({ account: null })),
 }));
 vi.mock("@/lib/byoConnect", async (importOriginal) => ({
   ...(await importOriginal<typeof byo>()),
@@ -99,5 +104,119 @@ describe("ConnectionsDialog: a connected account that has expired", () => {
     expect(test!.parentElement!.children).toHaveLength(3);
     expect(test!.parentElement).toContainElement(screen.getByRole("button", { name: "Remove Sheets for operations" }));
     expect(reconnect!.parentElement).toHaveTextContent("ExpiredReconnect");
+  });
+});
+
+describe("ConnectionsDialog: a pasted key", () => {
+  const HUBSPOT: byo.ByoApp = { slug: "hubspot", name: "HubSpot", scheme: { type: "custom" } };
+  const REFUSED = "The app refuses this key — connect again with a new one.";
+  const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
+  const row = (more: Partial<api.Connection>): api.Connection => ({
+    id: "c1",
+    provider: "hubspot",
+    display_name: "Sales",
+    auth_type: "token",
+    status: "active",
+    ...more,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useToasts.setState({ toasts: [] });
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    listManagedApps.mockResolvedValue({ apps: [] });
+    loadByoApps.mockResolvedValue([GITHUB, HUBSPOT]);
+  });
+
+  async function open(connection: api.Connection) {
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: [connection] } as never);
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+    // The dialog fades in from nothing.
+    await waitFor(() => expect(screen.getByText("Sales")).toBeVisible());
+    return userEvent.setup();
+  }
+
+  const chip = () => screen.getByRole("button", { name: "Test Sales" }).closest(".flex-wrap")!;
+  const dot = () => chip().querySelector<HTMLElement>("[aria-hidden][title]")!.style.background;
+
+  it("says on the connection what its last check left open, and offers no Reconnect for it", async () => {
+    await open(row({ status_reason: OPEN }));
+    expect(screen.getByText(OPEN)).toBeVisible();
+    expect(dot()).toBe("var(--orchestr-warning)");
+    expect(screen.queryByRole("button", { name: "Reconnect Sales" })).not.toBeInTheDocument();
+  });
+
+  it("says nothing more on one whose check found nothing", async () => {
+    await open(row({ status_reason: null }));
+    expect(chip()).toHaveTextContent(/SalesTest$/);
+    expect(dot()).toBe("var(--orchestr-success)");
+  });
+
+  it("is still called connected when a Test settles nothing", async () => {
+    const user = await open(row({}));
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: false, status: "active", detail: OPEN });
+    await user.click(screen.getByRole("button", { name: "Test Sales" }));
+    expect(useToasts.getState().toasts).toMatchObject([
+      { kind: "warning", title: "Sales is still connected", description: OPEN },
+    ]);
+  });
+
+  it("is entered anew by Reconnect, under its name, and the old connection goes", async () => {
+    const user = await open(row({ status: "failed", status_reason: REFUSED }));
+    expect(screen.getByText(REFUSED)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
+    expect(screen.getByText("Connect HubSpot")).toBeVisible();
+    expect(screen.getByTestId("byo-token")).toHaveFocus();
+
+    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c2" } as never);
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
+    await user.type(screen.getByTestId("byo-token"), "made-up-key");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "hubspot", display_name: "Sales" }));
+    expect(vi.mocked(api.deleteConnection).mock.calls).toEqual([["c1"]]);
+    expect(api.testConnection).toHaveBeenCalledWith("c2");
+  });
+
+  it("stays when another app is picked instead, and Reconnect opens its form again", async () => {
+    const user = await open(row({ status: "failed", status_reason: REFUSED }));
+    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
+    await user.click(screen.getByRole("button", { name: "All apps" }));
+    await user.click(screen.getByTestId("byo-app-github"));
+    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c3" } as never);
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
+    await user.type(screen.getByTestId("byo-token"), "made-up-key");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "github", display_name: undefined }));
+    expect(api.deleteConnection).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
+    expect(screen.getByText("Connect HubSpot")).toBeVisible();
+  });
+
+  it("stays when its app takes no pasted key here and a key is saved for another", async () => {
+    const user = await open(row({ provider: "no-longer-listed", status: "failed", status_reason: REFUSED }));
+    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
+    await user.click(screen.getByTestId("byo-app-github"));
+    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c5" } as never);
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
+    await user.type(screen.getByTestId("byo-token"), "made-up-key");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "github", display_name: undefined }));
+    expect(api.deleteConnection).not.toHaveBeenCalled();
+  });
+
+  it("stays when Reconnect is left for one-click connect and a key is saved for the same app later", async () => {
+    const user = await open(row({ status: "failed", status_reason: REFUSED }));
+    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
+    await user.click(screen.getByRole("button", { name: "All apps" }));
+    await user.click(screen.getByRole("button", { name: "Back to one-click connect" }));
+    await user.click(screen.getByRole("button", { name: "Use your own credentials →" }));
+    await user.click(screen.getByTestId("byo-app-hubspot"));
+    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c4" } as never);
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
+    await user.type(screen.getByTestId("byo-token"), "made-up-key");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "hubspot", display_name: undefined }));
+    expect(api.deleteConnection).not.toHaveBeenCalled();
   });
 });
