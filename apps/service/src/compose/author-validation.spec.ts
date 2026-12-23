@@ -1050,10 +1050,148 @@ describe('a tool its agent is not given', () => {
     expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([[]]);
   });
 
-  it('is named alone, beside those the agent has', () => {
-    const ir = drawn(
-      'start>price price>mail price>agent:0:error agent>log:0:tool agent>mail:0:tool agent>stock:0:tool',
-    );
+  const own = `"Agent" can't use "Get price": ${step}. Give "Agent" its own copy.`;
+  const others = 'Give "Other agent" its own copy.';
+
+  it.each([
+    ['its only one', 'start>price price>agent agent>price:0:tool', [own], ['price', 'agent']],
+    [
+      'with another',
+      'start>price price>agent agent>price:0:tool agent>mail:0:tool',
+      [`${own} Until then the agent gets none of its tools and "Send mail" runs without being asked.`],
+      ['price', 'mail', 'agent'],
+    ],
+    [
+      'before a loop with the agent in it',
+      'start>price price>each each>log log>agent agent>price:0:tool agent>mail:0:tool',
+      [
+        `${own} Until then the agent gets none of its tools, "Send mail" runs without being asked, and the steps of a loop run outside it.`,
+      ],
+      ['price', 'mail', 'log', 'each', 'agent'],
+    ],
+    [
+      'before a loop, its only one',
+      'start>price price>each each>agent agent>price:0:tool',
+      [`${own} Until then the steps of a loop run outside it.`],
+      ['price', 'agent', 'each'],
+    ],
+    [
+      'the first in a loop',
+      'start>each each>price price>agent agent>price:0:tool agent>mail:0:tool',
+      [`${own} Until then the agent gets none of its tools and "Send mail" runs without being asked.`],
+      ['each', 'price', 'mail', 'agent'],
+    ],
+    [
+      'the first on an error output',
+      'start>stock stock>price:0:error price>agent agent>price:0:tool agent>mail:0:tool',
+      [`${own} Until then the agent gets none of its tools and "Send mail" runs without being asked.`],
+      ['stock', 'price', 'mail', 'agent'],
+    ],
+    [
+      'with a later step of the flow and another',
+      'start>price price>log log>agent agent>log:0:tool agent>price:0:tool agent>mail:0:tool',
+      [
+        `"Agent" can't use "Log": ${step}. Give "Agent" its own copy.`,
+        `${own} Until then the agent gets none of its tools and "Send mail" runs without being asked.`,
+      ],
+      ['price', 'log', 'mail', 'agent'],
+    ],
+    [
+      'the tool of an agent further on too',
+      'start>price price>agent agent>other other>price:0:tool agent>price:0:tool agent>mail:0:tool',
+      [
+        `${own} Until then the agent gets none of its tools and "Send mail" runs without being asked.`,
+        `"Other agent" can't use "Get price": ${step}. ${others}`,
+      ],
+      ['price', 'mail', 'agent', 'other'],
+    ],
+    [
+      'the tool of an agent further on, this one having a later step',
+      'start>price price>log log>agent agent>other agent>log:0:tool other>price:0:tool',
+      [
+        `"Agent" can't use "Log": ${step}. Give "Agent" its own copy.`,
+        `"Other agent" can't use "Get price": ${step}. ${others}`,
+      ],
+      ['price', 'log', 'agent', 'other'],
+    ],
+    [
+      'the tool of an agent further on',
+      'start>price price>agent agent>other agent>mail:0:tool other>price:0:tool',
+      [
+        `"Agent" can't use its tools: "Get price" is a step of the flow and a tool of "Other agent" at once. ${others} Until then "Send mail" runs without being asked.`,
+        `"Other agent" can't use "Get price": ${step}. ${others}`,
+      ],
+      ['price', 'mail', 'agent', 'other'],
+    ],
+    [
+      'with one an agent beside it has',
+      'start>price price>agent start>other agent>price:0:tool agent>mail:0:tool other>mail:0:tool',
+      [`${own} Until then the agent gets none of its tools.`],
+      ['price', 'agent', 'other'],
+    ],
+  ])('leaves the agent without tools where it is the first step: %s', (_, edges, said, runs) => {
+    const ir = drawn(edges);
+    const report = validateAuthoredIr(ir, FACTS);
+    expect(report.errors).toEqual([]);
+    expect(report.warnings.map((w) => [w.code, w.message])).toEqual(said.map((m) => ['tool_not_given', m]));
+    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+    expect(given(plan)).toEqual([[]]);
+    const steps = (scope: DagPlan): string[] =>
+      scope.nodes.flatMap((one) => [one.id, ...childPlans(one).flatMap(steps)]);
+    expect(steps(plan).sort()).toEqual([...runs].sort());
+  });
+
+  it('counts the tools that run without being asked where there are many', () => {
+    const more = ['a', 'b', 'c', 'd'].map((id) => node({ id, name: id }));
+    const ir = drawn('start>price price>agent agent>price:0:tool');
+    const edges = [
+      ...wires('start>price price>agent agent>price:0:tool'),
+      ...wires('agent>a:0:tool agent>b:0:tool agent>c:0:tool agent>d:0:tool'),
+    ];
+    expect(
+      validateAuthoredIr(
+        { ...ir, nodes: [...nodes.slice(0, 2), nodes[5]!, ...more], edges },
+        FACTS,
+      ).warnings.map((w) => w.message),
+    ).toEqual([
+      `${own} Until then the agent gets none of its tools and "a", "b", and 2 more run without being asked.`,
+    ]);
+  });
+
+  it('is named once where its wire is drawn twice', () => {
+    const ir = drawn('start>price price>agent agent>price:0:tool');
+    const [again] = wires('agent>price:0:tool');
+    const twice = {
+      ...ir,
+      edges: [...wires('start>price price>agent agent>price:0:tool'), { ...again, id: 'again' }],
+    };
+    expect(validateAuthoredIr(twice, FACTS).warnings.map((w) => w.message)).toEqual([own]);
+  });
+
+  it.each([
+    ['a step that is gone, which still saves', 'start>price price>agent price>gone agent>gone:0:tool', []],
+    [
+      'the trigger, which is refused',
+      'start>price price>agent agent>start:0:tool',
+      ['tool_edge_ineligible_target'],
+    ],
+  ])('is not told of %s', (_, edges, errors) => {
+    const report = validateAuthoredIr({ ...drawn(edges), edges: wires(edges) }, FACTS);
+    expect(report.errors.map((e) => e.code)).toEqual(errors);
+    expect(report.warnings.filter((w) => w.code !== 'dangling_edge')).toEqual([]);
+  });
+
+  it('is not taken by a step in a loop that is no agent, whose tool wire no run follows', () => {
+    const ir = drawn('start>price start>each each>log log>mail:0:tool price>agent:0:error agent>mail:0:tool');
+    expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['wire_not_followed']);
+    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
+  });
+
+  it.each([
+    ['on an error output', 'start>price price>mail price>agent:0:error'],
+    ['in a loop in a loop', 'start>round round>each each>agent round>mail:1'],
+  ])('is named alone, beside those the agent has %s', (_, flow) => {
+    const ir = drawn(`${flow} agent>log:0:tool agent>mail:0:tool agent>stock:0:tool`);
     expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.message)).toEqual([
       `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.`,
     ]);
@@ -1552,6 +1690,14 @@ describe('the warnings an edit brings', () => {
     expect(brought(before, both).warnings).toEqual([lost('log')]);
     const renamed = nodes.map((one) => ({ ...one, name: `new ${String(one.name)}` }));
     expect(brought(before, { ...before, nodes: [...renamed, say('next')] })).toEqual(NOTHING);
+
+    const astray = [wire('pay', 'agent'), wire('agent', 'pay', 0, 'tool')];
+    const known = doc({ nodes, edges: [...astray, wire('mail', 'log')] });
+    expect(brought(known, { ...known, nodes: renamed })).toEqual(NOTHING);
+    const more = doc({ nodes, edges: [...astray, wire('agent', 'log', 0, 'tool')] });
+    expect(brought(known, more).warnings).toEqual([
+      expect.stringContaining('"log" runs without being asked'),
+    ]);
   });
 
   it('name an ignored wire that takes the place of an ignored error wire to the same step', () => {

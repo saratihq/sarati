@@ -13,15 +13,7 @@ import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
-import type {
-  DagDelayNode,
-  DagForEachNode,
-  DagNode,
-  DagPlan,
-  DagWaitForEventNode,
-  DagWhileNode,
-  Guard,
-} from '../runtime/dag-plan';
+import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
@@ -34,6 +26,7 @@ import {
   NATIVE_TRIGGER_TYPES,
   type UnreadListing,
 } from '../triggers/trigger-catalog.service';
+import { type Astray, lostTools } from './lost-tools';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
 export const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/;
@@ -551,48 +544,54 @@ function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): T
   });
 }
 
-/** Each tool its agent isn't given, which no run says: where the agent is in a loop or on an error output, what a step around it or an agent of another loop has already is not among its own. */
+/** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
 function toolsNotGiven(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const wires = edgesOf(ir).filter((edge) => edgePortType(edge) === AGENT_TOOL_PORT_TYPE);
-  if (wires.length === 0) return [];
-  const toolsOf = new Map<string, string[]>();
-  for (const { source_node_id: agent, target_node_id: tool } of wires)
-    toolsOf.set(String(agent), [...(toolsOf.get(String(agent)) ?? []), String(tool)]);
-  const missing = new Set<string>();
-  const look = (scope: DagPlan, taken: ReadonlySet<string>[]): void => {
-    for (const { id } of scope.nodes)
-      for (const tool of toolsOf.get(id) ?? [])
-        if (taken.some((steps) => steps.has(tool))) missing.add(`${id}>${tool}`);
-    const inLoops = scope.nodes.filter(isLoop).flatMap(({ body }) => stepsIn(body));
-    const forLoops = [...taken, new Set(scope.nodes.map(({ id }) => id))];
-    const onErrors = [...forLoops, new Set(inLoops.flatMap((id) => [id, ...(toolsOf.get(id) ?? [])]))];
-    for (const node of scope.nodes)
-      for (const child of childPlans(node)) look(child, isLoop(node) ? forLoops : onErrors);
-  };
-  look(plan, []);
-  const steps = new Set(stepsIn(plan));
-  return wires.flatMap((edge) => {
-    const [agent, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
-    if (!agent || !tool || !missing.has(`${agent.id}>${tool.id}`)) return [];
-    const why = steps.has(tool.id)
-      ? 'it is a step of the flow too'
-      : 'an agent in a loop has it as a tool too';
-    return wireWarning(
-      edge,
-      agent,
-      'tool_not_given',
-      () =>
-        `"${stepName(agent)}" can't use "${stepName(tool)}": ${why}. Give "${stepName(agent)}" its own copy.`,
-    );
+  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  return lostTools(ir as unknown as WorkflowIR, plan).flatMap(({ agent, steps, inLoop, astray }) => {
+    const warn = (message: string, ...about: unknown[]): Told[] =>
+      warnAt([byId.get(agent)!], 'tool_not_given', () => message).map((warning) => [warning, about]);
+    const astrayBy = (step: string) => (astray?.first === step && astray.toolOf === agent ? astray : null);
+    const taken = (tool: string, why: string): Told[] => {
+      const own = astrayBy(tool);
+      return warn(
+        `${named(agent)} can't use ${named(tool)}: ${why}. Give ${named(agent)} its own copy.${own ? untilThen(own, true, named) : ''}`,
+        tool,
+        own?.alone,
+        own?.emptiesLoop,
+      );
+    };
+    const told = [
+      ...steps.flatMap((tool) => taken(tool, 'it is a step of the flow too')),
+      ...inLoop.flatMap((tool) => taken(tool, 'an agent in a loop has it as a tool too')),
+    ];
+    if (!astray || astray.toolOf === agent || astray.others.length === 0) return told;
+    const { first, toolOf, others } = astray;
+    const text = `${named(agent)} can't use its tools: ${named(first)} is a step of the flow and a tool of ${named(toolOf)} at once. Give ${named(toolOf)} its own copy.${untilThen(astray, false, named)}`;
+    return [...told, ...warn(text, first, others)];
   });
 }
 
-const isLoop = (node: DagNode): node is DagForEachNode | DagWhileNode =>
-  node.kind === 'forEach' || node.kind === 'while';
+/** What a run does otherwise than drawn while the first step on the way to an agent is a tool too. */
+function untilThen(
+  { others, alone, emptiesLoop }: Astray,
+  saysNone: boolean,
+  named: (id: string) => string,
+): string {
+  const shown =
+    alone.length > 3 ? [...alone.slice(0, 2).map(named), `${alone.length - 2} more`] : alone.map(named);
+  const does = [
+    ...(saysNone && others.length > 0 ? ['the agent gets none of its tools'] : []),
+    ...(alone.length > 0
+      ? [`${inOneSentence(shown)} ${alone.length > 1 ? 'run' : 'runs'} without being asked`]
+      : []),
+    ...(emptiesLoop ? ['the steps of a loop run outside it'] : []),
+  ];
+  return does.length > 0 ? ` Until then ${inOneSentence(does)}.` : '';
+}
 
-const stepsIn = (plan: DagPlan): string[] =>
-  plan.nodes.flatMap((node) => [node.id, ...childPlans(node).flatMap(stepsIn)]);
+const inOneSentence = (parts: string[]): string =>
+  parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
 
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
