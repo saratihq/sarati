@@ -332,6 +332,9 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.38
 
+**Not released yet.** The newest version is v0.2.37. What follows comes with v0.2.38, and some other
+pages here already describe it.
+
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a
 trigger's and a teammate's test included, with what each step returned. Until now the list held only
 your own runs. This goes for the runs already kept, too: a test that read someone's own mail is then
@@ -354,7 +357,7 @@ session: a copy of its cookies stops working at once.
 
 There is no migration and no new setting, and v0.2.36's data works as it is.
 
-**Known fault, fixed in v0.2.38:** after you copy and paste a step, pressing Delete or Backspace
+**Known fault, to be fixed in v0.2.38:** after you copy and paste a step, pressing Delete or Backspace
 removes the original instead of the copy. Click the copy before you press it. **Undo** brings the original
 back.
 

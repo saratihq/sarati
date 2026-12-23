@@ -487,8 +487,8 @@ ends every one but this. The device signed out is refused on its next request, t
 included. A sign-in still waiting for its two-step code isn't listed, and turning two-step
 verification on signs out every other device.
 
-Whatever signs out your other devices and keeps this one also gives this one a new session. If
-someone copied this browser's cookies, their copy stops working at that moment too.
+From v0.2.38 on, whatever signs out your other devices and keeps this one also gives this one a new
+session. If someone copied this browser's cookies, their copy stops working at that moment too.
 
 ### Confirming it's you
 
