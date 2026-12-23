@@ -356,7 +356,7 @@ function RunRow({
                 className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
                 style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
               >
-                {run.source}
+                {run.source.replace("_", " ")}
               </span>
             )}
             {teammate && (

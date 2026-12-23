@@ -48,7 +48,7 @@ it("on the review's own page says how to finish it, then what Production still r
 
   answers([review("r1", "merged")], 1, 2);
   rerender(<ExampleStrip workflowId="wf" refreshKey={1} />);
-  await says("Merged. Production still runs version 1 until you publish.");
+  await says("Production still runs version 1 until you publish.");
   expect(screen.queryByRole("button")).toBeNull();
 
   answers([review("r1", "merged")], 2, 2);
@@ -60,7 +60,7 @@ it("names the version that is really live", async () => {
   answers([review("r1", "merged")], 3, 4);
   render(<ExampleStrip workflowId="wf" onReview={vi.fn()} />);
 
-  await says("Merged. Production still runs version 3 until you publish.");
+  await says("Production still runs version 3 until you publish.");
 });
 
 it.each<[string, api.ReviewSummary[] | Error, number | null, number]>([

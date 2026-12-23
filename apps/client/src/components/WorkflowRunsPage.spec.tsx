@@ -74,6 +74,13 @@ describe("WorkflowRunsPage", () => {
       expect(rows.map((row) => /by (\S+?)(?=Default)/.exec(row.textContent ?? "")?.[1] ?? null)).toEqual(["Ada", null, null, "bo@example.com"]);
     });
 
+    it("says in words what started a run", async () => {
+      listRuns.mockResolvedValue({ runs: [run({ source: "review_test" }), run({ run_id: "called", source: "sub_workflow" })] });
+      render(<WorkflowRunsPage />);
+      expect(await screen.findByText("review test")).toBeInTheDocument();
+      expect(screen.getByText("sub workflow")).toBeInTheDocument();
+    });
+
     it("opens a teammate's run by its own handle, one row at a time where two runs share a run id", async () => {
       render(<WorkflowRunsPage />);
       await userEvent.setup().click((await screen.findAllByRole("button", { expanded: false }))[0]!);

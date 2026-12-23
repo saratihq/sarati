@@ -61,7 +61,7 @@ export default function ExampleStrip({
       style={{ background: "var(--orchestr-surface-card)", borderColor: "var(--orchestr-line)" }}
     >
       <p className="text-[12.5px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-        {reviewId ? next : `Merged. Production still runs version ${behind} until you publish.`}
+        {reviewId ? next : `Production still runs version ${behind} until you publish.`}
       </p>
       {reviewId && onReview && (
         <Button variant="secondary" size="sm" onClick={() => onReview(reviewId)}>

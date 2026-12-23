@@ -96,7 +96,7 @@ describe("WorkflowOverviewPage on the example", () => {
 
     reviewIs("merged");
     await userEvent.click(screen.getByRole("button", { name: "Merge it" }));
-    await waitFor(() => expect(strip()).toHaveTextContent("Merged. Production still runs version 1 until you publish."));
+    await waitFor(() => expect(strip()).toHaveTextContent("Production still runs version 1 until you publish."));
   });
 
   it("says nothing on any other workflow, a copy of the example included", async () => {
