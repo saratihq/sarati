@@ -28,6 +28,15 @@ describe("what a test takes along", () => {
     });
   });
 
+  it.each([
+    ["asks for both where neither is known", {}, { fetch: {}, late: {} }, ["fetch", "late"]],
+    ["sends the second, and asks for the first", { late: { to: "b" } }, { fetch: {}, late: { to: "b" } }, ["fetch"]],
+    ["asks for the second where the first gave nothing", { fetch: { to: null } }, { fetch: { to: null }, late: {} }, ["late"]],
+    ["needs no second where the first gave a value", { fetch: { to: "a" } }, { fetch: { to: "a" } }, []],
+  ])("goes by what a ?? reads: %s", (_, samples, scope, missing) => {
+    expect(data(step("send", { to: '{{fetch.to ?? late.to ?? "none"}}' }), samples)).toEqual({ scope, missing });
+  });
+
   it("takes an output that is empty or null as one", () => {
     const reads = step("send", { text: "{{fetch.a}} {{late.b}}" });
     expect(data(reads, { fetch: null, late: undefined })).toEqual({ scope: { fetch: null, late: undefined }, missing: [] });

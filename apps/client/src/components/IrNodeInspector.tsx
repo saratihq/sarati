@@ -16,13 +16,13 @@ import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeO
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
-import { REFERENCE } from "@/lib/copiedReferences";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
 import { stepCallability } from "@/lib/stepCallability";
+import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
 import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
@@ -634,32 +634,19 @@ function resolveRefsPreview(
   samples: Record<string, unknown>,
   account?: AccountIdentity | null,
 ): RefPreview | null {
-  const REF = /\{\{\s*([^}]+?)\s*\}\}/g;
-  if (!REF.test(value)) return null;
-  REF.lastIndex = 0;
+  if (value.search(REFERENCE) === -1) return null;
   let reserved = false;
   const missing = new Set<string>();
-  const out = value.replace(REF, (_m, ref: string) => {
+  const out = value.replace(REFERENCE, (_m, ref: string) => {
     if (isAccountRef(ref)) {
       const known = accountRefValue(ref, account);
       if (known === null) reserved = true;
       return known ?? "";
     }
-    const segments = ref.split(".").map((x: string) => x.trim());
-    const root = segments[0] ?? "";
-    if (!root || root.startsWith("$")) {
-      reserved = true; // `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
-      return "";
-    }
-    if (!Object.prototype.hasOwnProperty.call(samples, root)) {
-      missing.add(root); // the referenced step hasn't been sampled yet
-      return "";
-    }
-    let cur: unknown = samples[root];
-    for (const key of segments.slice(1)) {
-      if (cur === null || cur === undefined) break;
-      cur = (cur as Record<string, unknown>)[key];
-    }
+    const { names, value: cur } = lookUp(ref, samples);
+    // `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
+    if (names.some((name) => !name || name.startsWith("$"))) reserved = true;
+    for (const name of names) if (!Object.hasOwn(samples, name)) missing.add(name);
     if (cur === null || cur === undefined) return ""; // field absent in the sample → empty, not "no sample"
     if (typeof cur === "string") return cur;
     if (typeof cur === "number" || typeof cur === "boolean") return String(cur);

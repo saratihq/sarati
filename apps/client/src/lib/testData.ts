@@ -23,7 +23,8 @@ export function canTestAlone(node: IrNode): boolean {
 
 /**
  * What a test of `tested`, a step or an agent and its tools, takes along: the last output of all it
- * reads, and an empty one for what has none yet, which `missing` names.
+ * reads, and an empty one for what has none yet, which `missing` names. What stands behind a `??` is
+ * read only where nothing before it is known to have a value.
  */
 export function dataForTest(doc: IrDocument, tested: IrNode[], samples: Samples): { scope: Samples; missing: string[] } {
   const nodes = getIrNodes(doc);
@@ -31,7 +32,7 @@ export function dataForTest(doc: IrDocument, tested: IrNode[], samples: Samples)
   const names = new Set<string>();
   const alongside = new Set<string>();
   for (const node of tested) {
-    const { read, inCode, mayReadMore } = namesRead(node);
+    const { read, inCode, mayReadMore } = namesRead(node, samples);
     // In code a name after `steps` can be a method of it, such as `steps.hasOwnProperty`.
     for (const name of [...read, ...inCode.filter((name) => known.has(name))]) names.add(name);
     if (mayReadMore) stepsBefore(doc, node.id).forEach((name) => alongside.add(name));
