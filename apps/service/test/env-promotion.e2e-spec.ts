@@ -230,6 +230,7 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
       version_number: 2,
       previous_version_number: null,
       warnings: [],
+      triggers: [expect.objectContaining({ environment: 'staging', listening: true, last_error: null })],
     });
 
     const stagingRun = await fire(stagingHookPath, 'split brain');
@@ -267,7 +268,13 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
     const pub = await asA(
       http().post(`/api/workflows/${wfId}/publish`).set('X-Org-Id', orgId).send({}),
     ).expect(201);
-    expect(pub.body).toEqual({ status: 'published', workflow_id: wfId, live_version: 2, warnings: [] }); // parity
+    expect(pub.body).toEqual({
+      status: 'published',
+      workflow_id: wfId,
+      live_version: 2,
+      warnings: [],
+      triggers: [expect.objectContaining({ environment: 'production', listening: true, last_error: null })],
+    }); // parity
 
     // Publish moved the POINTER row (not just the alias) — publish IS promote-to-prod.
     const rows = await db.query(
@@ -284,7 +291,13 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
     const res = await asA(
       http().post(`/api/workflows/${wfId}/restore`).set('X-Org-Id', orgId).send({ version_number: 1 }),
     ).expect(201);
-    expect(res.body).toEqual({ status: 'restored', workflow_id: wfId, live_version: 1, warnings: [] });
+    expect(res.body).toEqual({
+      status: 'restored',
+      workflow_id: wfId,
+      live_version: 1,
+      warnings: [],
+      triggers: [expect.objectContaining({ environment: 'production', listening: true, last_error: null })],
+    });
 
     expect(await envPointers()).toEqual([
       { environment: 'production', version_id: v1Id, version_number: 1 },

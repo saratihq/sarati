@@ -70,6 +70,8 @@ export interface PolledEvents {
   events: TriggerEvent[];
   /** Whether more wait in the app for the next poll. */
   more: boolean;
+  /** Set when the app listed more at once than a poll reads: how many it read, the rest being left out for good. */
+  leftOutAfter?: number;
 }
 
 /** DI token for the runtime's action provider — the interpreter depends on this SEAM, not a concrete vendor. */

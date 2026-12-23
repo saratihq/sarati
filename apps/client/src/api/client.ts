@@ -1283,6 +1283,8 @@ export interface WorkflowSummary {
   version_count?: number;
   /** Environments beyond prod this workflow is promoted to (H1) — chips only when non-empty. */
   environments?: string[];
+  /** How its triggers stand, one entry for each environment that has one. */
+  triggers?: TriggerActivationHealth[];
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -2389,7 +2391,14 @@ export async function composeMerge(
 export async function publishWorkflow(
   workflowId: string,
   versionNumber?: number,
-): Promise<{ status: string; workflow_id: string; live_version: number; warnings?: SaveWarning[] }> {
+): Promise<{
+  status: string;
+  workflow_id: string;
+  live_version: number;
+  warnings?: SaveWarning[];
+  /** How production's trigger stands now: empty without one to set up, null while that goes on. */
+  triggers?: TriggerActivationHealth[] | null;
+}> {
   return request(`/workflows/${workflowId}/publish`, {
     method: "POST",
     body: JSON.stringify(
@@ -2412,6 +2421,8 @@ export async function promoteToEnvironment(
   /** What the env ran before this call (equals version_number on a re-promote). */
   previous_version_number: number | null;
   warnings?: SaveWarning[];
+  /** How the environment's trigger stands now: empty without one to set up, null while that goes on. */
+  triggers?: TriggerActivationHealth[] | null;
 }> {
   return request(`/workflows/${workflowId}/promote`, {
     method: "POST",
@@ -2766,6 +2777,12 @@ export interface TriggerActivationHealth {
   status: "paused" | "error" | "at_run_limit" | "ok" | "idle";
   last_polled_at: string | null;
   last_error: string | null;
+  /** When a webhook last turned a call away for the reason in `last_error`; null once a call is accepted or another version is live. */
+  last_refused_at: string | null;
+  /** Whether its last check left events in the app for the next one. */
+  more_waiting: boolean;
+  /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
+  left_out: { at: string; after: number } | null;
   updated_at: string | null;
 }
 

@@ -63,6 +63,9 @@ until you move it.
 Nothing is copied and the version does not change — an environment is a pointer at a version. See
 [Runs](/run/runs/) for what happens to work already in flight.
 
+Its trigger is set up at the same time. If the trigger can't listen, the message says so and why; the
+version is live all the same. See [Changing a live app trigger](/build/triggers/#changing-a-live-app-trigger).
+
 ## Getting back to a known-good version
 
 Two different moves. Both work on a protected branch — protection must never leave you unable to

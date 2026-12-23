@@ -58,7 +58,7 @@ Other answers:
 | `202` with `"fired": 0` | Accepted, but nothing ran: a duplicate delivery, or a handshake. Not an error. |
 | `415` | Sarati can't read the body: its `Content-Type`, `charset` or `Content-Encoding` is not one of those below. Nothing ran. See [A webhook returns 415](/operate/troubleshooting/#a-webhook-returns-415). |
 | `400 The request body is not valid JSON` | Sent as JSON, but it does not parse. Nothing ran. |
-| `422 Workflow can't run: …` | The version live in that environment can't run. Nothing ran. |
+| `422 Workflow can't run: …` | The version live in that environment can't run. Nothing ran. The workflow overview says why, and when a call was last refused. |
 | `429` | The workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Nothing ran and nothing was recorded. Send it again after `Retry-After`. |
 | `500` | Sarati could not start the run, for example because its database was unreachable. Send the delivery again: it is not treated as a duplicate, and nothing it already started runs twice. |
 
@@ -212,7 +212,11 @@ made again, and a run it had already started does not run twice. The items one c
 their own run, and those runs go on side by side.
 
 One check starts at most 100 runs, for the oldest items first. The rest start at the next checks, a
-minute apart, and none is left out: 1,000 rows pasted into a sheet take about ten minutes.
+minute apart, and none is left out: 1,000 rows pasted into a sheet take about ten minutes. Meanwhile
+the workflow overview says that more are waiting.
+
+If an app lists more at once than one check can read, which takes 25,000 items or more, the trigger
+goes on from there, and what came after them starts no run. The overview says so, with the time.
 
 *New task* in Asana starts a run for each task that is new to the project, whether it was created there
 or moved in from another one. A task taken out and put back starts nothing. In a project that holds more
@@ -272,13 +276,19 @@ not delete stays in Linear and nothing retries it. The service log names every L
 deletes, with its address (at warn level), so one still in Linear can be found and deleted there.
 
 A registration that failed to start shows its error on the workflow overview, which reads **Not
-listening**, and is retried every fifteen minutes, and when the service starts. Until it has
-started, the trigger fires nothing: a polled trigger whose feed could not be read when it started is
-not checked, so it never fires the items that were already in its feed.
+listening**, and is retried every fifteen minutes, when you publish or promote again, and when the
+service starts. Until it has started, the trigger fires nothing: a polled trigger whose feed could
+not be read when it started is not checked, so it never fires the items that were already in its feed.
+
+The workflow list says the same as the overview, in place of *Active*.
 
 When a check of a polled trigger or a schedule fails, the overview reads **Live, but its trigger is
 failing** and gives the error. No runs start until a check works. That check clears the error by
 itself and picks up from where the trigger stopped.
+
+When a webhook's live version can't run, it reads **Live, but its calls are refused** and gives the
+reason and the time of the last refused call. The next call that is accepted clears it, and so does
+another version.
 
 When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is

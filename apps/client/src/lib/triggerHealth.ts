@@ -1,0 +1,129 @@
+import type { TriggerActivationHealth } from "@/api/client";
+import { timeAgo } from "@/lib/format";
+import { toast } from "@/lib/toast";
+
+/** The environments some of a trigger's activations are in, and whether that is every one. */
+export interface Scope {
+  environments: string[];
+  everywhere: boolean;
+}
+
+/** What keeps a live trigger from starting runs, the most serious first. */
+type Trouble = "not_listening" | "held" | "failing" | "refusing" | "waiting";
+
+export interface HealthView {
+  /** When the activations running unheld were last polled, sent an event or refused a call; null when nothing records any. */
+  checked: string | null;
+  /** The environments whose account holds the trigger back or holds it, and each one's reason, which names its fix. */
+  heldBack: Array<{ environment: string; reason: string }>;
+  /**
+   * Where each trouble is: it takes no events; it is held while still taking what its app sends; its last check failed, so it
+   * starts nothing until one works; its calls are refused; or its last check found more than the workspace may run at once.
+   */
+  troubles: Record<Trouble, Scope>;
+  /** Where its last check left events for the next ones. */
+  moreWaiting: Scope;
+  /** The checks whose app listed more at once than a check reads. */
+  leftOut: Array<{ environment: string | null; at: string; after: number }>;
+  /** Each one's last failure, naming its environment when there is more than one. */
+  errors: Array<{ environment: string | null; reason: string }>;
+}
+
+const CARD_WORDS: Record<Trouble, string> = {
+  not_listening: "Not listening",
+  held: "Held",
+  failing: "Live, but its trigger is failing",
+  refusing: "Live, but its calls are refused",
+  waiting: "Live, waiting for other runs to finish",
+};
+
+/** Waiting for room is no trouble of the version just released. */
+const RELEASE_WORDS: Partial<Record<Trouble, string>> = {
+  not_listening: "but its trigger isn't listening",
+  held: "but its trigger is held",
+  failing: "but its trigger is failing",
+  refusing: "but its calls are refused",
+};
+
+const TROUBLES = Object.keys(CARD_WORDS) as Trouble[];
+const POLLED_KINDS = new Set<TriggerActivationHealth["kind"]>(["polling", "schedule"]);
+
+function scopeOf(some: TriggerActivationHealth[], all: TriggerActivationHealth[]): Scope {
+  return { environments: [...new Set(some.map((h) => h.environment))], everywhere: some.length === all.length };
+}
+
+/** `text`, naming the environments it is true of unless that is every one. */
+export function scoped(text: string, scope: Scope): string {
+  return scope.everywhere ? text : `${text} in ${scope.environments.join(", ")}`;
+}
+
+function signOf(h: TriggerActivationHealth): { at: string; what: string } | null {
+  if (h.last_refused_at) return { at: h.last_refused_at, what: "Last call refused" };
+  if (!h.last_polled_at) return null;
+  return { at: h.last_polled_at, what: POLLED_KINDS.has(h.kind) ? "Last checked" : "Last event" };
+}
+
+/** The latest poll, event or refused call. An accepted webhook or chat call isn't recorded here. */
+function lastSign(running: TriggerActivationHealth[]): string | null {
+  const signs = running.map(signOf).filter((sign) => sign !== null);
+  if (signs.length > 0) {
+    const latest = signs.reduce((a, b) => (a.at > b.at ? a : b));
+    return `${latest.what} ${timeAgo(latest.at)}`;
+  }
+  return running.some((h) => POLLED_KINDS.has(h.kind)) ? "Not polled yet" : null;
+}
+
+/** Runtime health across ACTIVE activations; null when there is none. */
+export function healthView(health: TriggerActivationHealth[] | null | undefined): HealthView | null {
+  const active = (health ?? []).filter((h) => h.active);
+  if (active.length === 0) return null;
+
+  const multiEnv = new Set(active.map((h) => h.environment)).size > 1;
+  // A held or held-back activation's last_error is why, never a failed run.
+  const running = active.filter((h) => !h.held_back_by_slot);
+  const failed = running.filter((h) => h.last_error);
+  // An app's event that couldn't start a run says nothing of the next one, so only a trigger we check is failing.
+  const checks = failed.filter((h) => h.listening && POLLED_KINDS.has(h.kind));
+  return {
+    checked: lastSign(running),
+    heldBack: active
+      .filter((h) => h.held_back_by_slot)
+      .map((h) => ({ environment: h.environment, reason: h.last_error ?? "" })),
+    troubles: {
+      not_listening: scopeOf(active.filter((h) => !h.listening), active),
+      held: scopeOf(active.filter((h) => h.listening && h.held_back_by_slot), active),
+      failing: scopeOf(checks.filter((h) => h.status !== "at_run_limit"), active),
+      refusing: scopeOf(failed.filter((h) => h.listening && h.last_refused_at), active),
+      waiting: scopeOf(checks.filter((h) => h.status === "at_run_limit"), active),
+    },
+    moreWaiting: scopeOf(running.filter((h) => h.more_waiting), active),
+    leftOut: running.flatMap((h) => (h.left_out ? [{ environment: multiEnv ? h.environment : null, ...h.left_out }] : [])),
+    errors: failed.map((h) => ({ environment: multiEnv ? h.environment : null, reason: h.last_error ?? "" })),
+  };
+}
+
+function worstOf(view: HealthView | null): Trouble | undefined {
+  return view ? TROUBLES.find((trouble) => view.troubles[trouble].environments.length > 0) : undefined;
+}
+
+/** The most serious trouble of a live trigger in the words the trigger card and the workflow list share; null when it has none. */
+export function troubleText(view: HealthView | null): string | null {
+  const worst = worstOf(view);
+  return view && worst ? scoped(CARD_WORDS[worst], view.troubles[worst]) : null;
+}
+
+/** Warns when the trigger of a version just released starts no runs, with the reason, and says whether it did. */
+export function warnOfTrigger(done: string, triggers: TriggerActivationHealth[] | null | undefined): boolean {
+  const view = healthView(triggers);
+  const worst = worstOf(view);
+  const words = worst && RELEASE_WORDS[worst];
+  if (!view || !words) return false;
+  toast.warning(`${done}, ${words}`, view.heldBack[0]?.reason || view.errors[0]?.reason);
+  return true;
+}
+
+/** What uses a version just released: `both` once its trigger does too, which an answer without `triggers` is taken to mean. */
+export function releaseNote(both: string, triggers: TriggerActivationHealth[] | null | undefined): string {
+  if (triggers === null) return "Runs use this version now. Its trigger is still being set up.";
+  return triggers?.length === 0 ? "Runs use this version now." : both;
+}

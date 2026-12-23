@@ -150,4 +150,65 @@ describe("PublishDialog", () => {
     expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3 — now live", expect.any(String));
     expect(toast.warning).not.toHaveBeenCalled();
   });
+
+  describe("the trigger of the version", () => {
+    const activation = (over: Partial<api.TriggerActivationHealth>): api.TriggerActivationHealth => ({
+      environment: "production",
+      environment_id: "env-1",
+      trigger_type: "rss.new-item",
+      kind: "polling",
+      active: true,
+      held_back_by_slot: false,
+      listening: true,
+      status: "idle",
+      last_polled_at: null,
+      last_error: null,
+      last_refused_at: null,
+      more_waiting: false,
+      left_out: null,
+      updated_at: null,
+      ...over,
+    });
+    const publish = async (triggers: api.TriggerActivationHealth[] | null, warnings: api.SaveWarning[] = []) => {
+      vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings, triggers } as Published);
+      const { user } = await openByKeyboard();
+      await user.keyboard("{Enter}");
+    };
+    const reason = "HTTP 404: the address answered with a web page, not with data";
+    const deaf = activation({ listening: false, status: "error", last_error: reason });
+
+    it("warns with the reason, and never says that triggers use it, when it isn't listening", async () => {
+      await publish([deaf]);
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+        "v3 is live, but its trigger isn't listening",
+        reason,
+      );
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("gives the reason its environment's account holds it back for as it stands", async () => {
+      await publish([activation({ listening: false, held_back_by_slot: true, last_error: "production has no slack account" })]);
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+        "v3 is live, but its trigger isn't listening",
+        "production has no slack account",
+      );
+    });
+
+    it("says both when the service warned too", async () => {
+      await publish([deaf], [{ code: "reserved_node_id", message: "A step can't run." }]);
+      expect(toast.warning).toHaveBeenCalledTimes(2);
+      expect(toast.warning).toHaveBeenCalledWith("v3 is live, with a warning", "A step can't run.");
+    });
+
+    it.each([
+      ["uses it too when it listens", [activation({})], "Runs and triggers now use this version."],
+      ["uses it too when it only waits for room", [activation({ status: "at_run_limit", last_error: "full" })], "Runs and triggers now use this version."],
+      ["is left out when there is none to set up", [], "Runs use this version now."],
+      ["is still being set up", null, "Runs use this version now. Its trigger is still being set up."],
+    ])("%s", async (_, triggers, note) => {
+      await publish(triggers);
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3 — now live", note);
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+  });
 });

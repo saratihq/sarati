@@ -11,6 +11,16 @@ export class ShuttingDown extends Error {
   }
 }
 
+/** Settles as `work` does, or rejects with {@link ShuttingDown} once `signal` aborts; `work` goes on, its settling still handled. */
+export function untilStopping<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = (): void => reject(new ShuttingDown());
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) stop();
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 /** Whether `work` settles within `ms`; once the time is up it answers false, and `work` goes on, its settling still handled. */
 export async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;

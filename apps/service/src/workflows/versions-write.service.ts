@@ -493,7 +493,7 @@ export class VersionsWriteService {
     actor: Principal,
     opts: { eventType: string; status: string; defaultToHead: boolean },
   ): Promise<Record<string, unknown>> {
-    const result = await this.dataSource.transaction(async (em) => {
+    const { result, environmentId } = await this.dataSource.transaction(async (em) => {
       await lockWorkflowForPointerMove(em, workflowId);
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
       if (!wf) throw new DomainError(`Workflow ${workflowId} not found`, 404);
@@ -541,11 +541,13 @@ export class VersionsWriteService {
         });
       }
 
-      return { status: opts.status, workflow_id: wf.id, live_version: target.versionNumber, warnings };
+      return {
+        result: { status: opts.status, workflow_id: wf.id, live_version: target.versionNumber, warnings },
+        environmentId: typeof production === 'string' ? null : production.id,
+      };
     });
     // Prod pointer moved (committed) → reconcile this workflow's activations.
-    await this.triggerSignals.enqueue(workflowId);
-    return result;
+    return { ...result, triggers: await this.triggerSignals.settle(workflowId, environmentId) };
   }
 
   /** Shared insert path: next-number under lock, ir_diff best-effort, head advance, latest float, event. */

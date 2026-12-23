@@ -13,6 +13,8 @@ import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entit
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { WorkflowVersionTagEntity } from '../database/entities/workflow-version-tag.entity';
+import type { ActivationHealth } from '../triggers/activation-health';
+import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import { BranchService } from './branch.service';
 import { EnvPointersService, type EnvPointerView } from './env-pointers.service';
 
@@ -26,6 +28,8 @@ export type WorkflowSummary = {
   node_types: string[];
   version_count: number;
   environments: string[];
+  /** How its triggers stand, one entry for each environment that has one. */
+  triggers: ActivationHealth[];
   created_at: string | null;
   updated_at: string | null;
 };
@@ -110,6 +114,7 @@ export class WorkflowsReadService {
     private readonly envPointers: EnvPointersService,
     private readonly branches: BranchService,
     private readonly catalog: ComposeCatalogService,
+    private readonly triggerSignals: TriggerSignalsService,
   ) {}
 
   async getWorkflowEntity(workflowId: string): Promise<WorkflowEntity> {
@@ -286,6 +291,8 @@ export class WorkflowsReadService {
       }
     }
 
+    const triggers = await this.triggerSignals.healthOf(ids);
+
     const summaries = workflows.map((wf) => {
       const display = displayVersions.get(wf.id);
       const nodes = Array.isArray(display?.workflowJson?.nodes)
@@ -303,6 +310,7 @@ export class WorkflowsReadService {
         node_types: nodeTypes,
         version_count: versionCounts.get(wf.id) ?? 0,
         environments: envsByWf.get(wf.id) ?? [],
+        triggers: triggers.get(wf.id) ?? [],
         created_at: wf.createdAt?.toISOString() ?? null,
         updated_at: wf.updatedAt?.toISOString() ?? null,
       };

@@ -6,6 +6,7 @@ import * as api from "@/api/client";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
+import { releaseNote, warnOfTrigger } from "@/lib/triggerHealth";
 import DiffView from "./DiffView";
 
 interface PublishDialogProps {
@@ -44,8 +45,13 @@ export default function PublishDialog({
     setPublishing(true);
     try {
       const res = await api.publishWorkflow(workflowId, latestVersion);
-      if (res.warnings?.length) warnSaved(`v${res.live_version} is live, with a warning`, res.warnings);
-      else toast.success(`Published v${res.live_version} — now live`, "Runs and triggers now use this version.");
+      const done = `v${res.live_version} is live`;
+      const warned = warnOfTrigger(done, res.triggers);
+      if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
+      else if (!warned) {
+        const note = releaseNote("Runs and triggers now use this version.", res.triggers);
+        toast.success(`Published v${res.live_version} — now live`, note);
+      }
       onPublished(res.live_version);
     } catch (e) {
       toast.error("Couldn't publish", e instanceof Error ? e.message : undefined);

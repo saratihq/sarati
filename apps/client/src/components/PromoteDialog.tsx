@@ -7,6 +7,7 @@ import type { EnvironmentSummary } from "@/api/environments";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
+import { releaseNote, warnOfTrigger } from "@/lib/triggerHealth";
 import DiffView from "./DiffView";
 
 interface PromoteDialogProps {
@@ -66,8 +67,11 @@ export default function PromoteDialog({
         targetVersionId,
       );
       const done = `${res.environment} runs v${res.version_number}`;
+      const warned = warnOfTrigger(done, res.triggers);
       if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
-      else toast.success(done, `Runs and ${res.environment}-scoped triggers use this version now.`);
+      else if (!warned) {
+        toast.success(done, releaseNote(`Runs and ${res.environment}-scoped triggers use this version now.`, res.triggers));
+      }
       onPromoted();
     } catch (e) {
       toast.error(`Couldn't promote to ${name}`, e instanceof Error ? e.message : undefined);

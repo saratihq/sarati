@@ -591,6 +591,55 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(await runsOf(uncompilableWf)).toEqual([]);
   });
 
+  it('a registered SDK webhook whose pinned version cannot compile keeps why on its trigger until a delivery is accepted, and a held one keeps what it is held for', async () => {
+    const reasons = async (): Promise<unknown> =>
+      (
+        await db.query(`SELECT last_error FROM runtime_trigger_activations WHERE workflow_id = $1`, [
+          stripeWf,
+        ])
+      ).rows;
+    const [version] = (
+      await db.query<{ id: string; doc: object }>(
+        `SELECT id, workflow_ir AS doc FROM workflow_versions WHERE workflow_id = $1 ORDER BY version_number DESC LIMIT 1`,
+        [stripeWf],
+      )
+    ).rows;
+    const save = (doc: object) =>
+      db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [
+        version!.id,
+        JSON.stringify(doc),
+      ]);
+    const loop = {
+      id: 'e-loop',
+      source_node_id: 'say',
+      source_port: 0,
+      target_node_id: 'say',
+      target_port: 0,
+      port_type: 'main',
+    };
+    const { edges } = version!.doc as { edges: object[] };
+    await save({ ...version!.doc, edges: [...edges, loop] });
+    try {
+      const refusal = await sendStripe('evt_uncompilable').expect(422);
+      expect(await reasons()).toEqual([{ last_error: refusal.body.detail as string }]);
+
+      const hold = (held: boolean, reason: string | null) =>
+        db.query(`UPDATE runtime_trigger_activations SET held = $2, last_error = $3 WHERE workflow_id = $1`, [
+          stripeWf,
+          held,
+          reason,
+        ]);
+      await hold(true, 'held for its account');
+      await sendStripe('evt_uncompilable').expect(422);
+      expect(await reasons()).toEqual([{ last_error: 'held for its account' }]);
+      await hold(false, refusal.body.detail as string);
+    } finally {
+      await save(version!.doc);
+    }
+    await sendStripe('evt_uncompilable').expect(202);
+    expect(await reasons()).toEqual([{ last_error: null }]);
+  });
+
   it('a registered SDK webhook whose run cannot be recorded is answered 500 and leaves no dedupe mark, so its resend fires', async () => {
     const before = (await runsOf(stripeWf)).length;
     await refuseRuns([stripeWf], before);

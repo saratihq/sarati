@@ -151,10 +151,11 @@ export class SdkPollingProvider {
   /** One poll returning only events unseen since the stored cursor; each payload becomes a fired run's `trigger` scope. */
   async pollOne(type: string, ctx: SdkPollingContext): Promise<PolledEvents> {
     const trigger = this.require(type);
-    const { events, more } = await this.runPoll(type, ctx);
+    const { events, more, leftOutAfter } = await this.runPoll(type, ctx);
     return {
       events: events.map((payload) => ({ payload, key: trigger.dedupeKey(payload as never) })),
       more,
+      ...(leftOutAfter === undefined ? {} : { leftOutAfter }),
     };
   }
 

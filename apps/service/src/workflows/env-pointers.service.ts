@@ -284,7 +284,7 @@ export class EnvPointersService {
       throw new DomainError('Invalid environment name', 400);
     }
 
-    const result = await this.dataSource.transaction(async (em) => {
+    const { result, environmentId } = await this.dataSource.transaction(async (em) => {
       await lockWorkflowForPointerMove(em, workflowId);
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
       if (!wf) throw new DomainError(`Workflow ${workflowId} not found`, 404);
@@ -329,19 +329,21 @@ export class EnvPointersService {
       }
 
       return {
-        status: 'promoted',
-        workflow_id: wf.id,
-        environment,
-        version_id: version.id,
-        version_number: version.versionNumber,
-        // What the env ran before this call (equals version_number on an idempotent re-promote).
-        previous_version_number: previous?.versionNumber ?? null,
-        warnings,
+        result: {
+          status: 'promoted',
+          workflow_id: wf.id,
+          environment,
+          version_id: version.id,
+          version_number: version.versionNumber,
+          // What the env ran before this call (equals version_number on an idempotent re-promote).
+          previous_version_number: previous?.versionNumber ?? null,
+          warnings,
+        },
+        environmentId: typeof env === 'string' ? null : env.id,
       };
     });
     // Pointer moved (committed) → reconcile this workflow's activations.
-    await this.triggerSignals.enqueue(workflowId);
-    return result;
+    return { ...result, triggers: await this.triggerSignals.settle(workflowId, environmentId) };
   }
 
   // An org workflow's environment row, held FOR SHARE until commit; an org-less workflow has none, so only a name reaches it.

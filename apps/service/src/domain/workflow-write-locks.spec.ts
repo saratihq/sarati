@@ -80,7 +80,7 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'autocommit',
     why: ACTIVATION_EPOCH,
   },
-  'service:triggers/triggers.service.ts#fireComposioActivation#runtime_trigger_activations': {
+  'service:triggers/triggers.service.ts#writeOverAsRead#runtime_trigger_activations': {
     in: 'autocommit',
     why: ACTIVATION_RECORD,
   },

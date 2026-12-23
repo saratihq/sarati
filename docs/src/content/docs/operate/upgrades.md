@@ -471,6 +471,18 @@ that is months ago. If the workflow sends emails, those go out too.
 - **A task moved in from another project still starts a run.** In a project of more than 5,000 tasks only
   one created there does.
 
+#### Publishing says when a trigger isn't listening
+
+- **Publish, restore and promote wait for the version's trigger to be set up**, for up to ten seconds, and
+  the message says when it isn't listening, and why. Until now it said that triggers use the version.
+- **The workflow list says it too**, in the words of the workflow overview, in place of *Active*.
+- **A webhook whose live version can't run shows why on the overview**, with the time of the last refused
+  call. It answered `422` before and still does, but nothing in Sarati showed it.
+- **Over the API**, `POST /api/workflows/:id/publish`, `/restore` and `/promote` also answer `triggers`:
+  how each trigger in that environment stands, `[]` without one, and `null` while that isn't known yet. Each
+  workflow in `GET /api/workflows` has them for all its environments. The entries are those of
+  `GET /api/triggers/activations`, which now also have `last_refused_at`, `more_waiting` and `left_out`.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

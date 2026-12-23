@@ -115,7 +115,7 @@ export class DatabaseShutdown implements OnApplicationShutdown {
         const env = config.get('env', { infer: true });
         const pool = new Pool({
           connectionString: env.databaseUrl,
-          max: 20,
+          max: 25,
           idleTimeoutMillis: 30_000,
           connectionTimeoutMillis: 5_000,
           application_name: 'sarati-pg-pool',

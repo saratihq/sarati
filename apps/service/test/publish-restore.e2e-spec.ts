@@ -117,7 +117,13 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
 
     // Default publish → the head (v3).
     const pub = await http().post(`/api/workflows/${wfId}/publish`).send({}).expect(201);
-    expect(pub.body).toEqual({ status: 'published', workflow_id: wfId, live_version: 3, warnings: [] });
+    expect(pub.body).toEqual({
+      status: 'published',
+      workflow_id: wfId,
+      live_version: 3,
+      warnings: [],
+      triggers: [],
+    });
     expect(await state(wfId)).toMatchObject({ live: 3, latest: 3 });
 
     // One published event so far.
@@ -160,7 +166,13 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
     expect(before).toMatchObject({ live: 3, latest: 3, versions: 3 });
 
     const res = await http().post(`/api/workflows/${wfId}/restore`).send({ version_number: 1 }).expect(201);
-    expect(res.body).toEqual({ status: 'restored', workflow_id: wfId, live_version: 1, warnings: [] });
+    expect(res.body).toEqual({
+      status: 'restored',
+      workflow_id: wfId,
+      live_version: 1,
+      warnings: [],
+      triggers: [],
+    });
 
     // Live rolled back to v1; head + version count untouched (no new version).
     expect(await state(wfId)).toEqual({ live: 1, latest: 3, versions: 3 });

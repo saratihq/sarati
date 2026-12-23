@@ -105,17 +105,17 @@ function build(state: FakeState, opts: { role?: 'owner' | 'admin' | 'member' | n
     const found = state.envs?.find((e) => e.id === id && e.orgId === orgId);
     return found ? Promise.resolve(found) : Promise.reject(new DomainError('Environment not found', 404));
   });
-  const enqueue = jest.fn().mockResolvedValue(undefined);
+  const settle = jest.fn().mockResolvedValue([]);
   const accountsOn = jest.fn(() => ({}));
   const svc = new EnvPointersService(
     dataSource,
     { emit } as unknown as EventsService,
     { roleOf } as unknown as OrgsService,
     { byIdForOrg } as unknown as EnvironmentsService,
-    { enqueue } as unknown as TriggerSignalsService,
+    { settle } as unknown as TriggerSignalsService,
     { accountsOn } as unknown as ConnectionsService,
   );
-  return { svc, em, emit, roleOf, byIdForOrg, enqueue, accountsOn };
+  return { svc, em, emit, roleOf, byIdForOrg, settle, accountsOn };
 }
 
 const WF = 'wf-1';

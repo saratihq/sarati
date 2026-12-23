@@ -157,4 +157,19 @@ describe("PromoteDialog", () => {
     expect(toast.success).toHaveBeenCalledExactlyOnceWith("staging runs v3", expect.any(String));
     expect(toast.warning).not.toHaveBeenCalled();
   });
+
+  it("warns with the reason when the environment's trigger isn't listening", async () => {
+    const reason = "HTTP 404: the address answered with a web page, not with data";
+    const triggers = [
+      { environment: "staging", active: true, listening: false, status: "error", last_error: reason } as api.TriggerActivationHealth,
+    ];
+    vi.mocked(api.promoteToEnvironment).mockResolvedValueOnce({ environment: "staging", version_number: 3, triggers } as Promoted);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      "staging runs v3, but its trigger isn't listening",
+      reason,
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
 });

@@ -9,6 +9,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
+import type { ActivationHealth } from '../src/triggers/activation-health';
 import { HeldWritesStore } from '../src/triggers/activation-store';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
@@ -53,9 +54,12 @@ interface Task {
 
 /** An Asana project over `tasks`, in the order they stand in it; it tells which ones changed, not which are new. */
 let tasks: Task[] = [];
+/** The tasks of the project `bulk`. */
+let bulk: Task[] = [];
 const asana = (query: URLSearchParams): unknown => {
   const since = Date.parse(query.get('modified_since') ?? '') || 0;
-  const hits = tasks.filter((task) => task.changedAt >= since);
+  const project = query.get('project') === 'bulk' ? bulk : tasks;
+  const hits = project.filter((task) => task.changedAt >= since);
   const from = Number(query.get('offset'));
   const next = from + Number(query.get('limit'));
   return {
@@ -231,6 +235,11 @@ describe('a trigger after an import (e2e, stubbed HubSpot, Asana and Composio)',
     return rows.rows[0]!.last_error;
   }
 
+  async function health(workflowId = contactsFlow): Promise<ActivationHealth> {
+    const res = await call(http().get(`/api/triggers/activations?workflow_id=${workflowId}`)).expect(200);
+    return (res.body.activations as ActivationHealth[])[0]!;
+  }
+
   const imported = (name: string, count: number): Contact[] => {
     const from = Date.now() - 1_000;
     return Array.from({ length: count }, (_, i) => ({
@@ -243,12 +252,15 @@ describe('a trigger after an import (e2e, stubbed HubSpot, Asana and Composio)',
     const list = imported('import', 250);
     contacts.push(...list);
     const counts = [];
+    const waiting = [];
     for (let i = 0; i < 4; i += 1) {
       await poll();
       counts.push((await greeted()).length);
+      waiting.push((await health()).more_waiting);
     }
     expect(await lastError()).toBeNull();
     expect(counts).toEqual([100, 200, 250, 250]);
+    expect(waiting).toEqual([true, true, false, false]);
     expect((await greeted()).sort()).toEqual(list.map((c) => c.id));
   }, 120_000);
 
@@ -293,6 +305,35 @@ describe('a trigger after an import (e2e, stubbed HubSpot, Asana and Composio)',
     await poll();
     expect(await lastError(taskFlow)).toBeNull();
     expect((await greeted(taskFlow)).sort()).toEqual(['moved', 'new']);
+    expect((await health(taskFlow)).left_out).toBeNull();
+  }, 120_000);
+
+  it('goes on when more tasks of an Asana project changed at once than a check reads, and says that some were left out', async () => {
+    const connection = await call(
+      http()
+        .post('/api/connections')
+        .send({ provider: 'asana', credential: { value: 'token-e2e' } }),
+    ).expect(201);
+    const longAgo = Date.now() - 500 * 24 * 60 * 60 * 1000;
+    bulk = Array.from({ length: 25_100 }, (_, i) => ({
+      gid: `bulk${i}`,
+      createdAt: longAgo,
+      changedAt: longAgo,
+    }));
+    const flow = await goLive('asana', connection.body.id as string, 'asana.new_task', 'gid', {
+      project: 'bulk',
+    });
+    for (const task of bulk) task.changedAt = Date.now();
+    await poll();
+    const { left_out: leftOut, last_error, last_polled_at } = await health(flow);
+    expect(last_error).toBeNull();
+    expect(leftOut).toEqual({ at: last_polled_at, after: 25_000 });
+
+    for (const task of bulk) task.changedAt -= 10 * 60_000;
+    bulk.push({ gid: 'later', createdAt: Date.now(), changedAt: Date.now() });
+    await poll();
+    expect(await greeted(flow)).toEqual(['later']);
+    expect((await health(flow)).left_out).toEqual(leftOut);
   }, 120_000);
 
   it('starts one run for each mail of a managed Gmail connection too, also where an answer is too large', async () => {
