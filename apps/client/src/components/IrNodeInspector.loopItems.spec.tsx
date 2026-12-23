@@ -1,3 +1,5 @@
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +44,15 @@ beforeEach(() => {
   useWorkflow.getState().reset();
 });
 
+const SERVICE = join(dirname(fileURLToPath(import.meta.url)), "../../../service/src");
+const fromService = (file: string) => import(/* @vite-ignore */ join(SERVICE, file)) as Promise<Record<string, (items: string) => unknown>>;
+
+const LISTS = ['["ana", "ben"]', "[]", "[1]", '["{{a.b}}"]', '["ana", {{a.b}}]', "[{{a.b}}]", '["ana",]', "['ana']", '{"a": 1}', "null", "5", '"ana"', "ana"];
+const REFERENCES = ["{{a.b}}", "{{ a.b }}", "{{a}}{{b}}", "x {{a.b}}", "{{a.b}", "{{}}", "{{ }}", "{{a}b}}", "{{{a}}", "{{{a}}}", "{{{{a}}", "{{$account.email}}"];
+// A no-break space and a byte order mark, which a copied text can start with, among those a person can type.
+const SPACES = ["", " ", "\t", "\u00a0", "\ufeff"];
+const ITEMS = [...LISTS, ...REFERENCES].flatMap((items) => SPACES.map((space) => space + items + space));
+
 describe("a Loop's Items", () => {
   it.each(["", "{{fetch.rows}}", "  {{fetch.rows}} ", '["ana", "ben"]', "[1, 2]", "[]", '["ana", "{{trigger.name}}"]', '[{ "name": "ana" }]'])(
     "says nothing of what a run can go through: %s",
@@ -69,6 +80,22 @@ describe("a Loop's Items", () => {
   it.each(["[{{fetch.rows}}]", " [ {{fetch.rows}} ]"])("says to take the brackets off a reference alone in them: %s", async (items) => {
     await openLoop(items);
     expect(problem()).toBe("Not a list yet, so a run fails here. Remove the brackets to go through {{fetch.rows}}.");
+  });
+
+  it("speaks up exactly where the service has no list to go through", async () => {
+    // It loads esbuild, which refuses to run in jsdom.
+    vi.doMock(join(SERVICE, "compiler/code-node.ts"), () => ({ toDagCodeNode: vi.fn() }));
+    const { listWrittenIn } = await fromService("compiler/compile-ir-dag.ts");
+    const { wholeReference } = await fromService("runtime/reference-scan.ts");
+    const field = await openLoop("start");
+    const hasList = ITEMS.map((items) => [items, Boolean(listWrittenIn!(items) ?? wholeReference!(items))]);
+    const isQuiet = ITEMS.map((items) => {
+      fireEvent.change(field, { target: { value: items } });
+      return [items, problem() === null];
+    });
+
+    expect(isQuiet).toEqual(hasList);
+    expect(new Set(hasList.map(([, has]) => has)).size).toBe(2);
   });
 
   it("stops saying so once the list is whole, and keeps it as it was typed", async () => {
