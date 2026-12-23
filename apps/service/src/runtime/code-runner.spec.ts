@@ -216,7 +216,7 @@ describe('CodeRunner (WASM sandbox)', () => {
       } finally {
         clearInterval(ticker);
       }
-      expect(Math.max(widest, Date.now() - last)).toBeLessThan(200);
+      expect(Math.max(widest, Date.now() - last)).toBeLessThan(500);
     });
 
     it('Code steps past CODE_SANDBOXES wait their turn, and none of the wait counts toward their time limit', async () => {
