@@ -24,6 +24,7 @@ const OPEN = [
   'GET /api/node-types/:nodeType',
   'GET /api/runs',
   'GET /api/runs/:runId',
+  'GET /api/runs/:runId/step-output',
   'GET /api/triggers/catalog',
   'GET /api/workflows',
   'GET /api/workflows/:workflowId',
@@ -158,6 +159,7 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
     const key = await keyOf(member, EVERYTHING);
     const dry = await tool(key, 'orchestr_test_workflow', { workflow_id: workflowId });
     expect(dry.structuredContent).toMatchObject({ dry_run: true });
+    expect(dry.structuredContent).not.toHaveProperty('confirmation_token');
 
     const real = await tool(key, 'orchestr_test_workflow', {
       workflow_id: workflowId,

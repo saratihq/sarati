@@ -2,18 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import type { Principal } from '../auth/principal';
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
 import { starterOf } from '../runs/run-access';
-import { withoutStepLog } from '../runs/run-failure';
+import { toldFailure, withoutStepLog } from '../runs/run-failure';
 import { cannotPollNote, mayReadRuns } from '../runs/run-read-access';
 import { RunsService } from '../runs/runs.service';
 import type { RunOutcome } from '../runtime/run-plan';
-import { extractChatReply, withoutAgentSteps } from '../runtime/terminal-output';
+import { extractChatReply, visitorReply, withoutAgentSteps } from '../runtime/terminal-output';
 import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
 import { EnvPointersService, PROD_ENV } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
@@ -98,6 +98,9 @@ export class WorkflowInvokeService {
       awaitMs,
     });
     const outcome = await running.catch((err: unknown) => {
+      if (isTeamKey(principal)) {
+        throw toldFailure(err, (id) => ir.nodes.find((step) => step.id === id)?.name ?? id);
+      }
       throw readsRuns ? err : withoutStepLog(err);
     });
     return this.answer(ir, outcome, principal);
@@ -170,7 +173,7 @@ export class WorkflowInvokeService {
     return {
       run_id: outcome.run_id ?? '',
       status: 'completed',
-      output: readsRuns ? reply : withoutAgentSteps(reply),
+      output: isTeamKey(principal) ? visitorReply(reply) : readsRuns ? reply : withoutAgentSteps(reply),
     };
   }
 }

@@ -53,11 +53,16 @@ export async function insertAgent(
       opts.redeemed ?? true,
     ],
   );
+  return { id: rows[0]!.id, token: await insertAgentToken(db, rows[0]!.id) };
+}
+
+/** Another access token of a connected agent, as a renewal issues it. */
+export async function insertAgentToken(db: Pick<Client, 'query'>, grantId: string): Promise<string> {
   const token = mintSecret(SECRET_PREFIX.access);
   await db.query(
     `INSERT INTO agent_tokens (token_hash, grant_id, kind, expires_at)
      VALUES ($1, $2, 'access', now() + interval '1 hour')`,
-    [secretHash(token), rows[0]!.id],
+    [secretHash(token), grantId],
   );
-  return { id: rows[0]!.id, token };
+  return token;
 }

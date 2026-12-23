@@ -184,6 +184,7 @@ describe('DBOS durable execution (Phase 1b)', () => {
       orgWide: true,
       orgIds: [],
       pinned: false,
+      teamKey: null,
     });
     expect((await runs.getRun(runId, access('alice'))).status).toBe('completed');
     expect((await runs.getRun(runId, access('bob'))).status).toBe('not_found');
@@ -209,7 +210,14 @@ describe('DBOS durable execution (Phase 1b)', () => {
     const sleepPlan: RunPlan = { id: 'sleep-plan', nodes: [{ kind: 'delay', id: 'pause', ms: 61_000 }] };
     await runtime.startDurably(runPlanToDag(sleepPlan), { externalUserId: 'alice', runId: scoped });
 
-    const alice: RunAccess = { userId: 'alice', activeOrgId: null, orgWide: true, orgIds: [], pinned: false };
+    const alice: RunAccess = {
+      userId: 'alice',
+      activeOrgId: null,
+      orgWide: true,
+      orgIds: [],
+      pinned: false,
+      teamKey: null,
+    };
     await expect(runs.sendEvent(runId, 'orchestr:timer:pause', {}, alice)).rejects.toMatchObject({
       status: 409,
       details: { code: 'timer_wait' },

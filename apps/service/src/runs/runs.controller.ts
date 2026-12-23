@@ -21,9 +21,10 @@ import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
 import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
-import { dryRunFor, runAccessOf, starterOf, type RunAccess } from './run-access';
+import { dryRunFor, ONLY_THEIR_KEYS_RUNS, runAccessOf, starterOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
 import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
+import type { TeamRunTold } from './team-run-view';
 import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { DomainError } from '../common/domain-error';
 
@@ -182,6 +183,13 @@ class TestAgentDto {
 /** Pseudo-env a "Test this agent" stream rendezvouses under — must stay in lockstep with the client's `testAgentStep` helper. */
 const AGENT_TEST_ENV = 'draft';
 
+/** What a run says beside its status to a key or agent of a team workspace not shown it whole: its answer goes by the name the call's does. */
+function toldFields(told: TeamRunTold | undefined): Record<string, unknown> {
+  if (!told) return {};
+  const { answer, ...rest } = told;
+  return answer === undefined ? rest : { ...rest, output: answer };
+}
+
 /** Exactly one of `plan` / `workflow_ir` — a body carrying both, or neither, is a caller bug rather than a guess. */
 function asyncRunSource(body: StartAsyncDto): PlanSource {
   if (body.plan && body.workflow_ir) {
@@ -337,13 +345,15 @@ export class RunsController {
     if (!Number.isInteger(parsed) || parsed < 1) {
       throw new HttpException({ detail: 'limit must be a positive integer' }, 400);
     }
+    const access = await this.access(req);
     return {
-      runs: await this.runs.listRuns(await this.access(req), {
+      runs: await this.runs.listRuns(access, {
         limit: parsed,
         workflowId: this.parsedWorkflowId(workflowId),
         startedByCaller: startedBy === 'me',
         run,
       }),
+      ...(access.teamKey ? { note: `${ONLY_THEIR_KEYS_RUNS}.` } : {}),
     };
   }
 
@@ -415,11 +425,13 @@ export class RunsController {
       // that ran it, so these are the only path between the two.
       called_by: s.called_by,
       calls: s.calls,
+      ...toldFields(s.told),
     };
   }
 
   /** What one step of a run returned; `?step_key=` is the step's own in the run. */
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':runId/step-output')
   async stepOutput(
     @Req() req: Request,

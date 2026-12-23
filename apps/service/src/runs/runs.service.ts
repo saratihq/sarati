@@ -92,6 +92,7 @@ import { runBegins } from '../tracing/load';
 import {
   reachesRun,
   runReachSql,
+  seesOwnRun,
   STARTED_BY_CALLER_SQL,
   VISIBLE_RUN_SQL,
   visibleRunParams,
@@ -100,6 +101,7 @@ import {
 import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
+import { seesSteps, type TeamRunTold, toldErrors, toldInstead, whyLess } from './team-run-view';
 import {
   claimKey,
   claimLeads,
@@ -352,6 +354,8 @@ export type RunDetail = RunStatus & {
   unattributed_decision: { decided_by: Decider | null; decided_at: string | null } | null;
   /** Set while the run is `waiting`: what it waits for, and until when. */
   waiting: RunWaiting | null;
+  /** Set for a key or agent of a team workspace that is not shown the run whole: what it is told instead. */
+  told?: TeamRunTold;
 };
 
 function childLists(node: RunNode): RunNode[][] {
@@ -1405,19 +1409,24 @@ export class RunsService implements OnApplicationShutdown {
     opts: GetRunOptions,
   ): Promise<RunDetail> {
     const withOutputs = opts.includeStepOutputs !== false;
+    // What a team key is told a run answered is read out of its outputs, asked for or not.
+    const loadsOutputs = withOutputs || access.teamKey !== null;
     const { row, recorded } = em
-      ? await this.resolveActionableRun(em, runId, access, withOutputs ? {} : { without: 'outputs' })
+      ? await this.resolveActionableRun(em, runId, access, loadsOutputs ? {} : { without: 'outputs' })
       : { row: null, recorded: false };
     // Key downstream lookups off the run's REAL (owner-scoped) id so an org-wide approver reads the same run.
     const scoped = row?.id ?? this.scopedRunId(access.userId, runId);
     const liveStatus = async (): Promise<RunStatus> => {
       const { outputs, ...live } = await this.dbos.getRunStatus(scoped);
-      return withOutputs ? { ...live, outputs } : live;
+      return loadsOutputs ? { ...live, outputs } : live;
     };
 
     if (!row) {
       // No record: a durable run can still answer from DBOS. A record that was refused must not.
-      const live = this.dbosEnabled && !recorded ? await liveStatus() : ({ status: 'not_found' } as const);
+      const live =
+        this.dbosEnabled && !recorded && !access.teamKey
+          ? await liveStatus()
+          : ({ status: 'not_found' } as const);
       return {
         ...live,
         runId,
@@ -1455,19 +1464,11 @@ export class RunsService implements OnApplicationShutdown {
     const workflow =
       row.workflowId && em ? await em.findOne(WorkflowEntity, { where: { id: row.workflowId } }) : null;
     const stepNames = row.plan?.step_names;
-    const steps = em ? await stepRows(em, scoped, withOutputs || row.dryRun) : [];
+    const shown = !access.teamKey || seesSteps(access.teamKey, row);
+    const steps = em ? await stepRows(em, scoped, shown && (withOutputs || row.dryRun)) : [];
     const deciders = em ? await decidersOf(em, steps, row.decidedBy) : new Map<string, Decider>();
     const unattributed = unattributedDecisionOf(row, steps);
-    return {
-      ...status,
-      ...decisionView(runDecisionOf(steps, unattributed), deciders),
-      unattributed_decision: unattributed ? decisionView(unattributed, deciders) : null,
-      waiting: runWaitingOf(row.status, steps, deciders),
-      steps: steps.map((s) => ({
-        ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
-        withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
-      })),
-      ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
+    const facts = {
       started_at: row.startedAt?.toISOString() ?? null,
       finished_at: row.finishedAt?.toISOString() ?? null,
       workflow_id: row.workflowId,
@@ -1475,10 +1476,41 @@ export class RunsService implements OnApplicationShutdown {
       workflow_version_id: row.workflowVersionId,
       environment: row.environment,
       environment_id: row.environmentId,
-      variables: row.vars,
+      variables: shown ? row.vars : null,
       source: row.source,
       dry_run: row.dryRun,
       duration_ms: durationMs(row.startedAt, row.finishedAt),
+    };
+    const waiting = runWaitingOf(row.status, steps, deciders);
+    if (em && access.teamKey && !shown) {
+      const { told, error } = await toldInstead(em, access.teamKey, row, status);
+      return {
+        runId,
+        status: status.status,
+        error,
+        steps: [],
+        ...facts,
+        decided_by: null,
+        decided_at: null,
+        unattributed_decision: null,
+        waiting: waiting && { kind: waiting.kind, until: null },
+        called_by: null,
+        calls: [],
+        told,
+      };
+    }
+    return {
+      ...status,
+      outputs: withOutputs ? status.outputs : undefined,
+      ...decisionView(runDecisionOf(steps, unattributed), deciders),
+      unattributed_decision: unattributed ? decisionView(unattributed, deciders) : null,
+      waiting,
+      steps: steps.map((s) => ({
+        ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
+        withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
+      })),
+      ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
+      ...facts,
     };
   }
 
@@ -1488,6 +1520,9 @@ export class RunsService implements OnApplicationShutdown {
     if (!em) return null;
     const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
     if (!row) return null;
+    if (access.teamKey && !seesSteps(access.teamKey, row)) {
+      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
+    }
     const step = await em.findOne(RuntimeRunStepEntity, { where: { runId: row.id, stepKey } });
     return step ? { step_key: step.stepKey, ...outputOf(step.output) } : null;
   }
@@ -1607,8 +1642,9 @@ export class RunsService implements OnApplicationShutdown {
       triggered_by: string;
       triggered_by_email: string | null;
       triggered_by_name: string | null;
+      started_by_id: string | null;
     }> = await this.dataSource.query(
-      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
+      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error, r.started_by_id,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
               r.workflow_version_id, v.version_number,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
@@ -1621,6 +1657,13 @@ export class RunsService implements OnApplicationShutdown {
         LIMIT $${params.length}`,
       params,
     );
+    const { teamKey } = access;
+    const told = teamKey
+      ? await toldErrors(
+          this.dataSource.manager,
+          rows.filter((r) => !seesSteps(teamKey, { dryRun: r.dry_run, startedById: r.started_by_id })),
+        )
+      : new Map<string, string | null>();
     return rows.map((r) => ({
       id: r.id,
       run_id: r.run_id,
@@ -1632,7 +1675,7 @@ export class RunsService implements OnApplicationShutdown {
       environment: r.environment,
       environment_id: r.environment_id,
       status: r.status,
-      error: r.error,
+      error: told.has(r.id) ? told.get(r.id) : r.error,
       source: r.source,
       dry_run: r.dry_run,
       started_at: r.started_at?.toISOString() ?? null,
@@ -1648,7 +1691,7 @@ export class RunsService implements OnApplicationShutdown {
     const params = [...visibleRunParams(access), TIMER_TOPIC_SQL_PREFIX];
     let where = `r.status = 'waiting'
         AND ${parkedStep('s')}
-        AND s.waiting_topic NOT LIKE $5 || '%'
+        AND s.waiting_topic NOT LIKE $${params.length} || '%'
         AND ${VISIBLE_RUN_SQL}`;
     if (workflowId) {
       params.push(workflowId);
@@ -1951,7 +1994,9 @@ export class RunsService implements OnApplicationShutdown {
       if (!reachesRun(access, { orgId, hasWorkflow: exact.workflowId !== null })) {
         return { row: null, recorded: true };
       }
-      if (exact.userId === access.userId) return { row: exact, recorded: true };
+      if (exact.userId === access.userId) {
+        return { row: seesOwnRun(access, exact) ? exact : null, recorded: true };
+      }
       if (access.orgWide && access.activeOrgId && exact.workflowId) {
         const inOrg: unknown[] = await em.query(
           `SELECT 1 FROM workflows WHERE id = $1 AND org_id = $2 LIMIT 1`,
