@@ -442,6 +442,18 @@ A key or agent now gets back only its own kept answers. If you change your API k
 agent, between a request and its retry, the retry is refused with `422` and the code
 `idempotency_key_taken`. The first request may have gone through: check before you send it again.
 
+#### An API key ends with its owner's place in the workspace
+
+A key whose owner is no longer a member of the workspace it acts in was refused already. It is now deleted,
+as a connected agent is. Sarati has only ever made keys for a person's own workspace, so you most likely have
+none. The upgrade names any it deletes that had not been revoked or run out:
+
+```bash
+cd sarati && docker compose logs sarati | grep '080 '
+```
+
+On a five-container install it is `docker compose logs service`; running it by hand, `docker logs sarati`.
+
 #### Runs that wait no longer hold up a stop
 
 **A Code step whose code throws now says so in other words:** its error starts with
