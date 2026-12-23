@@ -16,6 +16,7 @@ import { defaultParamsFromSchema, getNodeTypeLabel, isNativeOrTriggerType, opDro
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
+import { REFERENCE } from "@/lib/copiedReferences";
 import { humanizeKey } from "@/lib/format";
 import { irCanvasKey } from "@/lib/irCompare";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
@@ -244,6 +245,41 @@ function jsonIn(text: string): object | null {
   return typeof value === "object" ? value : null;
 }
 
+/** Under a JSON field that holds a text meant as JSON: what the step gets, and the way out. */
+function JsonTextHint({ text, onUse, ariaLabel }: { text: unknown; onUse: (json: object) => void; ariaLabel: string }) {
+  if (typeof text !== "string" || !/^\s*(\[|\{\s*[^{\s])/.test(text)) return null;
+  const json = jsonIn(text);
+  // What is left once the texts in quotes are out holds the references that stand without them.
+  const [bare] = text.replace(/"(?:[^"\\]|\\.)*"/g, "").match(REFERENCE) ?? [];
+  const lacksQuotes = bare && jsonIn(text.replace(REFERENCE, "0"));
+  return (
+    <p
+      className="text-[10px] m-0 mt-1 leading-snug"
+      style={{ color: "var(--orchestr-warning)" }}
+      data-testid={`json-text-hint-${ariaLabel}`}
+    >
+      {lacksQuotes
+        ? `Put quotes around ${bare}, or the step gets all of this as text, not as JSON. In quotes, a number stays a number.`
+        : json
+          ? "The step gets this as text, not as JSON."
+          : "Not valid JSON yet, so the step gets this as text."}
+      {json && (
+        <>
+          {" "}
+          <button
+            type="button"
+            onClick={() => onUse(json)}
+            className="bg-transparent border-none p-0 cursor-pointer underline text-[10px]"
+            style={{ color: "inherit" }}
+          >
+            Use it as JSON
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
+
 /**
  * JSON editor for ARRAY / OBJECT params: commits the PARSED value the moment it parses, so a
  * half-typed string never lands in the IR, and `undefined` once emptied. A wrong shape only warns — the server still decides.
@@ -330,6 +366,7 @@ function JsonParamField({
             : hint}
         </p>
       )}
+      {!malformed && <JsonTextHint text={value} onUse={onChange} ariaLabel={ariaLabel} />}
     </>
   );
 }
@@ -4603,7 +4640,14 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     const family = fieldKindFor(key);
 
     // In expression mode the field carries a `{{…}}` mapping, so the typed widget can't render it.
-    if (fxActive(key)) return textInputFor(key);
+    if (fxActive(key)) {
+      return (
+        <>
+          {textInputFor(key)}
+          {family === "json" && <JsonTextHint text={value} onUse={(json) => commit(key, json)} ariaLabel={key} />}
+        </>
+      );
+    }
 
     if (family === "longText") return textInputFor(key, true);
 

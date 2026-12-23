@@ -265,6 +265,66 @@ describe("IrNodeInspector: a field that is emptied", () => {
     expect(sent()).toEqual({ other: "kept", field: held });
   });
 
+  const textHint = () => screen.queryByTestId("json-text-hint-field")?.textContent ?? null;
+  const QUOTES = "Put quotes around {{trigger.n}}, or the step gets all of this as text, not as JSON. In quotes, a number stays a number.";
+  const NOT_YET = "Not valid JSON yet, so the step gets this as text.";
+
+  it.each([
+    ["an object that lacks quotes around a reference", '{"n": {{trigger.n}}}', QUOTES],
+    ["one that has them around another", '{"a": "\\"{{trigger.a}}\\"", "n": {{trigger.n}}}', QUOTES],
+    ["a list that lacks them", "[{{trigger.n}}, 2]", QUOTES],
+    ["an object that isn't finished", '{"n": "{{trigger.n}}"', NOT_YET],
+    ["one that lacks more than quotes", '{"n": Hi {{trigger.n}}}', NOT_YET],
+    ["a finished one", '{"n": "{{trigger.n}}"}', null],
+    ["one expression", "{{trigger.n}}", null],
+    ["the start of one", "{", null],
+    ["plain text", "Hi {{trigger.n}} [1]", null],
+  ])("whose expression box holds %s says what the step gets", async (_, typed, said) => {
+    open("JSON", "{{trigger.h}}");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    fireEvent.change(await field(), { target: { value: typed } });
+    expect(textHint()).toBe(said);
+  });
+
+  it.each([
+    ["JSON", "expression", "{{trigger.n}}"],
+    ["OBJECT", "expression", "{{trigger.n}}"],
+    ["JSON", "JSON", "1"],
+    ["OBJECT", "JSON", "1"],
+  ])("of kind %s saved as a text that is JSON says so in its %s box, and makes it JSON only when asked", async (type, box, value) => {
+    const text = `{"X-A":"${value}"}`;
+    open(type, text);
+    await field();
+    expect(screen.queryByTestId("json-param-field") === null).toBe(box === "expression");
+    expect(textHint()).toBe("The step gets this as text, not as JSON. Use it as JSON");
+    expect(hint()).toBeNull();
+    expect(sent()).toEqual({ other: "kept", field: text });
+    await userEvent.click(screen.getByRole("button", { name: "Use it as JSON" }));
+    expect(sent()).toEqual({ other: "kept", field: { "X-A": value } });
+    expect(textHint()).toBeNull();
+  });
+
+  it("says it in the expression box too, and only once where the text is of the wrong shape", async () => {
+    open("OBJECT", "[1]");
+    act(afterATrigger);
+    await field();
+    expect(hint()).toContain("Enter a JSON object");
+    expect(textHint()).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Use an expression for field" }));
+    expect(textHint()).toContain("The step gets this as text");
+    await userEvent.click(screen.getByRole("button", { name: "Use it as JSON" }));
+    expect(sent()).toEqual({ other: "kept", field: [1] });
+  });
+
+  it.each(["LONG_TEXT", "DROPDOWN"])("of kind %s holds JSON as text without a word", async (type) => {
+    open(type, "{{trigger.h}}");
+    act(afterATrigger);
+    fireEvent.change(await field(), { target: { value: '{"a":1}' } });
+    expect(sent()).toEqual({ other: "kept", field: '{"a":1}' });
+    expect(textHint()).toBeNull();
+  });
+
   it("shows an expression no earlier step is left for, and goes back to a fixed value from it", async () => {
     open("NUMBER", "{{trigger.n}}");
     expect(await field()).toHaveValue("{{trigger.n}}");
