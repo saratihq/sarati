@@ -939,7 +939,9 @@ export async function rearmUnstarted(
     `UPDATE runtime_runs
         SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(),
             plan_id = $2, plan = CAST($3 AS json), source = $4, environment = $5, workflow_version_id = $6,
-            review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL, ${CLEAR_SLOT}
+            review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL, ${CLEAR_SLOT},
+            started_by_kind = CASE WHEN parent_run_id IS NULL THEN $12::varchar ELSE started_by_kind END,
+            started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END
       WHERE id = $1 AND status IN ('error', 'running') AND NOT dry_run AND ${NO_STEP}
         AND workflow_id IS NOT DISTINCT FROM $8 AND environment_id IS NOT DISTINCT FROM $9`,
     [
@@ -954,6 +956,8 @@ export async function rearmUnstarted(
       meta.environmentId ?? null,
       limits ? JSON.stringify(limits) : null,
       meta.vars ? JSON.stringify(meta.vars) : null,
+      meta.startedBy?.kind ?? null,
+      meta.startedBy?.id ?? null,
     ],
   );
   return rearmed === 1;

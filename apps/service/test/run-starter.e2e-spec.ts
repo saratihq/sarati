@@ -5,9 +5,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import { GRANTABLE_SCOPES, TEAM_SCOPES } from '../src/auth/scopes';
-import type { RunStarter } from '../src/runtime/run-recorder.service';
+import { rearmUnstarted, type RunStarter } from '../src/runtime/run-recorder.service';
 import { RunsService } from '../src/runs/runs.service';
 import { insertAccount, type Account } from './support/accounts';
 import { insertAgent, insertApiKey, keyHash } from './support/api-keys';
@@ -274,5 +275,24 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
       startedBy: agent.starter,
     });
     expect(await starters('run_id', runId)).toEqual([agent.starter]);
+  });
+
+  it('whoever starts anew, too, a run that was taken up and never began', async () => {
+    const runId = randomUUID();
+    const doc = callable('never_began', say('x'));
+    await as(owner.session, http().post('/api/runs/from-ir'))
+      .send({ workflow_ir: doc, run_id: runId })
+      .expect(201);
+    const scoped = `${owner.id}:${runId}`;
+    await db.query(`DELETE FROM runtime_run_steps WHERE run_id = $1`, [scoped]);
+    const rearmed = await rearmUnstarted(app.get(DataSource).manager, scoped, PLAN, {
+      startedBy: agent.starter,
+    });
+    expect(rearmed).toBe(false);
+    await db.query(`UPDATE runtime_runs SET status = 'error' WHERE id = $1`, [scoped]);
+    expect(
+      await rearmUnstarted(app.get(DataSource).manager, scoped, PLAN, { startedBy: agent.starter }),
+    ).toBe(true);
+    expect(await starterOfRun(runId)).toEqual(agent.starter);
   });
 });
