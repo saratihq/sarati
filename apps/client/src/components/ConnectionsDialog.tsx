@@ -257,7 +257,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
       if (!newId) return;
-      const stays = await retireReplaced(c, newId);
+      const stays = await retireReplaced(c, newId, true);
       if (stays) toast.warning(`The old ${appLabel(c.provider)} connection is still there`, stays);
       refreshConnections();
     } finally {

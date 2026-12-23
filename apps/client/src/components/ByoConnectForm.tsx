@@ -322,9 +322,9 @@ function AppCredentialForm({
     if (entered === last.entered) clear();
   }
 
-  /** `heir` where nobody was asked for a name: the new connection's id, to be named after the one it replaces. */
-  const connected = async (connection: Connection, heir?: string) => {
-    const stays = old && old.id !== connection.id ? await retireReplaced(old, heir) : null;
+  /** `named` where nobody was asked for a name: the new connection is named after the one it replaces. */
+  const connected = async (connection: Connection, named?: boolean) => {
+    const stays = old && old.id !== connection.id ? await retireReplaced(old, connection.id, named) : null;
     const title = `Connected ${app.name}`;
     const outcome: Outcome = stays
       ? { kind: "warning", title, text: `The old connection is still there. ${stays}`, about: old?.id }
@@ -347,7 +347,7 @@ function AppCredentialForm({
       return remember({ ...saved, outcome: { kind: "error", title: `${app.name} is saved, but doesn't work`, text } });
     }
     const why = check?.detail ?? "It couldn't be checked just now. Test it under Connected.";
-    const stays = replaces || (before && (await retireReplaced(before)));
+    const stays = replaces || (before && (await retireReplaced(before, connection.id)));
     const text = stays ? `${why} The old connection stays until you remove it.` : why;
     remember({ ...saved, outcome: { kind: "warning", title: `${app.name} is saved`, text } });
     onReplaced();
@@ -383,12 +383,17 @@ function AppCredentialForm({
     try {
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
-        await connected(outcome.connection, outcome.connection.id);
+        await connected(outcome.connection, true);
         onConnected();
       } else if (outcome.reason === "blocked") {
         say({ kind: "error", title: "Sign-in popup was blocked", text: "Allow popups for this site, then try again." });
       } else if (outcome.reason === "start-failed") {
         say({ kind: "error", title: `Couldn't start connecting ${app.name}`, text: outcome.message });
+      } else if (outcome.reason === "superseded") {
+        const text = replaces
+          ? `Another sign-in took over its window; ${pointAt(replaces)} is still there.`
+          : "Another sign-in took over its window. Start it again if you still need it.";
+        say({ kind: "info", title: `${app.name} sign-in stopped`, text });
       } else if (outcome.reason === "timeout") {
         say({ kind: "error", title: `${app.name} sign-in timed out`, text: "Try again." });
       } else if (outcome.message && replaces) {

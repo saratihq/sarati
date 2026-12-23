@@ -13,28 +13,30 @@ export function pointAt({ display_name, account, created_at }: Connection): stri
 }
 
 /**
- * Removes the connection a new one takes the place of, and names the connection `heir` after it. Answers why where
- * it stays: it works again itself, or an environment uses it.
+ * Removes the connection that `next`, the id of a new one, takes the place of; `named` gives `next` its name too.
+ * Answers why where it stays: `next` is of another app, it works again itself, or an environment uses it.
  */
-export async function retireReplaced(old: Connection, heir?: string): Promise<string | null> {
-  const outcome = await remove(old);
+export async function retireReplaced(old: Connection, next: string, named = false): Promise<string | null> {
+  const outcome = await remove(old, next);
   if ("stays" in outcome) return outcome.stays;
   toast.settled(old.id);
-  if (heir && outcome.name) await passOn(outcome.name, heir);
+  if (named && outcome.name) await passOn(outcome.name, next);
   return null;
 }
 
-const find = async (id: string) => (await api.listConnections()).connections.find((c) => c.id === id);
-
-async function remove(before: Connection): Promise<{ stays: string } | { name: Connection["display_name"] }> {
+async function remove(before: Connection, next: string): Promise<{ stays: string } | { name: Connection["display_name"] }> {
   const { id } = before;
   try {
     // Read again: a Test may have found it working since Reconnect was pressed, and its key can't be had back.
-    let old = await find(id);
+    const { connections } = await api.listConnections();
+    if (connections.find((c) => c.id === next)?.provider !== before.provider) {
+      return { stays: "No new connection of the same app was found, so it wasn't removed." };
+    }
+    let old = connections.find((c) => c.id === id);
     if (old?.status_reason && activeConnections([old]).length > 0) {
       // What its last check left open may have an answer by now.
       await api.testConnection(id);
-      old = await find(id);
+      old = (await api.listConnections()).connections.find((c) => c.id === id);
     }
     if (!old) return { name: before.display_name };
     if (activeConnections([old]).length > 0) {

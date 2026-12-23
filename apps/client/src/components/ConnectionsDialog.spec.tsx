@@ -220,7 +220,11 @@ describe("ConnectionsDialog: a pasted key", () => {
     expect(screen.getByText("Reconnect HubSpot")).toBeVisible();
     expect(screen.getByTestId("byo-token")).toHaveFocus();
 
-    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c2" } as never);
+    vi.mocked(api.createTokenConnection).mockImplementation(async () => {
+      const { connections } = await api.listConnections();
+      vi.mocked(api.listConnections).mockResolvedValue({ connections: [...connections, { ...row({}), id: "c2" }] });
+      return { id: "c2" } as never;
+    });
     vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
     await user.type(screen.getByTestId("byo-token"), "made-up-key");
     await user.click(screen.getByRole("button", { name: "Connect" }));
@@ -733,7 +737,10 @@ describe("ConnectionsDialog: Reconnect", () => {
 
     beforeEach(() => {
       vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [{ provider: "asana" }] } as never);
-      vi.mocked(byo.connectByoOAuth).mockResolvedValue({ ok: true, connection: NEW });
+      vi.mocked(byo.connectByoOAuth).mockImplementation(async (provider) => {
+        list = [...list, { ...NEW, provider }];
+        return { ok: true, connection: NEW };
+      });
     });
 
     it("asks nothing again for the person's own app, and says which one that is", async () => {
@@ -770,7 +777,7 @@ describe("ConnectionsDialog: Reconnect", () => {
       await user.type(screen.getByLabelText("Client secret"), "made-up-secret");
       await user.click(screen.getByRole("button", { name: "Connect" }));
       expect(byo.connectByoOAuth).toHaveBeenLastCalledWith("asana", { ...OWN, client_secret: "made-up-secret" });
-      await waitFor(() => expect(ids()).toEqual([]));
+      await waitFor(() => expect(ids()).toEqual(["new"]));
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 

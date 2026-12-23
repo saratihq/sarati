@@ -33,17 +33,31 @@ describe("IntegrationsCallback", () => {
     render(<IntegrationsCallback />);
     await waitFor(() => expect(window.close).toHaveBeenCalled());
     expect(opener.postMessage).toHaveBeenCalledExactlyOnceWith(
-      { type: "orchestr-oauth", ok: true, connection },
+      { type: "orchestr-oauth", state: "s", ok: true, connection },
       window.location.origin,
     );
   });
 
-  it("tells it why none was made", async () => {
-    params.now = "error=access_denied";
+  it.each([
+    { what: "with the state it was sent", query: "error=access_denied&state=s", state: "s" },
+    { what: "though the app sent no state", query: "error=access_denied", state: null },
+  ])("tells it why none was made, $what", async ({ query, state }) => {
+    params.now = query;
     render(<IntegrationsCallback />);
     await waitFor(() => expect(window.close).toHaveBeenCalled());
     expect(opener.postMessage).toHaveBeenCalledExactlyOnceWith(
-      { type: "orchestr-oauth", ok: false, error: "The provider didn't authorize the connection (access_denied)" },
+      { type: "orchestr-oauth", state, ok: false, error: "The provider didn't authorize the connection (access_denied)" },
+      window.location.origin,
+    );
+  });
+
+  it("tells it which sign-in the service couldn't finish", async () => {
+    params.now = "code=c&state=s";
+    vi.mocked(api.completeIntegrationOAuth).mockRejectedValue(new Error("The app is unknown"));
+    render(<IntegrationsCallback />);
+    await waitFor(() => expect(window.close).toHaveBeenCalled());
+    expect(opener.postMessage).toHaveBeenCalledExactlyOnceWith(
+      { type: "orchestr-oauth", state: "s", ok: false, error: "The app is unknown" },
       window.location.origin,
     );
   });

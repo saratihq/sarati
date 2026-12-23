@@ -191,7 +191,8 @@ There a mistyped key still tests `active`, and the first step that uses it shows
 
 **Reconnect** on a connection that stopped working connects a new account the way the old one was made: with a
 new key where you pasted one, with a new sign-in elsewhere. A sign-in goes the same way as before: one-click,
-the OAuth app your operator set up, or your own.
+the OAuth app your operator set up, or your own. All sign-ins share one window: if another one takes it over, the
+first stops, and its old connection stays.
 
 For your own OAuth app, Sarati still has the client ID and secret, so you only sign in again. If the app
 refuses them, choose **Change your OAuth app's details**. The secret is never shown, so enter it again there.

@@ -3,6 +3,7 @@
 import * as api from "@/api/client";
 import type { AuthScheme } from "@/api/client";
 import { appDisplayName } from "@/lib/connections";
+import { openSignInWindow, type SignInWindow } from "@/lib/signInWindow";
 
 // Bring-your-own-auth: the user's OWN credential for an SDK app — a pasted key/basic creds,
 // or their own OAuth app. Only rows carrying an `authScheme` are BYO-able; Composio apps are managed-only.
@@ -77,25 +78,32 @@ export type ByoOAuthOutcome =
   | { ok: true; connection: api.Connection }
   | {
       ok: false;
-      reason: "blocked" | "start-failed" | "cancelled" | "timeout";
+      reason: "blocked" | "start-failed" | "cancelled" | "superseded" | "timeout";
       message?: string;
     };
 
 /**
  * Run the OAuth code flow in a popup; `ownClient` runs it against the user's OWN app, new or kept. The callback page
- * posts back to `window.opener`, so the editor underneath stays put. Must be called inside a click gesture.
+ * posts back to `window.opener`, so the editor underneath stays put. Must be called inside a click gesture. A later
+ * sign-in ends it as superseded, whatever it is waiting for.
  */
 export async function connectByoOAuth(
   provider: string,
   ownClient?: api.ByoOAuthClient | api.SameOAuthApp,
 ): Promise<ByoOAuthOutcome> {
-  const popup = window.open(
-    "about:blank",
-    "orchestr-connect",
-    "popup,width=500,height=700",
-  );
+  const popup = openSignInWindow();
   if (!popup) return { ok: false, reason: "blocked" };
+  const superseded = new Promise<ByoOAuthOutcome>((resolve) => {
+    popup.taken.addEventListener("abort", () => resolve({ ok: false, reason: "superseded" }), { once: true });
+  });
+  return await Promise.race([signIn(popup, provider, ownClient), superseded]);
+}
 
+async function signIn(
+  popup: SignInWindow,
+  provider: string,
+  ownClient?: api.ByoOAuthClient | api.SameOAuthApp,
+): Promise<ByoOAuthOutcome> {
   let start: { authorize_url: string; state: string };
   try {
     start = await api.startIntegrationOAuth(provider, ownClient);
@@ -107,8 +115,7 @@ export async function connectByoOAuth(
       message: e instanceof Error ? e.message : undefined,
     };
   }
-  popup.location.href = start.authorize_url;
-  popup.focus();
+  popup.go(start.authorize_url);
 
   return await new Promise<ByoOAuthOutcome>((resolve) => {
     const cleanup = () => {
@@ -122,8 +129,11 @@ export async function connectByoOAuth(
         ok?: boolean;
         error?: string;
         connection?: api.Connection;
+        state?: string | null;
       } | null;
       if (!data || data.type !== "orchestr-oauth") return;
+      // An app may refuse without the state; a connection counts only for the sign-in it was made by.
+      if (data.state !== start.state && (data.ok || data.state)) return;
       cleanup();
       popup.close();
       resolve(
@@ -135,7 +145,9 @@ export async function connectByoOAuth(
     window.addEventListener("message", onMessage);
     const deadline = Date.now() + OAUTH_TIMEOUT_MS;
     const timer = setInterval(() => {
-      if (popup.closed) {
+      if (popup.taken.aborted) {
+        cleanup();
+      } else if (popup.closed) {
         cleanup();
         resolve({ ok: false, reason: "cancelled" });
       } else if (Date.now() > deadline) {
