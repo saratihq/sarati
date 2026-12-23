@@ -12,18 +12,18 @@ export async function noteRefusedAddress(sql: Sql, userId: string, address: stri
   await sql(
     `INSERT INTO refused_addresses (user_id, address_hash)
      SELECT u.id, $2 FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR KEY SHARE
-     ON CONFLICT (user_id) DO UPDATE SET address_hash = EXCLUDED.address_hash`,
+     ON CONFLICT (user_id) DO UPDATE SET address_hash = EXCLUDED.address_hash, refused_at = now()`,
     [userId, hashOf(userId, address)],
   );
 }
 
-/** Whether `address` is still the one refused for good to `userId`: neither changed, nor proven by a code or an email that arrived there since. */
-export async function isRefusedAddress(sql: Sql, userId: string, address: string): Promise<boolean> {
-  const rows = await sql(`SELECT 1 FROM refused_addresses WHERE user_id = $1 AND address_hash = $2`, [
-    userId,
-    hashOf(userId, address),
-  ]);
-  return rows.length > 0;
+/** When `address` was last refused to `userId`; null once it changed, or a code or an email arrived there since. */
+export async function addressRefusedAt(sql: Sql, userId: string, address: string): Promise<Date | null> {
+  const rows = await sql(
+    `SELECT refused_at FROM refused_addresses WHERE user_id = $1 AND address_hash = $2`,
+    [userId, hashOf(userId, address)],
+  );
+  return rows.length > 0 ? (rows[0]!.refused_at as Date) : null;
 }
 
 /** Mail reached `userId` again. */

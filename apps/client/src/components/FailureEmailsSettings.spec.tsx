@@ -57,7 +57,7 @@ describe("Preferences → Email", () => {
     get.mockResolvedValue({ on: true, unavailable: null, address_refused: true });
     render(<FailureEmailsSettings />);
     expect(
-      await screen.findByText("Your mail server refused our last email to you. Check your address under Profile."),
+      await screen.findByText("Your mail server refused our last email to you. Check your address under Profile, or ask whoever runs Sarati."),
     ).toBeInTheDocument();
     expect(await theSwitch()).toBeChecked();
   });

@@ -217,7 +217,7 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'autocommit',
     why: FAILURE_COUNT,
   },
-  'service:failure-emails/failure-email-sender.ts#passOn#failure_alerts': {
+  'service:failure-emails/failure-email-sender.ts#toldNobody#failure_alerts': {
     in: 'autocommit',
     why: FAILURE_COUNT,
   },

@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { noticeAddressOf } from '../accounts/own-address';
-import { isRefusedAddress } from '../accounts/refused-address';
+import { addressRefusedAt } from '../accounts/refused-address';
 import type { EnvConfig } from '../config/env.config';
 import { rawQuery } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
@@ -24,6 +24,9 @@ export interface FailureRecipient {
   as: 'maker' | 'owner';
 }
 
+/** How long a refused address is left alone while others are asked in its place. */
+const REFUSED_LEFT_ALONE_MS = 7 * 24 * 3_600_000;
+
 /** Decides who hears that a workflow fails, asked afresh each time, as nothing stores an address or who may read. */
 @Injectable()
 export class FailureEmailRecipients {
@@ -33,29 +36,51 @@ export class FailureEmailRecipients {
     private readonly policy: PolicyService,
   ) {}
 
-  /** The workflow's maker while a notice can reach them and they may read it (constitution rows 16 and 20), otherwise each owner of its workspace by the same test; whoever turned the emails off is still among them. An address refused for good is asked only once nobody else is left, so a server that refused everybody by mistake silences nobody for good. */
-  async of(workflow: WatchedWorkflow): Promise<FailureRecipient[]> {
+  /** The workflow's maker while a notice can reach them and they may read it (constitution rows 16 and 20), otherwise each owner of its workspace by the same test; whoever turned the emails off is still among them. A refused address is asked only once nobody else is left, and once a week beside those asked in its place, so a server that refused it by mistake silences nobody for good. The people in `besides` are passed over as if theirs were. */
+  async of(workflow: WatchedWorkflow, besides: string[] = []): Promise<FailureRecipient[]> {
     const maker = workflow.userId && (await this.addressOf(workflow.userId, workflow));
     const made: FailureRecipient[] = maker ? [{ userId: workflow.userId!, to: maker, as: 'maker' }] : [];
-    if (made.length > 0 && !(await this.passedOver(made[0]!, workflow))) return made;
-    const owners = await this.owners(workflow);
+    if (made.length > 0 && !(await this.passedOver(made[0]!, workflow, besides))) return made;
+    const asked = ({ userId }: FailureRecipient): boolean => !besides.includes(userId);
+    const owners = (await this.owners(workflow)).filter(asked);
     const sql = sqlOver(this.dataSource.manager);
     const reached: FailureRecipient[] = [];
     for (const owner of owners)
-      if (!(await isRefusedAddress(sql, owner.userId, owner.to))) reached.push(owner);
-    if (reached.length > 0) return reached;
-    return made.length > 0 ? made : owners;
+      if (!(await addressRefusedAt(sql, owner.userId, owner.to))) reached.push(owner);
+    if (reached.length === 0 && made.length === 0) return owners;
+    const refusedAt = maker && (await addressRefusedAt(sql, workflow.userId!, maker));
+    const again = refusedAt && Date.now() - refusedAt.getTime() >= REFUSED_LEFT_ALONE_MS;
+    return [...(again || reached.length === 0 ? made.filter(asked) : []), ...reached];
+  }
+
+  /** As whom `userId` is sent the emails about `workflow`, or null: an owner is one too while the last of them went to them, as it does beside a maker no answer comes from. */
+  async standingOf(userId: string, workflow: WatchedWorkflow): Promise<FailureRecipient['as'] | null> {
+    const among = (people: FailureRecipient[]) => people.find((person) => person.userId === userId)?.as;
+    const standing = among(await this.of(workflow));
+    if (standing || !workflow.userId) return standing ?? null;
+    const told = await rawQuery(
+      this.dataSource.manager,
+      `SELECT 1 FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id AND a.emails = e.number
+        WHERE a.workflow_id = $1 AND e.user_id = $2 AND e.tries > 0`,
+      [workflow.id, userId],
+    );
+    return (told.length > 0 && among(await this.of(workflow, [workflow.userId]))) || null;
   }
 
   /** Whether a mail server refused `userId`'s address for good and nothing has reached it since. */
   async isRefused(userId: string): Promise<boolean> {
     const to = await this.noticeAddress(userId);
-    return to !== null && isRefusedAddress(sqlOver(this.dataSource.manager), userId, to);
+    return to !== null && (await addressRefusedAt(sqlOver(this.dataSource.manager), userId, to)) !== null;
   }
 
   // A maker who turned these off keeps the owners out of it, whether or not mail still reaches them.
-  private async passedOver({ userId, to }: FailureRecipient, workflow: WatchedWorkflow): Promise<boolean> {
-    if (!(await isRefusedAddress(sqlOver(this.dataSource.manager), userId, to))) return false;
+  private async passedOver(
+    { userId, to }: FailureRecipient,
+    workflow: WatchedWorkflow,
+    besides: string[],
+  ): Promise<boolean> {
+    const sql = sqlOver(this.dataSource.manager);
+    if (!besides.includes(userId) && !(await addressRefusedAt(sql, userId, to))) return false;
     return (await this.offFor([userId], workflow.id)).size === 0;
   }
 

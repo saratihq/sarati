@@ -101,7 +101,11 @@ describe('mail through Resend', () => {
   );
 
   it.each([
-    [422, 'validation_error', 'message'],
+    [400, 'validation_error', 'unclear'],
+    [422, 'validation_error', 'unclear'],
+    [403, 'validation_error', 'unclear'],
+    [403, 'suspended_api_key', 'everybody'],
+    [409, 'invalid_idempotent_request', 'message'],
     [409, 'concurrent_idempotent_requests', 'message'],
     [429, 'rate_limit_exceeded', 'everybody'],
     [401, 'missing_api_key', 'everybody'],

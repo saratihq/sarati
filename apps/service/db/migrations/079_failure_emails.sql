@@ -3,7 +3,7 @@
 -- counted, so an upgrade emails nobody about them. `failure_emails` holds one row per person per email, a user id and never an
 -- address: what is sent, tried again and capped. Its `alert_id` is no foreign key, so a workflow's delete never waits on it.
 -- `failure_email_opt_outs` holds who turned them off, for one workflow or, with none named, for all; `refused_addresses` whose
--- address a mail server refused for good, as a hash of it. The column, its default and the index are made only while missing, so
+-- address a mail server refused for good, as a hash of it, and when it last did. The column, its default and the index are made only while missing, so
 -- a re-run waits on no writer.
 
 DO $$
@@ -75,6 +75,7 @@ CREATE INDEX IF NOT EXISTS ix_failure_email_opt_outs_workflow ON public.failure_
 CREATE TABLE IF NOT EXISTS public.refused_addresses (
     user_id uuid NOT NULL,
     address_hash character varying(64) NOT NULL,
+    refused_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT refused_addresses_pkey PRIMARY KEY (user_id),
     CONSTRAINT refused_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
 );

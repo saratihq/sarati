@@ -300,9 +300,9 @@ the error, which can contain what the run was given.
   go once there is room, if the workflow failed again in the last 24 hours. A first failure goes before a repeat, and
   whoever has had the fewest that day goes first.
 - **If its maker can't be emailed**, the workspace's owners are, three of them at a time, and the email says why: when the maker left
-  the workspace, never confirmed their address, or their mail server says there is no such mailbox. **Settings →
-  Preferences** then tells the maker so. Once they change the address, or enter a code Sarati emailed to it, the emails
-  go to them again.
+  the workspace, never confirmed their address, or their mail server refuses it. **Settings → Preferences** then tells the
+  maker so. Once they change the address, or enter a code Sarati emailed to it, the emails go to them again; until then
+  they are tried once a week beside the owners, so a refusal put right at the mail server ends by itself.
 
 Turn them off for one workflow with **Email me when it fails** on its **Runs** page, which the email
 links to and only the people it goes to see. Turn them off for all of them in **Settings → Preferences**. When a maker turns

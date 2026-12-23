@@ -1002,9 +1002,11 @@ Look in this order:
 3. **The workflow's Runs page.** Whoever the email goes to sees **Email me when it fails** there, and whether it
    is on. Somebody who sees no switch gets no email.
 4. **The log line about the email.** `Could not email workflow_failed <id>: …` says what the mail server answered. A full
-   mailbox is tried three times within about an hour. While the server itself takes no mail, it is asked every five
-   minutes, and the emails go once it does.
-4. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
+   mailbox is tried three times: at once, after five minutes, and an hour later, or six hours later where the server has
+   taken nothing since or Sarati was restarted. While the server takes no mail from Sarati at all, it is asked every five
+   minutes, and the emails go once it does. If it refuses one person's address alone, the workspace's owners are emailed
+   instead, within a day.
+5. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
    `Could not email workflow_failed <id>: …` has the same reasons as an invite, just above.
 
 One email a day is the most for one workflow and environment, so a second failure on the same day emails nobody.

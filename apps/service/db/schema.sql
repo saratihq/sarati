@@ -2334,6 +2334,7 @@ CREATE INDEX ix_failure_email_opt_outs_workflow ON public.failure_email_opt_outs
 CREATE TABLE public.refused_addresses (
     user_id uuid NOT NULL,
     address_hash character varying(64) NOT NULL,
+    refused_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT refused_addresses_pkey PRIMARY KEY (user_id),
     CONSTRAINT refused_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
 );

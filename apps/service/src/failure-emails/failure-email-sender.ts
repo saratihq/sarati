@@ -38,12 +38,19 @@ const PROVIDER_PAUSE_MS = 5 * 60_000;
 const MAY_TRY = `(e.tried_at IS NULL OR e.tried_at <= now() - CASE WHEN e.tries < 2 THEN interval '5 minutes'
   WHEN e.tried_at < $1 THEN interval '1 hour' ELSE interval '6 hours' END)`;
 
+/** SQL true for an email that has waited nearly the day it may: as long as no answer said whose trouble it is, this is when others are asked beside its person. */
+const WAITED_A_DAY = `e.created_at <= now() - interval '23 hours'`;
+
 const waits = (e: string): string =>
   `${e}.settled_at IS NULL AND ${e}.tries < ${FAILURE_EMAIL_TRIES} AND ${e}.user_id IS NOT NULL AND ${e}.created_at > now() - interval '24 hours'`;
 
 /** SQL true for an email the day's limits count: tried within 24 hours, which can be long after it was claimed, or still to be sent. */
 const countsToday = (e: string): string =>
   `((${e}.tries > 0 AND ${e}.tried_at > now() - interval '24 hours') OR (${waits(e)}))`;
+
+/** SQL true for an email its person was refused within the day: it told nobody, so others are asked under the same number, and they aren't. */
+const inVain = (e: string): string =>
+  `(${e}.settled_at IS NOT NULL AND ${e}.tries = 0 AND ${e}.tried_at > now() - interval '24 hours')`;
 
 /** SQL true for an alert somebody could be emailed about now: it failed within the day, more often than its last email said, that one is a day or a week old and none is on its way. */
 const DUE = `a.last_failed_at > now() - interval '24 hours' AND a.next_email_at <= now()
@@ -62,14 +69,21 @@ type Claim = 'claimed' | 'nobody' | 'none_due' | 'day_full';
 
 interface DueAlert extends WatchedWorkflow {
   alertId: string;
+  /** Which of its emails goes next. */
+  number: number;
 }
 
-interface Waiting extends WatchedWorkflow {
+interface Waiting extends DueAlert {
   emailId: string;
   recipientId: string;
   tries: number;
+  /** Whether one of its tries may have gone out, its answer lost. */
+  mayHaveGone: boolean;
   /** Whether it was tried before, even where that try no longer counts. */
   tried: boolean;
+  waitedADay: boolean;
+  /** Whether the workflow's maker was asked at the same moment or still waits, so an owner may be told beside them. */
+  besideMaker: boolean;
 }
 
 /** An email that didn't go out, and why. */
@@ -77,6 +91,14 @@ interface Trouble {
   waiting: Waiting;
   recipient: FailureRecipient;
   err: MailError;
+}
+
+/** What the emails of one call to {@link FailureEmailSender.send} say of each other. */
+interface Pass {
+  /** The one whose trouble may be everybody's, until the next is answered. */
+  doubt: Trouble | null;
+  /** The one asked again because another got through after it. */
+  asksAgain: string | null;
 }
 
 /** One try of one email, and what it says. */
@@ -118,7 +140,7 @@ export class FailureEmailSender {
   async send(signal: AbortSignal, maxMs: number): Promise<void> {
     const until = Date.now() + maxMs;
     await this.dropOld();
-    let doubt: Trouble | null = null;
+    const pass: Pass = { doubt: null, asksAgain: null };
     while (!signal.aborted && !this.providerPaused && Date.now() < until) {
       const next = await this.nextWaiting();
       if (!next || next.tried) {
@@ -127,9 +149,9 @@ export class FailureEmailSender {
         if (claim === 'day_full') await this.tellHeldBack();
         if (!next) break;
       }
-      doubt = await this.tryOne(next, doubt);
+      await this.tryOne(next, pass);
     }
-    if (doubt) await this.record(doubt, true);
+    if (pass.doubt) await this.record(pass.doubt, true);
   }
 
   private get providerPaused(): boolean {
@@ -142,7 +164,7 @@ export class FailureEmailSender {
       this.dataSource.manager,
       `DELETE FROM failure_emails WHERE id IN (
          SELECT e.id FROM failure_emails e
-          WHERE NOT ${countsToday('e')}
+          WHERE NOT ${countsToday('e')} AND NOT ${inVain('e')}
             AND (e.tries = 0 OR NOT EXISTS (SELECT 1 FROM failure_alerts a WHERE a.id = e.alert_id))
             FOR UPDATE SKIP LOCKED)`,
     );
@@ -154,22 +176,35 @@ export class FailureEmailSender {
     await this.dataSource.query(`DELETE FROM failure_alerts`);
   }
 
-  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago.
+  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them.
   private async nextWaiting(): Promise<Waiting | null> {
     const [row] = await rawQuery<{
       id: string;
       recipient_id: string;
       tries: number;
+      may_have_gone: boolean;
       tried: boolean;
+      waited_a_day: boolean;
+      beside_maker: boolean;
+      alert_id: string;
+      number: number;
       workflow_id: string;
       user_id: string | null;
       org_id: string | null;
     }>(
       this.dataSource.manager,
-      `SELECT e.id, e.user_id AS recipient_id, e.tries, e.tried_at IS NOT NULL AS tried, w.id AS workflow_id, w.user_id, w.org_id
+      `SELECT e.id, e.user_id AS recipient_id, e.tries, e.failures IS NOT NULL AS may_have_gone, e.tried_at IS NOT NULL AS tried,
+              ${WAITED_A_DAY} AS waited_a_day,
+              EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number
+                        AND m.user_id = w.user_id
+                        AND (m.settled_at IS NULL OR m.tries = 0 OR m.created_at = e.created_at)) AS beside_maker,
+              e.alert_id, e.number, w.id AS workflow_id, w.user_id, w.org_id
          FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id JOIN workflows w ON w.id = a.workflow_id
         WHERE ${waits('e')} AND ${MAY_TRY}
-        ORDER BY e.tried_at NULLS FIRST, e.created_at, e.id LIMIT 1`,
+        ORDER BY COALESCE((SELECT m.tried_at FROM failure_emails m
+                            WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id AND ${waits('m')}
+                            ORDER BY m.created_at LIMIT 1), e.tried_at) NULLS FIRST,
+                 e.created_at, e.user_id IS DISTINCT FROM w.user_id, e.id LIMIT 1`,
       [new Date(this.answeredAt)],
     );
     if (!row) return null;
@@ -177,7 +212,12 @@ export class FailureEmailSender {
       emailId: row.id,
       recipientId: row.recipient_id,
       tries: row.tries,
+      mayHaveGone: row.may_have_gone,
       tried: row.tried,
+      waitedADay: row.waited_a_day,
+      besideMaker: row.beside_maker,
+      alertId: row.alert_id,
+      number: row.number,
       id: row.workflow_id,
       userId: row.user_id,
       orgId: row.org_id,
@@ -220,28 +260,30 @@ export class FailureEmailSender {
   private async due(limit = ''): Promise<DueAlert[]> {
     const rows = await rawQuery<{
       alert_id: string;
+      number: number;
       id: string;
       user_id: string | null;
       org_id: string | null;
     }>(
       this.dataSource.manager,
-      `SELECT a.id AS alert_id, w.id, w.user_id, w.org_id
+      `SELECT a.id AS alert_id, a.emails + 1 AS number, w.id, w.user_id, w.org_id
          FROM failure_alerts a JOIN workflows w ON w.id = a.workflow_id
         WHERE ${DUE} ORDER BY a.emails > 0, ${MAKERS_TODAY}, a.next_email_at, a.id ${limit}`,
     );
     return rows.map((row) => ({
       alertId: row.alert_id,
+      number: row.number,
       id: row.id,
       userId: row.user_id,
       orgId: row.org_id,
     }));
   }
 
-  // Who hears of it now: whoever it goes to, but nobody who turned it off or has had their day's emails, and of the owners those told longest ago.
-  private async toEmail(workflow: WatchedWorkflow): Promise<FailureRecipient[]> {
-    const people = await this.recipients.of(workflow);
+  // Who hears of it now: whoever it goes to but `besides`, but nobody who was refused it, turned it off or has had their day's emails, and of the owners those told longest ago.
+  private async toEmail(alert: DueAlert, besides: string[] = []): Promise<FailureRecipient[]> {
+    const people = await this.recipients.of(alert, [...besides, ...(await this.askedInVain(alert))]);
     const ids = people.map((person) => person.userId);
-    const off = await this.recipients.offFor(ids, workflow.id);
+    const off = await this.recipients.offFor(ids, alert.id);
     const full = await rawQuery<{ user_id: string }>(
       this.dataSource.manager,
       `SELECT e.user_id FROM failure_emails e WHERE e.user_id = ANY($1::uuid[]) AND ${countsToday('e')}
@@ -250,10 +292,20 @@ export class FailureEmailSender {
     );
     for (const { user_id: userId } of full) off.add(userId);
     const told = await this.lastTold(ids);
-    return people
-      .filter((person) => !off.has(person.userId))
-      .sort((a, b) => (told.get(a.userId) ?? 0) - (told.get(b.userId) ?? 0))
-      .slice(0, OWNERS_PER_EMAIL);
+    const wanted = people.filter((person) => !off.has(person.userId));
+    const owners = wanted
+      .filter((person) => person.as === 'owner')
+      .sort((a, b) => (told.get(a.userId) ?? 0) - (told.get(b.userId) ?? 0));
+    return [...wanted.filter((person) => person.as === 'maker'), ...owners.slice(0, OWNERS_PER_EMAIL)];
+  }
+
+  private async askedInVain({ alertId, number }: DueAlert): Promise<string[]> {
+    const rows = await rawQuery<{ user_id: string }>(
+      this.dataSource.manager,
+      `SELECT e.user_id FROM failure_emails e WHERE e.alert_id = $1 AND e.number = $2 AND ${inVain('e')}`,
+      [alertId, number],
+    );
+    return rows.map((row) => row.user_id);
   }
 
   private async lastTold(userIds: string[]): Promise<Map<string, number>> {
@@ -288,17 +340,12 @@ export class FailureEmailSender {
     );
   }
 
-  // Tries one, and answers the email still in doubt after it: `doubt`, or this one.
-  private async tryOne(waiting: Waiting, doubt: Trouble | null): Promise<Trouble | null> {
+  private async tryOne(waiting: Waiting, pass: Pass): Promise<void> {
     const { emailId: id } = waiting;
-    const recipient = (await this.recipients.of(waiting)).find((p) => p.userId === waiting.recipientId);
-    const off = await this.recipients.offFor([waiting.recipientId], waiting.id);
-    if (!recipient || off.size > 0) {
-      await (waiting.tries === 0 ? this.passOn(id) : this.close(id));
-      return doubt;
-    }
+    const recipient = await this.stillFor(waiting);
+    if (!recipient) return waiting.mayHaveGone ? this.close(id) : this.toldNobody(waiting, false);
     const attempt = await this.begin(waiting);
-    if (!attempt) return doubt;
+    if (!attempt) return;
     try {
       const content = await this.compose(waiting.id, recipient, attempt);
       await this.mailer.send(
@@ -306,39 +353,91 @@ export class FailureEmailSender {
         () => content,
       );
     } catch (err) {
-      if (err instanceof MailError) return this.settle({ waiting, recipient, err }, doubt);
+      if (err instanceof MailError) return this.settle({ waiting, recipient, err }, pass);
       await this.counted(id);
       this.logger.error(`Could not email workflow_failed ${id}: ${cleanProviderText(errorMessage(err))}`);
-      return doubt;
+      return;
     }
     await this.close(id);
     await this.counted(id);
     await forgetRefusedAddress(sqlOver(this.dataSource.manager), recipient.userId);
-    return this.settle(null, doubt);
+    await this.settle(null, pass);
   }
 
-  // What the provider answered this one, `null` once it took it, says what the one in doubt before it met: the provider's trouble or its own.
-  private async settle(trouble: Trouble | null, doubt: Trouble | null): Promise<Trouble | null> {
-    const concerns = trouble?.err.concerns ?? 'message';
-    if (concerns === 'unclear' && !doubt) return trouble;
-    const everybodys = concerns !== 'message';
-    if (everybodys) this.providerPausedUntil = Date.now() + PROVIDER_PAUSE_MS;
-    else this.answeredAt = Date.now();
-    if (doubt) await this.record(doubt, everybodys);
-    if (trouble) await this.record(trouble, everybodys);
-    return null;
+  // Its reader, unless by now it goes to somebody else or they turned it off.
+  private async stillFor(waiting: Waiting): Promise<FailureRecipient | null> {
+    const { recipientId, userId, besideMaker } = waiting;
+    const inVain = await this.askedInVain(waiting);
+    const people = await this.recipients.of(waiting, inVain);
+    if (besideMaker && userId) people.push(...(await this.recipients.of(waiting, [...inVain, userId])));
+    const off = await this.recipients.offFor([recipientId], waiting.id);
+    return (off.size === 0 && people.find((person) => person.userId === recipientId)) || null;
+  }
+
+  // Whose trouble one met: its own, everybody's, or in doubt until the next is answered; `null` once it got through, which says the one in doubt was refused for itself.
+  private async settle(trouble: Trouble | null, pass: Pass): Promise<void> {
+    const { doubt } = pass;
+    if (!trouble) {
+      this.answeredAt = Date.now();
+      pass.doubt = null;
+      if (doubt) await this.settleItsOwn(doubt, pass);
+      return;
+    }
+    const { waiting, err } = trouble;
+    const itsOwn =
+      err.concerns === 'message' || (err.concerns === 'unclear' && pass.asksAgain === waiting.emailId);
+    if (itsOwn) {
+      this.answeredAt = Date.now();
+      return this.record(trouble, false);
+    }
+    // The owners' answers come next, so they say more of it than one in doubt before it would.
+    const inDoubt = err.concerns === 'unclear' && ((await this.askOwnersToo(trouble)) || !doubt);
+    pass.doubt = inDoubt ? trouble : null;
+    if (doubt) await this.record(doubt, true);
+    if (inDoubt) return;
+    this.providerPausedUntil = Date.now() + PROVIDER_PAUSE_MS;
+    await this.record(trouble, true);
+  }
+
+  // The provider's trouble may have ended between the two, and a refusal lasts, so one refused is asked once more.
+  private async settleItsOwn(doubt: Trouble, pass: Pass): Promise<void> {
+    if (!(doubt.err instanceof MailRecipientRefused)) return this.record(doubt, false);
+    await this.giveBack(doubt.waiting);
+    pass.asksAgain = doubt.waiting.emailId;
+    await this.tryOne(doubt.waiting, pass);
   }
 
   // One that may have gone out counts whosever trouble it was, as a server that answers too late would be sent it for ever.
   private async record({ waiting, recipient, err }: Trouble, everybodys: boolean): Promise<void> {
-    if (everybodys && err.surelyUnsent) return this.giveBack(waiting.emailId);
-    if (err instanceof MailRecipientRefused) return this.refused(waiting, recipient, err);
-    await this.counted(waiting.emailId);
+    if (!err.surelyUnsent) return this.counted(waiting.emailId);
+    if (everybodys) return this.giveBack(waiting);
+    const refused = err instanceof MailRecipientRefused;
+    if (!refused && waiting.tries + 1 < FAILURE_EMAIL_TRIES) return this.giveBack(waiting, 0);
+    await (waiting.mayHaveGone ? this.close(waiting.emailId) : this.toldNobody(waiting, true));
+    if (refused && err.refused === 'recipient')
+      await noteRefusedAddress(sqlOver(this.dataSource.manager), recipient.userId, recipient.to);
   }
 
-  // Counts the try before it is made. What the email says is fixed at its first, since one that may have gone out is only ever repeated as it was.
+  // A day of answers that never said whose trouble it is: the owners are asked beside the maker, once, and nothing is noted of the address.
+  private async askOwnersToo({ waiting, recipient, err }: Trouble): Promise<boolean> {
+    if (!waiting.waitedADay || !err.surelyUnsent || recipient.as !== 'maker') return false;
+    const owners = await this.toEmail(waiting, [recipient.userId]);
+    const room = Math.max(this.perDay - (await this.sentInTheLastDay()), 0);
+    const asked = await rawMutate(
+      this.dataSource.manager,
+      `INSERT INTO failure_emails (alert_id, user_id, number)
+       SELECT $1, p.user_id, $2 FROM unnest($3::uuid[]) AS p(user_id)
+        WHERE NOT EXISTS (SELECT 1 FROM failure_emails e WHERE e.alert_id = $1 AND e.number = $2 AND e.user_id <> $4
+                             AND (e.tries > 0 OR ${waits('e')}))`,
+      [waiting.alertId, waiting.number, owners.slice(0, room).map((owner) => owner.userId), recipient.userId],
+    );
+    return asked > 0;
+  }
+
+  // Counts the try before it is made. One that may have gone out is only ever repeated as it was; any other says what is true by now.
   private async begin({ emailId, tries }: Waiting): Promise<Try | null> {
-    const kept = (column: string): string => `CASE WHEN e.tries = 0 THEN a.${column} ELSE e.${column} END`;
+    const kept = (column: string): string =>
+      `CASE WHEN e.failures IS NULL THEN a.${column} ELSE e.${column} END`;
     const [attempt] = await rawMutateReturning<Try>(
       this.dataSource.manager,
       `UPDATE failure_emails e
@@ -373,43 +472,29 @@ export class FailureEmailSender {
     ]);
   }
 
-  // It told nobody, so unless somebody else was told by the same number, whoever it goes to now is asked at once.
-  private async passOn(emailId: string): Promise<void> {
+  // A try that surely sent nothing leaves what the email says open, and one the provider's trouble met isn't counted either.
+  private async giveBack({ emailId, mayHaveGone }: Waiting, tries = 1): Promise<void> {
     await rawMutate(
       this.dataSource.manager,
-      `UPDATE failure_emails SET settled_at = now(), failures = NULL WHERE id = $1`,
-      [emailId],
-    );
-    await rawMutate(
-      this.dataSource.manager,
-      `UPDATE failure_alerts a SET next_email_at = now() FROM failure_emails e
-        WHERE e.id = $1 AND a.id = e.alert_id AND a.emails < e.number`,
-      [emailId],
-    );
-  }
-
-  // A try that surely sent nothing, to nobody, leaves the email as it was, so an outage uses up no try and tells nothing.
-  private async giveBack(emailId: string): Promise<void> {
-    await rawMutate(
-      this.dataSource.manager,
-      `UPDATE failure_emails SET tries = tries - 1, failures = CASE WHEN tries > 1 THEN failures END
+      `UPDATE failure_emails SET tries = tries - $2, failures = CASE WHEN $3 THEN failures END
         WHERE id = $1 AND settled_at IS NULL`,
-      [emailId],
+      [emailId, tries, mayHaveGone],
     );
   }
 
-  private async refused(
-    waiting: Waiting,
-    { userId, to, as }: FailureRecipient,
-    { refused }: MailRecipientRefused,
-  ): Promise<void> {
-    if (refused === 'recipient') {
-      await noteRefusedAddress(sqlOver(this.dataSource.manager), userId, to);
-      const standIns = as === 'maker' && (await this.recipients.of(waiting)).some((p) => p.as === 'owner');
-      if (standIns) return this.passOn(waiting.emailId);
-    }
-    await this.close(waiting.emailId);
-    await this.counted(waiting.emailId);
+  // Nothing of it went out, so it takes none of the day's room, and unless its number told somebody else, whoever it goes to now is asked at once: not its reader, if they were `asked`.
+  private async toldNobody({ emailId, alertId, number }: Waiting, asked: boolean): Promise<void> {
+    await rawMutate(
+      this.dataSource.manager,
+      `UPDATE failure_emails SET settled_at = now(), tries = 0, failures = NULL, tried_at = CASE WHEN $2 THEN tried_at END
+        WHERE id = $1`,
+      [emailId, asked],
+    );
+    await rawMutate(
+      this.dataSource.manager,
+      `UPDATE failure_alerts SET next_email_at = now() WHERE id = $1 AND emails < $2`,
+      [alertId, number],
+    );
   }
 
   private async compose(workflowId: string, { as }: FailureRecipient, attempt: Try): Promise<MailContent> {

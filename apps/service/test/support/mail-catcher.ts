@@ -22,14 +22,14 @@ export interface Refusal {
   message: string;
 }
 
-/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, the recipients whose message it keeps and then hangs up on unanswered, the queue id its acceptance names. */
+/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, everybody's or one recipient's, the recipients whose message it keeps and then hangs up on unanswered, the queue id its acceptance names. */
 export interface MailCatcherOptions {
   port?: number;
   tls?: { key: string | Buffer; cert: string | Buffer; implicit: boolean };
   login?: { username: string; password: string };
   refuseSender?: Refusal;
   refuseRecipient?: (address: string) => Refusal | null;
-  refuseMessage?: Refusal;
+  refuseMessage?: Refusal | ((address: string) => Refusal | null);
   losesAnswer?: (address: string) => boolean;
   queuedAs?: string;
 }
@@ -156,8 +156,11 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
       const chunks: Buffer[] = [];
       stream.on('data', (chunk: Buffer) => chunks.push(chunk));
       stream.on('end', () => {
-        if (refuseMessage) {
-          callback(refusal(refuseMessage));
+        const [recipient] = session.envelope.rcptTo;
+        const refused =
+          typeof refuseMessage === 'function' ? refuseMessage(recipient?.address ?? '') : refuseMessage;
+        if (refused) {
+          callback(refusal(refused));
           return;
         }
         const raw = Buffer.concat(chunks).toString('utf8');

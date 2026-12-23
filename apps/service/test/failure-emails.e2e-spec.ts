@@ -68,6 +68,7 @@ describe('failure emails (e2e)', () => {
   let catcher: MailCatcher;
   let env: EnvConfig;
   const refused = new Map<string, Refusal>();
+  const unwanted = new Map<string, Refusal>();
   const silent = new Set<string>();
 
   const http = () => request(app.getHttpServer());
@@ -157,6 +158,7 @@ describe('failure emails (e2e)', () => {
                            next_email_at = next_email_at - ${back}`);
     await db.query(`UPDATE failure_emails SET created_at = created_at - ${back}, tried_at = tried_at - ${back},
                            settled_at = settled_at - ${back}, first_failed_at = first_failed_at - ${back}, last_failed_at = last_failed_at - ${back}`);
+    await db.query(`UPDATE refused_addresses SET refused_at = refused_at - ${back}`);
     await db.query(
       `UPDATE runtime_runs SET started_at = started_at - ${back}, finished_at = finished_at - ${back}`,
     );
@@ -179,6 +181,65 @@ describe('failure emails (e2e)', () => {
         [who.id],
       )
     ).rows;
+
+  // Runs `during`, given how often the provider was asked, with every message failing there before any is taken.
+  const whileDown = async (during: (asked: () => number) => Promise<void>): Promise<void> => {
+    const deliver = jest
+      .spyOn(app.get(Mailer)['transport']!, 'deliver')
+      .mockRejectedValue(new MailUnavailable('the server refused this login', true));
+    try {
+      await during(() => deliver.mock.calls.length);
+    } finally {
+      deliver.mockRestore();
+    }
+  };
+
+  const marked = async (who: Account): Promise<boolean> =>
+    (await db.query(`SELECT 1 FROM refused_addresses WHERE user_id = $1`, [who.id])).rowCount === 1;
+
+  const team = async () => {
+    const [owner, second, maker] = [await person('owner'), await person('second'), await person('maker')];
+    const org = await teamOf(owner);
+    await addMember(db, org, second.id, 'owner');
+    await addMember(db, org, maker.id, 'member');
+    return { owner, second, maker, org, flow: await flowOf(maker.id, org) };
+  };
+
+  const MINUTE = 60_000;
+  type Outage = MailCatcherOptions | 'closed' | MailError;
+  // Points the service at a server that behaves so for `during`, or meets `behaviour` in its place where a real one takes too long; what it was handed all the same.
+  const against = async (behaviour: Outage, during: () => Promise<void>): Promise<CaughtMail[]> => {
+    if (behaviour instanceof MailError) {
+      const spy = jest.spyOn(app.get(Mailer)['transport']!, 'deliver').mockRejectedValue(behaviour);
+      await during().finally(() => spy.mockRestore());
+      return [];
+    }
+    const { config } = app.get(Mailer)['transport'] as unknown as { config: { port: number } };
+    const broken = await startMailCatcher(behaviour === 'closed' ? {} : behaviour);
+    const { port } = config;
+    config.port = broken.port;
+    if (behaviour === 'closed') await broken.close();
+    try {
+      await during();
+    } finally {
+      config.port = port;
+      if (behaviour !== 'closed') await broken.close();
+    }
+    return broken.messages;
+  };
+  const every = async (step: number, minutes: number, until = () => false): Promise<number> => {
+    for (let passed = 0; passed <= minutes; passed += step) {
+      await pass();
+      if (until()) return passed;
+      await later(step * MINUTE + 1_000);
+    }
+    return Infinity;
+  };
+  const everyFiveMinutes = (minutes: number, until?: () => boolean): Promise<number> =>
+    every(5, minutes, until);
+  const refusing = (code: number, message: string): MailCatcherOptions => ({
+    refuseRecipient: () => ({ code, message }),
+  });
 
   // Deploys a webhook and one step, calls it, and waits for the run to fail there.
   const failForReal = async (maker: Account, step: ReturnType<typeof codeStep>, name: string) => {
@@ -216,6 +277,7 @@ describe('failure emails (e2e)', () => {
     await db.connect();
     catcher = await startMailCatcher({
       refuseRecipient: (address) => refused.get(address) ?? null,
+      refuseMessage: (address) => unwanted.get(address) ?? null,
       losesAnswer: (address) => silent.has(address),
     });
     app = await bootSsoApp(url, {
@@ -236,6 +298,7 @@ describe('failure emails (e2e)', () => {
     await db.query(`UPDATE runtime_runs SET failure_counted = true`);
     catcher.messages.length = 0;
     refused.clear();
+    unwanted.clear();
     silent.clear();
     env.failureEmailsPerDay = 20;
     env.runHistoryMaxAgeHours = 336;
@@ -477,14 +540,6 @@ describe('failure emails (e2e)', () => {
   });
 
   describe('who gets it', () => {
-    const team = async () => {
-      const [owner, second, maker] = [await person('owner'), await person('second'), await person('maker')];
-      const org = await teamOf(owner);
-      await addMember(db, org, second.id, 'owner');
-      await addMember(db, org, maker.id, 'member');
-      return { owner, second, maker, org, flow: await flowOf(maker.id, org) };
-    };
-
     it("goes to the maker alone; to every owner, told why, once the maker has left or their address isn't theirs", async () => {
       const { owner, second, maker, org, flow } = await team();
       await fail(flow);
@@ -597,18 +652,21 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(owner)).not.toContain('“Quiet” failed in production');
     }, 60_000);
 
-    it('a message refused for what it holds says nothing of the address: it is not tried again, and no owner is asked', async () => {
-      const { owner, maker, flow } = await team();
+    it('a message refused for what it holds says nothing of the address: the owners are asked, and the maker again next time', async () => {
+      const { owner, second, maker, flow } = await team();
+      const received = () => [maker, owner, second].map((who) => mailTo(who).length);
       const refusal = new MailRecipientRefused('the mail server refused the message (554 5.6.0)');
       const spy = jest.spyOn(app.get(Mailer)['transport']!, 'deliver').mockRejectedValueOnce(refusal);
       await fail(flow);
       await pass();
       spy.mockRestore();
+      expect(received()).toEqual([0, 1, 1]);
+      expect(await emailRows(maker)).toMatchObject([{ tries: 0, settled: true }]);
+      expect(await marked(maker)).toBe(false);
+      await later(24 * HOUR + 60_000);
+      await fail(flow);
       await pass();
-      expect([mailTo(maker).length, mailTo(owner).length]).toEqual([0, 0]);
-      expect(await emailRows(maker)).toMatchObject([{ tries: 1, settled: true }]);
-      const marked = await db.query(`SELECT 1 FROM refused_addresses WHERE user_id = $1`, [maker.id]);
-      expect(marked.rowCount).toBe(0);
+      expect(received()).toEqual([1, 1, 1]);
     });
 
     it('a refused address is still asked, once a day, where there is nobody else', async () => {
@@ -618,15 +676,13 @@ describe('failure emails (e2e)', () => {
       await fail(flow);
       await pass();
       await pass();
-      expect(await emailRows(maker)).toMatchObject([{ tries: 1, settled: true }]);
+      expect(await emailRows(maker)).toMatchObject([{ tries: 0, settled: true }]);
       refused.clear();
       await later(24 * HOUR + 60_000);
       await fail(flow);
       await pass();
       expect(mailTo(maker)).toHaveLength(1);
-      expect(
-        (await db.query(`SELECT 1 FROM refused_addresses WHERE user_id = $1`, [maker.id])).rowCount,
-      ).toBe(0);
+      expect(await marked(maker)).toBe(false);
     });
 
     it('goes to nobody when the maker turned it off, for this workflow or for all: the owners are not asked instead', async () => {
@@ -692,6 +748,21 @@ describe('failure emails (e2e)', () => {
       await fail(flow);
       await pass();
       expect(told()).toBe(2);
+    });
+
+    it('a maker who turns it off during an outage and on again after it still gets it, and no owner in their place', async () => {
+      const { owner, second, maker, flow } = await team();
+      await fail(flow);
+      await whileDown(async () => {
+        await pass();
+        await db.query(`INSERT INTO failure_email_opt_outs (user_id) VALUES ($1)`, [maker.id]);
+      });
+      await later(6 * 60_000);
+      await pass();
+      await db.query(`DELETE FROM failure_email_opt_outs WHERE user_id = $1`, [maker.id]);
+      await later(61 * 60_000);
+      await pass();
+      expect([maker, owner, second].map((who) => mailTo(who).length)).toEqual([1, 0, 0]);
     });
 
     it('an owner told late, once another turned it off during an outage, is told once', async () => {
@@ -837,6 +908,253 @@ describe('failure emails (e2e)', () => {
     }, 60_000);
   });
 
+  describe('an answer that names no mailbox', () => {
+    const RELAY = { code: 554, message: '5.7.1 <x>: Relay access denied' };
+    const failedTo = (...people: Account[]): number[] =>
+      people.map((who) => subjectsTo(who).filter((subject) => / failed /.test(subject)).length);
+    const hourly = async (hours: number, flow: Flow): Promise<void> => {
+      for (let hour = 0; hour < hours; hour++) {
+        await fail(flow);
+        await pass();
+        await later(HOUR + 1_000);
+      }
+    };
+    const switchOf = async (who: Account, org: string, flow: Flow) =>
+      (
+        await http()
+          .get(`/api/workflows/${flow.id}/failure-emails`)
+          .set('Authorization', `Bearer ${who.session}`)
+          .set('X-Org-Id', org)
+          .expect(200)
+      ).body.sent_as as string | null;
+
+    it('to everybody for four days marks nobody and uses up no email: once it ends the maker alone hears, and hears daily', async () => {
+      const { owner, second, maker, flow } = await team();
+      await against(refusing(550, 'Sender verify failed'), () => hourly(24 * 4, flow));
+      expect(await alertOf(flow)).toMatchObject({ emails: 0 });
+      expect(await everyFiveMinutes(10, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(5);
+      await everyFiveMinutes(30);
+      expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+      expect(mailTo(maker)[0]!.text).not.toContain('once a week');
+      expect(await Promise.all([maker, owner, second].map(marked))).toEqual([false, false, false]);
+    }, 60_000);
+
+    it('to everybody for nearly a day asks the owners too, once, and where it ends then the maker alone hears', async () => {
+      const { owner, second, maker, flow } = await team();
+      for (const who of [maker, owner, second]) refused.set(who.email, RELAY);
+      await fail(flow);
+      await pass();
+      await later(23 * HOUR + MINUTE);
+      await everyFiveMinutes(15);
+      for (const who of [maker, owner, second])
+        expect(await emailRows(who)).toMatchObject([{ tries: 0, settled: false }]);
+      refused.clear();
+      await everyFiveMinutes(60);
+      expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+    });
+
+    it('to the maker alone, asks the owners after a day, whose email then marks the maker’s address, and daily from then on', async () => {
+      const { owner, second, maker, org, flow } = await team();
+      refused.set(maker.email, RELAY);
+      await hourly(22, flow);
+      expect(failedTo(maker, owner, second)).toEqual([0, 0, 0]);
+      expect(await marked(maker)).toBe(false);
+      await hourly(2, flow);
+      expect(failedTo(maker, owner, second)).toEqual([0, 1, 1]);
+      expect(await marked(maker)).toBe(true);
+      expect(await switchOf(owner, org, flow)).toBe('owner');
+      await hourly(25, flow);
+      expect(failedTo(maker, owner, second)).toEqual([0, 2, 2]);
+    }, 60_000);
+
+    it('to the maker alone asks the owners at once where another’s email gets through after it', async () => {
+      const { owner, maker, flow } = await team();
+      const other = await person('through');
+      refused.set(maker.email, RELAY);
+      await fail(flow);
+      await count();
+      await later(1_000);
+      await fail(await flowOf(other.id, other.personalOrg));
+      await pass();
+      expect(failedTo(maker, other, owner)).toEqual([0, 1, 1]);
+      expect(await marked(maker)).toBe(true);
+    });
+
+    it('says nothing of the address where another’s got through before it, or where it gets through asked again', async () => {
+      const { owner, maker, flow } = await team();
+      const [before, after] = [await person('before'), await person('after')];
+      refused.set(maker.email, RELAY);
+      await fail(await flowOf(before.id, before.personalOrg));
+      await count();
+      await later(1_000);
+      await fail(flow);
+      await pass();
+      expect(failedTo(before, maker, owner)).toEqual([1, 0, 0]);
+      expect(await marked(maker)).toBe(false);
+
+      refused.clear();
+      const transport = app.get(Mailer)['transport']!;
+      const deliver = transport.deliver.bind(transport);
+      const once = new MailRecipientRefused('the mail server refused the recipient', 'recipient', 'unclear');
+      const spy = jest.spyOn(transport, 'deliver');
+      spy.mockImplementation((mail) => {
+        if (mail.to !== maker.email) return deliver(mail);
+        spy.mockImplementation(deliver);
+        return Promise.reject(once);
+      });
+      await later(6 * MINUTE);
+      await db.query(`DELETE FROM failure_emails WHERE user_id = $1`, [maker.id]);
+      await db.query(
+        `UPDATE failure_alerts SET next_email_at = now() - interval '1 minute' WHERE workflow_id = $1`,
+        [flow.id],
+      );
+      await fail(await flowOf(after.id, after.personalOrg));
+      await pass();
+      spy.mockRestore();
+      expect(failedTo(after, maker, owner)).toEqual([1, 1, 0]);
+      expect(await marked(maker)).toBe(false);
+    });
+
+    it('to the maker’s message marks no address, and an owner told instead can turn it off', async () => {
+      const { owner, second, maker, org, flow } = await team();
+      unwanted.set(maker.email, { code: 554, message: '5.7.1 Message rejected' });
+      await hourly(24, flow);
+      expect(failedTo(maker, owner, second)).toEqual([0, 1, 1]);
+      expect(await marked(maker)).toBe(false);
+      expect([await switchOf(maker, org, flow), await switchOf(owner, org, flow)]).toEqual([
+        'maker',
+        'owner',
+      ]);
+      const stranger = await flowOf(maker.id, org, 'Another');
+      expect(await switchOf(owner, org, stranger)).toBeNull();
+    }, 60_000);
+
+    it('asking for later marks no address: the maker gets it at a later try, or the owners once its tries are used up', async () => {
+      const { owner, maker, flow } = await team();
+      const other = await person('at-once');
+      refused.set(maker.email, { code: 450, message: '4.7.1 Greylisted' });
+      const together = async () => {
+        await fail(flow);
+        await count();
+        await later(1_000);
+        await fail(await flowOf(other.id, other.personalOrg, `Beside ${mailTo(other).length}`));
+        await pass();
+      };
+      await together();
+      expect(failedTo(other, maker, owner)).toEqual([1, 0, 0]);
+      refused.clear();
+      await later(6 * MINUTE);
+      await pass();
+      expect(failedTo(other, maker, owner)).toEqual([1, 1, 0]);
+
+      await later(25 * HOUR);
+      refused.set(maker.email, { code: 452, message: '4.2.2 Mailbox full' });
+      await together();
+      for (const minutes of [6, 361]) {
+        expect(failedTo(maker, owner)).toEqual([1, 0]);
+        await later(minutes * MINUTE);
+        await pass();
+      }
+      expect(failedTo(maker, owner)).toEqual([1, 1]);
+      expect(await marked(maker)).toBe(false);
+    });
+  });
+
+  describe('an address refused for good', () => {
+    const GONE = { code: 550, message: '5.1.1 No such user' };
+    const told = (...people: Account[]): number[] => people.map((who) => mailTo(who).length);
+
+    it('makes room for the next owners at once, and what was refused takes none of the day’s', async () => {
+      env.failureEmailsPerDay = 3;
+      const { owner, second, maker, org, flow } = await team();
+      const more = [await person('third'), await person('fourth'), await person('fifth')];
+      for (const [i, who] of more.entries())
+        await addMember(db, org, who.id, 'owner', new Date(Date.now() + (i + 1) * MINUTE));
+      const owners = [owner, second, ...more];
+      for (const who of [maker, ...owners.slice(0, 3)]) refused.set(who.email, GONE);
+      await fail(flow);
+      await pass();
+      expect(told(maker, ...owners)).toEqual([0, 0, 0, 0, 1, 1]);
+      expect(await alertOf(flow)).toMatchObject({ emails: 1 });
+    });
+
+    it('is asked once more, and no more that day, where the owners’ emails are refused too', async () => {
+      const { owner, second, maker, flow } = await team();
+      refused.set(maker.email, GONE);
+      await fail(flow);
+      await pass();
+      expect(told(maker, owner, second)).toEqual([0, 1, 1]);
+      await later(24 * HOUR + MINUTE);
+      await fail(flow);
+      const transport = app.get(Mailer)['transport']!;
+      const deliver = transport.deliver.bind(transport);
+      const spy = jest.spyOn(transport, 'deliver');
+      spy.mockImplementation((mail) =>
+        mail.to === maker.email
+          ? deliver(mail)
+          : Promise.reject(new MailRecipientRefused('the mail server refused the message')),
+      );
+      for (let i = 0; i < 4; i++) {
+        await pass();
+        await later(2 * HOUR);
+      }
+      const asked = spy.mock.calls.map(([mail]) => mail.to);
+      spy.mockRestore();
+      expect(asked.sort()).toEqual([maker, owner, second].map((who) => who.email).sort());
+      expect(await alertOf(flow)).toMatchObject({ emails: 1 });
+    });
+
+    it('is asked again beside the owners once a week, until it gets through', async () => {
+      const { owner, second, maker, flow } = await team();
+      const day = async () => {
+        await later(24 * HOUR + MINUTE);
+        await fail(flow);
+        await db.query(`UPDATE failure_alerts SET next_email_at = now() - interval '1 minute'`);
+        await pass();
+      };
+      const deliver = jest.spyOn(app.get(Mailer)['transport']!, 'deliver');
+      const asked = () => deliver.mock.calls.filter(([mail]) => mail.to === maker.email).length;
+      refused.set(maker.email, GONE);
+      await fail(flow);
+      await pass();
+      for (let i = 0; i < 6; i++) await day();
+      expect([asked(), ...told(owner, second)]).toEqual([1, 7, 7]);
+      await day();
+      expect([asked(), ...told(owner, second)]).toEqual([2, 8, 8]);
+      await day();
+      expect([asked(), ...told(owner, second)]).toEqual([2, 9, 9]);
+      expect(await marked(maker)).toBe(true);
+
+      refused.clear();
+      for (let i = 0; i < 6; i++) await day();
+      deliver.mockRestore();
+      expect(told(maker, owner, second)).toEqual([1, 15, 15]);
+      expect(await marked(maker)).toBe(false);
+      await day();
+      expect(told(maker, owner, second)).toEqual([2, 15, 15]);
+    }, 60_000);
+
+    it('is asked before the owners in that week’s email, so theirs show whom a refusal was about', async () => {
+      const { owner, second, maker, org, flow } = await team();
+      const third = await person('third');
+      await addMember(db, org, third.id, 'owner');
+      refused.set(maker.email, GONE);
+      await fail(flow);
+      await pass();
+      await later(7 * 24 * HOUR + MINUTE);
+      refused.set(maker.email, { code: 554, message: '5.7.1 <x>: Relay access denied' });
+      await fail(flow);
+      await pass();
+      expect(told(owner, second, third)).toEqual([2, 2, 2]);
+      expect((await emailRows(maker)).at(-1)).toMatchObject({ tries: 0, settled: true });
+      const { rows } = await db.query(
+        `SELECT refused_at > now() - interval '1 minute' AS now FROM refused_addresses WHERE user_id = $1`,
+        [maker.id],
+      );
+      expect(rows).toEqual([{ now: true }]);
+    });
+  });
+
   describe('a stop or a provider in the way', () => {
     it('an email claimed and never tried is sent by the next pass, saying what is true by then', async () => {
       const maker = await person('claimed');
@@ -893,6 +1211,41 @@ describe('failure emails (e2e)', () => {
       }
     });
 
+    it('one whose answer was lost may have gone out: it is repeated as it was after an outage too, and refused then, nobody else is told of the same', async () => {
+      const { owner, second, maker, flow } = await team();
+      silent.add(maker.email);
+      await fail(flow);
+      await pass();
+      silent.clear();
+      await fail(flow);
+      await later(6 * 60_000);
+      await whileDown(async (asked) => {
+        await pass();
+        expect(asked()).toBe(1);
+      });
+      await later(6 * 60_000);
+      await pass();
+      expect(subjectsTo(maker)).toEqual(Array(2).fill('“Send invoices” failed in production'));
+
+      const other = await flowOf(maker.id, flow.org, 'Other');
+      silent.add(maker.email);
+      await fail(other);
+      await pass();
+      silent.clear();
+      refused.set(maker.email, { code: 550, message: '5.1.1 No such user' });
+      await later(6 * 60_000);
+      await pass();
+      await pass();
+      expect(subjectsTo(maker).filter((subject) => subject.includes('Other'))).toHaveLength(1);
+      expect(mailTo(owner).length + mailTo(second).length).toBe(0);
+      // Either may have arrived, so each takes one of the day's.
+      expect(await emailRows(maker)).toMatchObject(Array(2).fill({ tries: 2, settled: true }));
+      await later(24 * HOUR);
+      await fail(other);
+      await pass();
+      expect(subjectsTo(owner)).toEqual(['“Other” failed 2 times in production']);
+    });
+
     it('one whose answers were all lost is not followed by another until it fails again and a day has passed since the last try', async () => {
       const maker = await person('lost-late');
       const flow = await flowOf(maker.id, maker.personalOrg);
@@ -944,40 +1297,6 @@ describe('failure emails (e2e)', () => {
     });
 
     describe('five hours without mail lose nobody their email:', () => {
-      const MINUTE = 60_000;
-      type Outage = MailCatcherOptions | 'closed' | MailError;
-      // Points the service at a server that behaves so for `during`, or meets `behaviour` in its place where a real one takes too long; what it was handed all the same.
-      const against = async (behaviour: Outage, during: () => Promise<void>): Promise<CaughtMail[]> => {
-        if (behaviour instanceof MailError) {
-          const spy = jest.spyOn(app.get(Mailer)['transport']!, 'deliver').mockRejectedValue(behaviour);
-          await during().finally(() => spy.mockRestore());
-          return [];
-        }
-        const { config } = app.get(Mailer)['transport'] as unknown as { config: { port: number } };
-        const broken = await startMailCatcher(behaviour === 'closed' ? {} : behaviour);
-        const { port } = config;
-        config.port = broken.port;
-        if (behaviour === 'closed') await broken.close();
-        try {
-          await during();
-        } finally {
-          config.port = port;
-          if (behaviour !== 'closed') await broken.close();
-        }
-        return broken.messages;
-      };
-      const everyFiveMinutes = async (minutes: number, until = () => false): Promise<number> => {
-        for (let passed = 0; passed <= minutes; passed += 5) {
-          await pass();
-          if (until()) return passed;
-          await later(5 * MINUTE + 1_000);
-        }
-        return Infinity;
-      };
-      const refusing = (code: number, message: string): MailCatcherOptions => ({
-        refuseRecipient: () => ({ code, message }),
-      });
-
       it.each<[string, Outage, number, number]>([
         ['nothing listens', 'closed', 5, 0],
         [
@@ -991,6 +1310,57 @@ describe('failure emails (e2e)', () => {
         ['a refused sender', { refuseSender: { code: 550, message: '5.1.8 Sender unknown' } }, 5, 0],
         ['451 to every recipient', refusing(451, '4.3.0 Temporary system problem'), 5, 0],
         ['no relaying for anybody', refusing(554, '5.7.1 Relay access denied'), 5, 0],
+        [
+          'Postfix, the sender’s domain unknown, to every recipient',
+          refusing(550, '5.1.8 <no-reply@e2e.local>: Sender address rejected: Domain not found'),
+          5,
+          0,
+        ],
+        [
+          'Postfix, the sender’s domain not looked up, to every recipient',
+          refusing(450, '4.1.8 <no-reply@e2e.local>: Sender address rejected: Domain not found'),
+          5,
+          0,
+        ],
+        [
+          'Postfix, the sender in no list of its own, to every recipient',
+          refusing(
+            550,
+            '5.1.0 <no-reply@e2e.local>: Sender address rejected: User unknown in virtual mailbox table',
+          ),
+          5,
+          0,
+        ],
+        ['Exim, the sender not verified, to every recipient', refusing(550, 'Sender verify failed'), 5, 0],
+        [
+          'Gmail, the day’s limit used up, to every message',
+          { refuseMessage: { code: 550, message: '5.4.5 Daily user sending limit exceeded.' } },
+          5,
+          0,
+        ],
+        [
+          'SES, the day’s limit used up, to every message',
+          { refuseMessage: { code: 454, message: 'Throttling failure: Daily message quota exceeded.' } },
+          5,
+          0,
+        ],
+        [
+          'SES, an address not verified, to every message',
+          { refuseMessage: { code: 554, message: 'Message rejected: Email address is not verified.' } },
+          5,
+          0,
+        ],
+        [
+          'SendGrid, the sender not verified, to every message',
+          {
+            refuseMessage: {
+              code: 550,
+              message: 'The from address does not match a verified Sender Identity.',
+            },
+          },
+          5,
+          0,
+        ],
         ['every answer lost once the message was handed over', { losesAnswer: () => true }, 65, 2],
       ])(
         '%s',
@@ -999,7 +1369,8 @@ describe('failure emails (e2e)', () => {
             const people =
               label === 'alone' ? [await person(label)] : [await person('both-a'), await person('both-b')];
             for (const who of people) await fail(await flowOf(who.id, who.personalOrg));
-            const handedOver = await against(behaviour, async () => void (await everyFiveMinutes(300)));
+            const step = copies > 0 || behaviour instanceof MailError ? 5 : 30;
+            const handedOver = await against(behaviour, async () => void (await every(step, 300)));
             for (const who of people) {
               expect(handedOver.filter((mail) => mail.to.includes(who.email))).toHaveLength(copies);
             }
@@ -1074,28 +1445,18 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(maker)).toEqual(['“Send invoices” failed 2 times in production']);
     });
 
-    // Runs `during`, given how often the provider was asked, with every message failing there before any is taken.
-    const whileDown = async (during: (asked: () => number) => Promise<void>): Promise<void> => {
-      const deliver = jest
-        .spyOn(app.get(Mailer)['transport']!, 'deliver')
-        .mockRejectedValue(new MailUnavailable('the server refused this login', true));
-      try {
-        await during(() => deliver.mock.calls.length);
-      } finally {
-        deliver.mockRestore();
-      }
-    };
-
     it('a refused address is not tried again, and the emails after it go', async () => {
       const [gone, fine] = [await person('gone'), await person('fine')];
       refused.set(gone.email, { code: 550, message: 'No such user' });
       await fail(await flowOf(gone.id, gone.personalOrg));
+      await count();
+      await later(1_000);
       await fail(await flowOf(fine.id, fine.personalOrg));
       await pass();
       await later(6 * 60_000);
       await pass();
       expect(mailTo(fine)).toHaveLength(1);
-      expect(await emailRows(gone)).toMatchObject([{ tries: 1, settled: true }]);
+      expect(await emailRows(gone)).toMatchObject([{ tries: 0, settled: true }]);
     });
 
     it('a full mailbox holds nobody up, however many there are: each is tried three times, and a try is never given back', async () => {
@@ -1121,7 +1482,8 @@ describe('failure emails (e2e)', () => {
       expect(full.map((who) => mailTo(who).length)).toEqual([1, 0]);
       await later(HOUR);
       await pass();
-      expect(await emailRows(full[1]!)).toMatchObject([{ tries: 3, settled: false }]);
+      expect(await emailRows(full[1]!)).toMatchObject([{ tries: 0, settled: true }]);
+      expect(await marked(full[1]!)).toBe(false);
     });
 
     it('a silence is the provider’s once the next message meets it too, and otherwise that one address’s, which uses up its tries and holds nobody up', async () => {

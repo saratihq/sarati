@@ -752,9 +752,9 @@ describe('invite mail (e2e)', () => {
       ],
       [
         'a recipient unknown there',
-        { refuseRecipient: () => ({ code: 550, message: 'No such user' }) },
+        { refuseRecipient: () => ({ code: 550, message: '5.1.1 No such user' }) },
         MailRecipientRefused,
-        'Email could not be sent: the mail server refused the recipient (550)',
+        'Email could not be sent: the mail server refused the recipient (550 5.1.1)',
         'message',
       ],
       [
@@ -765,8 +765,8 @@ describe('invite mail (e2e)', () => {
         'unclear',
       ],
       [
-        'to relay, with no code of its own',
-        { refuseRecipient: () => ({ code: 550, message: 'relay not permitted' }) },
+        'a recipient, with no code that names it',
+        { refuseRecipient: () => ({ code: 550, message: 'No such user' }) },
         MailRecipientRefused,
         'Email could not be sent: the mail server refused the recipient (550)',
         'unclear',
@@ -802,6 +802,29 @@ describe('invite mail (e2e)', () => {
         }
       },
     );
+
+    it.each<[string, 'recipient' | 'message', string, MailError['concerns']]>([
+      ['5.1.1 No such user', 'recipient', 'recipient', 'message'],
+      ['5.1.10 The domain takes no mail', 'recipient', 'recipient', 'message'],
+      ['5.2.1 Mailbox disabled', 'recipient', 'recipient', 'message'],
+      ['5.1.1 No such user', 'message', 'recipient', 'message'],
+      ['5.1.0 Sender address rejected', 'recipient', 'recipient', 'unclear'],
+      ['5.1.8 Sender address rejected', 'recipient', 'recipient', 'unclear'],
+      ['Sender verify failed', 'recipient', 'recipient', 'unclear'],
+      ['5.4.5 Daily user sending limit exceeded', 'message', 'message', 'unclear'],
+    ])('reads 550 %s to the %s as a refused %s, about: %s', async (answer, at, refused, concerns) => {
+      const refusal = { code: 550, message: answer };
+      const catcher = await startMailCatcher(
+        at === 'recipient' ? { refuseRecipient: () => refusal } : { refuseMessage: refusal },
+      );
+      try {
+        await expect(
+          new SmtpTransport(config(catcher.port), 'localhost').deliver(MESSAGE),
+        ).rejects.toMatchObject({ name: 'MailRecipientRefused', refused, concerns });
+      } finally {
+        await catcher.close();
+      }
+    });
 
     describe('says whether a failure surely sent nothing:', () => {
       const failure = async (port: number, over: Partial<SmtpConfig> = {}): Promise<MailError> => {

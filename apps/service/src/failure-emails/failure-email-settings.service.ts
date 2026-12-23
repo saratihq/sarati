@@ -52,12 +52,11 @@ export class FailureEmailSettingsService {
   async forWorkflow(principal: UserPrincipal, workflowId: string): Promise<WorkflowFailureEmailSetting> {
     const workflow = await this.access.require(principal, workflowId, 'read');
     const userId = principal.user.id;
-    const [off, allOff, people] = await Promise.all([
+    const [off, allOff, sentAs] = await Promise.all([
       this.isOff(userId, workflowId),
       this.isOff(userId, null),
-      this.off ? [] : this.recipients.of(workflow),
+      this.off ? null : this.recipients.standingOf(userId, workflow),
     ]);
-    const sentAs = people.find((person) => person.userId === userId)?.as ?? null;
     return { on: !off, sent_as: sentAs, all_off: allOff };
   }
 

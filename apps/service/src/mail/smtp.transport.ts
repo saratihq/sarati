@@ -17,7 +17,7 @@ export type SmtpConfig = Extract<MailTransportConfig, { kind: 'smtp' }>;
 const CONNECT_TIMEOUT_MS = 10_000;
 const GREETING_TIMEOUT_MS = 10_000;
 const SOCKET_TIMEOUT_MS = 20_000;
-// A reply to the recipient or to the message itself is about this message alone, unless it is 421, which closes the whole session.
+// Only a reply to the recipient or to the message itself can be about this message alone, unless it is 421, which closes the whole session.
 const PER_MESSAGE_COMMANDS: ReadonlySet<string> = new Set(['RCPT TO', 'DATA']);
 const TLS_LABELS: Record<SmtpTls, string> = {
   implicit: 'TLS',
@@ -25,8 +25,8 @@ const TLS_LABELS: Record<SmtpTls, string> = {
   'starttls-if-offered': 'STARTTLS when offered',
 };
 
-// Its own state, its network or its rules, as against relaying, may stop every message where an unknown or full mailbox stops one.
-const OF_THE_SERVER = /^\d{3}[ -](?:[45]\.[37]|4\.[45])\.|\brelay/i;
+// It says the mailbox or its domain is unknown or moved, or takes no mail. Any other reply may be to a sender, a spent limit or a rule that stops every message.
+const NAMES_THE_MAILBOX = /^\d{3}[ -][45]\.(?:1\.(?:1|2|3|6|10)|2\.\d{1,3})\b/;
 
 function replyOf(err: NodemailerError): string | null {
   if (!err.responseCode) return null;
@@ -34,21 +34,19 @@ function replyOf(err: NodemailerError): string | null {
   return enhanced ? `${err.responseCode} ${enhanced}` : String(err.responseCode);
 }
 
-/** A nodemailer failure as a {@link MailError} naming only the reply codes, or the cleaned reason when there are none: a reply about this message alone fails only it, one the server's rules may give everybody and a silence after the server let it in leave that open, anything else fails every message. It surely sent nothing unless the message was `handedOver` and no refusal answered it. */
+/** A nodemailer failure as a {@link MailError} naming only the reply codes, or the cleaned reason when there are none: a reply that names the mailbox fails only this message, any other to it and a silence after the server let it in leave open whether every message fails, anything else fails every message. It surely sent nothing unless the message was `handedOver` and no refusal answered it. */
 function smtpFailure(err: unknown, handedOver: boolean): MailError {
   const failure = err as NodemailerError;
   const reply = replyOf(failure);
   const surelyUnsent = !handedOver || (failure.responseCode ?? 0) >= 400;
   const concerns = handedOver && !reply ? 'unclear' : 'everybody';
   if (reply && failure.responseCode !== 421 && PER_MESSAGE_COMMANDS.has(failure.command ?? '')) {
-    const servers = OF_THE_SERVER.test(failure.response ?? '');
-    if (!failure.permanent) {
-      return new MailThrottled(`the mail server answered ${reply}`, servers ? 'unclear' : 'message');
-    }
+    const named = NAMES_THE_MAILBOX.test(failure.response ?? '');
+    const about = named ? 'message' : 'unclear';
+    if (!failure.permanent) return new MailThrottled(`the mail server answered ${reply}`, about);
     const refused = failure.command === 'RCPT TO' ? 'recipient' : 'message';
     const reason = `the mail server refused the ${refused} (${reply})`;
-    if (servers) return new MailRecipientRefused(reason, 'message', 'unclear');
-    return new MailRecipientRefused(reason, refused);
+    return new MailRecipientRefused(reason, named ? 'recipient' : refused, about);
   }
   if (failure.code === 'EAUTH') {
     return new MailUnavailable(

@@ -15,7 +15,7 @@ const UNAVAILABLE = {
 
 function lineOf({ unavailable, address_refused }: api.FailureEmailSetting): string {
   if (unavailable) return UNAVAILABLE[unavailable];
-  if (address_refused) return "Your mail server refused our last email to you. Check your address under Profile.";
+  if (address_refused) return "Your mail server refused our last email to you. Check your address under Profile, or ask whoever runs Sarati.";
   return "For runs a trigger started. At most one a day for each workflow and environment.";
 }
 
