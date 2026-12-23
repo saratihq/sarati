@@ -56,6 +56,11 @@ const plan = (nodes: DagNode[]): DagPlan => ({ id: 'dag', nodes });
 describe('DagInterpreter (gating scheduler)', () => {
   const interpreter = new DagInterpreter(echoProvider());
 
+  it('runs nothing of a plan its compile left without steps', async () => {
+    const plan: DagPlan = { id: 'p', nodes: [], tooLarge: '10,000 steps' };
+    await expect(interpreter.run(plan, { externalUserId: 'u' })).rejects.toThrow('more than 10,000 steps');
+  });
+
   it('runs a linear chain and passes an upstream output into a downstream step', async () => {
     const result = await interpreter.run(
       plan([action('a'), action('b', { up: '{{a.ran}}' }, [guard('a')])]),

@@ -14,7 +14,7 @@ import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
-import { planRefusal } from '../runtime/plan-size';
+import { PlanRoom, planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
@@ -349,9 +349,10 @@ export function runVerdict(
   ir: Record<string, unknown>,
   workflowId?: string,
 ): { problem: ValidationError | null; warnings: ValidationError[] } {
-  const { plan, problem } = compiled(ir, workflowId);
-  if (problem) return { problem, warnings: [] };
-  const tooLarge = contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+  const called = contractOfDocument(ir, 'workflow') !== null;
+  const { plan, problem } = compiled(ir, workflowId, called ? null : new PlanRoom());
+  if (!plan) return { problem, warnings: [] };
+  const tooLarge = called ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
   const warnings = nameClashWarnings(ir, plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
@@ -360,8 +361,13 @@ export function runVerdict(
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
   const refusal = planRefusal(plan);
-  return refusal && { code: String(refusal.details?.code), message: refusal.message };
+  return refusal && sizeRefusal(refusal);
 }
+
+const sizeRefusal = (refusal: DomainError): ValidationError => ({
+  code: String(refusal.details?.code),
+  message: refusal.message,
+});
 
 /** Each loop a chat's visitor would be answered with: they read one entry a round, not a reply. */
 function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
@@ -564,8 +570,9 @@ function warnAt(nodes: DocNode[], code: string, message: (name: string) => strin
 function compiled(
   ir: Record<string, unknown>,
   workflowId: string | undefined,
-): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError } {
-  const refused = (problem: ValidationError) => ({ plan: null, problem });
+  room: PlanRoom | null,
+): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError; tooLarge: boolean } {
+  const refused = (problem: ValidationError, tooLarge = false) => ({ plan: null, problem, tooLarge });
   if (!Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) {
     return refused({
       code: 'invalid_workflow_structure',
@@ -574,8 +581,9 @@ function compiled(
     });
   }
   try {
-    return { plan: compileForRun(ir as unknown as WorkflowIR, workflowId), problem: null };
+    return { plan: compileForRun(ir as unknown as WorkflowIR, workflowId, room), problem: null };
   } catch (err) {
+    if (err instanceof PlanTooLarge) return refused(sizeRefusal(err), true);
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
     const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
     const node = nodesOf(ir).find((candidate) => candidate.id === nodeId);
@@ -711,10 +719,10 @@ function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workf
   // Nothing past the count reads the document.
   if (tooLarge) {
     const unread = { warnings: [], ref_warnings: [], unconfigured_connections: [] };
-    return { report: { valid: false, errors: [tooLarge], ...unread }, plan: null, told: new Map() };
+    return { report: { valid: false, errors: [tooLarge], ...unread }, plan: null, tooLarge, told: new Map() };
   }
   const judged = gate(ir, facts, workflowId);
-  const error = judged.plan && planSizeProblem(judged.plan);
+  const error = judged.tooLarge ?? (judged.plan && planSizeProblem(judged.plan));
   if (!error) return judged;
   const errors = [...judged.report.errors, error];
   return { ...judged, report: { ...judged.report, valid: false, errors } };
@@ -732,6 +740,8 @@ export function validateAuthoredIr(
 interface Judged {
   report: ValidationReport;
   plan: DagPlan | null;
+  /** Why it has no plan, when it is only that it came to more than a run may start on: no fault of the document itself. */
+  tooLarge: ValidationError | null;
   told: ReadonlyMap<ValidationError, unknown>;
 }
 
@@ -743,7 +753,9 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
-  const { plan, problem } = compiled(ir, workflowId);
+  const outcome = compiled(ir, workflowId, new PlanRoom());
+  const { plan, problem } = outcome;
+  const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
@@ -755,8 +767,9 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
         ]
       : [],
   );
-  if (problem) errors.push(problem);
-  else {
+  if (problem) {
+    if (!tooLarge) errors.push(problem);
+  } else {
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...told.keys());
@@ -769,7 +782,7 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
     ref_warnings: refWarningsOf(ir, facts),
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
-  return { report, plan, told };
+  return { report, plan, tooLarge, told };
 }
 
 /** What each warning a save of a document gives is about, however it is worded: what later edits of the document are judged against. */

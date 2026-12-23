@@ -182,6 +182,8 @@ export interface DagPlan {
   vars?: VariableUse[];
   /** A Code step mentions `$vars`, so its run is given every variable set where it runs beside those named in `vars`. */
   allVars?: true;
+  /** Set on a plan its compile left without steps, as it came to more than this: `planRefusal` refuses it, and nothing runs it. */
+  tooLarge?: string;
 }
 
 // No step can have this id: a "#" is refused in one.

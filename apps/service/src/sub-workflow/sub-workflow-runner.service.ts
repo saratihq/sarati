@@ -99,7 +99,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     // backstop for a self-reference already stored in a version document.
     let plan: DagPlan;
     try {
-      plan = this.compiler.compile(ir, wf.id);
+      plan = this.compiler.compileCalled(ir, wf.id);
     } catch (err) {
       throw cannotRun(wf, err);
     }

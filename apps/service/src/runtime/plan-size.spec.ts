@@ -1,6 +1,6 @@
 import { type DagPlan, scopeStart } from './dag-plan';
 import { MAX_PLAN_BYTES, MAX_PLAN_STEPS, planRefusal } from './plan-size';
-import { isDataRefusal, jsonBytesExceed } from './stored-data';
+import { isDataRefusal, jsonBytesExceed, startHeldBytes } from './stored-data';
 
 const sentence = (most: string): string =>
   `This workflow is too large to run: its steps and the error paths they share come to more than ${most}. Let fewer steps share a long error path, or split the workflow.`;
@@ -103,6 +103,28 @@ describe('planRefusal', () => {
     }
     for (const plan of [loops, paths])
       expect(planRefusal(plan)).toMatchObject({ status: 400, details: { code: 'data_too_deep' } });
+  });
+
+  it('judges a plan once, and what it holds comes to the same as counted anew', () => {
+    const plan = sharedPath(100, 60, 'é'.repeat(40));
+    let read = 0;
+    const [first] = plan.nodes;
+    Object.defineProperty(plan.nodes, 0, { enumerable: true, get: () => (read++, first) });
+    expect(planRefusal(plan)).toBeNull();
+    const once = read;
+    expect([planRefusal(plan), jsonBytesExceed(plan, MAX_PLAN_BYTES)]).toEqual([null, false]);
+    const held = startHeldBytes({ plan }, true);
+    expect(read).toBe(once);
+    expect(held).toBe(startHeldBytes({ plan: structuredClone(plan) }, true));
+    expect(jsonBytesExceed(plan, Buffer.byteLength(JSON.stringify(plan)) - 1)).toBe(true);
+  });
+
+  it('refuses a plan its compile gave up, whatever is left of it', () => {
+    const plan = { id: 'plan', nodes: [], tooLarge: '10,000 steps' };
+    expect(planRefusal(plan)).toMatchObject({
+      message: sentence('10,000 steps'),
+      details: { code: 'plan_too_large' },
+    });
   });
 
   it('refuses a plan of many large copies', () => {

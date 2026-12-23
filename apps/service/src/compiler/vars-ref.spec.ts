@@ -271,6 +271,17 @@ describe('which variables a workflow reads', () => {
     };
     const kinds = Object.keys(KINDS);
     const seen = { compiled: 0, asBoth: 0 };
+    // Beside each drawing, more than a run may hold, so that its steps are read one by one.
+    const row = (prefix: string) =>
+      Array.from({ length: 100 }, (_, i) => step({ texts: ['x'] }, 'text.concat', `${prefix}${i}`));
+    const [sharing, path] = [row('sharing'), row('path')];
+    const large = {
+      nodes: [...sharing, ...path],
+      edges: [
+        ...sharing.map(({ id }) => wire(id, 'path0', 'error')),
+        ...path.slice(1).map(({ id }, i) => wire(`path${i}`, id)),
+      ],
+    };
     while (seen.compiled < 4000) {
       const steps = Array.from({ length: 3 + roll(5) }, (_, i) => {
         const kind = kinds[roll(kinds.length)]!;
@@ -295,11 +306,41 @@ describe('which variables a workflow reads', () => {
       if (edges.some((e) => e.port_type !== 'tool' && tools.has(e.target_node_id))) seen.asBoth += 1;
       const read = [...new Set([...plan.matchAll(/\{\{vars\$\.(\w+)\}\}/g)].map(([, name]) => name!))];
       const used = varsUsedBy(doc(nodes, edges)).map(({ name }) => name);
-      if (used.sort().join() !== read.sort().join()) {
-        throw new Error(`reads ${read.join()}, named ${used.join()}: ${JSON.stringify({ nodes, edges })}`);
+      const tooLarge = doc([...nodes, ...large.nodes], [...edges, ...large.edges]);
+      const usedThere = varsUsedBy(tooLarge).map(({ name }) => name);
+      // Only a tool can be named for more there than it reads.
+      const more = usedThere.filter((name) => !read.includes(name) && !tools.has(name.replace('v', 'n')));
+      const missed = read.filter((name) => !usedThere.includes(name));
+      if (used.sort().join() !== read.sort().join() || more.length > 0 || missed.length > 0) {
+        throw new Error(
+          `reads ${read.join()}, named ${used.join()}, too large ${usedThere.join()}: ${JSON.stringify({ nodes, edges })}`,
+        );
       }
+      if (seen.compiled === 1) expect(() => compileWorkflowIrDag(tooLarge)).toThrow('too large to run');
     }
     expect(seen.asBoth).toBeGreaterThan(100);
+  });
+
+  it('are found in a drawing too large for a run without going through each copy of an error path', () => {
+    const [sharing, own, path] = ['a', 'b', 'c'].map((prefix) =>
+      Array.from({ length: 300 }, (_, i) => step({ text: v(prefix) }, undefined, `${prefix}${i}`)),
+    );
+    let looks = 0;
+    Object.defineProperty(path![0]!, 'node_type', {
+      enumerable: true,
+      get: () => {
+        looks += 1;
+        return 'slack.send_message';
+      },
+    });
+    // Each has a first step of its own on its error output, so no two copies are the same.
+    const edges = [
+      ...sharing!.flatMap(({ id }, i) => [wire(id, `b${i}`, 'error'), wire(`b${i}`, 'c0')]),
+      ...path!.slice(1).map(({ id }, i) => wire(`c${i}`, id)),
+    ];
+    const used = varsUsedBy(doc([...sharing!, ...own!, ...path!], edges));
+    expect(used).toHaveLength(900);
+    expect(looks).toBeLessThan(300);
   });
 
   it('leaves out what names no variable', () => {

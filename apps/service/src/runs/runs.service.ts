@@ -9,6 +9,7 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
+import { withoutErrorOutputs } from '../compiler/compile-ir-dag';
 import { varsUsedByAgent } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
@@ -1306,6 +1307,9 @@ export class RunsService implements OnApplicationShutdown {
     try {
       await this.assertRunnableSize(ir, opts);
       plan = this.compiler.compile(ir);
+      // Its one step is run without the rest, so how often the others share an error path is no matter.
+      if (plan.tooLarge) plan = this.compiler.compile(withoutErrorOutputs(ir));
+      if (plan.tooLarge) throw planRefusal(plan)!;
     } catch (err) {
       this.closeAgentChannel(opts.chatChannelKey);
       throw new DomainError(`Workflow can't compile: ${errorMessage(err)}`, 400);

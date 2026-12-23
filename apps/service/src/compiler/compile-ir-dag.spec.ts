@@ -9,7 +9,8 @@ import type {
   DagSwitchNode,
   DagWhileNode,
 } from '../runtime/dag-plan';
-import { compileWorkflowIrDag } from './compile-ir-dag';
+import { MAX_PLAN_BYTES, PlanRoom, planRefusal } from '../runtime/plan-size';
+import { compileWorkflowIrDag, withoutErrorOutputs } from './compile-ir-dag';
 
 // A native public action compiles directly, keeping the fixtures about topology.
 const ACTION = 'text.concat';
@@ -811,5 +812,62 @@ describe('an error lane several steps share', () => {
     expect(b!.onErrorBranch!.nodes).toEqual(a!.onErrorBranch!.nodes);
     expect(b!.onErrorBranch!.nodes[0]).not.toBe(a!.onErrorBranch!.nodes[0]);
     expect(b!.onErrorBranch!.nodes[1]!.guards).not.toBe(a!.onErrorBranch!.nodes[1]!.guards);
+  });
+});
+
+describe('a workflow too large for a run', () => {
+  const row = (count: number, prefix: string): IRNode[] =>
+    Array.from({ length: count }, (_, i) => act(`${prefix}${i}`));
+  /** `sharing` steps whose error outputs lead into one path of `path` steps, each wired to the `wires` after it, and `more` steps beside them. */
+  const sharedPath = (sharing: number, path: number, { wires = 1, more = 0 } = {}): WorkflowIR => {
+    const [from, to] = [row(sharing, 'a'), row(path, 'b')];
+    const within = to.flatMap(({ id }, i) => to.slice(i + 1, i + 1 + wires).map((next) => edge(id, next.id)));
+    return ir([...from, ...to, ...row(more, 'c')], [...from.map(({ id }) => errEdge(id, 'b0')), ...within]);
+  };
+  const refusalOf = (drawn: WorkflowIR, room?: PlanRoom): Error | null => {
+    try {
+      compileWorkflowIrDag(drawn, undefined, room);
+      return null;
+    } catch (err) {
+      return err as Error;
+    }
+  };
+
+  it('is refused as its plan would be, at the same step', () => {
+    const most = sharedPath(100, 99);
+    const plan = compileWorkflowIrDag(most);
+    expect(planRefusal(plan)).toBeNull();
+    for (const over of [sharedPath(100, 99, { more: 1 }), sharedPath(101, 99)]) {
+      const whole = compileWorkflowIrDag(over, undefined, null);
+      expect(refusalOf(over)).toEqual(planRefusal(whole));
+    }
+  });
+
+  it('is refused for its wires alone where they come to more than a run stores', () => {
+    const drawn = sharedPath(99, 99, { wires: 60 });
+    expect(refusalOf(drawn)?.message).toContain('come to more than 4 MB');
+    const whole = compileWorkflowIrDag(drawn, undefined, null);
+    expect(planRefusal(whole)?.message).toBe(refusalOf(drawn)?.message);
+    expect(JSON.stringify(whole).length).toBeGreaterThan(MAX_PLAN_BYTES);
+  });
+
+  it('is refused before an error path is copied once', () => {
+    const taken: number[] = [];
+    class Watched extends PlanRoom {
+      override take(steps: number, wires: number): void {
+        taken.push(steps);
+        super.take(steps, wires);
+      }
+    }
+    expect(refusalOf(sharedPath(500, 499), new Watched())?.message).toContain('10,000 steps');
+    expect(taken).toEqual([500]);
+    taken.length = 0;
+    expect(refusalOf(sharedPath(2, 3), new Watched())).toBeNull();
+    expect(taken).toEqual([2, 3, 3]);
+  });
+
+  it('comes to no more than was drawn without its error outputs', () => {
+    const plan = compileWorkflowIrDag(withoutErrorOutputs(sharedPath(500, 499)));
+    expect(plan.nodes).toHaveLength(999);
   });
 });

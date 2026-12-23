@@ -128,7 +128,7 @@ function whyUncallable(
   if (!ir) return 'cannot_run';
   if (!contract) return 'not_callable';
   try {
-    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId);
+    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId, null);
     return pausesForEvent(plan) ? 'waits_for_event' : null;
   } catch {
     return 'cannot_run';

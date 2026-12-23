@@ -4,6 +4,7 @@ import { compileForRun } from '../compiler/compile-for-run';
 import { runPlanToDag } from '../compiler/run-plan-to-dag';
 import type { WorkflowIR } from '../ir/models';
 import type { DagPlan } from './dag-plan';
+import { PlanTooLarge } from './plan-size';
 import type { RunPlan } from './run-plan';
 
 /**
@@ -12,9 +13,19 @@ import type { RunPlan } from './run-plan';
  */
 @Injectable()
 export class RuntimeCompiler {
-  /** Lower a versioned `WorkflowIR`; `workflowId` arms the self-reference guard. */
+  /** Lower a versioned `WorkflowIR`; `workflowId` arms the self-reference guard. One too large for a run comes back marked so, without its steps: its start is recorded, and refused, as any whose plan is. */
   compile(ir: WorkflowIR, workflowId?: string): DagPlan {
-    return compileForRun(ir, workflowId);
+    try {
+      return compileForRun(ir, workflowId);
+    } catch (err) {
+      if (!(err instanceof PlanTooLarge)) throw err;
+      return { id: ir.name || 'workflow', nodes: [], tooLarge: err.most };
+    }
+  }
+
+  /** {@link compile} whatever its size, for a workflow another one calls. */
+  compileCalled(ir: WorkflowIR, workflowId: string): DagPlan {
+    return compileForRun(ir, workflowId, null);
   }
 
   /** Lower a raw, client-supplied nested-tree `RunPlan`, preserving that API. */

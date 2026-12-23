@@ -1,5 +1,6 @@
 import type { WorkflowIR } from '../ir/models';
 import type { RunPlan } from './run-plan';
+import { planRefusal } from './plan-size';
 import { RuntimeCompiler } from './runtime-compiler';
 
 const step = (id: string, text: string): Record<string, unknown> => ({
@@ -31,5 +32,18 @@ describe('what a plan says of the variables its steps read', () => {
   it('is nothing for a plan a caller made, whatever that says', () => {
     const plan = { id: 'p', nodes: [], vars: [{ name: 'channel' }] } as unknown as RunPlan;
     expect(compiler.fromRunPlan(plan)).not.toHaveProperty('vars');
+  });
+});
+
+describe('a workflow too large for a run', () => {
+  const compiler = new RuntimeCompiler();
+  const many = Array.from({ length: 10_001 }, (_, i) => step(`s${i}`, 'x'));
+
+  it('compiles to a plan without its steps, which is refused as they would be', () => {
+    const plan = compiler.compile(workflow(...many));
+    expect(plan).toEqual({ id: 'w', nodes: [], tooLarge: '10,000 steps' });
+    const whole = compiler.compileCalled(workflow(...many), 'called');
+    expect(whole.nodes).toHaveLength(10_001);
+    expect(planRefusal(plan)).toEqual(planRefusal(whole));
   });
 });

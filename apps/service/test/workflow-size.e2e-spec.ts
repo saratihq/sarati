@@ -365,6 +365,11 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect(run.body).toMatchObject({ outputs: { call: expect.stringMatching(/^a\d+$/) } });
     }, 30_000);
 
+    it('is still tested by its AI step alone', async () => {
+      const test = post('/api/runs/test-agent', { workflow_ir: large, node_id: 'a0' });
+      expect((await test.expect(400)).body.detail).toBe('"a0" isn\'t an AI Agent node in this workflow');
+    });
+
     it('is refused with the reason when its copies come to more than 4 MB', async () => {
       const doc = sharedPath(900, 1);
       const text = 'x'.repeat(1_000_000);
