@@ -21,7 +21,7 @@ import { insertApiKey } from './support/api-keys';
 import { pause, waitingIn } from './support/lock-probes';
 import { callAs, startSignIn, TestAgent, toolsOf } from './support/mcp-agent';
 import { toolDoc } from './support/tool-workflow';
-import { freePort } from './support/service-process';
+import { holdPort } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'agent-sign-in-e2e-secret-key-for-hs256-sessions';
@@ -43,7 +43,8 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
   let db: Client;
   let base: string;
   let mcp: string;
-  let callback: string;
+  // Named by the agents and never called.
+  const callback = 'http://127.0.0.1:33418/callback';
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const as = (token: string, r: request.Test): request.Test => r.set('Authorization', `Bearer ${token}`);
   const form = (path: string, fields: Record<string, string>): request.Test =>
@@ -139,10 +140,9 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       .send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
 
   beforeAll(async () => {
-    const port = await freePort();
-    base = `http://127.0.0.1:${port}`;
+    const held = await holdPort();
+    base = `http://127.0.0.1:${held.port}`;
     mcp = `${base}/mcp`;
-    callback = `http://127.0.0.1:${await freePort()}/callback`;
     const databaseUrl = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
@@ -162,7 +162,7 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
-    await app.listen(port, '127.0.0.1');
+    await held.handTo(app.getHttpServer());
   }, 60_000);
 
   afterAll(async () => {

@@ -731,12 +731,12 @@ describe("OrganizationSettingsPage: removing from the keyboard", () => {
 
     await confirmFrom(await screen.findByRole("button", { name: "Remove ada@acme.test" }), "Remove member?", "Remove");
     await waitFor(() => expect(screen.queryByText(/ada@acme\.test/)).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Remove bob@acme.test" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove bob@acme.test" })).toHaveFocus());
 
     listOrgMembers.mockResolvedValueOnce({ members: [OWNER_ME] });
     await confirmFrom(screen.getByRole("button", { name: "Remove bob@acme.test" }), "Remove member?", "Remove");
     await waitFor(() => expect(screen.queryByText(/bob@acme\.test/)).not.toBeInTheDocument());
-    expect(screen.getByRole("region", { name: "Members" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Members" })).toHaveFocus());
   });
 
   it("hands focus to the next invite's Revoke once one is revoked, and to Members once none is left", async () => {
@@ -748,12 +748,12 @@ describe("OrganizationSettingsPage: removing from the keyboard", () => {
 
     await confirmFrom(await screen.findByRole("button", { name: "Revoke invite for pat@acme.test" }), "Revoke invite?", "Revoke invite");
     await waitFor(() => expect(screen.queryByText("pat@acme.test")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Revoke invite for quinn@acme.test" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Revoke invite for quinn@acme.test" })).toHaveFocus());
 
     listOrgInvites.mockResolvedValueOnce({ invites: [] });
     await confirmFrom(screen.getByRole("button", { name: "Revoke invite for quinn@acme.test" }), "Revoke invite?", "Revoke invite");
     await waitFor(() => expect(screen.queryByText("Pending invites")).not.toBeInTheDocument());
-    expect(screen.getByRole("region", { name: "Members" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Members" })).toHaveFocus());
   });
 });
 

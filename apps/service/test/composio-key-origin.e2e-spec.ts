@@ -623,7 +623,7 @@ describe('Composio key stays on its origin (e2e, isolated DB, loopback Composio,
     async function boot(
       env: Record<string, string>,
     ): Promise<{ outcome: number | null | 'served'; output: string }> {
-      const service = await startService({
+      const service = startService({
         service: SERVICE,
         databaseUrl,
         env: { DBOS_ENABLED: 'false', ...env },

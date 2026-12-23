@@ -143,7 +143,7 @@ describe("SessionsSettings", () => {
 
     await act(async () => signing.resolve());
     await waitFor(() => expect(screen.queryByText("Safari on iPhone")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Sign out Firefox on Linux" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out Firefox on Linux" })).toHaveFocus());
   });
 
   it("shows Sign out of all other devices as busy, holding each device's Sign out, while it signs the others out", async () => {
@@ -177,7 +177,7 @@ describe("SessionsSettings", () => {
     await act(async () => signing.resolve({ revoked: 1 }));
     expect(await screen.findByText("You're signed in only on this device.")).toBeInTheDocument();
     expect(toast.success).toHaveBeenCalledWith("Signed out 1 other device");
-    expect(screen.getByRole("region", { name: "Where you're signed in" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Where you're signed in" })).toHaveFocus());
   });
 
   it("signs this browser out entirely from its own row", async () => {
