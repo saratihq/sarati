@@ -1015,8 +1015,14 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
   it('a held-back trigger with a very long step name keeps a reason of at most 1,000 characters, written once', async () => {
     const { app: appSlug, nodeType, props } = TRIGGERS.polling;
     const { org, production } = await workspace('reconcile long name');
-    const name = 'n'.repeat(5_000);
-    const { wf } = await deploy(org, { ...triggerDoc(nodeType, name, props), name: 'Long step name' });
+    const { wf } = await deploy(org, triggerDoc(nodeType, 'Long step name', props));
+    // Saved before a step's name had a maximum.
+    await db.query(
+      `UPDATE workflow_versions SET workflow_ir = jsonb_set(workflow_ir::jsonb, '{nodes,0,name}', to_jsonb(repeat('n', 5000)))::json WHERE workflow_id = $1`,
+      [wf],
+    );
+    await db.query(`UPDATE runtime_trigger_activations SET last_error = NULL WHERE workflow_id = $1`, [wf]);
+    await reconcile(wf);
 
     const stored = await activation(wf, production);
     expect(stored.last_error).toBe(LAST_ERROR.empty('production', appSlug).slice(0, 1_000));

@@ -16,6 +16,7 @@ import {
 import { PlanRoom, PlanTooLarge } from '../runtime/plan-size';
 import { itemVarOf, VARS_NAME } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
+import { nameSaid } from '../common/said';
 import { cutText } from '../common/whole-json';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
@@ -256,6 +257,16 @@ function lowers(lower: () => unknown): boolean {
   }
 }
 
+/** `node`, refused in words when a hand-written document left out the settings every step is read from. */
+function withSettings(node: IRNode): IRNode {
+  if ((node.parameters ?? null) !== null) return node;
+  throw new DomainError(
+    `The step "${nameSaid(node.name || node.id)}" has no "parameters". Add its settings there, or {} if it has none.`,
+    400,
+    { node_id: node.id },
+  );
+}
+
 /** What each step and agent tool compiles to, wherever in the plan it stands. */
 interface Lowering {
   step(node: IRNode, guards: Guard[]): DagNode;
@@ -276,14 +287,15 @@ function lowerOnce(
   return {
     step(node, guards) {
       const known = steps.get(node) ?? {
-        ...buildDagNode(node, translatorFor(node), [], enclosingWorkflowId),
+        ...buildDagNode(withSettings(node), translatorFor(node), [], enclosingWorkflowId),
         ...(node.name ? { name: node.name } : {}),
       };
       steps.set(node, known);
       return { ...known, guards };
     },
     tool(node) {
-      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node), enclosingWorkflowId);
+      const known =
+        tools.get(node) ?? buildAgentTool(withSettings(node), translatorFor(node), enclosingWorkflowId);
       tools.set(node, known);
       return { ...known };
     },

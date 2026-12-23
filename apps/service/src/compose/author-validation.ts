@@ -785,9 +785,16 @@ function everyRefWarning(ir: Record<string, unknown>, facts: AuthoringFacts): st
 export const MAX_WORKFLOW_STEPS = 1_000;
 export const MAX_WORKFLOW_CONNECTIONS = 5_000;
 export const MAX_SWITCH_CASES = 200;
+/** The most characters a step's name may have, and the keys that lead to a value in a step or the settings, a dot between two. */
+export const MAX_STEP_NAME = 200;
+export const MAX_KEY_PATH = 1_000;
 
 /** Why a document is too large to save, by counting alone; null when it is not. */
-export function sizeProblem(ir: { nodes?: unknown; edges?: unknown }): ValidationError | null {
+export function sizeProblem(ir: {
+  nodes?: unknown;
+  edges?: unknown;
+  settings?: unknown;
+}): ValidationError | null {
   const steps = countOf(ir.nodes);
   if (steps > MAX_WORKFLOW_STEPS) return tooMany('steps', steps, MAX_WORKFLOW_STEPS);
   const connections = countOf(ir.edges);
@@ -795,18 +802,58 @@ export function sizeProblem(ir: { nodes?: unknown; edges?: unknown }): Validatio
     return tooMany('connections', connections, MAX_WORKFLOW_CONNECTIONS);
   }
   for (const node of nodesOf(ir)) {
-    if (node.node_type !== 'orchestr:switch') continue;
-    const cases = countOf(node.parameters.cases);
-    if (cases <= MAX_SWITCH_CASES) continue;
+    const problem = stepSizeProblem(node);
+    if (problem) {
+      return { ...problem, node_id: node.id, node_name: nameSaid(node.name), node_type: node.node_type };
+    }
+  }
+  const path = longPathIn({ settings: ir.settings });
+  return path === null ? null : keysTooLong("the workflow's settings", path);
+}
+
+function stepSizeProblem(node: DocNode): ValidationError | null {
+  if (node.name.length > MAX_STEP_NAME) {
+    return {
+      code: 'name_too_long',
+      message: `The step "${nameSaid(node.name)}" has a name of ${counted(node.name.length)} characters, and the most is ${counted(MAX_STEP_NAME)}. Shorten it.`,
+    };
+  }
+  const cases = node.node_type === 'orchestr:switch' ? countOf(node.parameters.cases) : 0;
+  if (cases > MAX_SWITCH_CASES) {
     return {
       code: 'too_many_cases',
       message: `The Switch "${node.name}" has ${counted(cases)} cases, and the most is ${counted(MAX_SWITCH_CASES)}. Put the rest into a second Switch on its default output.`,
-      node_id: node.id,
-      node_name: node.name,
-      node_type: node.node_type,
     };
   }
+  const path = longPathIn({ parameters: node.parameters, metadata: node.metadata });
+  return path === null ? null : keysTooLong(`the step "${nameSaid(node.name || node.id)}"`, path);
+}
+
+/** A path of keys in `within` that is over the maximum; a list adds nothing to one. */
+function longPathIn(within: Record<string, unknown>): string | null {
+  const open: { value: unknown; path: string }[] = [{ value: within, path: '' }];
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { value, path } = next;
+    if (Array.isArray(value)) {
+      for (const item of value) if (holdsMore(item)) open.push({ value: item, path });
+      continue;
+    }
+    for (const [key, inside] of Object.entries(value as Record<string, unknown>)) {
+      const to = path ? `${path}.${key}` : key;
+      if (to.length > MAX_KEY_PATH) return to;
+      if (holdsMore(inside)) open.push({ value: inside, path: to });
+    }
+  }
   return null;
+}
+
+const holdsMore = (value: unknown): boolean => typeof value === 'object' && value !== null;
+
+function keysTooLong(where: string, path: string): ValidationError {
+  return {
+    code: 'keys_too_long',
+    message: `In ${where}, the keys that lead to a value come to ${counted(path.length)} characters, and the most is ${counted(MAX_KEY_PATH)}: "${nameSaid(path)}". Use shorter ones.`,
+  };
 }
 
 function countOf(list: unknown): number {

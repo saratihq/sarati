@@ -197,7 +197,7 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
 
   it('the inbox calls a step by the first 80 characters of its name', async () => {
     const ir = approvalIr('long', 15_000, false);
-    Object.assign((ir.nodes as Array<Record<string, unknown>>)[0]!, { name: 'A'.repeat(5_000) });
+    Object.assign((ir.nodes as Array<Record<string, unknown>>)[0]!, { name: 'A'.repeat(200) });
     const pending = http()
       .post('/api/runs/from-ir')
       .send({ workflow_ir: ir, run_id: 'appr-long' })

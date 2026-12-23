@@ -98,7 +98,7 @@ describe("reading a run's steps (e2e, DBOS on)", () => {
       [
         code('list', 'List', 'return [1, 2];'),
         named('Each', irNode('loop', 'orchestr:loop', { items: '{{list}}' })),
-        code('ship', 'S'.repeat(5_000), 'return "shipped";'),
+        code('ship', 'S'.repeat(200), 'return "shipped";'),
       ],
       chain(['list', 'loop', 'ship']),
     );

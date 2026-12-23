@@ -649,6 +649,54 @@ describe('the one author-time gate', () => {
   });
 });
 
+describe('a step whose parameters are left out', () => {
+  const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:trigger' });
+  const wire = { id: 'e', source_node_id: 'start', source_port: 0, target_node_id: 'say', target_port: 0 };
+
+  it.each(
+    [
+      'orchestr:if',
+      'orchestr:switch',
+      'orchestr:loop',
+      'orchestr:agent',
+      'orchestr:code',
+      'orchestr:call_workflow',
+      'orchestr:wait_for_duration',
+      'orchestr:wait_for_event',
+      'text.concat',
+    ].flatMap((type) => [undefined, null].map((parameters) => [type, parameters] as const)),
+  )('%s with %s is refused in words that name it', (node_type, parameters) => {
+    const facts = { ...FACTS, controlTypes: new Set([...FACTS.controlTypes, 'orchestr:call_workflow']) };
+    const nodes = [start, node({ node_type, parameters })];
+    expect(validateForSave(doc({ nodes, edges: [wire] }), facts).errors).toEqual([
+      {
+        code: 'invalid_workflow_structure',
+        message: 'The step "Say" has no "parameters". Add its settings there, or {} if it has none.',
+        node_id: 'say',
+        node_name: 'Say',
+        node_type,
+      },
+    ]);
+  });
+
+  it("is refused as an agent's tool too, by its id when it has no name", () => {
+    const agent = node({ id: 'ai', name: 'AI', node_type: 'orchestr:agent', parameters: {} });
+    const tool = node({ name: '', parameters: undefined });
+    const edges = [
+      { ...wire, target_node_id: 'ai' },
+      { ...wire, id: 't', source_node_id: 'ai', port_type: 'tool' },
+    ];
+    expect(validateForSave(doc({ nodes: [start, agent, tool], edges }), FACTS).errors).toMatchObject([
+      { message: expect.stringContaining('The step "say" has no "parameters".') as string, node_id: 'say' },
+    ]);
+  });
+
+  it('does no harm to a trigger, which can go without', () => {
+    const nodes = [{ ...start, parameters: undefined }, node({ parameters: {} })];
+    expect(validateForSave(doc({ nodes, edges: [wire] }), FACTS).errors).toEqual([]);
+  });
+});
+
 describe('the maximum size of a saved workflow', () => {
   const steps = (count: number) => Array.from({ length: count }, (_, i) => node({ id: `s${i}` }));
   const switchOf = (cases: number) =>
@@ -682,6 +730,54 @@ describe('the maximum size of a saved workflow', () => {
     });
   });
 
+  it("allows a step's name of 200 characters and refuses one more, saying how many it has", () => {
+    const named = (length: number) => ({
+      nodes: [node(), node({ id: 'q', name: 'Quarter '.repeat(200).slice(0, length) })],
+    });
+    expect(sizeProblem(named(200))).toBeNull();
+    expect(sizeProblem(named(1_204))).toEqual({
+      code: 'name_too_long',
+      message: `The step "${'Quarter '.repeat(10).slice(0, 79)}…" has a name of 1,204 characters, and the most is 200. Shorten it.`,
+      node_id: 'q',
+      node_name: `${'Quarter '.repeat(10).slice(0, 79)}…`,
+      node_type: 'text.concat',
+    });
+    expect(sizeProblem(named(201))?.message).toContain('201 characters');
+  });
+
+  // `parameters.` and `metadata.` are eleven and nine characters of the path.
+  it.each<[string, (key: string) => Record<string, unknown>, number]>([
+    ['its parameters', (key) => ({ parameters: { [key]: 1 } }), 11],
+    ['its metadata', (key) => ({ metadata: { [key]: null } }), 9],
+    ['a value inside a value', (key) => ({ parameters: { data: { [key]: {} } } }), 16],
+    ['the keys together', (key) => ({ parameters: { [key.slice(0, 400)]: { [key.slice(400)]: 'x' } } }), 12],
+    ['a list, which adds nothing', (key) => ({ parameters: { rows: [1, [[{ [key]: 1 }]]] } }), 16],
+  ])('allows keys of 1,000 characters to a value in %s, and refuses one more', (_, of, before) => {
+    const problem = (length: number) =>
+      sizeProblem({ nodes: [node({ ...of('k'.repeat(length - before)), id: 'q', name: 'Import' })] });
+    expect(problem(1_000)).toBeNull();
+    expect(problem(1_001)).toMatchObject({ code: 'keys_too_long', node_id: 'q', node_name: 'Import' });
+    expect(problem(1_001)?.message).toMatch(
+      /^In the step "Import", the keys that lead to a value come to 1,001 characters, and the most is 1,000: ".{79}…"\. Use shorter ones\.$/,
+    );
+  });
+
+  it("holds the workflow's settings to the same length of keys", () => {
+    const withKey = (length: number) => ({
+      nodes: [],
+      settings: { extra: { ['k'.repeat(length - 15)]: 1 } },
+    });
+    expect(sizeProblem(withKey(1_000))).toBeNull();
+    expect(sizeProblem(withKey(1_001))?.message).toContain("In the workflow's settings, the keys");
+  });
+
+  it('counts keys however deep they are, and only those above one another', () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 100_000; i += 1) deep = [deep];
+    const many = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`key ${i}`, { inside: i }]));
+    expect(sizeProblem({ nodes: [node({ parameters: { deep, many } })] })).toBeNull();
+  });
+
   it('reads a document that is not one as small, and leaves saying what is wrong to the gate', () => {
     for (const ir of [
       {},
@@ -697,6 +793,11 @@ describe('the maximum size of a saved workflow', () => {
     expect(validateForSave(large, FACTS).errors.map((e) => e.code)).toEqual(['too_many_steps']);
     expect(() => assertAuthoredIrValid(large, FACTS)).toThrow('This workflow has 1,001 steps');
     expect(validateAuthoredIr(large, FACTS).valid).toBe(true);
+
+    const long = doc({ nodes: [node({ name: 'N'.repeat(201), parameters: { ['k'.repeat(1_000)]: 1 } })] });
+    expect(validateForSave(long, FACTS).errors.map((e) => e.code)).toEqual(['name_too_long']);
+    expect(validateAuthoredIr(long, FACTS).valid).toBe(true);
+    expect(runVerdict(long)).toEqual({ problem: null, warnings: [] });
   });
 
   it('refuses a save whose steps share an error path too often to run, beside what else is wrong, and runs are asked at their start', () => {
@@ -1916,19 +2017,23 @@ describe('what a report says of a large document', () => {
   };
   const unknownSteps = (count: number) => reading(count, (i) => `{{gone${i}.x}}`);
   const sizeOf = (value: unknown): number => JSON.stringify(value).length;
+  const withNamesToSave = (ir: Record<string, unknown>) => ({
+    ...ir,
+    nodes: (ir.nodes as { name: string }[]).map((one) => ({ ...one, name: one.name.slice(0, 200) })),
+  });
 
   it('calls a step by the first 80 characters of its name', () => {
-    expect(validateForSave(unknownSteps(1), FACTS).ref_warnings).toEqual([
+    expect(validateAuthoredIr(unknownSteps(1), FACTS).ref_warnings).toEqual([
       `"${SAID}" references {{gone0.x}}, but no step "gone0" exists — the run would fail there`,
     ]);
   });
 
   it('names the first hundred of its warnings and says how many more there are', () => {
-    const { valid, ref_warnings } = validateForSave(unknownSteps(5_000), FACTS);
+    const { valid, ref_warnings } = validateAuthoredIr(unknownSteps(5_000), FACTS);
     expect(valid).toBe(true);
     expect(ref_warnings).toHaveLength(101);
     expect(ref_warnings.at(-1)).toBe('And 4,900 more.');
-    expect(validateForSave(unknownSteps(100), FACTS).ref_warnings).toHaveLength(100);
+    expect(validateAuthoredIr(unknownSteps(100), FACTS).ref_warnings).toHaveLength(100);
   });
 
   it.each<[string, (count: number) => Record<string, unknown>]>([
@@ -1966,16 +2071,17 @@ describe('what a report says of a large document', () => {
     ],
   ])('stays small with 900 %s', (_, of) => {
     const ir = of(900);
-    const { errors, warnings, ref_warnings } = validateForSave(ir, FACTS);
+    const { errors, warnings, ref_warnings } = validateAuthoredIr(ir, FACTS);
     expect(errors.length + warnings.length + ref_warnings.length).toBeGreaterThan(90);
     expect(sizeOf({ errors, warnings, ref_warnings })).toBeLessThan(100_000);
-    const edited = verdictSince(warnedOf(doc(), FACTS), ir, FACTS);
+    const edited = verdictSince(warnedOf(doc(), FACTS), withNamesToSave(ir), FACTS);
+    expect(edited.errors.length + edited.warnings.length + edited.ref_warnings.length).toBeGreaterThan(90);
     expect(sizeOf(edited)).toBeLessThan(100_000);
   });
 
   it('is as short where only the variables and steps read are looked at, or whether a run can succeed', () => {
     const refs = refWarningsOf(unknownSteps(5_000), FACTS);
-    expect(refs).toEqual(validateForSave(unknownSteps(5_000), FACTS).ref_warnings);
+    expect(refs).toEqual(validateAuthoredIr(unknownSteps(5_000), FACTS).ref_warnings);
     const loops = Array.from({ length: 150 }, (_, i) => `v${i}`).flatMap((id) => [
       node({
         id: `l-${id}`,
@@ -2022,20 +2128,16 @@ describe('what a report says of a large document', () => {
 
   it('counts the whole of a name in what a run has to keep', () => {
     const named = (length: number) => doc({ nodes: [node({ name: 'N'.repeat(length) })] });
-    expect(validateForSave(named(4_000_000), FACTS).valid).toBe(true);
-    expect(validateForSave(named(4_200_000), FACTS).valid).toBe(false);
+    expect(runVerdict(named(4_000_000)).problem).toBeNull();
+    expect(runVerdict(named(4_200_000)).problem?.code).toBe('plan_too_large');
   });
 
   it('tells two steps apart whose names begin alike', () => {
+    const before = withNamesToSave(unknownSteps(1));
+    const next = node({ id: 'next', name: NAME, parameters: { texts: ['{{gone0.x}}'] } });
     const { ref_warnings } = verdictSince(
-      warnedOf(unknownSteps(1), FACTS),
-      {
-        ...unknownSteps(1),
-        nodes: [
-          ...(unknownSteps(1).nodes as object[]),
-          node({ id: 'next', name: NAME, parameters: { texts: ['{{gone0.x}}'] } }),
-        ],
-      },
+      warnedOf(before, FACTS),
+      withNamesToSave({ ...before, nodes: [...before.nodes, next] }),
       FACTS,
     );
     expect(ref_warnings).toHaveLength(1);

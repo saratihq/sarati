@@ -25,6 +25,10 @@ const TOO_MANY_CONNECTIONS =
 const TOO_MANY_CASES =
   'The Switch "route" has 201 cases, and the most is 200. Put the rest into a second Switch on its default output.';
 
+const NAME_TOO_LONG = `The step "${'N'.repeat(79)}…" has a name of 201 characters, and the most is 200. Shorten it.`;
+const KEYS_TOO_LONG = `In the step "say", the keys that lead to a value come to 1,001 characters, and the most is 1,000: "parameters.${'k'.repeat(68)}…". Use shorter ones.`;
+const NO_PARAMETERS = 'The step "say" has no "parameters". Add its settings there, or {} if it has none.';
+
 const PLAN_TOO_LARGE =
   'This workflow is too large to run: its steps and the error paths they share come to more than 10,000 steps. Let fewer steps share a long error path, or split the workflow.';
 
@@ -52,6 +56,15 @@ const switchOf = (cases: number, after = 'done'): Doc => {
     [irEdge('trigger', 'route'), { ...irEdge('route', after), source_port: cases }],
   );
 };
+
+/** A trigger and one step, `changes` made to the step. */
+const say = (changes: object): Doc =>
+  ir([TRIGGER, { ...step('say'), position: { x: 300, y: 0 }, ...changes }], [irEdge('trigger', 'say')]);
+const named = (length: number): Doc => say({ name: 'N'.repeat(length) });
+/** The keys to a value come to `length` characters, `parameters.` included. */
+const keyed = (length: number): Doc =>
+  say({ parameters: { texts: ['x'], separator: '', ['k'.repeat(length - 11)]: 1 } });
+const unset = (): Doc => say({ parameters: undefined });
 
 /** `sharing` steps after the trigger, each with its error output into one path of `path` steps. */
 const sharedPath = (sharing: number, path: number): Doc => {
@@ -184,6 +197,8 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       ['steps', () => row(1001), TOO_MANY_STEPS, 'too_many_steps'],
       ['connections', () => wide(5001), TOO_MANY_CONNECTIONS, 'too_many_connections'],
       ['cases of a Switch', () => switchOf(201), TOO_MANY_CASES, 'too_many_cases'],
+      ["characters of a step's name", () => named(201), NAME_TOO_LONG, 'name_too_long'],
+      ['characters of the keys to a value', () => keyed(1001), KEYS_TOO_LONG, 'keys_too_long'],
     ])('by creating it, live or as a draft: %s', async (_what, doc, sentence, code) => {
       const before = await rows('workflows');
       for (const live of [true, false]) {
@@ -241,6 +256,10 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       };
       const res = await post('/api/compose/apply-ops', { ir: row(1000), ops: [add] }).expect(422);
       expect(res.body.detail).toBe(TOO_MANY_STEPS);
+
+      const set = { op: 'update_node', node_id: 'say', parameters: { ['k'.repeat(990)]: 1 } };
+      const longer = await post('/api/compose/apply-ops', { ir: say({}), ops: [set] }).expect(422);
+      expect(longer.body.detail).toBe(KEYS_TOO_LONG);
     });
 
     it('by a merge whose two sides are each within it, which its review says before', async () => {
@@ -422,7 +441,7 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
   });
 
   it('a workflow of exactly the maximum saves', async () => {
-    for (const doc of [row(1000), wide(5000), switchOf(200)]) {
+    for (const doc of [row(1000), wide(5000), switchOf(200), named(200), keyed(1000)]) {
       await post('/api/deploy', { workflow_json: doc, live: false }).expect(201);
     }
   }, 30_000);
@@ -452,6 +471,27 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect(back.body.workflow_ir.nodes).toHaveLength(1003);
     }, 30_000);
 
+    it.each([
+      ["a step's name", named(5_000), 'has a name of 5,000 characters', named(200)],
+      ['the keys to a value', keyed(5_000), 'come to 5,000 characters', keyed(1_000)],
+    ])('by %s goes on as it is, and is shortened when it is next saved', async (_what, long, why, short) => {
+      const { id, v1 } = await stored(long);
+      await as(http().get(`/api/workflows/${id}/versions/1`)).expect(200);
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      await post(`/api/workflows/${id}/restore`, { version_number: 1 }).expect(201);
+      await post(`/api/workflows/${id}/promote`, { environment: 'production', version_id: v1 }).expect(201);
+      const run = await post('/api/runs/from-ir', { workflow_ir: long, workflow_id: id }).expect(201);
+      expect(run.body.outputs).toHaveProperty('say');
+
+      const step = (long.nodes as Step[])[1]!;
+      const moved = { ...long, nodes: [TRIGGER, { ...step, position: { x: 7, y: 7 } }] } as Doc;
+      expect((await commit(id, moved, v1).expect(422)).body.detail).toContain(why);
+      await commit(id, short, v1).expect(201);
+      await post(`/api/workflows/${id}/versions/1/rollback`, {}).expect(201);
+      const back = await as(http().get(`/api/workflows/${id}/versions/3`)).expect(200);
+      expect(back.body.workflow_ir).toMatchObject({ nodes: long.nodes });
+    });
+
     it('runs as it is saved, from the editor too, and not with a change that keeps it over', async () => {
       const { id } = await stored(switchOf(201));
       const run = (doc: Doc, workflowId?: string): request.Test =>
@@ -478,6 +518,33 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect((await test({}).expect(400)).body.detail).toContain(TOO_MANY_CASES);
       expect((await test({ workflow_id: id }).expect(400)).body.detail).toContain("isn't an AI Agent node");
     });
+  });
+
+  it('a step sent without its parameters is refused in words, whatever it is sent for', async () => {
+    const { id, v1 } = await stored(row(2));
+    const before = [await rows('workflows'), await rows('workflow_versions')];
+    for (const refused of [
+      post('/api/deploy', { workflow_json: unset(), live: false }),
+      post('/api/deploy', { workflow_json: unset(), live: true }),
+      commit(id, unset(), v1),
+      post('/api/runs/from-ir', { workflow_ir: unset() }),
+      post('/api/runs/test-agent', { workflow_ir: unset(), node_id: 'say' }),
+    ]) {
+      const { status, body } = await refused;
+      expect(status).toBeLessThan(500);
+      expect(body.detail).toContain(NO_PARAMETERS);
+    }
+    for (const result of [
+      await tool('orchestr_create_workflow', { name: 'unset', workflow_ir: unset() }),
+      await tool('orchestr_validate', { workflow_ir: unset() }),
+      await tool('orchestr_edit_workflow', {
+        workflow_ir: unset(),
+        ops: [{ op: 'set_meta', description: 'x' }],
+      }),
+    ]) {
+      expect(JSON.stringify(result.structured)).toContain(JSON.stringify(NO_PARAMETERS).slice(1, -1));
+    }
+    expect([await rows('workflows'), await rows('workflow_versions')]).toEqual(before);
   });
 
   it('a step tested on its own holds the same number of cases', async () => {

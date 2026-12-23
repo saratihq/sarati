@@ -164,10 +164,15 @@ One workflow holds at most:
 | Steps, its trigger included | 1,000 |
 | Connections | 5,000 |
 | Cases of one **Switch** | 200 |
+| Characters of a step's name | 200 |
+| Characters of the keys that lead to one value in a step | 1,000 |
+
+The keys are counted from `parameters` on, with a dot between two: `parameters.data.email` has 21.
 
 A save that would hold more is refused and says what is over, from the editor, the API and an agent
 alike, and so is a merge whose result would. Move part of the workflow into one of its own and
-call that with a [**Call workflow**](/build/steps/) step. These numbers can't be changed.
+call that with a [**Call workflow**](/build/steps/) step; shorten a name or a key. These numbers can't be
+changed.
 
 A workflow that was already larger keeps opening, running, publishing and rolling back as it is
 saved. Saving it again asks for it to be within the maximum.

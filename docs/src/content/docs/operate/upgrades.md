@@ -402,6 +402,13 @@ its person's account is deleted. What was made before the upgrade says nothing e
 whose key or session saved it. A script that still sends `author` goes on working, and the version shows that
 person's name instead of the one sent. To say more about a change, use `commit_message`.
 
+#### A step's name and the keys in it have a maximum length
+
+A step's name may have 200 characters, and the keys that lead to one value in a step 1,000. A saved
+workflow with longer ones still opens, runs and goes live. The next time you save it, you're asked to
+shorten them ([all maximums](/operate/configuration/#workflow-size)). A script that saves workflows with
+longer ones is answered `422` with the step's name.
+
 ### v0.2.40
 
 **An instance that sends [traces](/operate/configuration/#tracing) now also sends one of each run of a

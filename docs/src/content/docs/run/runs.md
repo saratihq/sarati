@@ -267,7 +267,8 @@ mail, and is then marked failed. In a loop that can go on for many rounds before
 less from each step there instead of relying on *Continue*.
 
 [Workflow size](/operate/configuration/#workflow-size) lists how many steps, connections and cases a
-workflow may have. Running a change to a larger one before you save it is refused too.
+workflow may have, and how long names and keys may be. Running a change to a larger one before you save
+it is refused too.
 
 ### Built-in steps
 
