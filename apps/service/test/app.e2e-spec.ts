@@ -87,6 +87,26 @@ describe('app frame (e2e)', () => {
     expect(res.body).toEqual({ detail: 'Request body too large' });
   });
 
+  it('reads many keys in one object about as fast as the same keys in many objects', async () => {
+    const keys = (from: number, count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${from + i}`, 0]));
+    const readIn = async (more: object): Promise<number> => {
+      const times: number[] = [];
+      for (let round = 0; round < 3; round += 1) {
+        const start = performance.now();
+        const res = await request(app.getHttpServer())
+          .post('/api/_test/validated')
+          .send({ name: 'x', ...more })
+          .expect(201);
+        times.push(performance.now() - start);
+        expect(res.body).toEqual({ name: 'x' });
+      }
+      return Math.min(...times);
+    };
+    const spread = await readIn({ parts: Array.from({ length: 140 }, (_, i) => keys(i * 1000, 1000)) });
+    expect(await readIn(keys(0, 140_000))).toBeLessThan(spread * 5);
+  });
+
   it('429 contract, naming the wait', async () => {
     const server = app.getHttpServer();
     await request(server).get('/api/_test/limited').expect(200);

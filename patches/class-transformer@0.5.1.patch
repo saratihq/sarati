@@ -1,0 +1,45 @@
+diff --git a/cjs/TransformOperationExecutor.js b/cjs/TransformOperationExecutor.js
+index 2e40fb4fb2b9ba5e95960f2ed76d26e34d389481..756aa206a9b130af56b393a17ab69067d8cce758 100644
+--- a/cjs/TransformOperationExecutor.js
++++ b/cjs/TransformOperationExecutor.js
+@@ -457,9 +457,7 @@ class TransformOperationExecutor {
+             }));
+         }
+         // make sure we have unique keys
+-        keys = keys.filter((key, index, self) => {
+-            return self.indexOf(key) === index;
+-        });
++        keys = [...new Set(keys)];
+         return keys;
+     }
+     checkVersion(since, until) {
+diff --git a/esm2015/TransformOperationExecutor.js b/esm2015/TransformOperationExecutor.js
+index d38971615be89e7bebf123291c7b2ce5f1f48cc1..1ea4ef9a9b58f155a65d5d9e03419e06ed0272ab 100644
+--- a/esm2015/TransformOperationExecutor.js
++++ b/esm2015/TransformOperationExecutor.js
+@@ -454,9 +454,7 @@ export class TransformOperationExecutor {
+             }));
+         }
+         // make sure we have unique keys
+-        keys = keys.filter((key, index, self) => {
+-            return self.indexOf(key) === index;
+-        });
++        keys = [...new Set(keys)];
+         return keys;
+     }
+     checkVersion(since, until) {
+diff --git a/esm5/TransformOperationExecutor.js b/esm5/TransformOperationExecutor.js
+index 4ccb83f515f8d9f1b35243fc4d156069361ee64e..684006bf5c1bf86cda6222b99f2287e4a43ed9ec 100644
+--- a/esm5/TransformOperationExecutor.js
++++ b/esm5/TransformOperationExecutor.js
+@@ -475,9 +475,7 @@ var TransformOperationExecutor = /** @class */ (function () {
+             });
+         }
+         // make sure we have unique keys
+-        keys = keys.filter(function (key, index, self) {
+-            return self.indexOf(key) === index;
+-        });
++        keys = Array.from(new Set(keys));
+         return keys;
+     };
+     TransformOperationExecutor.prototype.checkVersion = function (since, until) {
