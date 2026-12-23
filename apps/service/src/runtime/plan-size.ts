@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import type { DagPlan } from './dag-plan';
+import { type DagNode, type DagPlan, isScopeStart } from './dag-plan';
 import { childPlans } from './event-wait';
 import { dataRefusal, jsonBytesExceed, PLAN_TOO_LARGE } from './stored-data';
 
@@ -12,8 +12,29 @@ export const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 /** Why no run may start on `plan`, as the error a save and a start refuse it with; null when one may. */
 export function planRefusal(plan: DagPlan): DomainError | null {
   if (stepsExceed(plan, MAX_PLAN_STEPS)) return tooLarge('10,000 steps');
-  if (jsonBytesExceed(plan, MAX_PLAN_BYTES)) return tooLarge('4 MB');
-  return dataRefusal(plan, MAX_PLAN_BYTES, 400);
+  const drawn = asDrawn(plan);
+  if (jsonBytesExceed(drawn, MAX_PLAN_BYTES)) return tooLarge('4 MB');
+  return dataRefusal(drawn, MAX_PLAN_BYTES, 400);
+}
+
+// The steps somebody drew: a scope's start is the compile step's own, so it takes none of the room.
+function asDrawn({ id, nodes }: DagPlan): DagPlan {
+  return {
+    id,
+    nodes: drawnNodes(nodes).map((node) => ({
+      ...withPlans(node, asDrawn),
+      guards: node.guards.filter(({ source }) => !isScopeStart(source)),
+    })),
+  };
+}
+
+const drawnNodes = (nodes: DagNode[]): DagNode[] => nodes.filter(({ id }) => !isScopeStart(id));
+
+function withPlans(node: DagNode, change: (plan: DagPlan) => DagPlan): DagNode {
+  if (node.kind === 'forEach' || node.kind === 'while') return { ...node, body: change(node.body) };
+  if (node.kind === 'parallel') return { ...node, branches: node.branches.map(change) };
+  if (!('onErrorBranch' in node) || !node.onErrorBranch) return node;
+  return { ...node, onErrorBranch: change(node.onErrorBranch) };
 }
 
 // Stops once past `max`.
@@ -21,7 +42,7 @@ function stepsExceed(plan: DagPlan, max: number): boolean {
   let steps = 0;
   const open = [plan];
   for (let next = open.pop(); next; next = open.pop()) {
-    steps += next.nodes.length;
+    steps += drawnNodes(next.nodes).length;
     if (steps > max) return true;
     open.push(...next.nodes.flatMap(childPlans));
   }

@@ -245,7 +245,7 @@ describe('compileWorkflowIrDag → DagInterpreter (the one engine)', () => {
 
 // ─── Loop-Over-Items: `orchestr:loop` lowers to a forEach node (body peeled from
 //     port 0, continuation on port 1), run once per element. ───
-describe('a step the trigger is wired to, and a later step too', () => {
+describe("a step its scope's first wire leads to, and a later step too", () => {
   const start = node('start', 'orchestr:webhook');
   const never = { left: 'a', op: 'eq', right: 'b' };
   const last = act('last');
@@ -294,6 +294,38 @@ describe('a step the trigger is wired to, and a later step too', () => {
     expect(outputs.last).toEqual({ ran: 'test.last', props: { up: 'test.a' } });
   });
 
+  const failing = echoProvider((id) => id === 'test.a');
+
+  it('runs every round of a loop that leads to it, and after every failure whose error output does', async () => {
+    const inBody = [
+      edge('start', 'loop'),
+      edge('loop', 'if', 0),
+      edge('loop', 'last', 0),
+      edge('if', 'last', 0),
+    ];
+    const rounds = await run(ir([start, loop, ifNode('if', never), last], inBody));
+    expect(rounds.outputs.loop).toEqual([{ last: { ran: 'test.last', props: {} } }]);
+    const inHandler = [
+      edge('start', 'a'),
+      edge('a', 'if', 0, 'error'),
+      edge('a', 'last', 0, 'error'),
+      edge('if', 'last', 0),
+    ];
+    const failed = await run(ir([start, act('a'), ifNode('if', never), last], inHandler), {}, failing);
+    expect(failed.outputs.last).toEqual({ ran: 'test.last', props: {} });
+  });
+
+  it('starts nothing once a failure is handled, whatever its wires', async () => {
+    const wires = [
+      edge('start', 'a'),
+      edge('start', 'last'),
+      edge('a', 'last'),
+      edge('a', 'fix', 0, 'error'),
+    ];
+    const { outputs } = await run(ir([start, act('a'), act('fix'), last], wires), {}, failing);
+    expect(Object.keys(outputs).sort()).toEqual(['a', 'fix']);
+  });
+
   it('belongs to an error output it handles, so it runs only after the failure', async () => {
     const wires = [
       edge('start', 'a'),
@@ -303,11 +335,7 @@ describe('a step the trigger is wired to, and a later step too', () => {
     ];
     const steps = [start, act('a'), act('fix'), act('last', { up: '{{fix.ran}}' })];
     expect(Object.keys((await run(ir(steps, wires))).outputs)).toEqual(['a']);
-    const failed = await run(
-      ir(steps, wires),
-      {},
-      echoProvider((id) => id === 'test.a'),
-    );
+    const failed = await run(ir(steps, wires), {}, failing);
     expect(failed.outputs.last).toEqual({ ran: 'test.last', props: { up: 'test.fix' } });
   });
 
@@ -318,6 +346,14 @@ describe('a step the trigger is wired to, and a later step too', () => {
     expect(outputs.loop).toEqual([
       expect.objectContaining({ last: { ran: 'test.last', props: { up: 'test.a' } } }),
     ]);
+  });
+
+  it('belongs to an agent as its tool, so only the agent runs it', () => {
+    const wires = [edge('start', 'agent'), edge('start', 'last'), edge('agent', 'last', 0, 'tool')];
+    const agent = node('agent', 'orchestr:agent', { model: { provider: 'claude', model: 'm' } });
+    const { nodes } = compileWorkflowIrDag(ir([start, agent, last], wires));
+    expect(nodes.map(({ id }) => id)).toEqual(['agent']);
+    expect(nodes[0]).toMatchObject({ tools: [{ actionId: 'test.last' }] });
   });
 });
 

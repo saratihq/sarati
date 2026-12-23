@@ -1,15 +1,16 @@
 import { DomainError } from '../common/domain-error';
 import type { AgentProvider, DagAgentTool } from '../runtime/agent';
 import { edgePortType, MAIN_PORT_TYPE, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
-import type {
-  DagAgentNode,
-  DagCallWorkflowNode,
-  DagForEachNode,
-  DagNode,
-  DagPlan,
-  DagSwitchNode,
-  DagWhileNode,
-  Guard,
+import {
+  type DagAgentNode,
+  type DagCallWorkflowNode,
+  type DagForEachNode,
+  type DagNode,
+  type DagPlan,
+  type DagSwitchNode,
+  type DagWhileNode,
+  type Guard,
+  scopeStart,
 } from '../runtime/dag-plan';
 import { isRecord } from '../common/json-util';
 import { toDagCodeNode } from './code-node';
@@ -308,7 +309,8 @@ function assertNoCycle(nodes: IRNode[], mainEdges: IREdge[], byId: Map<string, I
  * Compile ONE scope (the top-level flow, or a peeled sub-graph) into a `DagPlan`, recursing into
  * each nested sub-graph so lanes and bodies may nest arbitrarily. A sub-graph is what its entry
  * reaches MINUS anything already in the parent flow — it never steals a shared node, and
- * reconverging back into the main flow is a hard error.
+ * reconverging back into the main flow is a hard error. `entries` are the steps the scope's first wires lead to:
+ * the trigger's, a loop's into its body, an error output's.
  */
 function buildScopedDag(
   id: string,
@@ -319,7 +321,7 @@ function buildScopedDag(
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
   lowering: Lowering,
-  triggered: readonly string[] = [],
+  entries: readonly string[],
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const scopeMain = mainEdges.filter((e) => present.has(e.source_node_id) && present.has(e.target_node_id));
@@ -458,7 +460,7 @@ function buildScopedDag(
   const structuralEdges = structuralMain.filter(
     (e) => structuralIds.has(e.source_node_id) && structuralIds.has(e.target_node_id),
   );
-  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering, triggered);
+  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering, entries);
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
 
   // ── Attach each loop's body sub-plan (recursively compiled; its roots ungated) ───
@@ -477,6 +479,7 @@ function buildScopedDag(
       byId,
       irIndex,
       lowering,
+      bodyStartsByLoop.get(loopId)!,
     );
   }
 
@@ -530,9 +533,8 @@ function buildScopedDag(
     return source;
   });
   for (const source of errorSources) {
-    const laneIds = new Set(
-      [...reachable(laneStartsOf(source.id), fullSucc)].filter((lid) => errorLaneIds.has(lid)),
-    );
+    const laneStarts = laneStartsOf(source.id);
+    const laneIds = new Set([...reachable(laneStarts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
     source.onErrorBranch = buildScopedDag(
       `${id}#${source.id}:error`,
       nodes.filter((n) => laneIds.has(n.id)),
@@ -542,6 +544,7 @@ function buildScopedDag(
       byId,
       irIndex,
       lowering,
+      laneStarts,
     );
   }
 
@@ -559,7 +562,7 @@ function flattenDag(
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
   lowering: Lowering,
-  triggered: readonly string[],
+  entries: readonly string[],
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const guardsByTarget = new Map<string, Guard[]>();
@@ -594,28 +597,11 @@ function flattenDag(
       if (next === 0) ready.push(target);
     }
   }
-  const stepOf = (nodeId: string, guards: Guard[]): DagNode => lowering.step(byId.get(nodeId)!, guards);
-  for (const nodeId of triggered) {
-    const guards = guardsByTarget.get(nodeId);
-    if (!guards) continue;
-    const always = firstStepGuards(nodeId, guardsByTarget, stepOf);
-    guards.push(...always.filter((a) => !guards.some((g) => g.source === a.source && g.port === a.port)));
-  }
-  const dagNodes = order.map((node) => stepOf(node.id, guardsByTarget.get(node.id) ?? []));
-  return { id, nodes: dagNodes };
-}
-
-/** What stands for the trigger's wire to `nodeId`: all outputs of a first step before it, since one is always live and it waits for that step anyway. */
-function firstStepGuards(
-  nodeId: string,
-  guardsByTarget: ReadonlyMap<string, Guard[]>,
-  stepOf: (id: string, guards: Guard[]) => DagNode,
-): Guard[] {
-  let source = nodeId;
-  for (let own = guardsByTarget.get(source); own; own = guardsByTarget.get(source)) source = own[0]!.source;
-  const first = stepOf(source, []);
-  const others = first.kind === 'switch' ? first.cases.length : first.kind === 'if' ? 1 : 0;
-  return Array.from({ length: others + 1 }, (_, port) => ({ source, port }));
+  const start = scopeStart();
+  const joined = [...new Set(entries)].filter((nodeId) => guardsByTarget.has(nodeId));
+  for (const nodeId of joined) guardsByTarget.get(nodeId)!.push({ source: start.id, port: 0 });
+  const dagNodes = order.map((node) => lowering.step(node, guardsByTarget.get(node.id) ?? []));
+  return { id, nodes: joined.length > 0 ? [start, ...dagNodes] : dagNodes };
 }
 
 /** One IR node → one flat `DagNode`, reusing compile-ir.ts's per-node mapping. */

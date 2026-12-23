@@ -318,6 +318,13 @@ describe('lastStepsRunTogether', () => {
     expect(found(nodes, edges)).toEqual(['save', 'reply']);
   });
 
+  it('names one the trigger is wired to that an If leads to as well, since it always runs', () => {
+    const nodes = [router('if'), node('save'), router('other'), node('reply')];
+    const edges = [on('chat', 'if'), on('if', 'save'), on('chat', 'other'), on('other', 'reply')];
+    expect(found(nodes, edges)).toBeNull();
+    expect(found(nodes, [...edges, on('chat', 'save')])).toEqual(['save', 'reply']);
+  });
+
   it('names two on the same way of an If, also past where other ways have met', () => {
     const nodes = [router('if'), node('a'), node('b'), node('met'), node('save'), node('reply')];
     const edges = [

@@ -172,3 +172,12 @@ export interface DagPlan {
   id: string;
   nodes: DagNode[];
 }
+
+// No step can have this id: a "#" is refused in one.
+const SCOPE_START = '#start';
+
+/** What a scope's first wire comes from, for a step with other wires too: a Switch without cases always takes its one output. */
+export const scopeStart = (): DagSwitchNode => ({ kind: 'switch', id: SCOPE_START, cases: [], guards: [] });
+
+/** Whether a node or guard's source is {@link scopeStart}, which nobody drew. */
+export const isScopeStart = (id: string): boolean => id === SCOPE_START;

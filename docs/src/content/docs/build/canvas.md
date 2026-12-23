@@ -24,7 +24,12 @@ Drag cards to rearrange · drag port → port to wire steps · Delete removes a 
 
 A step with several wires into it runs once. It waits until every step before it has run or been
 skipped, and runs if at least one wire was taken. So a step wired straight from the trigger always runs,
-even with a second wire from behind an **If** that went the other way.
+even with a second wire from behind an **If** that went the other way. Only a failure can keep it from
+starting: see [When a step fails](#when-a-step-fails).
+
+Some steps belong to another one, and a wire from the trigger as well doesn't change that. The steps of a
+loop run only in its rounds, an agent's tools only when the agent calls them, and the steps of an error
+output only after that failure.
 
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
@@ -66,7 +71,7 @@ Every step has two settings in its inspector.
 
 For anything more than skip-or-stop, give the step an **error output**: drag from its error port to
 the steps that should handle the failure. The error lane runs *instead of* the normal path, never
-both. Its steps run only after that failure, even with a wire from the trigger as well.
+both: steps already running finish, but no other step starts any more, on any branch.
 
 ## Save
 

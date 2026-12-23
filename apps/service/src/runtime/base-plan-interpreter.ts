@@ -45,6 +45,7 @@ import {
   type AccountReader,
   type UnresolvedRefSink,
 } from './reference-resolver';
+import { isScopeStart } from './dag-plan';
 import { eventTopicFor } from './event-wait';
 import { assertAnswerableTopic, WAKE_POLL_MS } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
@@ -336,7 +337,7 @@ export abstract class BasePlanInterpreter {
   }
 
   /** Run a whole plan under the shared lifecycle envelope: context, scope, `schedule`, terminal record, blob cleanup. */
-  protected async runProgram<N>(
+  protected async runProgram<N extends { id: string }>(
     plan: { id: string; nodes: N[] },
     opts: RunOptions,
     schedule: (nodes: N[], scope: Record<string, unknown>, path: string, ctx: RunContext) => Promise<void>,
@@ -390,7 +391,9 @@ export abstract class BasePlanInterpreter {
       calledRunsData: opts.calledRunsData ?? { bytes: 0, cost: 0 },
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
-    this.logger.log(`run plan ${plan.id}: ${plan.nodes.length} node(s)`);
+    this.logger.log(
+      `run plan ${plan.id}: ${plan.nodes.filter(({ id }) => !isScopeStart(id)).length} node(s)`,
+    );
     try {
       try {
         ctx.held.start();

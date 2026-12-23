@@ -3,7 +3,7 @@ import { isLoopBodyEdge, isLoopNode, reachable, successorsOf } from '../compiler
 import { isRecord } from '../common/json-util';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import type { AgentResult } from './agent';
-import type { DagNode, DagPlan } from './dag-plan';
+import { type DagNode, type DagPlan, isScopeStart } from './dag-plan';
 import type { RunResult, TraceEntry } from './run-plan';
 
 /** Reply-extraction seam for the deferred first-class respond node; no node carries this type in v1. */
@@ -79,7 +79,7 @@ function canAnswer(node: DagNode): boolean {
 
 /** Whether a step only chooses which way a run goes on. */
 export const isRouter = (node: DagNode | undefined): boolean =>
-  node?.kind === 'if' || node?.kind === 'switch';
+  (node?.kind === 'if' || node?.kind === 'switch') && !isScopeStart(node.id);
 
 const oneBringsTheOther = (a: readonly Way[], b: readonly Way[]): boolean =>
   a.some((x) => b.some((y) => isWithin(x, y) || isWithin(y, x)));

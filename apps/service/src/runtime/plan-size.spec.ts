@@ -1,4 +1,4 @@
-import type { DagPlan } from './dag-plan';
+import { type DagPlan, scopeStart } from './dag-plan';
 import { MAX_PLAN_BYTES, MAX_PLAN_STEPS, planRefusal } from './plan-size';
 import { isDataRefusal, jsonBytesExceed } from './stored-data';
 
@@ -28,6 +28,30 @@ describe('planRefusal', () => {
     ['exactly the most steps', sharedPath(100, 99)],
   ])('lets %s run', (_what, plan) => {
     expect(planRefusal(plan)).toBeNull();
+  });
+
+  it("gives the start of a scope, which nobody drew, none of a workflow's room", () => {
+    const joined = { ...say('last'), guards: [{ source: 'a0', port: 0 }] };
+    const started: DagPlan = {
+      id: 'plan',
+      nodes: [scopeStart(), { ...joined, guards: [...joined.guards, { source: scopeStart().id, port: 0 }] }],
+    };
+    const many = sharedPath(100, 98);
+    for (const node of many.nodes)
+      Object.assign(node, {
+        onErrorBranch: { ...started, nodes: [...started.nodes, ...steps(98, 'b').nodes] },
+      });
+    expect(planRefusal(many)).toBeNull();
+    const bytes = (plan: DagPlan) => Buffer.byteLength(JSON.stringify(plan));
+    const fill = MAX_PLAN_BYTES - bytes({ id: 'plan', nodes: [say('a0', ''), joined] });
+    const full = (nodes: DagPlan['nodes']): DagPlan => ({
+      id: 'plan',
+      nodes: [say('a0', 'x'.repeat(fill)), ...nodes],
+    });
+    expect(bytes(full([joined]))).toBe(MAX_PLAN_BYTES);
+    expect(planRefusal(full([joined]))).toBeNull();
+    expect(planRefusal(full(started.nodes))).toBeNull();
+    expect(planRefusal(full([joined, say('one_more')]))?.message).toBe(sentence('4 MB'));
   });
 
   it('counts an error path once for each step that shares it', () => {
