@@ -157,6 +157,23 @@ describe("ConnectionsDialog: accounts of one app", () => {
     await userEvent.click(screen.getByRole("button", { name: "Disconnect Airtable, connected Dec 21, 2026" }));
     expect(screen.getByRole("dialog", { name: "Disconnect Airtable, connected Dec 21, 2026?" })).toBeInTheDocument();
   });
+
+  it("are told apart by their address, in their buttons and in the question", async () => {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    loadByoApps.mockResolvedValue([]);
+    listManagedApps.mockResolvedValue({ apps: [] });
+    const row = (id: string, email: string, display_name: string | null = null) =>
+      ({ id, provider: "airtable", display_name, auth_type: "token", status: "active", account: { id, email, handle: null, name: null }, created_at: "2026-12-20T12:00:00Z" }) as api.Connection;
+    const connections = [row("c1", "stock@vale.example"), row("c2", "sales@vale.example"), row("c3", "till@vale.example", "Orders"), row("c4", "ana@vale.example", "ana@vale.example")];
+    vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+
+    const tests = (await screen.findAllByRole("button", { name: /^Test / })).map((button) => button.getAttribute("aria-label"));
+    expect(tests).toEqual(["Test Airtable, stock@vale.example", "Test Airtable, sales@vale.example", "Test Orders, till@vale.example", "Test ana@vale.example"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect Airtable, sales@vale.example" }));
+    expect(screen.getByRole("dialog", { name: "Disconnect Airtable, sales@vale.example?" })).toBeInTheDocument();
+  });
 });
 
 describe("ConnectionsDialog: a pasted key", () => {

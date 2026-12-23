@@ -212,6 +212,7 @@ describe("the persisted CSS variable names", () => {
       "neutral",
       "removed",
     ]);
+    for (const colour of Object.values(DIFF_COLORS)) expect(colour).toMatch(/^var\(--orchestr-[a-z-]+\)$/);
     expect(DIFF_COLORS.added).toBe("var(--orchestr-success)");
     expect(DIFF_COLORS.removed).toBe("var(--orchestr-danger)");
   });

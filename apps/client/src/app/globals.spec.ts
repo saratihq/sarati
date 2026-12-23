@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
-import { contrast, css, over, rgbaOf, ringRoom, tokensOf } from "./tokens.testing";
+import { contrast, css, over, rgbaOf, ringRoom, tokensOf, type Rgba } from "./tokens.testing";
 
 function stoppedUnderReducedMotion(): string[] {
   const blocks = css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([^{}]*)\{\s*animation: none;\s*\}/g);
@@ -93,6 +93,79 @@ describe.each([":root", ".dark"] as const)("globals.css %s: a hue's words on its
   it.each(seats)("%s reads 4.5:1 or more on %s over %s, as WCAG 1.4.3 asks", (words, tint, surface) => {
     const ground = over(colour(tint), colour(surface));
     expect(contrast(colour(words), ground)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+const sources = () => {
+  const src = `${process.cwd()}/src/`;
+  return readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".tsx") && !file.includes(".spec."))
+    .map((file) => [file, readFileSync(src + file, "utf8")] as const);
+};
+
+const INKS = ["ink-strong", "ink", "accent", "ink-muted", "ink-subtle"];
+const HUES = ["success", "warning", "danger", "ai-bright"];
+// Words on a fill of its own colour, and the blue, which stands on no canvas step.
+const SEATED = [["surface", "accent"], ["surface", "ink"], ["surface", "diff-before"], ["surface", "diff-after"], ["surface-card", "danger"], ["on-warning", "warning"], ["ai", "surface"], ["ai", "surface-card"], ["ai", "surface-raised"]];
+
+/** What `.canvas-inset` lays over the page. */
+const CANVAS: Record<":root" | ".dark", Rgba> = { ":root": [9, 9, 11, 0.04], ".dark": [0, 0, 0, 0.3] };
+
+describe.each([":root", ".dark"] as const)("globals.css %s: words", (theme) => {
+  const tokens = tokensOf(theme);
+  const colour = (name: string) => rgbaOf(tokens[`--orchestr-${name}`]);
+  const tintOf = (name: string, alpha: number) => [...colour(name).slice(0, 3), alpha] as Rgba;
+  const onSurfaces = (words: string[], fills: string[], surfaces = SURFACES) =>
+    words.flatMap((word) =>
+      surfaces.flatMap((surface) => [
+        [word, surface, colour(surface)] as const,
+        ...fills.map((fill) => [word, `${fill} on ${surface}`, over(colour(fill), colour(surface))] as const),
+      ]),
+    );
+  const seats = [
+    // The strong tint is a chosen or pointed-at row's: its words are never the quiet grey.
+    ...onSurfaces(INKS, FILLS.filter((fill) => fill !== "accent-tint-strong")),
+    ...onSurfaces(["ink", "ink-muted"], ["accent-tint-strong"]),
+    ...onSurfaces([...HUES, "diff-after"], []),
+    // A canvas step has no tinted row.
+    ...onSurfaces(HUES, ["accent-tint", "field"], SURFACES.filter((surface) => surface !== "surface-node")),
+    ...SEATED.map(([word, fill]) => [word, fill, colour(fill)] as const),
+    // A label's tint on a chosen row's.
+    ...SURFACES.map((surface) => ["ink-muted", `accent-tint twice on ${surface}`, over(colour("accent-tint"), over(colour("accent-tint"), colour(surface)))] as const),
+    // A step in Compare, tinted by what happened to it, on the canvas.
+    ...[colour("success-tint"), colour("danger-tint"), tintOf("diff-before", 0.08), tintOf("diff-after", 0.1)].map(
+      (tint, i) => ["ink-subtle", `a step that is ${["added", "removed", "as before", "changed"][i]}`, over(tint, over(CANVAS[theme], colour("surface")))] as const,
+    ),
+    // Compare's counts, each on a tint of its own colour.
+    ...["success", "danger", "diff-after"].flatMap((word) =>
+      SURFACES.map((surface) => [word, `9% of itself on ${surface}`, over(tintOf(word, 0.09), colour(surface))] as const),
+    ),
+  ];
+
+  it.each(seats)("%s reads 4.5:1 or more on %s, as WCAG 1.4.3 asks", (word, _seat, ground) => {
+    expect(contrast(over(colour(word), ground), ground)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("are in no colour that isn't measured here", () => {
+    const used = sources()
+      .flatMap(([, text]) => [...text.matchAll(/(?<![\w-])(?:color: [^;,}]*|text-\[var\([^)]*\))/g)])
+      .flatMap(([words]) => [...words.matchAll(/--orchestr-([a-z-]+)/g)].map(([, name]) => name));
+    const measured = new Set([...seats.map(([word]) => word as string), "ink-faint"]);
+    expect(used).toContain("ink-subtle");
+    expect([...new Set(used)].filter((name) => !measured.has(name))).toEqual([]);
+  });
+});
+
+describe("globals.css: the faint grey and see-through words", () => {
+  it("draws nothing but the marks between words in the faint grey", () => {
+    const drawn = sources().flatMap(([file, text]) => [...text.matchAll(/(?<![\w-])color: [^;}]*ink-faint[^>]*>\s*([^<]*)/g)].map(([, words]) => `${file}: ${words.trim()}`));
+    expect(drawn.length).toBeGreaterThan(0);
+    expect(drawn.filter((mark) => !/: [·/]$/.test(mark))).toEqual([]);
+  });
+
+  it("makes no words quieter by making them see-through", () => {
+    const seeThrough = sources().flatMap(([file, text]) => [...text.matchAll(/"[^"\n]*(?<![\w-])text-\[[\d.]+px\][^"\n]*"/g)].filter(([classes]) => /(?<![\w:-])opacity-[1-9]\d(?!\d)/.test(classes)).map(([classes]) => `${file}: ${classes}`));
+    expect(seeThrough).toEqual([]);
   });
 });
 

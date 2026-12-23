@@ -54,6 +54,12 @@ export function connectedWhereAlike(c: Connection, among: Connection[]): string 
   return among.some((o) => o.id !== c.id && readsAs(o) === readsAs(c)) ? connectedOn(c, among) : null;
 }
 
+/** `c` where only words can tell it apart: its name or else `app`, its account, and the day where one of `among` reads the same. */
+export function connectionCalled(c: Connection, app: string, among: Connection[]): string {
+  const parts = [c.display_name || app, c.account && accountLabel(c.account), connectedWhereAlike(c, among)];
+  return [...new Set(parts.filter(Boolean))].join(", ");
+}
+
 /** `c` in one line for a list: its app and its name, with its details where one of `among` is called the same. */
 export function connectionLabel(c: Connection, among: Connection[] = []): string {
   const short = (o: Connection) => [appDisplayName(o.provider), connectionName(o)].filter(Boolean).join(" · ");

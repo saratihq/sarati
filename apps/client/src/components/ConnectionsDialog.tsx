@@ -9,7 +9,7 @@ import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
 import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
-import { accountLabel, appDisplayName, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
+import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { retireReplaced } from "@/lib/replaceConnection";
@@ -308,9 +308,9 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     [connections],
   );
 
-  const known = connections.map((c) => ({ ...c, account: accounts[c.id] ?? c.account }));
-  const dayWhereAlike = (c: Connection) => connectedWhereAlike({ ...c, account: accounts[c.id] ?? c.account }, known);
-  const calledApart = (c: Connection) => [c.display_name || appLabel(c.provider), dayWhereAlike(c)].filter(Boolean).join(", ");
+  const withAccount = (c: Connection) => ({ ...c, account: accounts[c.id] ?? c.account });
+  const known = connections.map(withAccount);
+  const called = (c: Connection) => connectionCalled(withAccount(c), appLabel(c.provider), known);
 
   return (
     <div
@@ -372,7 +372,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   connection={c}
                   label={c.display_name || appLabel(c.provider)}
                   account={accounts[c.id]}
-                  day={dayWhereAlike(c)}
+                  day={connectedWhereAlike(withAccount(c), known)}
+                  called={called(c)}
                   reconnecting={reconnectingId === c.id}
                   testing={testingId === c.id}
                   onTest={() => void testConn(c)}
@@ -518,7 +519,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         open={confirmRemove !== null}
         title={
           confirmRemove
-            ? `${(confirmRemove.status ?? "active") === "active" ? "Disconnect" : "Remove"} ${calledApart(confirmRemove)}?`
+            ? `${(confirmRemove.status ?? "active") === "active" ? "Disconnect" : "Remove"} ${called(confirmRemove)}?`
             : ""
         }
         message={
@@ -539,7 +540,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         open={forceRemove !== null}
         title={
           forceRemove
-            ? `Disconnect ${calledApart(forceRemove.connection)}?`
+            ? `Disconnect ${called(forceRemove.connection)}?`
             : ""
         }
         message={
@@ -576,6 +577,7 @@ function ConnectionChip({
   label,
   account,
   day,
+  called,
   reconnecting,
   testing,
   onTest,
@@ -589,6 +591,8 @@ function ConnectionChip({
   account?: AccountIdentity;
   /** When it was connected, where another one here reads the same. */
   day: string | null;
+  /** All of that in one line, for its buttons. */
+  called: string;
   reconnecting: boolean;
   testing: boolean;
   onTest: () => void;
@@ -598,7 +602,6 @@ function ConnectionChip({
 }) {
   const [renaming, setRenaming] = useState(false);
   const { trouble: meta, dot, reason } = connectionHealth(connection);
-  const told = day ? `${label}, ${day}` : label;
   const checked = connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
@@ -645,7 +648,7 @@ function ConnectionChip({
           <button
             onClick={onReconnect}
             disabled={reconnecting}
-            aria-label={`Reconnect ${told}`}
+            aria-label={`Reconnect ${called}`}
             className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded disabled:cursor-default disabled:opacity-60"
             style={{ color: "var(--orchestr-accent)" }}
           >
@@ -659,7 +662,7 @@ function ConnectionChip({
           <input
             autoFocus
             defaultValue={connection.display_name ?? ""}
-            aria-label={`Name for ${told}`}
+            aria-label={`Name for ${called}`}
             placeholder="e.g. Work Slack"
             className="text-[10.5px] px-1 py-0.5 rounded outline-none w-[110px]"
             style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
@@ -672,7 +675,7 @@ function ConnectionChip({
         ) : (
           <button
             onClick={() => setRenaming(true)}
-            aria-label={`Rename ${told}`}
+            aria-label={`Rename ${called}`}
             title="Name this account (e.g. Work Slack vs Personal)"
             className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
             style={{ color: "var(--orchestr-ink-muted)" }}
@@ -683,17 +686,16 @@ function ConnectionChip({
         <button
           onClick={onTest}
           disabled={testing}
-          aria-label={`Test ${told}`}
+          aria-label={`Test ${called}`}
           title={`Check this connection now${checked}`}
-          className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded opacity-60 hover:opacity-100 transition-opacity disabled:cursor-default disabled:opacity-60"
-          style={{ color: "var(--orchestr-ink-muted)" }}
+          className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors disabled:cursor-default disabled:opacity-60"
         >
           {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
           Test
         </button>
         <button
           onClick={onRemove}
-          aria-label={`${meta ? "Remove" : "Disconnect"} ${told}`}
+          aria-label={`${meta ? "Remove" : "Disconnect"} ${called}`}
           className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
           style={{ color: "var(--orchestr-ink-muted)" }}
         >

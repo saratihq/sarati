@@ -700,8 +700,7 @@ function SlotRow({
               onClick={onOpenPicker}
               aria-label={`Replace ${appName} in ${env.name}`}
               aria-expanded={pickerOpen}
-              className="text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded opacity-60 hover:opacity-100 transition-opacity"
-              style={{ color: "var(--orchestr-ink-muted)" }}
+              className="text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors"
             >
               Replace
             </button>

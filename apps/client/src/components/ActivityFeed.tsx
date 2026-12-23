@@ -1290,11 +1290,11 @@ export default function ActivityFeed({
         <span className="w-2 h-2 rounded-full" style={{ background: color.text }} />
         <span>Promote to {name}</span>
         {alreadyHere ? (
-          <span className="text-[9px] ml-auto opacity-50">active</span>
+          <span className="text-[9px] ml-auto">active</span>
         ) : mainOnlyBlocked ? (
-          <span className="text-[9px] ml-auto opacity-40">main only</span>
+          <span className="text-[9px] ml-auto">main only</span>
         ) : pointer ? (
-          <span className="text-[9px] ml-auto opacity-40">runs v{pointer.version_number}</span>
+          <span className="text-[9px] ml-auto" style={{ color: "var(--orchestr-ink-subtle)" }}>runs v{pointer.version_number}</span>
         ) : null}
       </button>
     );
@@ -1581,7 +1581,7 @@ export default function ActivityFeed({
           <span>{warning}</span>
           <button
             onClick={() => setWarning(null)}
-            className="text-[10px] opacity-60 hover:opacity-100 bg-transparent border-none cursor-pointer"
+            className="text-[10px] hover:underline bg-transparent border-none cursor-pointer"
             style={{ color: "var(--orchestr-warning)" }}
           >
             Dismiss

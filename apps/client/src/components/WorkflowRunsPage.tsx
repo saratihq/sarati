@@ -300,7 +300,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
           </p>
         )}
         <SubWorkflowLinks detail={detail} />
-        <p className="text-[10px] m-0 mt-2 break-all" style={{ color: "var(--orchestr-ink-faint)" }}>
+        <p className="text-[10px] m-0 mt-2 break-all" style={{ color: "var(--orchestr-ink-subtle)" }}>
           Run ID: {runId}
         </p>
       </div>
@@ -375,7 +375,7 @@ function RunRow({
               className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
               style={{
                 background: "var(--orchestr-accent-tint)",
-                color: run.environment ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
+                color: "var(--orchestr-ink-muted)",
               }}
             >
               {run.environment ?? "Default"}
@@ -386,7 +386,7 @@ function RunRow({
             className={`text-[12px] font-mono ${run.version_number == null ? "max-md:hidden" : ""}`}
             style={{
               color:
-                run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-faint)",
+                run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
             }}
           >
             {run.version_number != null ? `v${run.version_number}` : "—"}
@@ -403,7 +403,7 @@ function RunRow({
         </span>
         <span
           className="order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden"
-          style={{ color: run.error ? "var(--orchestr-danger)" : "var(--orchestr-ink-faint)" }}
+          style={{ color: "var(--orchestr-danger)" }}
           title={run.error ?? undefined}
         >
           {run.error ?? ""}
