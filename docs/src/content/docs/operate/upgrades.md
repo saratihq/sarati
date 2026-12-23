@@ -390,6 +390,12 @@ gets only that half unless you raise the number.
 A schedule starts its next run on time, even while its last one is still going. If two at once would
 do harm, give it more time between runs.
 
+#### A schedule set to *every N minutes* keeps to it
+
+It used to skip a turn when a check came a few seconds early: *every minute* ran about 4 times in 5, and
+*every 15 minutes* fell a little further behind with each hour. Now it doesn't, so expect more runs from
+short intervals.
+
 ### v0.2.37
 
 There is no migration and no new setting, and v0.2.36's data works as it is.
