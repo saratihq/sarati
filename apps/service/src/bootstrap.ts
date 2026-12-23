@@ -16,6 +16,9 @@ import { INBOUND_PATHS, inboundBody } from './triggers/inbound-body';
 // A delivery's route knows whether an app sent it, whose refused event becomes a failed run; MCP answers in JSON-RPC.
 const JUDGE_THEIR_OWN: readonly string[] = [`/${HOOKS_PREFIX}/`, `/${MCP_PREFIX}/`];
 
+/** Sign-in and agent sign-in, open to callers without an account: none of their bodies is longer than a few KB. */
+export const SMALL_BODY_PATHS: readonly string[] = ['/api/auth', `/${OAUTH_PREFIX}`];
+
 // In any case, as Express routes a path.
 const judgesItsOwn = (req: Request): boolean =>
   JUDGE_THEIR_OWN.some((prefix) => `${req.path.toLowerCase()}/`.startsWith(prefix));
@@ -23,7 +26,7 @@ const judgesItsOwn = (req: Request): boolean =>
 /**
  * Shared app wiring for main.ts and the e2e harness — identical middleware
  * order in tests and production:
- *   request-id → CORS → no NUL in the address → inbound body reader → OAuth form parser → JSON parser → stored-data check, text made whole → routes.
+ *   request-id → CORS → no NUL in the address → inbound body reader → OAuth form parser → small JSON parser for sign-in → JSON parser → stored-data check, text made whole → routes.
  */
 export function configureApp(app: INestApplication): EnvConfig {
   app.useLogger(app.get(Logger));
@@ -66,6 +69,8 @@ export function configureApp(app: INestApplication): EnvConfig {
     [`/${OAUTH_PREFIX}/token`, `/${OAUTH_PREFIX}/revoke`],
     urlencoded({ extended: false, limit: '16kb' }),
   );
+  // MAX_REQUEST_BODY_BYTES doesn't raise it: anyone can send these.
+  app.use(SMALL_BODY_PATHS, json({ limit: '64kb' }));
   app.use(json({ limit: env.maxRequestBodyBytes }));
   // Before validation, which walks a body with recursion.
   app.use((req: Request, _res: Response, next: NextFunction) => {
