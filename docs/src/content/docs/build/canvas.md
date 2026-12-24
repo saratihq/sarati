@@ -3,10 +3,11 @@ title: The canvas
 description: Add steps, wire them, and handle errors per step.
 ---
 
-The canvas is the editor. Open a workflow and click **Edit**, or create a new one.
+The canvas is the editor. Open a workflow and click its newest version, or create a new one.
 
-Every new workflow starts with a **Trigger** step already placed. You cannot delete it — a workflow
-has exactly one way in. You can [change what kind it is](/build/triggers/).
+Every new workflow starts with a **Trigger** step already placed. It is the one way in: to start the workflow
+another way, [change what kind it is](/build/triggers/). Don't delete it. Without it nothing but you starts the
+workflow, and the catalog has no other. **Undo** brings it back, and so does an earlier version.
 
 <img class="shot shot-dark" src="/shots/canvas-dark.webp" alt="The canvas with a trigger step wired to an action." />
 <img class="shot shot-light" src="/shots/canvas-light.webp" alt="The canvas with a trigger step wired to an action." />
