@@ -121,20 +121,22 @@ Start ──► Get price ──────────────────
   └─────► Wait 3 days ──► Get stock ── error ──► Alert ──┘
 ```
 
+To run it without that wait, lead the wire from "Alert" to a copy of "Update sheet".
+
 In the same way, a step that handles the failures of two others runs once, when both are done. If one of
 them comes after a long **Wait**, the other's failure is told only then. Give each its own copy.
 
 ### Where an error output can't lead
 
-Saving warns you about each of these, and says what to change.
+Saving warns you about each of these or refuses it, and says what to change.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Give the loop its own copy of the step.
 - **To an agent's tool.** That wire isn't followed either. An AI Agent in a loop, or on an error output,
   can't use a step of the flow around it as its tool: give it a copy.
-- **Back to the failed step, or to one before it.** The step still handles the failure, but the run ends
-  there, and so it does after every other error output of that workflow. A few rarer drawings do the same.
-  To try a step again, use *Retry on failure*.
+- **Back to the failed step, or to one before it.** Saving mostly refuses this. Where it only warns, the run
+  ends once the failure is handled, and so it does after every other error output of that workflow. To try a
+  step again, use *Retry on failure*.
 
 ## Save
 

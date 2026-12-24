@@ -72,9 +72,9 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.41 or earlier**, change two drawings in your live workflows that can't start there: an error output
-  that leads to a step of the normal path, and a step that handles a failure and has an error output of its
-  own. A run stops there again once an error output has handled a failure. In v0.2.41, runs under way finish as
+- **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
+  that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
+  handles a failure and has an error output of its own. A run stops there again once an error output has handled a failure. In v0.2.41, runs under way finish as
   they would here.
 - **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
   error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
@@ -378,11 +378,13 @@ write `exec -T db psql` in place of `exec -T sarati psql -h 127.0.0.1`. Running 
 
 ### Coming from v0.2.38 or earlier
 
-You can go straight to v0.2.41. You then get what v0.2.39, v0.2.40 and v0.2.41 changed at once, so see
-which of these are about you.
+You can go straight to v0.2.42. You then get what v0.2.39, v0.2.40, v0.2.41 and v0.2.42 changed at once, so
+see which of these are about you.
 
 Before you upgrade:
 
+- **A step of yours has an error output.** The run now goes on after it, so
+  [one that completed can fail](#before-you-upgrade-a-run-goes-on-after-a-handled-failure).
 - **You have a public chat that ends in a loop.** Visitors can now
   [read what each round returned](#a-public-chat-that-ends-in-a-loop-now-answers), without anybody saving the
   workflow. If they shouldn't, put a step after the loop first.
@@ -422,12 +424,15 @@ Right after it:
 
 #### Before you upgrade: a run goes on after a handled failure
 
-Until now a run stopped once the error output of a step had handled its failure: a step that ran beside the
-failed one could be cut off, and a loop didn't go on with its next item. Now the run
-[goes on](/build/canvas/#go-on-after-a-failure), in live workflows too. So a run that ended as completed
-can now end as failed, and whoever made the workflow is then [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+This is about workflows in which a step has an [error output](/build/canvas/#when-a-step-fails): a wire to what
+should run when that step fails, such as a mail to you. Until now the run stopped after that. Now it
+[goes on](/build/canvas/#go-on-after-a-failure), in live workflows too: steps beside the failed one run, a loop
+takes its next item, and a wire back to the normal path is followed.
 
-This lists what it means for the workflows that are live, from v0.2.41 on:
+A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
+end as failed, and whoever made the workflow is then [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+
+From v0.2.41 on, this lists what it means for the workflows that are live:
 
 ```bash
 cd sarati && docker compose exec sarati sarati-failure-report
@@ -438,12 +443,17 @@ It only reads, and needs nothing but the database. For most installs the answer 
 it, and what to change. On a five-container install it is `docker compose exec service` instead; running it
 by hand, `docker exec sarati`.
 
-- **From v0.2.41,** run it before you upgrade and make those changes: they work the same in both versions.
-- **From an earlier version,** upgrade to v0.2.41 first, by setting `SARATI_VERSION=0.2.41` in `.env`, or
-  run it right after this upgrade.
+Two groups need a change: *Change these first*, and the steps that no longer handle a failure. Read the others
+and change only what you don't want; they stay on the list. Publish each change, and promote it to every
+environment the list names.
+
+- **From v0.2.41,** do this before you upgrade: the changes work the same in both versions.
+- **From an earlier version,** upgrade to v0.2.41 first, by setting `SARATI_VERSION=0.2.41` in `.env`.
+  Afterwards set it to `latest` and upgrade again. Or run the command right after this upgrade.
 - **Run it once more afterwards.** Only this version also lists steps that now start later although nothing
   fails: a wire from a step that handles a failure used to be ignored, and now its target waits for it. If a
-  long **Wait** stands before that step, the target waits that long in every run.
+  long **Wait** stands before that step, the target waits that long in every run. To run it without that wait,
+  lead the wire to a copy of it.
 
 Runs under way finish the old way.
 

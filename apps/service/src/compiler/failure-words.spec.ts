@@ -127,7 +127,7 @@ describe('the report over live versions', () => {
       'These loops now go on with their next round, and the steps named with them run too:',
       '  Workflow 5: after "Get price" fails, "Each order", then "Update sheet"',
       '',
-      'These steps now also wait for a step that comes after a long wait:',
+      'These steps now also wait for a step that comes after a long wait. To run one without that wait, lead the wire to a copy of it:',
       '  Workflow 6: "Alert" waits for "Get stock", which comes after "Approve"',
       '',
       'These steps handled a failure before and no longer do:',
@@ -148,7 +148,7 @@ describe('the report over live versions', () => {
 
   it('says which steps an error output makes wait though nothing fails, and names a wire on from a shared handler once', () => {
     const [waits, wires] = [
-      'These steps now also wait for a step that comes after a long wait:',
+      'These steps now also wait for a step that comes after a long wait. To run one without that wait, lead the wire to a copy of it:',
       'These wires were ignored before and are followed now, on to the steps after them. Remove one you do not want:',
     ];
     const under = (heading: string, lines: string[]): string[] => {

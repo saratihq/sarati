@@ -1,5 +1,5 @@
 #!/bin/sh
-# List what changes for the live workflows in a coming version when a step with an error output fails, from inside the container:
+# List what changes for the live workflows when a step with an error output fails and the run goes on, from inside the container:
 #   docker exec sarati sarati-failure-report
 # `docker exec` starts from the IMAGE environment, not the boot process's, so the one-container
 # image leaves what it computed in /data/runtime.env; under compose it is already in the environment.

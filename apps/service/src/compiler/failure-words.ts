@@ -95,7 +95,8 @@ const GROUPS: ReadonlyArray<{
       changesOf(found).flatMap((change) => say.after(change.failing, change.loops, runBy(change, 'loop'))),
   },
   {
-    heading: 'These steps now also wait for a step that comes after a long wait:',
+    heading:
+      'These steps now also wait for a step that comes after a long wait. To run one without that wait, lead the wire to a copy of it:',
     tell: (found, say) => [
       ...changesOf(found).flatMap(({ waits }) =>
         waits.map(({ handler, ...wait }) => say.waits({ step: handler, ...wait })),

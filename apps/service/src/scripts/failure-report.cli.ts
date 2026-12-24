@@ -11,7 +11,7 @@ interface LiveVersion {
 }
 
 /**
- * List what changes for the live workflows in a coming version once a step with an error output fails, reading only:
+ * List what changes for the live workflows once a step with an error output fails and the run goes on, reading only:
  *
  *   pnpm workflows:failure-report
  */
