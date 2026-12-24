@@ -25,10 +25,14 @@ cd sarati && docker compose up -d
 ```
 
 - **`SARATI_URL`** is the only address you set. Links in emails, the address agents sign in to, and the ones
-  Google, GitHub and your own OAuth apps send people back to all follow it. Write it without a path.
+  Google, GitHub and your own OAuth apps send people back to all follow it. Write it without a path. If you once
+  set `PUBLIC_BASE_URL` for a tunnel, remove that line, or webhooks and agents keep the tunnel's address.
 - **`127.0.0.1:`** closes the plain port to other machines, so everyone comes through `https`. Without
   it, signing in at `http://<your-server>:8080` seems to work and ends after about ten minutes, because
   the browser won't keep the cookie that renews it.
+
+If you started Sarati with `docker run`, there is no `.env`. Remove the container and start it again with the same
+`-v`, the port as `-p 127.0.0.1:8080:8080`, and each setting on this page as `-e NAME=value`.
 
 ## 2. Put Caddy in front
 
@@ -81,7 +85,8 @@ as in step 1. [Behind another proxy](/operate/configuration/#behind-another-prox
   [identity provider](/operate/configuration/#single-sign-on):** register the new callback address there. With
   any of them set up, Sarati doesn't start on a plain `http` name.
 - **Your own OAuth apps:** register `https://sarati.example.com/integrations/callback`.
-- **Webhooks:** those Sarati registered with an app move by themselves as it starts. Change the ones you
+- **Webhooks:** those Sarati registered with an app move by themselves as it starts, or once the account that
+  registered them is active again. Change the ones you
   entered somewhere yourself, [Composio's](/build/connections/#inbound-app-triggers-need-a-public-url) included.
 
 ## Check it
