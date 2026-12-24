@@ -212,6 +212,8 @@ function ConflictCard({
   onChange: (next: Decision) => void;
 }) {
   const set = (choice: MergeResolution["choice"]) => onChange({ ...decision, choice, error: null });
+  const liveError = conflict.kind === "field" && decision.choice === "custom" ? customError(conflict, decision.customText) : null;
+  const settled = Boolean(decision.choice) && !liveError;
   const spokenName = conflict.name_shared ? `${conflict.node_name} (${conflict.node_id})` : conflict.node_name;
 
   const cardStyle = {
@@ -226,11 +228,11 @@ function ConflictCard({
         style={{
           width: 18,
           height: 18,
-          background: decision.choice ? "var(--orchestr-success-tint)" : "var(--orchestr-warning-tint)",
-          color: decision.choice ? "var(--orchestr-success)" : "var(--orchestr-warning)",
+          background: settled ? "var(--orchestr-success-tint)" : "var(--orchestr-warning-tint)",
+          color: settled ? "var(--orchestr-success)" : "var(--orchestr-warning)",
         }}
       >
-        {decision.choice ? <Check size={11} strokeWidth={3} /> : index + 1}
+        {settled ? <Check size={11} strokeWidth={3} /> : index + 1}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-1.5 min-w-0">
@@ -303,7 +305,6 @@ function ConflictCard({
   const kind = kindAt(conflict.field_path);
   const absent = conflict.ancestor_value === undefined ? "not there" : "removed";
   const editing = decision.choice === "custom";
-  const liveError = editing ? customError(conflict, decision.customText) : null;
   return (
     <div className="rounded-xl p-3.5" style={cardStyle}>
       {header}
