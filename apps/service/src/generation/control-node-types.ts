@@ -89,6 +89,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
         type: 'string',
         description: 'One of: minutes, hours, days',
         required: true,
+        options: ['minutes', 'hours', 'days'].map((value) => ({ label: value, value })),
       },
     },
   },

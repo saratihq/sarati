@@ -1,8 +1,11 @@
 import type { DataSource } from 'typeorm';
 
+import { mapNode } from '../compiler/compile-ir';
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import type { VectorStore } from '../generation/vector-store';
+import type { IRNode } from '../ir/models';
 import type { PlatformKeysService } from '../platform/platform-keys.service';
+import type { RunNode } from '../runtime/run-plan';
 import type { TriggerCatalogService } from '../triggers/trigger-catalog.service';
 
 import { ComposeCatalogService } from './compose-catalog.service';
@@ -88,6 +91,25 @@ describe('control-node schema parity — palette (node-types controller) vs comp
       );
     },
   );
+
+  it('offers for a wait exactly the units a wait is saved with', () => {
+    const unit = CONTROL_NODE_SCHEMAS.find((s) => s.type === 'orchestr:wait_for_duration')?.parameters.unit;
+    const wait = (value: string): RunNode =>
+      mapNode(
+        {
+          id: 'wait',
+          name: 'Wait',
+          node_type: 'orchestr:wait_for_duration',
+          parameters: { amount: 1, unit: value },
+        } as unknown as IRNode,
+        (v) => v,
+      );
+    const offered = unit?.options?.map((o) => o.value) ?? [];
+    expect(offered.map((value) => wait(value))).toEqual(
+      [60_000, 3_600_000, 86_400_000].map((ms) => ({ kind: 'delay', id: 'wait', ms })),
+    );
+    expect(() => wait('weeks')).toThrow(`needs a "unit" of ${offered.join(', ')}`);
+  });
 
   it('the two waits still tell agents what only their own words say', async () => {
     const wait = await catalog.byType(SCOPE, 'orchestr:wait_for_duration');
