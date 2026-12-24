@@ -202,7 +202,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           <CornerUpLeft size={11} />
           Run by{" "}
           {calledBy.workflow_id ? (
-            <Link href={`/workflows/${calledBy.workflow_id}/runs`} style={linkStyle}>
+            <Link href={`/workflows/${calledBy.workflow_id}/runs?run=${encodeURIComponent(calledBy.run_id)}`} style={linkStyle}>
               {calledBy.workflow_name ?? "another workflow"}
             </Link>
           ) : (
@@ -220,14 +220,14 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           <CornerDownRight size={11} className="shrink-0" />
           {call.step_key ? `"${call.step_name ?? call.step_key}" ran ` : "Ran "}
           {call.workflow_id ? (
-            <Link href={`/workflows/${call.workflow_id}/runs`} style={linkStyle}>
+            <Link href={`/workflows/${call.workflow_id}/runs?run=${encodeURIComponent(call.run_id)}`} style={linkStyle}>
               {call.workflow_name ?? "a workflow"}
             </Link>
           ) : (
             (call.workflow_name ?? "a workflow")
           )}
           <span style={{ color: call.status === "error" ? "var(--orchestr-danger)" : undefined }}>
-            · {call.status}
+            · {statusMeta(call.status).label}
           </span>
         </p>
       ))}

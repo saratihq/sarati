@@ -580,7 +580,7 @@ describe("WorkflowRunsPage", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
-    it("a called workflow's link names the step that called it", async () => {
+    it("a called workflow's link names the step that called it, says how it ended and leads to that run", async () => {
       listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1" })] });
       const link = { workflow_id: "wf-2", workflow_name: "Refunds", status: "completed" };
       getRun.mockResolvedValue({
@@ -589,7 +589,7 @@ describe("WorkflowRunsPage", () => {
         called_by: { ...link, run_id: "up", step_key: "node_9", step_name: "Refund it" },
         calls: [
           { ...link, run_id: "down", step_key: "node_4", step_name: "Ask the bank" },
-          { ...link, run_id: "old", step_key: "node_5", step_name: null },
+          { ...link, run_id: "old", step_key: "node_5", step_name: null, status: "error" },
         ],
       });
       render(<WorkflowRunsPage />);
@@ -597,9 +597,10 @@ describe("WorkflowRunsPage", () => {
       const links = await screen.findByTestId("sub-workflow-links");
       expect([...links.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
         'Run by Refunds · step "Refund it"',
-        '"Ask the bank" ran Refunds· completed',
-        '"node_5" ran Refunds· completed',
+        '"Ask the bank" ran Refunds· Completed',
+        '"node_5" ran Refunds· Failed',
       ]);
+      expect(within(links).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["up", "down", "old"].map((id) => `/workflows/wf-2/runs?run=${id}`));
     });
   });
 
