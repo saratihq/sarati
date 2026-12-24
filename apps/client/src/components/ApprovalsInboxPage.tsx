@@ -141,7 +141,7 @@ function WaitingRow({ run, now, mine, onAnswered }: { run: WaitingRun; now: numb
               {mine ? "you" : run.triggered_by.name || run.triggered_by.email || "a teammate"}
             </span>
             <span style={{ color: "var(--orchestr-ink-faint)" }}>·</span>
-            <span>waiting {timeAgo(run.waiting_since)}</span>
+            <span>started waiting {timeAgo(run.waiting_since)}</span>
             {countdown && (
               <>
                 <span style={{ color: "var(--orchestr-ink-faint)" }}>·</span>

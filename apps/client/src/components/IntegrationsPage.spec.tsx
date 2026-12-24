@@ -15,12 +15,12 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listConnections: vi.fn(),
 }));
 
-const manage = async (providers: string[]) => {
+const manage = async (providers: string[], broken: api.Connection["status"][] = []) => {
   vi.mocked(api.listConnections).mockResolvedValue({
-    connections: providers.map((provider, i) => ({ id: `c${i}`, provider }) as api.Connection),
+    connections: providers.map((provider, i) => ({ id: `c${i}`, provider, status: broken[i] }) as api.Connection),
   } as Awaited<ReturnType<typeof api.listConnections>>);
   render(<IntegrationsPage />);
-  return (await screen.findByText(/ connected$/)).closest("button")!;
+  return (await screen.findByText(/ connected/)).closest("button")!;
 };
 
 it("counts accounts, and shows an app with several of them once", async () => {
@@ -30,4 +30,11 @@ it("counts accounts, and shows an app with several of them once", async () => {
 it("says how many apps its icons leave out, not how many accounts", async () => {
   const apps = ["a", "b", "c", "d", "e", "f", "g", "h"];
   expect(await manage([...apps, "a"])).toHaveTextContent(/f\.connection\+29 accounts connectedManage$/);
+});
+
+it.each<[string, api.Connection["status"][], RegExp]>([
+  ["one", ["expired"], /3 accounts connected · 1 needs reconnectingManage$/],
+  ["several", ["expired", "failed", "active"], /3 accounts connected · 2 need reconnectingManage$/],
+])("says that %s of them no longer works", async (_, status, line) => {
+  expect(await manage(["airtable", "gmail", "slack"], status)).toHaveTextContent(line);
 });
