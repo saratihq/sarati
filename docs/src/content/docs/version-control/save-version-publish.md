@@ -38,8 +38,8 @@ The workflow overview shows both facts at once:
 <img class="shot shot-dark" src="/shots/overview-dark.webp" alt="The workflow overview: version feed on the left, live version and trigger state on the right." />
 <img class="shot shot-light" src="/shots/overview-light.webp" alt="The workflow overview: version feed on the left, live version and trigger state on the right." />
 
-When the head is ahead of what is live, the trigger card says so outright: *Live — head has
-unpublished changes.*
+When the head is ahead of what is live, the trigger card says so outright: *Live — the newest version
+isn't published yet.*
 
 When latest is ahead of live, you have saved work that is not released. That is a normal state, not
 a warning.

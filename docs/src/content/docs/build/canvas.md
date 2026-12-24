@@ -142,8 +142,8 @@ once any error output of that workflow has handled a failure. The warning then s
 ## Save
 
 The save button names where the version is going: **Save new version** on `main`, **Save to
-&lt;branch&gt;** when you are on a branch, with the header reading *"saves commit to this branch, the
-live workflow is untouched"*.
+&lt;branch&gt;** when you are on a branch, with the header reading *"what you save stays on this branch, and
+what is live doesn't change"*.
 
 If nothing changed, no version is created — Sarati compares the content, not the file.
 

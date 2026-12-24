@@ -413,8 +413,8 @@ Before you upgrade:
 - **You have scripts or agents that use the API.** [Answering a merge's conflicts takes two version
   ids](#scripts-and-agents-that-read-changes-or-merge), [an `Idempotency-Key` answers only whoever sent
   it](#an-idempotency-key-answers-only-whoever-sent-it), [`author` in a commit is
-  ignored](#author-in-a-commit-is-ignored), and [a failed Code step says it in other
-  words](#what-a-failed-code-step-says).
+  ignored](#author-in-a-commit-is-ignored), [a failed Code step says it in other
+  words](#what-a-failed-code-step-says), and [some approvals have a shorter key](#scripts-that-use-the-api).
 - **You show Sarati inside another page.** [It no longer opens there](#sarati-no-longer-shows-inside-another-sites-page).
 
 As you upgrade:
@@ -433,70 +433,68 @@ Right after it:
 #### Before you upgrade: a run goes on after a handled failure
 
 This is about workflows in which a step has an [error output](/build/canvas/#when-a-step-fails): a wire to what
-should run when that step fails, such as a mail to you. Until now the run stopped after that. Now it
-[goes on](/build/canvas/#go-on-after-a-failure), in live workflows too: steps beside the failed one run, a loop
-takes its next item, and a wire back to the normal path is followed.
+should run when that step fails, such as a mail to you. If none of yours has one, nothing in this version needs
+doing first.
 
+Until now the run stopped after that. Now it [goes on](/build/canvas/#go-on-after-a-failure), in live workflows
+too: steps beside the failed one run, a loop takes its next item, and a wire back to the normal path is followed.
 A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
-end as failed, and whoever made the workflow is then [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
 
-**A live workflow whose every run failed at its start may begin to run.** That is one that was *too large to run*,
-or whose error output led to a step of the normal path, or left a step that handles a failure. If you no longer
-want it to run, open **Promote** at its live version and choose **Remove from production** before you upgrade.
+1. **Be on v0.2.41.** From an earlier version, set `SARATI_VERSION=0.2.41` in `.env` and upgrade to it first. You can
+   also upgrade straight to this version and do steps 2 and 3 right after.
+2. **List what changes for your live workflows.** This only reads, and needs nothing but the database:
 
-From v0.2.41 on, this lists what it means for the workflows that are live:
+   ```bash
+   cd sarati && docker compose exec sarati sarati-failure-report
+   ```
 
-```bash
-cd sarati && docker compose exec sarati sarati-failure-report
-```
-
-It only reads, and needs nothing but the database. For most installs the answer is
-`Nothing changes for your workflows.` Otherwise it names each such workflow with the environments that run
-it, and what to change. On a five-container install it is `docker compose exec service` instead; running it
-by hand, `docker exec sarati`.
-
-Two groups need a change: *Change these first*, and the steps that no longer handle a failure. Read the others
-and change only what you don't want; they stay on the list. Publish each change, and promote it to every
-environment the list names.
-
-- **From v0.2.41,** do this before you upgrade: the changes work the same in both versions.
-- **From an earlier version,** upgrade to v0.2.41 first, by setting `SARATI_VERSION=0.2.41` in `.env`.
-  Afterwards set it to `latest` and upgrade again. Or run the command right after this upgrade.
-- **Run it once more afterwards.** Only this version also lists the workflows that begin to run, and steps that
-  now start later although nothing fails: a wire from a step that handles a failure used to be ignored, and now
-  its target waits for it. If a long **Wait** stands before that step, the target waits that long in every run. To
-  run it without that wait, lead the wire to a copy of it.
+   For most installs the answer is `Nothing changes for your workflows.`, and you are done. On five containers it is
+   `docker compose exec service` instead; running it by hand, `docker exec sarati`.
+3. **Change two of its groups:** *Change these first*, and the steps that no longer handle a failure. In the others,
+   change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
+   the list names. It works the same in both versions.
+4. **Upgrade, then run it once more.** Set `SARATI_VERSION` to `latest` for that. Only this version also lists:
+   - **Workflows that may begin to run.** Every run of theirs failed at its start until now. They were *too large to
+     run*, or an error output led to a step of the normal path or left a step that itself handles a failure. If you
+     know of one and no longer want it, open **Promote** at its live version and choose **Remove from production**
+     before you upgrade.
+   - **Steps that now start later, although nothing fails.** A wire from a step that handles a failure used to be
+     ignored, and now its target waits for it, through a long **Wait** too. To run the target without that, lead the
+     wire to a copy of it.
 
 Runs under way finish the old way.
 
-**An approval after an error output has a shorter key in the API**: `approval`, where it was
-`charge#error/approval`. A script that sends such a `step_key` has to send the new one for runs started
-after the upgrade. `GET /api/runs/waiting` gives the key of each.
-
 #### A one-click trigger that Composio paused says so
 
-This is about you if you use one-click triggers. Composio pauses a trigger when its account expires, and until now
-Sarati went on showing both as working. It now notices within fifteen minutes: the account reads as expired, and the
-workflow as not listening. If you see that right after the upgrade, the trigger had been paused before it: connect
-the account again and assign it under **Integrations → Environments** ([more](/build/triggers/)).
+This is about one-click triggers. Composio pauses a trigger when its account expires, and until now Sarati went on
+showing both as working. Now the account reads as expired and the workflow as not listening, within fifteen minutes.
+If you see that right after the upgrade, the trigger was paused before it: connect the account again and assign it
+under **Integrations → Environments** ([more](/build/triggers/)).
 
 #### An event an app sends to a full workspace waits
 
-This is about you if an app's events start your workflows. An event sent while the workspace was full used to be
-lost unless the app sent it again. Now it waits for up to 24 hours and starts once there is room
-([more](/build/triggers/#events-that-wait-for-room)). One that can't start in that time is a failed run, which
-counts for the [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed). The app is answered `202` for an
-event that waits. A **Webhook** step, a form and a chat still answer `429`.
+This is about workflows that an app's events start. An event sent while the workspace was full was lost, unless the
+app sent it again. Now it waits up to 24 hours and starts once there is room
+([more](/build/triggers/#events-that-wait-for-room)). One that can't start in that time is a failed run, which counts
+for the [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed). A **Webhook** step, a form and a chat still
+answer `429`.
 
 #### A key nobody could check is no longer called working
 
-This is about you if you paste keys for OpenAI, Claude, GitHub or another app that Sarati
-[can't ask about a key](/build/connections/#is-the-key-right). After you pasted one it said *Connected*, and **Test**
-said that the key was working, though nobody had asked the app. Now it says that the key is saved and that the first run
-shows whether it works, and **Test** is gone there. Your connections go on as before.
+This is about keys you paste for OpenAI, Claude, GitHub or another app that Sarati
+[can't ask about a key](/build/connections/#is-the-key-right). It said *Connected*, and **Test** said that the key was
+working, though nobody had asked the app. Now it says that the key is saved and that the first run shows whether it
+works, and **Test** is gone there. Your connections go on as before.
 
-A script that calls `POST /api/connections/<id>/test` gets `"ok": false` with `"unchecked": true` for such a key, where
-it got `"ok": true`. The `status` stays `active`.
+#### Scripts that use the API
+
+- **An approval after an error output has a shorter key:** `approval`, where it was `charge#error/approval`. A script
+  that sends such a `step_key` has to send the new one for runs started after the upgrade. `GET /api/runs/waiting`
+  gives the key of each.
+- **`POST /api/connections/<id>/test`** answers `"ok": false` with `"unchecked": true` for a key nobody can check, where
+  it answered `"ok": true`. The `status` stays `active`.
+- **An app is answered `202`** for an event that waits for room.
 
 ### v0.2.41
 
