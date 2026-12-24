@@ -24,6 +24,7 @@ import { listEnvironments, removeEnvPointer } from "@/api/environments";
 import type { EnvironmentSummary } from "@/api/environments";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { InlineError } from "@/components/ui/inline-error";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
@@ -34,6 +35,7 @@ import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/revie
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import { FOCUS_ROWS } from "@/lib/useKeepFocus";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import ActedThrough from "./ActedThrough";
 import ConflictResolver from "./ConflictResolver";
 import DiffView from "./DiffView";
@@ -775,6 +777,8 @@ export default function ActivityFeed({
   const [branchedAt, setBranchedAt] = useState<string | null>(null);
   // A protected branch is kept after a merge into main.
   const [branchProtected, setBranchProtected] = useState(false);
+  // What of the page couldn't be loaded, with the reason unless only the branch's protection is missing.
+  const [failedLoad, setFailedLoad] = useState<{ reason: string | null } | null>(null);
 
   // Active conflict-resolution modal; `onResolve` re-POSTs the merge endpoint with the resolutions.
   const [resolver, setResolver] = useState<{
@@ -804,37 +808,50 @@ export default function ActivityFeed({
     setUpdateOffer(null);
     setBranchedAt(null);
     setBranchProtected(false);
+    setFailedLoad(null);
   }
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      api.listVersions(workflowId, branch),
-      api.listReviews(workflowId),
-      // The branch row's created_at is the real "branched X ago"; the fork-point version's is not.
-      isMain ? Promise.resolve(null) : api.listBranches(workflowId).catch(() => null),
-    ])
-      .then(([v, r, b]) => {
-        if (cancelled) return;
-        setVersions(v.versions);
-        setNothingNew(v.up_to_date === true);
-        setEnvPointers(v.env_pointers ?? []);
-        setReviews(r.reviews);
-        const row = b?.branches.find((entry) => entry.name === branch);
-        setBranchedAt(row?.created_at ?? null);
-        setBranchProtected(row?.is_protected ?? false);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : "Failed to load activity");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workflowId, branch, isMain, refreshKey]);
+  const asked = useRef(0);
+  const load = useCallback(async () => {
+    const mine = ++asked.current;
+    try {
+      const [v, r, b] = await Promise.all([
+        api.listVersions(workflowId, branch),
+        api.listReviews(workflowId),
+        // The branch row's created_at is the real "branched X ago"; the fork-point version's is not.
+        isMain ? null : api.listBranches(workflowId).catch(() => null),
+      ]);
+      if (mine !== asked.current) return;
+      setVersions(v.versions);
+      setNothingNew(v.up_to_date === true);
+      setEnvPointers(v.env_pointers ?? []);
+      setReviews(r.reviews);
+      const row = b?.branches.find((entry) => entry.name === branch);
+      setBranchedAt(row?.created_at ?? null);
+      setBranchProtected(row?.is_protected ?? false);
+      setFailedLoad(isMain || b ? null : { reason: null });
+    } catch (e) {
+      if (mine === asked.current) setFailedLoad({ reason: e instanceof Error ? e.message : "Something went wrong" });
+    }
+  }, [workflowId, branch, isMain]);
 
-  // The error banner replaces the spinner — a failed load must not sit under one forever.
-  const loading = !error && (versions === null || reviews === null);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- its state is set only once the fetch answers
+    void load();
+  }, [load, refreshKey]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const loadBack = useRetryHandBack(failedLoad === null, () => listRef.current);
+
+  // The error row replaces the spinner — a failed load must not sit under one forever.
+  const loading = failedLoad === null && (versions === null || reviews === null);
+  const loadError = (reason: string | null) => {
+    if (reason === null) return `Couldn't check whether "${branch}" is protected, so you can't merge it yet.`;
+    if (isMain) return `Couldn't load the activity on main: ${reason}`;
+    return versions === null
+      ? `Couldn't load "${branch}", so you can't review or merge it yet: ${reason}`
+      : `Couldn't load what's new on "${branch}", so you can't merge it yet: ${reason}`;
+  };
 
   // One reverse-chronological stream: the branch's versions plus the reviews touching it.
   const items = useMemo<FeedItem[]>(() => {
@@ -1105,13 +1122,13 @@ export default function ActivityFeed({
     }
   };
 
-  // Branch merge: the cleanup path into main without a review; same resolver on conflicts.
-  const handleMergeBranch = async () => {
+  // Branch merge: the cleanup path into main without a review; same resolver on conflicts. `source` is the version the page showed.
+  const handleMergeBranch = async (source: string) => {
     setBusy(true);
     startPress();
     setUpdateOffer(null);
     try {
-      const result = await api.mergeBranch(workflowId, branch, "main", { source: newestVersion(versions ?? [])?.id });
+      const result = await api.mergeBranch(workflowId, branch, "main", { source });
       if (result.status === "merged") {
         toast.success("Branch merged", mergedDetail(branch, "main", result));
         warnSaved("Merged, with a warning", result.warnings);
@@ -1174,7 +1191,10 @@ export default function ActivityFeed({
     }
   };
 
-  const handleMergeBranchRequest = () => {
+  /** What a merge of this branch names as its source; none until the page has loaded all that merge and its dialog rely on. */
+  const shownVersionId = nothingNew || failedLoad ? undefined : newestVersion(versions ?? [])?.id;
+
+  const handleMergeBranchRequest = (source: string) => {
     showConfirm(
       {
         title: "Merge into main?",
@@ -1185,7 +1205,7 @@ export default function ActivityFeed({
         confirmLabel: "Merge",
         landOnCancel: true,
       },
-      () => void handleMergeBranch(),
+      () => void handleMergeBranch(source),
     );
   };
 
@@ -1672,16 +1692,27 @@ export default function ActivityFeed({
             </form>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setCreating(true)} disabled={nothingNew}>
+              <Button variant="ghost" size="sm" onClick={() => setCreating(true)} disabled={versions === null || nothingNew}>
                 <Plus size={12} />
                 New review
               </Button>
               <Tooltip content={GLOSSARY.merge}>
-                <Button variant="ghost" size="sm" onClick={handleMergeBranchRequest} disabled={busy || nothingNew} focusableWhenDisabled={busy}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => shownVersionId && handleMergeBranchRequest(shownVersionId)}
+                  disabled={busy || !shownVersionId}
+                  focusableWhenDisabled={busy}
+                >
                   <GitMerge size={13} />
                   Merge into main
                 </Button>
               </Tooltip>
+              {loading && (
+                <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  {`Loading "${branch}"…`}
+                </span>
+              )}
               {nothingNew && (
                 <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                   {(versions ?? []).some((v) => !v.is_fork_point)
@@ -1694,57 +1725,65 @@ export default function ActivityFeed({
         </div>
       )}
 
-      {loading ? (
-        <div className="flex items-center justify-center py-12">
-          <SaratiLoader size={48} />
-        </div>
-      ) : items.length === 0 ? (
-        !error && (
-          <div className="rounded-xl p-6 text-center" style={CARD_STYLE}>
-            <div className="text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-              {`No activity on ${isMain ? branch : `"${branch}"`} yet.`}
-            </div>
-            <div className="text-[12px] mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              Commit a version or open a review and it will show up here.
-            </div>
-          </div>
-        )
-      ) : (
-        <div className="space-y-2.5" {...{ [FOCUS_ROWS]: "" }}>
-          {items.map((item) =>
-            item.kind === "version" ? (
-              item.version.is_fork_point ? (
-                renderForkRow(
-                  item.version,
-                  !(versions ?? []).some((v) => !v.is_fork_point),
-                )
-              ) : (
-                renderVersionCard(item.version)
-              )
-            ) : (
-              <ReviewFeedCard
-                key={item.review.id}
-                workflowId={workflowId}
-                review={item.review}
-                initiallyExpanded={item.review.id === initialReviewId}
-                busy={busy}
-                environments={sortedEnvs}
-                onApproval={handleApproval}
-                onMergeRequest={handleMergeRequest}
-                updateOffer={updateOffer?.reviewId === item.review.id ? updateOffer : null}
-                onUpdate={(offer) => void handleUpdateFrom(offer)}
-                onCloseReview={handleCloseRequest}
-                testEpoch={testEpoch}
-                onTestStart={startPress}
-                onTestMoved={(e) => sayRefused("Couldn't test this branch", e, item.review.id)}
-                onTested={bumpTestEpoch}
-                refreshKey={refreshKey}
-                told={told[item.review.id] ?? 0}
-              />
-            ),
-          )}
+      {failedLoad && (
+        <div className="mb-4">
+          <InlineError message={loadError(failedLoad.reason)} retry={{ handBack: loadBack, load }} />
         </div>
       )}
+
+      <div ref={listRef} className="rounded-xl">
+        {loading ? (
+          <div className="flex items-center justify-center py-12">
+            <SaratiLoader size={48} />
+          </div>
+        ) : items.length === 0 ? (
+          versions !== null && (
+            <div className="rounded-xl p-6 text-center" style={CARD_STYLE}>
+              <div className="text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+                {`No activity on ${isMain ? branch : `"${branch}"`} yet.`}
+              </div>
+              <div className="text-[12px] mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                Commit a version or open a review and it will show up here.
+              </div>
+            </div>
+          )
+        ) : (
+          <div className="space-y-2.5" {...{ [FOCUS_ROWS]: "" }}>
+            {items.map((item) =>
+              item.kind === "version" ? (
+                item.version.is_fork_point ? (
+                  renderForkRow(
+                    item.version,
+                    !(versions ?? []).some((v) => !v.is_fork_point),
+                  )
+                ) : (
+                  renderVersionCard(item.version)
+                )
+              ) : (
+                <ReviewFeedCard
+                  key={item.review.id}
+                  workflowId={workflowId}
+                  review={item.review}
+                  initiallyExpanded={item.review.id === initialReviewId}
+                  busy={busy}
+                  environments={sortedEnvs}
+                  onApproval={handleApproval}
+                  onMergeRequest={handleMergeRequest}
+                  updateOffer={updateOffer?.reviewId === item.review.id ? updateOffer : null}
+                  onUpdate={(offer) => void handleUpdateFrom(offer)}
+                  onCloseReview={handleCloseRequest}
+                  testEpoch={testEpoch}
+                  onTestStart={startPress}
+                  onTestMoved={(e) => sayRefused("Couldn't test this branch", e, item.review.id)}
+                  onTested={bumpTestEpoch}
+                  refreshKey={refreshKey}
+                  told={told[item.review.id] ?? 0}
+                />
+              ),
+            )}
+          </div>
+        )}
+      </div>
 
       {resolver && (
         <ConflictResolver

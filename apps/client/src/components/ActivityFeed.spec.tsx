@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -89,6 +89,12 @@ beforeEach(() => {
   vi.mocked(environments.listEnvironments).mockResolvedValue([] as never);
   vi.mocked(api.getWorkflow).mockResolvedValue({ org_id: "org-a" } as never);
 });
+
+/** The button, once the page lets it be pressed. */
+const ready = async (name: string) => {
+  await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+  return screen.getByRole("button", { name });
+};
 
 describe("ActivityFeed review card", () => {
   it("shows a review's whole title, and wraps the line under it, at every width", async () => {
@@ -654,7 +660,7 @@ describe("ActivityFeed merge into main", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={onMerged} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     expect(await screen.findByRole("dialog")).toHaveTextContent('Then "lane" is deleted along with its reviews');
     await user.click(screen.getByRole("button", { name: "Merge" }));
 
@@ -673,11 +679,121 @@ describe("ActivityFeed merge into main", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={onMerged} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     await user.click(await screen.findByRole("button", { name: "Merge" }));
 
     await vi.waitFor(() => expect(onMerged).toHaveBeenCalledWith("main"));
     expect(toast.warning).toHaveBeenCalledWith("Merged, with a warning", flagged.message);
+  });
+});
+
+describe("ActivityFeed offers a branch's merge once it knows what it merges", () => {
+  const branches = (is_protected: boolean) => ({ workflow_id: "wf", branches: [{ id: "b-lane", name: "lane", is_default: false, is_protected }] });
+  const later = <T,>() => {
+    let [resolve, reject] = [(_: T) => {}, (_: Error) => {}];
+    const answer = new Promise<T>((yes, no) => ([resolve, reject] = [yes, no]));
+    return { answer, resolve: (value: T) => act(async () => resolve(value)), reject: () => act(async () => reject(new Error("Service unavailable"))) };
+  };
+  const feed = (refreshKey = 0, branch = "lane") => (
+    <ActivityFeed workflowId="wf" branch={branch} refreshKey={refreshKey} onChanged={vi.fn()} onMerged={vi.fn()} />
+  );
+  const merge = () => screen.getByRole("button", { name: "Merge into main" });
+  const review = () => screen.getByRole("button", { name: "New review" });
+  const KEPT = '"lane" is protected, so it is kept.';
+
+  beforeEach(() => {
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
+    vi.mocked(api.listBranches).mockResolvedValue(branches(true));
+    vi.mocked(api.mergeBranch).mockReset().mockResolvedValue({ status: "merged", merged_version_id: "v-merged" });
+  });
+
+  it.each([
+    ["the versions are", ["versions"]],
+    ["whether it is protected is", ["branches"]],
+    ["both are", ["branches", "versions"]],
+  ])("not while %s still on the way, saying so; the press right after names what it showed", async (_, slow) => {
+    const [versions, list] = [later<typeof laneVersions>(), later<ReturnType<typeof branches>>()];
+    if (slow.includes("versions")) vi.mocked(api.listVersions).mockReturnValue(versions.answer);
+    if (slow.includes("branches")) vi.mocked(api.listBranches).mockReturnValue(list.answer);
+    render(feed());
+    await act(async () => {});
+    for (const what of slow) {
+      expect(merge()).toBeDisabled();
+      expect(review()).toBeDisabled();
+      expect(screen.getByText('Loading "lane"…')).toBeInTheDocument();
+      await (what === "versions" ? versions.resolve(laneVersions) : list.resolve(branches(true)));
+    }
+
+    expect(screen.queryByText('Loading "lane"…')).not.toBeInTheDocument();
+    fireEvent.click(merge());
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(KEPT);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
+    expect(api.mergeBranch).toHaveBeenCalledExactlyOnceWith("wf", "lane", "main", { source: "v-lane" });
+    await act(async () => {});
+  });
+
+  it("not after a failed load, saying why, until its Retry has loaded it", async () => {
+    vi.mocked(api.listVersions).mockRejectedValueOnce(new Error("Service unavailable"));
+    const user = userEvent.setup();
+    render(feed());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t load "lane", so you can\'t review or merge it yet: Service unavailable');
+    expect(merge()).toBeDisabled();
+    expect(review()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await ready("Merge into main")).toBeInTheDocument();
+    expect(review()).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("not when only whether it is protected couldn't be read, though its versions and a review of it are offered", async () => {
+    vi.mocked(api.listBranches).mockRejectedValueOnce(new Error("down"));
+    const user = userEvent.setup();
+    render(feed());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t check whether "lane" is protected, so you can\'t merge it yet.');
+    expect(screen.getByRole("button", { name: "Promote" })).toBeInTheDocument();
+    expect(review()).toBeEnabled();
+    expect(merge()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await user.click(await ready("Merge into main"));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(KEPT);
+  });
+
+  it.each([
+    ["arrives", (left: ReturnType<typeof later<typeof laneVersions>>) => left.resolve(laneVersions)],
+    ["fails", (left: ReturnType<typeof later<typeof laneVersions>>) => left.reject()],
+  ])("by the branch on the page, whatever of the one before it %s late", async (_, ends) => {
+    const left = later<typeof laneVersions>();
+    vi.mocked(api.listVersions).mockReturnValueOnce(left.answer);
+    const { rerender } = render(feed());
+    vi.mocked(api.listVersions).mockResolvedValue({ ...laneVersions, versions: [{ ...laneVersions.versions[0], id: "v-other", branch_name: "other" }] });
+    rerender(feed(0, "other"));
+    await ready("Merge into main");
+    await ends(left);
+
+    fireEvent.click(merge());
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Merge" }));
+    expect(api.mergeBranch).toHaveBeenCalledExactlyOnceWith("wf", "other", "main", { source: "v-other" });
+    await act(async () => {});
+  });
+
+  it("not after a refresh that failed, whose versions may be old, until one works again", async () => {
+    const { rerender } = render(feed());
+    await ready("Merge into main");
+    vi.mocked(api.listVersions).mockRejectedValueOnce(new Error("Service unavailable"));
+    rerender(feed(1));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t load what\'s new on "lane", so you can\'t merge it yet: Service unavailable');
+    expect(merge()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Promote" })).toBeInTheDocument();
+    rerender(feed(2));
+    expect(await ready("Merge into main")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
@@ -726,7 +842,7 @@ describe("ActivityFeed merge warnings", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     await user.click(screen.getByRole("button", { name: "Merge" }));
     await user.click(await screen.findByRole("button", { name: "Update lane from main" }));
 
@@ -742,7 +858,7 @@ describe("ActivityFeed merge warnings", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={onMerged} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     await user.click(screen.getByRole("button", { name: "Merge" }));
     await resolveConflict(user);
 
@@ -762,7 +878,7 @@ describe("ActivityFeed merge warnings", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     await user.click(screen.getByRole("button", { name: "Merge" }));
     await user.click(await screen.findByRole("button", { name: "Update lane from main" }));
     await resolveConflict(user);
@@ -801,7 +917,7 @@ describe("ActivityFeed merges what it showed", () => {
     return { onChanged, user: userEvent.setup() };
   }
   const press = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
-    await user.click(await screen.findByRole("button", { name }));
+    await user.click(await ready(name));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Merge" }));
   };
   const complete = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -1358,7 +1474,7 @@ describe("ActivityFeed protected merges", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent('"lane" is protected, so it is kept.');
@@ -1378,7 +1494,7 @@ describe("ActivityFeed protected merges", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     await user.click(screen.getByRole("button", { name: "Merge" }));
 
     expect(await screen.findByText(/create a branch from 'lane'/)).toBeInTheDocument();
@@ -1439,7 +1555,7 @@ describe("ActivityFeed protected merges", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Merge into main" }));
+    await user.click(await ready("Merge into main"));
     await user.click(screen.getByRole("button", { name: "Merge" }));
     await user.click(await screen.findByRole("button", { name: "Update lane from main" }));
 
@@ -1475,7 +1591,7 @@ describe("ActivityFeed says why a press was refused", () => {
     render(<ActivityFeed workflowId="wf" branch={branch} refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId={id} />);
     return { onChanged, user: userEvent.setup() };
   }
-  const button = (name: string) => screen.findByRole("button", { name });
+  const button = ready;
   const confirmWith = async (user: ReturnType<typeof userEvent.setup>, name: string) =>
     user.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
 
