@@ -71,6 +71,10 @@ export function whileRound(round?: number, previous?: unknown): Record<string, u
   return { loopRound: round, loopPrev: previous };
 }
 
+/** Every name a loop may fill in, whichever kind it is. */
+export const namesOfAnyLoop = (itemVar = DEFAULT_ITEM_VAR): string[] =>
+  Object.keys({ ...itemRound(itemVar), ...whileRound() });
+
 /** The names a document's node fills in for the steps inside it: a loop's, by its mode; none for any other. */
 export function namesFilledInBy(node: { node_type: string; parameters?: unknown }): string[] {
   if (node.node_type !== 'orchestr:loop' || !isRecord(node.parameters)) return [];

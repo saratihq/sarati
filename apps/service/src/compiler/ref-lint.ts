@@ -9,7 +9,7 @@ import {
   unreadableText,
 } from '../runtime/reference-grammar';
 import { referencesIn } from '../runtime/reference-scan';
-import { itemRound, itemVarOf, TRIGGER_NAME, whileRound } from '../runtime/run-names';
+import { itemVarOf, namesOfAnyLoop, TRIGGER_NAME } from '../runtime/run-names';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { isTriggerNode } from './compile-ir';
 import { valuesFilledIn } from './compile-ir-dag';
@@ -65,8 +65,7 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
   const bindings = new Set<string>();
   for (const n of nodes) {
     if (n.node_type !== 'orchestr:loop') continue;
-    for (const name of Object.keys({ ...itemRound(itemVarOf(n.parameters)), ...whileRound() }))
-      bindings.add(name);
+    for (const name of namesOfAnyLoop(itemVarOf(n.parameters))) bindings.add(name);
   }
   return bindings;
 }

@@ -3,7 +3,7 @@ import { drawn, sketch, soundDrawingFor } from '../runtime/failure-output.drawin
 import { documentOf, settingFor, type Setting } from '../runtime/failure-output.engine.testkit';
 import type { Drawing } from '../runtime/failure-output.oracle.testkit';
 import { failureChanges, type FailureChange } from './failure-changes';
-import { failureLines, failureReport, PATHS_SINCE } from './failure-words';
+import { type FailureLines, failureLines, failureReport, PATHS_SINCE } from './failure-words';
 
 const ENOUGH = 1_000_000;
 
@@ -147,10 +147,10 @@ describe('the report over live versions', () => {
       '',
       'These go on running as they did before, because of how they are drawn:',
       '  Workflow 10: Loop body must lead to dedicated steps, not one already in the main flow ("Alert")',
-      '  Workflow 12: Agent tool "Get price" must be a dedicated node, not one already in the main flow or another branch',
+      '  Workflow 12: "Get price" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
       '',
       'These could not be judged:',
-      '  Workflow 11: no run of it can start, as it does not compile',
+      '  Workflow 11: no run of it can start',
     ]);
   });
 
@@ -177,14 +177,41 @@ describe('the report over live versions', () => {
     expect(under(wires, shared)).toEqual(['  Workflow 1: "Alert" to "Log"']);
   });
 
-  it('says nothing of one that could not run before and can now', () => {
-    expect(report(['T>A; A>B; A!B'])).toEqual(['Nothing changes for your workflows.']);
+  it('names one whose every run failed at its start before and that runs now, and nothing else of it', () => {
+    /** `sharing` steps whose error outputs lead into one row of 40 steps, which came to a copy for each of them. */
+    const sharing = (count: number, trigger: Record<string, unknown> = {}): FailureLines => {
+      const from = Array.from({ length: count }, (_, i) => `a${i}`);
+      const row = Array.from({ length: 40 }, (_, i) => `b${i}`);
+      const led = [...from.map((id) => `T>${id}`), ...from.map((id) => `${id}!b0`)];
+      const drawing = drawn([...led, ...row.slice(1).map((id, i) => `${row[i]}>${id}`)].join('; '));
+      const { nodes, ...ir } = documentIn(drawing, { a1: '{{a0.email}}' });
+      return failureLines(`${count} steps`, {
+        ...ir,
+        nodes: nodes.map((node) => (node.id === 'T' ? { ...node, ...trigger } : node)),
+      });
+    };
+    const called = {
+      node_type: 'orchestr:tool_trigger',
+      parameters: { tool_name: 'called', description: 'Called by others', inputs: [] },
+    };
+    const heading =
+      'Every run of these failed at its start before, and now they run. To keep one from running, remove its version from the environment:';
+    const reads = failureLines('Reads', documentIn(drawn('T>A; A>B; A!B'), { B: '{{A.email}}' }) as never);
+    expect(failureReport([sharing(300), reads]).slice(3)).toEqual([
+      heading,
+      '  300 steps: it was too large to run',
+      '  Reads: an error output led to a step it could not lead to',
+    ]);
+    // Fewer fit, and so do as many where other workflows call it.
+    for (const ran of [sharing(200), sharing(300, called)]) {
+      expect(failureReport([ran]).join('\n')).not.toContain(heading);
+    }
   });
 
   it('says of a document that is no drawing that it could not be judged', () => {
     expect(failureReport([failureLines('Old one', { steps: [] })]).slice(-2)).toEqual([
       'These could not be judged:',
-      '  Old one: no run of it can start, as it does not compile',
+      '  Old one: no run of it can start',
     ]);
   });
 });

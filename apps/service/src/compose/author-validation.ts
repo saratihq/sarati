@@ -1,6 +1,6 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
-import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, toolInTheFlow } from '../compiler/compile-ir-dag';
+import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
@@ -511,10 +511,16 @@ function wireWarning(
   return warnAt([source], code, message).map((warning) => [warning, wire]);
 }
 
-/** That a run ends once an error output has handled a failure, where that can't be a path of the flow. */
-function endsOnError(plan: DagPlan, nodes: DocNode[]): Told[] {
+/** That a run ends once an error output has handled a failure, where that can't be a path of the flow; none where a tool keeps it from being one and another warning says what to do about that. */
+function endsOnError(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  lost: LostTools[],
+  nodes: DocNode[],
+): Told[] {
   const reason = whyNotAsPaths(plan);
   if (reason === undefined) return [];
+  if (reason instanceof ToolInTheFlow && isToldOf(reason.id, ir, plan, lost)) return [];
   const failing = handledInside(plan);
   return warnAt(
     nodes.filter(({ id }) => failing.has(id)).slice(0, 1),
@@ -546,17 +552,19 @@ function unlessTooMuch<T>(found: () => T[]): T[] {
   }
 }
 
-/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave; none where a workflow has too many ways to run to say. */
+/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave, but for one whose `??` can't be read, which is told of the reference; none where a workflow has too many ways to run to say. */
 function failedReads(plan: DagPlan, nodes: DocNode[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  return unlessTooMuch(() => readsOfFailed(plan, MOST_FOR_A_SAVE)).flatMap(({ failing, step, why }) =>
-    warnAt(
-      [byId.get(step)!],
-      'reads_failed_step',
-      () => `If "${stepName(byId.get(failing)!)}" fails, "${why.by}" fails too. ${why.message}`,
-    ).map((warning): Told => [warning, [failing, why.withFallback]]),
-  );
+  return unlessTooMuch(() => readsOfFailed(plan, MOST_FOR_A_SAVE))
+    .filter(({ why }) => !why.misread)
+    .flatMap(({ failing, step, why }) =>
+      warnAt(
+        [byId.get(step)!],
+        'reads_failed_step',
+        () => `If "${stepName(byId.get(failing)!)}" fails, "${why.by}" fails too. ${why.message}`,
+      ).map((warning): Told => [warning, [failing, why.withFallback]]),
+    );
 }
 
 /** Each step an error output makes wait for a long wait in every run, though nothing fails; none where a workflow is too large to say. */
@@ -665,6 +673,16 @@ function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): T
         `The tool wire from "${stepName(source)}" to "${stepName(target)}" isn't followed: only an AI Agent has tools, so a run goes on as if it weren't there.`,
     );
   });
+}
+
+/** Whether {@link toolsNotGiven} or {@link wiresIntoTools} says what to do about `tool`. */
+function isToldOf(tool: string, ir: Record<string, unknown>, plan: DagPlan, lost: LostTools[]): boolean {
+  if (lost.some(({ steps, inLoop, astray }) => [...steps, ...inLoop, astray?.first].includes(tool)))
+    return true;
+  const wired = edgesOf(ir).some(
+    (edge) => edge.target_node_id === tool && edgePortType(edge) !== AGENT_TOOL_PORT_TYPE,
+  );
+  return wired && onlyTools(ir as unknown as WorkflowIR, plan, lost).has(tool);
 }
 
 /** Each wire that leads to a step as if it were one of the flow, while it is only an agent's tool. */
@@ -1063,7 +1081,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
-          ...endsOnError(plan, nodes),
+          ...endsOnError(ir, plan, lost, nodes),
           ...wiresNotFollowed(ir, plan, nodes),
           ...failedReads(plan, nodes),
           ...lateSteps(plan, nodes),
@@ -1097,7 +1115,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const [toolOfNone = null] = warnAt(
     nodes.filter(({ id }) => id === keptOut),
     'invalid_workflow_structure',
-    toolInTheFlow,
+    (name) => new ToolInTheFlow(keptOut!, name).message,
   );
   return { report, plan, tooLarge, toolOfNone, told };
 }

@@ -271,10 +271,7 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
       ['agent', 'tool', 'tool'],
     ];
     expect(await savedAndRun(price, wires('tool'))).toEqual({
-      warnings: [
-        'When "Get price" fails and its error output has handled it, the run ends there: no other step runs any more. The same goes for every error output here, because of how this workflow is drawn: Agent tool "tool" must be a dedicated node, not one already in the main flow or another branch. Change that, and runs go on.',
-        '"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.',
-      ],
+      warnings: ['"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.'],
       offered: [[]],
       ran: ['price', 'agent'],
     });
@@ -291,7 +288,7 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     ];
     const lost = documentOf(list, [...flow, ['agent', 'list', 'tool']]);
     const { body } = await save(lost).expect(422);
-    expect(JSON.stringify(body)).toContain('must be a dedicated node');
+    expect(JSON.stringify(body)).toContain("can't be an agent's tool");
     const { offered, ran } = await runOf(lost);
     expect([offered, ran.sort()]).toEqual([[[]], ['agent', 'list', 'tool']]);
     expect(await savedAndRun(list, flow)).toEqual({

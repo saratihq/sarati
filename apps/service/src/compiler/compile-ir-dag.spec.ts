@@ -892,7 +892,7 @@ describe('an error output compiled as a path', () => {
       expect(() => asLanes(document)).not.toThrow();
       const asPaths = expect(() => compileWorkflowIrDag(document));
       if (tool === null) asPaths.not.toThrow();
-      else asPaths.toThrow(`Agent tool "${tool}" must be a dedicated node`);
+      else asPaths.toThrow(`"${tool}" can't be an agent's tool`);
     }
   });
 

@@ -178,7 +178,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
     stub.replies.set('/api/compose/apply-ops', (body) => {
       const { ir, ops, known } = body as { ir: WorkflowIR; ops: unknown[]; known?: WarnedOf };
       const facts: AuthoringFacts = {
-        controlTypes: new Set(['orchestr:wait_for_duration', 'orchestr:agent']),
+        controlTypes: new Set(['orchestr:wait_for_duration', 'orchestr:agent', 'orchestr:loop']),
         authOf: () => 'none',
         isTriggerType: () => false,
         offersTrigger: (type) => type.startsWith('orchestr:'),
@@ -352,25 +352,32 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
   }, 60_000);
 
   it('hears with every fill that a wire it drew to the step isn’t followed, and is not to stop for that', async () => {
-    const [start, next, failed] = priced.edges;
-    const noted = {
+    const [start, next] = priced.edges;
+    const looped = {
       ...priced,
-      nodes: [...priced.nodes, step('note', 'Note', 'text.concat', { texts: ['9'], separator: '' })],
+      nodes: [...priced.nodes, step('each', 'Each order', 'orchestr:loop', { items: '["a"]' })],
       edges: [
         start,
         next,
-        { ...failed, target_node_id: 'note' },
-        { ...wire, id: 'd', source_node_id: 'note', target_node_id: 'alert', port_type: 'main' },
+        { ...wire, id: 'd', source_node_id: 'get_price', target_node_id: 'each', port_type: 'main' },
+        { ...wire, id: 'e', source_node_id: 'each', target_node_id: 'alert', port_type: 'main' },
       ],
     } as unknown as WorkflowIR;
-    const drawn = { op: 'connect', source_node_id: 'quote', target_node_id: 'alert' };
+    const drawn = {
+      op: 'connect',
+      source_node_id: 'get_price',
+      target_node_id: 'alert',
+      port_type: 'error',
+    };
     const fill = { node_id: 'alert', intent: 'No price.' };
-    const { edits } = await turn(noted, [drawn], { fills: [fill, fill, fill] });
+    const { edits } = await turn(looped, [drawn], { fills: [fill, fill, fill] });
     const answers = model
       .results()
       .slice(1)
       .map((result) => result.split('\n'));
-    expect(answers[0]!.at(-1)).toMatch(/^- "Alert" doesn't run after /);
+    expect(answers[0]!.at(-1)).toMatch(
+      /^- "Alert" doesn't run when "Get price" fails: "Alert" is inside loop "Each order"/,
+    );
     expect(answers[0]).toHaveLength(3);
     expect(answers).toEqual([answers[0], answers[0], answers[0]]);
     expect(edits).toHaveLength(4);

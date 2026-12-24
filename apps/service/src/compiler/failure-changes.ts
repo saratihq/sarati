@@ -15,10 +15,17 @@ import {
 } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { type FailedReading, failureReader } from '../runtime/failed-reads';
-import { calledPlanRefusal, OF_A_CALLED_RUN, PlanRoom } from '../runtime/plan-size';
+import {
+  calledPlanRefusal,
+  OF_A_CALLED_RUN,
+  planRefusal,
+  PlanRoom,
+  PlanTooLarge,
+} from '../runtime/plan-size';
 import { asWritten, type PathPart, readingInPlan } from '../runtime/reference-grammar';
 import { referencesIn } from '../runtime/reference-scan';
 import { ScopeRoutes } from '../runtime/scope-routes';
+import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, type ErrorOutputs } from './compile-ir-dag';
 import { ignoredErrorWires } from './ignored-wires';
 
@@ -71,10 +78,15 @@ export interface LateStep {
 export interface FailureChanges {
   /** Why the drawing can't be run that way, so that it goes on as before; nothing else is told of it. */
   refused: string | null;
+  /** Why no run of it could start before, though one can now; nothing else is told of it. */
+  startsNow: Kept | null;
   changes: FailureChange[];
   late: LateStep[];
   leftOut: LeftOutWire[];
 }
+
+/** What kept every run of a version from starting: its size, or where its wires led. */
+export type Kept = 'size' | 'wires';
 
 /** A nested plan of the flow, and the loop whose body it is. */
 interface Scope {
@@ -140,10 +152,10 @@ class Effort {
  * @throws {TooManyWays} when it takes looking at more than `most` steps, wires and names read, each counted for each failure and each way of a run it is looked at in.
  */
 export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | null {
-  const nothing: FailureChanges = { refused: null, changes: [], late: [], leftOut: [] };
+  const nothing: FailureChanges = { refused: null, startsNow: null, changes: [], late: [], leftOut: [] };
   if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return nothing;
   const [before, now] = [planOf(ir, 'lanes'), planOf(ir, 'paths')];
-  if ('refused' in before) return 'refused' in now ? null : nothing;
+  if ('refused' in before) return 'refused' in now ? null : { ...nothing, startsNow: before.kept };
   if ('refused' in now) return { ...nothing, refused: now.refused };
   const effort = new Effort(most);
   const flow = new Flow(now, effort);
@@ -170,6 +182,7 @@ export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | n
   });
   return {
     refused: null,
+    startsNow: null,
     changes: changes.filter(
       (change) => change.ends || Object.values(change).some((v) => Array.isArray(v) && v.length > 0),
     ),
@@ -178,14 +191,16 @@ export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | n
   };
 }
 
-/** The plan a run of `ir` could start on or be called with, or why there is none. */
-function planOf(ir: WorkflowIR, errorOutputs: ErrorOutputs): DagPlan | { refused: string } {
+/** The plan a run of `ir` could start on, or be called with where others may call it, or why there is none. */
+function planOf(ir: WorkflowIR, errorOutputs: ErrorOutputs): DagPlan | { refused: string; kept: Kept } {
+  const isCalled = contractOfDocument(ir, ir.name) !== null;
   try {
-    const plan = compileWorkflowIrDag(ir, undefined, new PlanRoom(OF_A_CALLED_RUN), errorOutputs);
-    const refusal = calledPlanRefusal(plan);
-    return refusal ? { refused: refusal.message } : plan;
+    const room = isCalled ? new PlanRoom(OF_A_CALLED_RUN) : new PlanRoom();
+    const plan = compileWorkflowIrDag(ir, undefined, room, errorOutputs);
+    const refusal = isCalled ? calledPlanRefusal(plan) : planRefusal(plan);
+    return refusal ? { refused: refusal.message, kept: 'size' } : plan;
   } catch (err) {
-    return { refused: errorMessage(err) };
+    return { refused: errorMessage(err), kept: err instanceof PlanTooLarge ? 'size' : 'wires' };
   }
 }
 

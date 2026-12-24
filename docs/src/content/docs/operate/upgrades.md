@@ -440,6 +440,10 @@ takes its next item, and a wire back to the normal path is followed.
 A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
 end as failed, and whoever made the workflow is then [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
 
+**A live workflow whose every run failed at its start may begin to run.** That is one that was *too large to run*,
+or whose error output led to a step of the normal path. If you no longer want it to run, open **Promote** at its
+live version and choose **Remove from production** before you upgrade.
+
 From v0.2.41 on, this lists what it means for the workflows that are live:
 
 ```bash
@@ -458,10 +462,10 @@ environment the list names.
 - **From v0.2.41,** do this before you upgrade: the changes work the same in both versions.
 - **From an earlier version,** upgrade to v0.2.41 first, by setting `SARATI_VERSION=0.2.41` in `.env`.
   Afterwards set it to `latest` and upgrade again. Or run the command right after this upgrade.
-- **Run it once more afterwards.** Only this version also lists steps that now start later although nothing
-  fails: a wire from a step that handles a failure used to be ignored, and now its target waits for it. If a
-  long **Wait** stands before that step, the target waits that long in every run. To run it without that wait,
-  lead the wire to a copy of it.
+- **Run it once more afterwards.** Only this version also lists the workflows that begin to run, and steps that
+  now start later although nothing fails: a wire from a step that handles a failure used to be ignored, and now
+  its target waits for it. If a long **Wait** stands before that step, the target waits that long in every run. To
+  run it without that wait, lead the wire to a copy of it.
 
 Runs under way finish the old way.
 
@@ -1087,7 +1091,8 @@ now have limits on time, memory and size. Ordinary workflows stay far below them
   again](/operate/configuration/#workflow-size).
 - **A workflow no longer starts when many steps share a long or large error path**, for example 150 steps
   sharing two Code steps of 20 KB. The most is 10,000 steps or 4 MB, the path counted for each step. Put
-  the path into a workflow of its own and call it with the values it needs.
+  the path into a workflow of its own and call it with the values it needs. From v0.2.42 on this is about
+  [a few drawings](/operate/configuration/#workflow-size) only.
 - **A run in progress goes on after the upgrade**, and fails at the step where it is over a limit.
 - **A loop round in which every step was skipped is now empty.** A condition on a whole round may answer
   differently, such as a while loop that goes on while `{{loopPrev}}` is empty. That goes for a run that

@@ -146,14 +146,18 @@ describe('what changed for error outputs (e2e, isolated DB)', () => {
     const other = await create(beside('Orders'));
     await create(workflow('Orders', ['T>A', 'A>C']));
     await create(workflow('Prices', ['T>A', 'A>C', 'A!H', 'H>C'], { C: 'got {{A.result}}' }));
+    await create(workflow('Stock', ['T>A', 'A>C', 'A!C']));
     const before = await pointers();
-    expect(before).toHaveLength(6);
+    expect(before).toHaveLength(7);
     expect(await report()).toEqual([
       `Since ${PATHS_SINCE}, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.`,
       'So a run that ended as completed before can now end as failed. Nothing changes for a workflow that is not listed here.',
       '',
       'Change these first. A step reads what the failed step never gave, so it fails too:',
       '  Prices (production): "Update sheet" reads "result" from "Get price", which failed. Write {{A.result ?? ...}} to say what to use then.',
+      '',
+      'Every run of these failed at its start before, and now they run. To keep one from running, remove its version from the environment:',
+      '  Stock (production): an error output led to a step it could not lead to',
       '',
       'These steps now run as well, where before the failure could cut them off. To keep them from running, lead a wire from the failed step to each one in brackets:',
       `  Orders ${other} (production): after "Get price" fails, "Update sheet" ("Update sheet")`,

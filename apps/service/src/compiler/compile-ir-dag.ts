@@ -203,9 +203,15 @@ function compileFilling(
   );
 }
 
-/** Why no agent can have the step `name` as a tool. */
-export const toolInTheFlow = (name: string): string =>
-  `Agent tool "${name}" must be a dedicated node, not one already in the main flow or another branch`;
+/** Refuses the step `id`, called `name`, which no agent can have as a tool. */
+export class ToolInTheFlow extends Error {
+  constructor(
+    readonly id: string,
+    name: string,
+  ) {
+    super(`"${name}" can't be an agent's tool: it is a step of the flow too. Give the agent its own copy.`);
+  }
+}
 
 /** Whether `edge` binds its target to an agent as a tool (invariant #14); a trigger's never does. */
 function bindsTool(edge: IREdge, byId: ReadonlyMap<string, IRNode>): boolean {
@@ -678,7 +684,7 @@ function buildScopedDag(
   const toolTargetsByAgent = new Map<string, string[]>();
   const allToolLaneIds = new Set<string>();
   const refuseTool = (id: string): never => {
-    throw new Error(toolInTheFlow(byId.get(id)?.name ?? id));
+    throw new ToolInTheFlow(id, byId.get(id)?.name ?? id);
   };
   for (const e of scopeTool) {
     const [agent, target] = [e.source_node_id, e.target_node_id];

@@ -533,7 +533,6 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
     ]);
     const tight = shown.replace(' ?? ', '??');
     expect(await write(tight)).toEqual([
-      failsToo('"price??"none""', `Put a space on each side of ??: ${shown}`),
       `"fallback" uses ${tight}. Put a space on each side of ??: ${shown}`,
     ]);
   });

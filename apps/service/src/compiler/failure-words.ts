@@ -4,6 +4,7 @@ import {
   type FailureChange,
   failureChanges,
   type FailureChanges,
+  type Kept,
   type LateStep,
   type LeftOutWire,
   TooManyWays,
@@ -29,7 +30,7 @@ export function failureLines(title: string, document: Record<string, unknown>): 
   return GROUPS.map(({ tell }) => tell(found, say).map((line) => `  ${title}: ${line}`));
 }
 
-const NO_RUN = 'no run of it can start, as it does not compile';
+const NO_RUN = 'no run of it can start';
 
 function unlessTooMuch(judged: () => Found): Found {
   try {
@@ -57,6 +58,11 @@ const INTRODUCTION = [
   'So a run that ended as completed before can now end as failed. Nothing changes for a workflow that is not listed here.',
 ];
 
+const KEPT: Readonly<Record<Kept, string>> = {
+  size: 'it was too large to run',
+  wires: 'an error output led to a step it could not lead to',
+};
+
 const changesOf = (found: Found): FailureChange[] => ('changes' in found ? found.changes : []);
 const leftOutOf = (found: Found): LeftOutWire[] => ('leftOut' in found ? found.leftOut : []);
 const lateOf = (found: Found): LateStep[] => ('late' in found ? found.late : []);
@@ -69,6 +75,11 @@ const GROUPS: ReadonlyArray<{
   {
     heading: 'Change these first. A step reads what the failed step never gave, so it fails too:',
     tell: (found) => changesOf(found).flatMap(({ fail }) => fail.map(({ why }) => why.message)),
+  },
+  {
+    heading:
+      'Every run of these failed at its start before, and now they run. To keep one from running, remove its version from the environment:',
+    tell: (found) => ('startsNow' in found && found.startsNow ? [KEPT[found.startsNow]] : []),
   },
   {
     heading:

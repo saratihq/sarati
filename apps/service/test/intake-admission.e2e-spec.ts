@@ -1020,6 +1020,9 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
         ...from.map((id) => edge('trigger', id)),
         ...from.map((id) => edge(id, 'b0', 'error')),
         ...to.slice(1).map((id, i) => edge(to[i]!, id)),
+        // Led back to one of them, so each takes a copy of the row.
+        edge('a0', 'a1'),
+        edge(to.at(-1)!, 'a1'),
       ],
     });
     // Room for a megabyte: far less than that workflow's steps would hold, and more than one refused for its size does.

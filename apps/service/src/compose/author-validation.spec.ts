@@ -1158,15 +1158,28 @@ describe('an error output wired to a step that is not its own', () => {
       ],
     ]);
     expect(reads('{{pay.id ?? "none"}} {{fix.id}} {{pay.error.message}}')).toEqual([]);
-    const instead = (text: string) =>
-      reads(text).map(([, , message]) => String(message).split('which failed. ')[1]);
-    expect(instead('{{pay.id??"none"}}')).toEqual(['Put a space on each side of ??: {{pay.id ?? "none"}}']);
-    expect(instead('{{pay.id?? fix.id}}')).toEqual(['Put a space on each side of ??: {{pay.id ?? fix.id}}']);
-    expect(instead('{{pay.any more??}}')).toEqual([
-      'Write {{pay.any more?? ?? ...}} to say what to use then.',
+    expect(reads('{{pay.id ?? $vars.channel}}')).toEqual([]);
+    for (const meantAsName of ['pay.any more??', 'pay.id??ship.id']) {
+      expect(reads(`{{${meantAsName}}}`).map(([, , message]) => message)).toEqual([
+        expect.stringContaining(`Write {{${meantAsName} ?? ...}} to say what to use then.`),
+      ]);
+    }
+    const told = (text: string) => {
+      const nodes = [
+        node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} }),
+        ...[says('pay', 'a'), says('fix', 'b'), says('ship', text)],
+      ];
+      const { warnings, ref_warnings } = validateForSave(doc({ nodes, edges: wires(flow) }), FACTS);
+      return [...warnings, ...ref_warnings];
+    };
+    const spaced = (tight: string, meant: string) =>
+      `"Step ship" uses ${tight}. Put a space on each side of ??: ${meant}`;
+    expect(told('{{pay.id??"none"}}')).toEqual([spaced('{{pay.id??"none"}}', '{{pay.id ?? "none"}}')]);
+    expect(told('{{pay.id??$vars.channel}}')).toEqual([
+      spaced('{{pay.id??$vars.channel}}', '{{pay.id ?? $vars.channel}}'),
     ]);
-    expect(instead("{{pay.id ?? 'none'}}")).toEqual([
-      'After ?? comes another reference or, as the last one, a number or a text in double quotes.',
+    expect(told("{{pay.id ?? 'none'}}")).toEqual([
+      expect.stringContaining("{{pay.id ?? 'none'}}, which can't be read. After ?? comes another reference"),
     ]);
     const beside = 'start>pay pay>ship pay>fix:0:error';
     expect(warned([says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')], beside)).toEqual([]);
@@ -1245,11 +1258,11 @@ describe('a tool its agent is not given', () => {
       ...childPlans(step).flatMap(given),
     ]);
   const step = 'it is a step of the flow too';
-  /** What a run door says of it, but for a drawing whose error outputs end the run because of the tool. */
+  /** What a run door says of it. */
   const told = (ir: Record<string, unknown>) => {
     const { errors, warnings } = validateAuthoredIr(ir, FACTS);
     expect(errors).toEqual([]);
-    return warnings.filter(({ code }) => code !== 'error_outputs_end_the_run');
+    return warnings;
   };
   const refusedAtSave = (ir: Record<string, unknown>) =>
     validateForSave(ir, FACTS).errors.map(({ code, node_id, message }) => [code, node_id, message]);
@@ -1379,7 +1392,7 @@ describe('a tool its agent is not given', () => {
             [
               'invalid_workflow_structure',
               'price',
-              'Agent tool "Get price" must be a dedicated node, not one already in the main flow or another branch',
+              '"Get price" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
             ],
           ],
     );
@@ -1492,11 +1505,6 @@ describe('a tool its agent is not given', () => {
 
   it.each([
     ['its own', 'start>price price>log price>agent:0:error agent>mail:0:tool', 1],
-    [
-      "a step that handles another step's failure",
-      'start>price start>stock stock>mail:0:error price>agent:0:error agent>mail:0:tool',
-      1,
-    ],
     ['its own, in a loop', 'start>each each>agent each>log:1 agent>mail:0:tool', 1],
     [
       "another agent's in the same loop",
@@ -1514,6 +1522,17 @@ describe('a tool its agent is not given', () => {
     expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual(
       Array.from({ length: places }, () => ['Send mail']),
     );
+  });
+
+  it('is told of the run that ends where the agent has it, and it handles a failure too', () => {
+    const ir = drawn('start>price start>stock stock>mail:0:error price>agent:0:error agent>mail:0:tool');
+    expect(told(ir).map((w) => [w.code, w.message.split('is drawn: ')[1]])).toEqual([
+      [
+        'error_outputs_end_the_run',
+        '"Send mail" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy. Change that, and runs go on.',
+      ],
+    ]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
   });
 });
 
@@ -2039,10 +2058,7 @@ describe('the warnings an edit brings', () => {
     const toMail = wire('agent', 'mail', 0, 'tool');
     const before = doc({ nodes, edges: [...flow, toMail] });
     const lost = (tool: string) => expect.stringContaining(`"Agent" can't use "${tool}"`);
-    expect(brought(doc({ nodes, edges: flow }), before).warnings).toEqual([
-      expect.stringContaining('When "pay" fails and its error output has handled it, the run ends there'),
-      lost('mail'),
-    ]);
+    expect(brought(doc({ nodes, edges: flow }), before).warnings).toEqual([lost('mail')]);
     const both = { ...before, edges: [...flow, wire('agent', 'log', 0, 'tool'), toMail] };
     expect(brought(before, both).warnings).toEqual([lost('log')]);
     const renamed = nodes.map((one) => ({ ...one, name: `new ${String(one.name)}` }));

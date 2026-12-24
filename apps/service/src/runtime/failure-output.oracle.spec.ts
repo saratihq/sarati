@@ -284,7 +284,7 @@ function toolsTakenAnyway({ steps, wires }: Drawing): boolean {
     compileWorkflowIrDag(documentOf(rest, settingFor(0, rest, 'nothing')));
     return false;
   } catch (err) {
-    return String(err).includes('must be a dedicated node');
+    return String(err).includes("can't be an agent's tool");
   }
 }
 
@@ -385,7 +385,7 @@ describe('failure output: what saving says', () => {
       const { refused } = saved(drawing);
       const isRefused = refused.length > 0;
       if (isRefused) seen += 1;
-      const others = refused.filter((words) => !words.includes('must be a dedicated node'));
+      const others = refused.filter((words) => !words.includes("can't be an agent's tool"));
       if (isRefused !== toolsTakenAnyway(drawing) || others.length > 0)
         wrong.push(`seed ${seed}: ${sketch(drawing)}: ${refused.join(' ') || 'saved'}`);
     }

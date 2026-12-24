@@ -138,7 +138,7 @@ describe('orchestr:agent — compiler tool-edge peel (invariant #14)', () => {
       [node('chat', 'orchestr:chat'), node('agent', 'orchestr:agent', {}), node('shared', 'text.concat')],
       [edge('chat', 'agent'), edge('agent', 'shared'), edge('agent', 'shared', 'tool')],
     );
-    expect(() => compileWorkflowIrDag(doc)).toThrow(/dedicated node/);
+    expect(() => compileWorkflowIrDag(doc)).toThrow(/"shared" can't be an agent's tool/);
   });
 
   it('rejects a tool node with an outgoing MAIN edge — it would orphan the downstream into a DAG root', () => {
