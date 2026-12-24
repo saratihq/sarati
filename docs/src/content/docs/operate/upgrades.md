@@ -435,8 +435,11 @@ Right after it:
 This is about the few workflows in which a run still
 [ends once an error output has handled a failure](/build/canvas/#where-an-error-output-cant-lead); saving tells you
 when yours is one. In some of them a step behind an error output also ran when another step failed, or in every round
-of a loop, and not always when its own step did. Now it runs when the step it is wired to fails, and only then. There
-is nothing to do, and runs under way finish the old way.
+of a loop, and not always when its own step did. Now it runs only when the step it is
+wired to fails. Saving still tells you of a wire that isn't followed.
+
+There is nothing to do. Runs under way finish the old way; a called workflow that the upgrade cuts off starts again
+the new way.
 
 ### v0.2.42
 
