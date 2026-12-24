@@ -208,8 +208,8 @@ schedule, an incoming webhook or chat, an RSS or HTTP feed — needs no account.
 a variable: one name, with a value of its own in each environment. A step reads it as
 `{{$vars.channel}}`, a Code step as `$vars.channel`.
 
-You add one through the API, in the active workspace. In an organization that takes an owner or admin, and
-with an API key the `workflow:deploy` scope:
+There is no screen for them yet: an owner or admin sets them through the API, for the active workspace. An
+API key needs the `workflow:deploy` scope:
 
 ```bash
 curl -X POST http://localhost:8080/api/variables \

@@ -148,8 +148,8 @@ Back on the `more-stories` branch, click **New review**, give it a title, **Crea
 
 **Approve**, then **Merge**.
 
-Working alone, you can approve your own review — otherwise you would deadlock. Once there is
-someone else in the workspace, you cannot.
+Working alone, you can approve your own review, otherwise you could never merge. Once somebody else in
+the workspace can approve it, they have to.
 
 ## 14. Merging is not deploying
 

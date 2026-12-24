@@ -469,9 +469,9 @@ In your personal workspace you are the owner, so none of this applies.
 
 ## Reviews need someone else
 
-An author cannot approve their own review while there is anyone else in the workspace — so a second
-member is what turns [protected branches](/version-control/branches/#protect-a-branch) into a real
-gate rather than a formality. Working alone, you can approve your own, otherwise nothing could ever
+An author can't approve their own review while somebody else in the workspace could, which is anyone but a
+viewer. So a second member is what turns
+[protected branches](/version-control/branches/#protect-a-branch) into a real gate rather than a formality. Working alone, you can approve your own, otherwise nothing could ever
 merge.
 
 ## Sessions

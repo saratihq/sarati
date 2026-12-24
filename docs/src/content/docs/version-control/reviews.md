@@ -114,8 +114,9 @@ counts:
 **From v0.2.39 on**, a decision that no longer counts stays on the card in grey, with the reason. An
 approved review whose approval is out of date reads **approval out of date** instead of **approved**.
 
-**You cannot approve your own review while there is anyone else in the workspace.** Working alone,
-you can — otherwise a solo instance could never merge anything.
+**You can't approve your own review while somebody else in the workspace could.** Viewers don't count, as
+they can't approve. Working alone you can, otherwise you could never merge anything. You can always
+request changes.
 
 An approval covers the version it was given on. Into a protected branch, a commit to your branch
 after approval needs approving again — the card says *Approved before the latest changes*, and
