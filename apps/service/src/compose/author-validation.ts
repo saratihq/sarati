@@ -776,7 +776,7 @@ function everyRefWarning(ir: Record<string, unknown>, facts: AuthoringFacts): st
     .filter(({ name }) => !facts.variables.has(name))
     .map(
       ({ name, node_name }) =>
-        `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — add it, or write the value itself`,
+        `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — write the value itself`,
     );
   return [...lintDataRefs(ir, signsInToNothing), ...accountless, ...unknown];
 }

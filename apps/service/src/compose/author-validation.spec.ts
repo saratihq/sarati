@@ -617,7 +617,7 @@ describe('the one author-time gate', () => {
     expect(report).toMatchObject({
       valid: true,
       ref_warnings: [
-        '"Post it" uses {{$vars.chanel}}, but this workspace has no variable "chanel" — add it, or write the value itself',
+        '"Post it" uses {{$vars.chanel}}, but this workspace has no variable "chanel" — write the value itself',
       ],
     });
     expect(validateAuthoredIr(post('{{$vars.channel}}'), FACTS).ref_warnings).toEqual([]);

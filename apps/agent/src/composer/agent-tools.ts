@@ -50,7 +50,6 @@ export const COMPOSER_TOOL_NAMES = [
   'mcp__composer__read_run',
   'mcp__composer__list_runs',
   'mcp__composer__connections_status',
-  'mcp__composer__list_variables',
   'mcp__composer__offer_save',
   'mcp__composer__find_trigger',
   'mcp__composer__need_connection',
@@ -261,15 +260,6 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
     { annotations: { readOnlyHint: true } },
   );
 
-  const listVariables = tool(
-    'list_variables',
-    "The workspace's variables: each one's name, its type and where it is set, not its value. Check BEFORE " +
-      "writing {{$vars.name}} into a step: a workflow that uses a name not listed here can't run.",
-    {},
-    () => runListVariables(ctx),
-    { annotations: { readOnlyHint: true } },
-  );
-
   const offerSave = tool(
     'offer_save',
     'Show the save choices ("Save and turn on" / "Save as a draft" / "Keep tweaking") as tappable ' +
@@ -323,8 +313,8 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
   const fillParamsTool = tool(
     'fill_params',
     "Fill ONE draft step's parameters from its full schema: say what the step should do (with the " +
-      'concrete values you know, and the {{$vars.name}} to use for a variable: only what you write here ' +
-      'reaches the step) and the parameters are generated, checked against the schema, and ' +
+      'concrete values you know: only what you write here reaches the step) and the parameters are ' +
+      'generated, checked against the schema, and ' +
       'applied to the canvas. Use it for every catalog action instead of writing parameters by hand. ' +
       'Control steps (orchestr:*) you still set directly via apply_ops. The answer ends as one of apply_ops does.',
     {
@@ -334,7 +324,7 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
         .min(1)
         .max(500)
         .describe(
-          'What the step should do, with concrete values ("post to #expense-review saying an expense of {{trigger.amount}} arrived"), or the variable in place of one ("post to {{$vars.channel}} saying …")',
+          'What the step should do, with concrete values ("post to #expense-review saying an expense of {{trigger.amount}} arrived")',
         ),
     },
     ({ node_id, intent }) => runFillParams(ctx, node_id, intent),
@@ -354,7 +344,6 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
     readRun,
     listRuns,
     connectionsStatus,
-    listVariables,
     offerSave,
     findTrigger,
     needConnection,
@@ -958,35 +947,6 @@ export async function runConnectionsStatus(ctx: ToolContext): Promise<ToolResult
     return toolError(err);
   }
 }
-
-/** The list_variables handler: names, types and where each is set, read-only. */
-export async function runListVariables(ctx: ToolContext): Promise<ToolResult> {
-  try {
-    const variables = await ctx.client.listVariables(sessionCaller(ctx.session));
-    if (variables.length === 0) {
-      const text = `This workspace has no variables yet. ${ADD_A_VARIABLE}`;
-      return { content: [{ type: 'text', text }] };
-    }
-    const lines = variables.map(({ name, type, set_in, not_set_in }) => {
-      const set = set_in.length > 0 ? `set in ${set_in.join(', ')}` : 'not set anywhere';
-      const missing =
-        set_in.length > 0 && not_set_in.length > 0 ? `, not set in ${not_set_in.join(', ')}` : '';
-      return `- {{$vars.${name}}} (${type}): ${set}${missing}`;
-    });
-    const text =
-      `Variables:\n${lines.join('\n')}\n\n` +
-      'A step holds the reference, and each run fills in the value of the environment it runs in; a test here ' +
-      'uses the value under Default. A run, and going live in an environment, is refused while a variable the ' +
-      'workflow uses is not set there. This list leaves the values out; the result of a step can hold one. ' +
-      `You can't change them. ${ADD_A_VARIABLE}`;
-    return { content: [{ type: 'text', text }] };
-  } catch (err) {
-    return toolError(err);
-  }
-}
-
-const ADD_A_VARIABLE =
-  'Only an owner or admin of the workspace can add or set one, in Integrations, under Environments.';
 
 /** What a connection's provider said about the account behind it, for the composer's list. */
 function accountNote(account: ComposerAccount | null): string {
