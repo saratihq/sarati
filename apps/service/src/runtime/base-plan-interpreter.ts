@@ -188,7 +188,7 @@ function spendInMemory(budget: { remaining: number }): boolean {
 
 function subWorkflowBudgetSpent(): Error {
   return new Error(
-    `Sub-workflow invocation budget (${MAX_SUB_WORKFLOW_INVOCATIONS}) exhausted for this run — too many sub-workflow calls in one run. Reduce how often the agents call sub-workflows.`,
+    `This run has called other workflows ${MAX_SUB_WORKFLOW_INVOCATIONS} times, the most it may. Have its AI Agents call them less often.`,
   );
 }
 

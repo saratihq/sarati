@@ -416,7 +416,7 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
 
       await db.query(`UPDATE workflows SET active_version_id = $2 WHERE id = $1`, [id, v1]);
       const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) });
-      expect(run.body.detail).toBe(`Sub-workflow "stored" can't run: ${reason}`);
+      expect(run.body.detail).toBe(`Workflow "stored" can't run: ${reason}`);
       const listed = await as(http().get('/api/workflows/callable-by-steps')).expect(200);
       const row = (listed.body.workflows as Array<{ workflow_id: string }>).find((w) => w.workflow_id === id);
       expect(row).toMatchObject({ environments: [{ environment: 'production', unavailable: 'cannot_run' }] });

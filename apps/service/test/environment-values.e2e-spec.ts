@@ -845,7 +845,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
         .send({ default_value: null })
         .expect(200);
       const between = await deploy(t, callable('between', call(leaf)));
-      const why = `Sub-workflow "leaf" can't run: Default has no value for the variable "footer", which "both" uses`;
+      const why = `Workflow "leaf" can't run: Default has no value for the variable "footer", which "both" uses`;
       const caller = ir(
         [irNode('trigger', 'orchestr:webhook', {}), call(between)],
         [irEdge('trigger', 'call')],
@@ -1096,7 +1096,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       );
       const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
       expect(ran.body.detail).toContain(
-        `Sub-workflow "orphan" can't run: this workspace has no variable "footer"`,
+        `Workflow "orphan" can't run: this workspace has no variable "footer"`,
       );
       expect(await ended(leaf)).toMatchObject([{ status: 'completed' }]);
       expect(await runsOf(orphan)).toEqual([]);

@@ -698,7 +698,8 @@ function namesAnotherStep(output: unknown, stepKey: string, runId: string): bool
 function refusals(agentOutput: unknown): number {
   const steps = (agentOutput as { steps?: Array<{ output?: { error?: { message?: string } } }> } | null)
     ?.steps;
-  return (steps ?? []).filter((s) => /invocation budget/.test(s.output?.error?.message ?? '')).length;
+  return (steps ?? []).filter((s) => /has called other workflows/.test(s.output?.error?.message ?? ''))
+    .length;
 }
 
 /**
