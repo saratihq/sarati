@@ -321,27 +321,6 @@ export class WorkflowServiceClient {
     }));
   }
 
-  /** The workspace's variables: name, type and where each is set. The values stay out: the composer sees one only in the result of a step that holds it. */
-  async listVariables(caller: CallerContext): Promise<ComposerVariable[]> {
-    const [variables, environments] = await Promise.all([
-      this.request('GET', '/api/variables', caller),
-      this.request('GET', '/api/environments', caller),
-    ]);
-    if (variables.status !== 200) throw this.asError('list variables', variables.status, variables.body);
-    if (environments.status !== 200) {
-      throw this.asError('list environments', environments.status, environments.body);
-    }
-    const places = (environments.body as { environments: Array<{ id: string; name: string }> }).environments;
-    const held = (variables.body as { variables: HeldVariable[] }).variables;
-    return held.map(({ name, type, default_value, values }) => {
-      const set = (isSet: boolean): string[] => [
-        ...((default_value !== null) === isSet ? ['Default'] : []),
-        ...places.filter(({ id }) => Object.hasOwn(values, id) === isSet).map((place) => place.name),
-      ];
-      return { name, type, set_in: set(true), not_set_in: set(false) };
-    });
-  }
-
   /** What each step of a document runs as for the caller on Default — the service's run-as rule, asked dry. */
   async runAs(document: WorkflowIr, caller: CallerContext): Promise<StepRunAs[]> {
     const { status, body } = await this.request('POST', '/api/connections/run-as', caller, {
@@ -497,23 +476,6 @@ function stepRunAsOf(raw: unknown): StepRunAs[] {
       message: typeof s.message === 'string' ? s.message : null,
     },
   ];
-}
-
-/** A variable as the service answers it, values included. */
-interface HeldVariable {
-  name: string;
-  type: string;
-  default_value: unknown;
-  values: Record<string, unknown>;
-}
-
-/** One of the workspace's variables, as the composer's list has it: where it is set, not what to. */
-export interface ComposerVariable {
-  name: string;
-  type: string;
-  /** Default first, then the environments by name. */
-  set_in: string[];
-  not_set_in: string[];
 }
 
 /** One of the caller's connections, as the composer sees it. */

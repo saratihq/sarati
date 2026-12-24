@@ -389,7 +389,8 @@ it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade
 #### Variables
 
 A workspace can now have variables: one name, with a different value in each environment, which a step
-reads as `{{$vars.name}}`. Nothing changes until somebody adds one.
+reads as `{{$vars.name}}`. There is no screen for them yet: an owner or admin sets them through the
+API, at `/api/variables`. Nothing changes until somebody adds one.
 
 **Before you go back, take the variables out of every live workflow.** Write the value into the step
 itself and publish. Another environment has its own value: save a version with that one and promote it
