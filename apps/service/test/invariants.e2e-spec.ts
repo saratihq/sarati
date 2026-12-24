@@ -13,6 +13,7 @@ import { deletionFinished } from '../src/accounts/account-deletion.sql';
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
 import { AGENT_SCOPED_TO_OTHER_ORG, KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
+import { TEAM_SCOPES } from '../src/auth/scopes';
 import { configureApp } from '../src/bootstrap';
 import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
 import { pkceChallenge } from '../src/common/pkce';
@@ -843,6 +844,104 @@ describe('domain invariants (the constitution)', () => {
     await http().delete(`/api/workflows/${wf}`).expect(200);
   });
 
+  it('invariant 35: a version comes onto an environment only where every variable it reads is set — promote, publish and restore refuse it alike and move no pointer, a new workflow is saved as a draft — and one a live version reads there is neither cleared nor deleted', async () => {
+    const environments = (await http().get('/api/environments').expect(200)).body.environments as Array<{
+      id: string;
+      name: string;
+    }>;
+    const env = Object.fromEntries(environments.map(({ id, name }) => [name, id]));
+    const values = (production: string | null, staging?: string | null) => ({
+      values: {
+        [env.production!]: production,
+        ...(staging === undefined ? {} : { [env.staging!]: staging }),
+      },
+    });
+    const change = (body: object) => http().patch('/api/variables/inv35').send(body);
+    const variable = { name: 'inv35', type: 'text', default_value: 'default' };
+    await http().post('/api/variables').send(variable).expect(201);
+
+    const reads = ir(['{{$vars.inv35}}'], 'inv35');
+    const unset = (where: string): string =>
+      `${where} has no value for the variable "inv35", which "Announce" uses`;
+    const made = await http().post('/api/deploy').send({ workflow_json: reads }).expect(201);
+    expect(made.body).toMatchObject({
+      is_live: false,
+      activated: false,
+      warnings: [
+        { code: 'variables_not_set', message: `Saved as a draft, not live: ${unset('production')}` },
+      ],
+    });
+    const wf = made.body.workflow_id as string;
+    const v1 = await versionId(wf, 1);
+
+    const promote = (environment: string) =>
+      http().post(`/api/workflows/${wf}/promote`).send({ environment, version_id: v1 });
+    const publish = () => http().post(`/api/workflows/${wf}/publish`).send({ version_number: 1 });
+    const restore = () => http().post(`/api/workflows/${wf}/restore`).send({ version_number: 1 });
+    const live = async (): Promise<Record<string, string>> => {
+      const pointers = await db.query<{ environment: string; version_id: string }>(
+        `SELECT environment, version_id FROM workflow_env_pointers WHERE workflow_id = $1`,
+        [wf],
+      );
+      return Object.fromEntries(pointers.rows.map((row) => [row.environment, row.version_id]));
+    };
+    const refused = (where: string) => ({
+      detail: unset(where),
+      code: 'variables_not_set',
+      variables: ['inv35'],
+    });
+    expect((await promote('staging').expect(409)).body).toEqual(refused('staging'));
+    for (const door of [() => promote('production'), publish, restore]) {
+      expect((await door().expect(409)).body).toEqual(refused('production'));
+    }
+    expect(await live()).toEqual({});
+
+    // An empty text is a value; "not set" is none, and one environment's says nothing about another's.
+    await change(values('')).expect(200);
+    await publish().expect(201);
+    await promote('staging').expect(409);
+    await change(values('', 'here')).expect(200);
+    await promote('staging').expect(201);
+    expect(await live()).toEqual({ production: v1, staging: v1 });
+
+    const inUse = (...environments: string[]) => ({
+      detail: `The variable "inv35" is in use: ${environments.map((name) => `"inv35" in ${name}`).join(', ')}. First make a version live there that doesn't use it`,
+      code: 'variable_in_use',
+      used_by: environments.map((environment) => ({
+        workflow_id: wf,
+        workflow_name: 'inv35',
+        environment,
+      })),
+    });
+    const remove = () => http().delete('/api/variables/inv35');
+    expect((await change(values(null)).expect(409)).body).toEqual(inUse('production'));
+    expect((await change(values('kept?', null)).expect(409)).body).toEqual(inUse('staging'));
+    expect((await remove().expect(409)).body).toEqual(inUse('production', 'staging'));
+    const held = await http().get('/api/variables').expect(200);
+    expect(held.body.variables.find((v: { name: string }) => v.name === 'inv35')).toEqual({
+      ...variable,
+      ...values('', 'here'),
+    });
+
+    // Another value, and Default's, which nothing live reads, change as ever; and so does all of it once no live version reads it.
+    await change({ ...values('other'), default_value: null }).expect(200);
+    await http()
+      .post(`/api/workflows/${wf}/commit`)
+      .send({ workflow_ir: ir(['no variable'], 'inv35'), branch: 'main' })
+      .expect(201);
+    expect((await change(values(null)).expect(409)).body).toEqual(inUse('production'));
+    await http().post(`/api/workflows/${wf}/publish`).send({}).expect(201);
+    await change(values(null)).expect(200);
+    expect((await restore().expect(409)).body).toEqual(refused('production'));
+    expect((await remove().expect(409)).body).toEqual(inUse('staging'));
+    await http().delete(`/api/workflows/${wf}/pointers/${env.staging!}`).expect(200);
+    await remove().expect(200);
+    expect((await restore().expect(409)).body).toMatchObject({
+      detail: 'this workspace has no variable "inv35", which "Announce" uses',
+    });
+    await http().delete(`/api/workflows/${wf}`).expect(200);
+  });
+
   it('main-only promotion: prod/uat refuse branch versions; staging accepts them', async () => {
     const wf = await seed('inv main-only');
     await http().post(`/api/workflows/${wf}/branches`).send({ name: 'lane' }).expect(201);
@@ -1589,19 +1688,29 @@ describe('domain invariants (the constitution), through an API key', () => {
     expect((await db.query(`SELECT org_id FROM api_keys WHERE name = 'issued'`)).rows).toEqual([
       { org_id: home },
     ]);
-    const inTeam = await insertApiKey(db, ada, team, { scopes });
+    const inTeam = await insertApiKey(db, ada, team, { scopes: [...scopes, ...Object.keys(TEAM_SCOPES)] });
     const keys = [
       [issued, home, team],
       [inTeam, team, home],
     ] as const;
+    const closed = async (r: request.Test): Promise<void> => {
+      expect((await r.expect(403)).body.code).toBe('closed_to_team_keys');
+    };
+    await closed(as(inTeam, http().post('/api/deploy')).send({ workflow_json: webhookDoc('by a team key') }));
+    expect((await db.query(`SELECT 1 FROM workflows WHERE name = 'by a team key'`)).rows).toEqual([]);
+
     const made: Record<string, string> = {};
-    for (const [key, own] of keys) {
-      const deployed = await as(key, http().post('/api/deploy'))
+    const signedIn = await sessionFor(db, ada, secret);
+    for (const [bearer, own, named] of [
+      [issued, home, {}],
+      [signedIn, team, { 'X-Org-Id': team }],
+    ] as const) {
+      const deployed = await as(bearer, http().post('/api/deploy').set(named))
         .send({ workflow_json: webhookDoc(`made in ${own}`) })
         .expect(201);
       made[own] = deployed.body.workflow_id as string;
-      expect((await db.query(`SELECT org_id FROM workflows WHERE id = $1`, [made[own]])).rows).toEqual([
-        { org_id: own },
+      expect((await db.query(`SELECT org_id, name FROM workflows WHERE id = $1`, [made[own]])).rows).toEqual([
+        { org_id: own, name: `made in ${own}` },
       ]);
     }
     for (const [key, own, other] of keys) {
@@ -1609,11 +1718,27 @@ describe('domain invariants (the constitution), through an API key', () => {
       await as(key, http().get(`/api/workflows/${made[other]}`)).expect(404);
       const refused = await as(key, http().get('/api/workflows').set('X-Org-Id', other)).expect(403);
       expect(refused.body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
-      const orgs = (await as(key, http().get('/api/orgs')).expect(200)).body.orgs as Array<{ id: string }>;
-      expect(orgs.map((o) => o.id)).toEqual([own]);
     }
-    await as(inTeam, http().patch(`/api/orgs/${home}`).send({ name: 'Renamed' })).expect(403);
-    await as(inTeam, http().post('/api/orgs').send({ name: 'Another' })).expect(403);
+    const second = (await app.get(OrgManagementService).createOrg(ada, 'Second team')).id;
+    const there = await as(signedIn, http().post('/api/deploy').set('X-Org-Id', second))
+      .send({ workflow_json: webhookDoc('made in the second team') })
+      .expect(201);
+    for (const key of [issued, inTeam]) {
+      await as(key, http().get(`/api/workflows/${there.body.workflow_id as string}`)).expect(404);
+      const refused = await as(key, http().get('/api/workflows').set('X-Org-Id', second)).expect(403);
+      expect(refused.body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
+    }
+    const orgs = (await as(issued, http().get('/api/orgs')).expect(200)).body.orgs as Array<{ id: string }>;
+    expect(orgs.map((o) => o.id)).toEqual([home]);
+    await closed(as(inTeam, http().get('/api/orgs')));
+    await closed(as(inTeam, http().patch(`/api/orgs/${home}`)).send({ name: 'Renamed' }));
+    await closed(as(inTeam, http().post('/api/orgs')).send({ name: 'Another' }));
+    for (const beyond of [
+      as(issued, http().patch(`/api/orgs/${team}`)).send({ name: 'Renamed' }),
+      as(issued, http().post('/api/orgs')).send({ name: 'Another' }),
+    ]) {
+      expect((await beyond.expect(403)).body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
+    }
     expect((await db.query(`SELECT 1 FROM organizations WHERE name = 'Another'`)).rows).toEqual([]);
   });
 

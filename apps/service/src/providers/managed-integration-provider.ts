@@ -4,6 +4,7 @@
  */
 
 import type { WrittenAccountRefs } from '../runtime/account-ref';
+import type { DryRun } from '../runtime/dry-run';
 
 /** A node's resolved input map — upstream `{{N.field}}` refs already substituted in. */
 export type ConfiguredProps = Record<string, unknown>;
@@ -33,8 +34,8 @@ export interface RunActionInput {
    * request, so a crash-replay re-issues byte-identical keys and a cooperative API dedupes. Absent = no key.
    */
   idempotencyKey?: string;
-  /** Preview mode: the SDK rail stubs mutating HTTP (reads still run); the Composio rail skips the action entirely. */
-  dryRun?: boolean;
+  /** Preview mode: the SDK rail stubs mutating HTTP (reads still run); the Composio rail skips the action entirely; one that may use no account skips every step needing one. */
+  dryRun?: DryRun;
   /** The env NAME a run recorded; with `orgId`, the LEGACY pre-006 slot key (`environmentId` is the current one). */
   environment?: string | null;
   environmentId?: string | null;

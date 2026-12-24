@@ -4,7 +4,7 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionsService, KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -25,7 +25,10 @@ describe('connections endpoint (e2e, isolated DB, mock auth)', () => {
     process.env.MOCK_AUTH = 'true';
     process.env.FERNET_KEY = TEST_FERNET_KEY;
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(KEY_CHECK_FETCH)
+      .useValue(() => Promise.resolve(Response.json({}, { status: 401 })))
+      .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();

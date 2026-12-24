@@ -8,11 +8,14 @@ import {
 } from '../providers/durable-step';
 import { substrate } from '../providers/durable-step.testkit';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
+import { ANSWER_TOO_LARGE } from '../common/capped-text';
+import { DomainError } from '../common/domain-error';
 import type { CodeRunner } from './code-runner';
 import { DagInterpreter } from './dag-interpreter';
 import { eventTopicFor } from './event-wait';
 import type { DagActionNode, DagNode, DagPlan, Guard } from './dag-plan';
 import { FatalStepDurable } from './fatal-step.testkit';
+import type { AfterFailedTry, FailedTries } from './run-recorder.service';
 import type { CalledRunsData } from './stored-data';
 import { calledLoopTooLarge } from './sub-workflow-runner';
 import { WAKE_POLL_MS } from './timer-wait';
@@ -52,6 +55,11 @@ const plan = (nodes: DagNode[]): DagPlan => ({ id: 'dag', nodes });
 
 describe('DagInterpreter (gating scheduler)', () => {
   const interpreter = new DagInterpreter(echoProvider());
+
+  it('runs nothing of a plan its compile left without steps', async () => {
+    const plan: DagPlan = { id: 'p', nodes: [], tooLarge: '10,000 steps' };
+    await expect(interpreter.run(plan, { externalUserId: 'u' })).rejects.toThrow('more than 10,000 steps');
+  });
 
   it('runs a linear chain and passes an upstream output into a downstream step', async () => {
     const result = await interpreter.run(
@@ -1058,6 +1066,10 @@ describe('a fatal error is never absorbed', () => {
         stepStarted: () => Promise.resolve(),
         stepFinished: () => Promise.resolve(),
         stepAttempts: () => Promise.resolve(),
+        stepTryFailed: () => Promise.resolve(),
+        failedTries: () => Promise.resolve(null),
+        stepTryBegins: () => Promise.resolve(),
+        stepRefusal: () => Promise.resolve(null),
         stepContinued: () => Promise.resolve(),
         stepWarnings: () => Promise.resolve(),
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
@@ -1090,7 +1102,8 @@ describe('a fatal error is never absorbed', () => {
       const none = (): Promise<void> => Promise.resolve();
       const recorder = {
         ...{ runStarted: none, runFinished: none, runUnwoundByCancel: none, stepStarted: none },
-        ...{ stepFinished: none, stepAttempts: none, isStopped },
+        ...{ stepFinished: none, stepTryFailed: none, failedTries: none, isStopped },
+        ...{ stepRefusal: () => Promise.resolve(null), stepTryBegins: none },
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
       const ended = new DagInterpreter(provider)
         .run(plan([action('boom', {}, [], { retry: { maxAttempts: 3, backoffMs: 60_000 } })]), {
@@ -1161,7 +1174,7 @@ describe('a branch that could not resolve its condition says so', () => {
     // The decision itself is still made and still routes — this is a note, not a failure.
     expect(result.outputs.no).toEqual({ ran: 'act.no', props: {} });
 
-    const dry = await interpreter.run(undecidable, { externalUserId: 'u', dryRun: true });
+    const dry = await interpreter.run(undecidable, { externalUserId: 'u', dryRun: { readsAccounts: true } });
     expect(dry.trace.find((entry) => entry.nodeId === 'check')).toEqual({
       ...routing,
       output: { selected_port: 1 },
@@ -1510,5 +1523,75 @@ describe('a failure and a success that land together', () => {
     open();
     await expect(running).rejects.toThrow('boom:fails');
     expect(ran).not.toContain('act.after');
+  });
+});
+
+describe.each(['action', 'code'] as const)('the tries of a step that a restart cut off (%s)', (kind) => {
+  const retry = { maxAttempts: 3, backoffMs: 0 };
+  const tried = async (
+    before: FailedTries | null,
+    failure = new Error('boom'),
+    policy: { onError?: 'continue' } = {},
+  ) => {
+    const failed: Array<[number, AfterFailedTry]> = [];
+    let tries = 0;
+    const none = (): Promise<void> => Promise.resolve();
+    const recorder = {
+      ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepAttempts: none },
+      stepContinued: none,
+      ...{ stepRefusal: () => Promise.resolve(null), isStopped: () => Promise.resolve(false) },
+      stepTryBegins: none,
+      failedTries: () => Promise.resolve(before),
+      stepTryFailed: (_run: string, _step: string, n: number, then: AfterFailedTry) =>
+        Promise.resolve(void failed.push([n, then])),
+    } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
+    const fail = () => (tries++, Promise.reject(failure));
+    const step: DagNode =
+      kind === 'action'
+        ? action('a', {}, [], { retry, ...policy })
+        : { kind, id: 'a', guards: [], code: 'a', retry, ...policy };
+    const ended = await new DagInterpreter({ ...echoProvider(), runAction: fail }, undefined, undefined, {
+      run: fail,
+    } as never)
+      .run(plan([step]), { externalUserId: 'u', runId: 'run-1', recorder })
+      .catch((err: Error) => err.message);
+    return { tries, failed, ended };
+  };
+  const last = { error: 'boom' };
+
+  it('count on: those that failed before are not made again', async () => {
+    expect((await tried(null)).failed).toEqual([
+      [1, { againInMs: 0 }],
+      [2, { againInMs: 0 }],
+      [3, last],
+    ]);
+    expect(await tried({ tries: 2, waitMs: 0, error: null })).toEqual({
+      ...{ tries: 1, failed: [[3, last]], ended: 'boom' },
+    });
+  });
+
+  it('are over if the last had failed: the step fails with the error it left, and nothing is called', async () => {
+    expect(await tried({ tries: 3, waitMs: 0, error: 'the last one' })).toEqual({
+      ...{ tries: 0, failed: [], ended: 'the last one' },
+    });
+    // As when an earlier version, which knows no count, ran the step in between and cleared its error.
+    expect(await tried({ tries: 3, waitMs: 0, error: null })).toMatchObject({ tries: 1, ended: 'boom' });
+  });
+
+  it('end the step with the same data for those after it as without a restart', async () => {
+    const refused = new DomainError('no such list', 404, { code: 'not_found' });
+    const without = await tried(null, refused, { onError: 'continue' });
+    const after = await tried({ tries: 3, waitMs: 0, error: 'no such list' }, refused, {
+      onError: 'continue',
+    });
+    expect(without.ended).toMatchObject({ outputs: { a: { error: { message: 'no such list' } } } });
+    expect([after.tries, after.ended]).toEqual([0, without.ended]);
+  });
+
+  it('are over after a failure that no try can change', async () => {
+    const tooLarge = new DomainError('too large', 422, { code: ANSWER_TOO_LARGE });
+    expect(await tried(null, tooLarge)).toEqual({
+      ...{ tries: 1, failed: [[1, { error: 'too large' }]], ended: 'too large' },
+    });
   });
 });

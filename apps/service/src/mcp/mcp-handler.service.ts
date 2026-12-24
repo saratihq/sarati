@@ -7,7 +7,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { HttpException } from '@nestjs/common';
 
-import type { Principal } from '../auth/principal';
+import { isTeamKey, type Principal } from '../auth/principal';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -28,8 +28,9 @@ const RETRY_AFTER_SECONDS = 10;
 /** The principal for the request being served; keyed by the Request the controller built for it. */
 const principals = new WeakMap<Request, Principal>();
 
-/** Sessions carry their owner's full authority; a key is held to the scopes it was issued with. */
+/** Sessions carry their owner's full authority; a key is held to the scopes it was issued with, and in a team workspace to the tools open there. */
 function allowedFor(principal: Principal, tool: McpTool): boolean {
+  if (isTeamKey(principal) && !tool.openToTeamKeys) return false;
   return principal.kind !== 'api_key' || scopeSatisfied(principal.scopes, tool.scope);
 }
 

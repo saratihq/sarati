@@ -126,7 +126,7 @@ export default function Layout({ children }: LayoutProps) {
       </header>
 
       {children ? (
-        <div className="flex-1 flex overflow-hidden">{children}</div>
+        <main className="flex-1 overflow-y-auto">{children}</main>
       ) : (
         <AnimatePresence mode="wait">
           <motion.div

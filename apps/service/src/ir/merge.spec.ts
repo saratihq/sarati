@@ -126,6 +126,28 @@ describe('threeWayMerge — resolution-aware field conflicts', () => {
     },
   );
 
+  it('says in each refusal which conflict it is about', () => {
+    const field = { node_id: 'a', field_path: 'parameters.texts' };
+    const whole = { node_id: 'a', field_path: null };
+    const added = (text: string): WorkflowIR => ir(text, 'b');
+    const none = { ...ir('base', 'b'), nodes: ir('base', 'b').nodes.filter((n) => n.id !== 'a') };
+    const refusals = [
+      () => threeWayMerge(ancestor, source, target, [{ ...field, choice: 'keep' }]),
+      () => threeWayMerge(ancestor, source, target, [{ ...field, choice: 'custom' }]),
+      () => threeWayMerge(none, added('one'), added('two'), [{ ...whole, choice: 'keep' }]),
+      () => threeWayMerge(none, added('one'), added('two'), [{ ...whole, choice: 'custom', value: {} }]),
+    ];
+    const about = refusals.map((merge) => {
+      try {
+        merge();
+      } catch (e) {
+        return (e as DomainError).details?.conflict;
+      }
+      return 'not refused';
+    });
+    expect(about).toEqual([field, field, whole, whole]);
+  });
+
   it('keeps non-conflicting changes from both sides while resolving the conflict', () => {
     // source also edits b; target leaves b — non-overlapping, should survive.
     const src = ir('src', 'src-edited-b');

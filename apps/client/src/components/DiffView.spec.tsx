@@ -45,7 +45,18 @@ describe("DiffView", () => {
     expect(await screen.findByText("parameters.code")).toBeInTheDocument();
     expect(screen.getByText("before")).toBeInTheDocument();
     expect(screen.getByText("after")).toBeInTheDocument();
-    expect(screen.getByText("modify node")).toBeInTheDocument();
+    expect(screen.getByText("changed")).toBeInTheDocument();
+  });
+
+  it("says in words how a workflow starts now, never the type it is saved under", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({ entries: [entry({ path: "node_type", target_name: "Start", old_value: "orchestr:trigger", new_value: "orchestr:webhook" })] }),
+    );
+    const { container } = renderDiff();
+    expect(await screen.findByText("Trigger")).toBeInTheDocument();
+    expect(screen.getByText("Manual start")).toBeInTheDocument();
+    expect(screen.getByText("Webhook")).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/node_type|orchestr:/);
   });
 
   it("shows a connection as the two steps it joins, with no data under it", async () => {
@@ -62,8 +73,8 @@ describe("DiffView", () => {
     const { container } = renderDiff();
     expect(await screen.findByText("Check stock (output 2) → Notify")).toBeInTheDocument();
     expect(screen.getByText("Check stock → Email")).toBeInTheDocument();
-    expect(screen.getByText("add connection")).toBeInTheDocument();
-    expect(screen.getByText("remove connection")).toBeInTheDocument();
+    expect(screen.getByText("connection added")).toBeInTheDocument();
+    expect(screen.getByText("connection removed")).toBeInTheDocument();
     expect(container).toHaveTextContent("2 changes");
     expect(container).not.toHaveTextContent(/source|e1|e2|not set/);
   });
@@ -85,10 +96,10 @@ describe("DiffView", () => {
     renderDiff();
     const cards = async (name: string) => (await screen.findAllByText(name)).map((title) => title.parentElement!.textContent);
     expect(await cards("Check stock → Send email")).toEqual([
-      "Check stock → Send emailstock → mail-2add connection",
-      "Check stock → Send emailstock → mail-1remove connection",
+      "Check stock → Send emailstock → mail-2connection added",
+      "Check stock → Send emailstock → mail-1connection removed",
     ]);
-    expect(await cards("Send email")).toEqual(["Send emailmail-1modify node", "Send emailmail-2modify node"]);
+    expect(await cards("Send email")).toEqual(["Send emailmail-1changed", "Send emailmail-2changed"]);
   });
 
   it("says a step's id only where another has its name, on a moved one too", async () => {
@@ -164,7 +175,7 @@ describe("DiffView", () => {
     );
     renderDiff();
     expect(await screen.findByText("parameters.language")).toBeInTheDocument();
-    expect(screen.getAllByText("modify node")).toHaveLength(1);
+    expect(screen.getAllByText("changed")).toHaveLength(1);
   });
 
   it("says No changes rather than rendering an empty shell", async () => {

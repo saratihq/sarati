@@ -8,6 +8,7 @@ WORKDIR /repo
 
 FROM base AS build
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
+COPY patches patches
 COPY apps/agent/package.json apps/agent/
 RUN pnpm install --frozen-lockfile --filter @sarati/agent
 COPY apps/agent apps/agent

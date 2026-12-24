@@ -18,12 +18,14 @@ const M044 = readFileSync(
   'utf8',
 );
 const M046 = readFileSync(join(__dirname, '..', 'db', 'migrations', '046_api_keys_pinned.sql'), 'utf8');
+const M080 = readFileSync(join(__dirname, '..', 'db', 'migrations', '080_team_credentials.sql'), 'utf8');
 
 const TABLES = ['organizations', 'org_members'];
 
 /** Takes a database built from `schema.sql` back to the shape 044 finds on an earlier version's. */
 async function undo044(db: Client): Promise<void> {
   for (const statement of [
+    `ALTER TABLE api_keys DROP CONSTRAINT api_keys_membership_fkey`,
     `ALTER TABLE api_keys ALTER COLUMN org_id DROP NOT NULL`,
     `DROP TRIGGER organizations_personal_owner_check ON organizations`,
     `DROP TRIGGER org_members_claim_personal_org ON org_members`,
@@ -467,6 +469,7 @@ describe('migration 044: a personal workspace keeps exactly one member, its owne
 
     beforeAll(async () => {
       await sql(M046);
+      await sql(M080);
       restoreEnv = snapshotEnv();
       app = await bootSsoApp(databaseUrl, { LOCAL_AUTH_ENABLED: 'true' });
     }, 30_000);

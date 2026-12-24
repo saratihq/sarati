@@ -43,6 +43,7 @@ const ID_MAY_STAY = new Set([
   'workflow_versions.author_id',
   'runtime_runs.id',
   'runtime_runs.user_id',
+  'runtime_runs.started_by_id',
   'runtime_run_steps.run_id',
   'runtime_blobs.run_id',
   'domain_events.subject_id',
@@ -186,7 +187,7 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     revoked.length = 0;
   });
 
-  it('1: deletes a person with a promoted workflow, a run, a composer thread, a managed connection, an API key, platform keys, an identity and two-step verification, and leaves their id only in shared history and their email and name nowhere', async () => {
+  it('1: deletes a person with a promoted workflow, a run, a composer thread, a managed connection, a variable, an API key, platform keys, an identity and two-step verification, and leaves their id only in shared history and their email and name nowhere', async () => {
     const p = await person('whole');
     const shared = await teamOrg(witness, 'Shared for whole');
     const invite = await as(witness, http().post(`/api/orgs/${shared}/invites`))
@@ -240,8 +241,14 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
       [thread.rows[0]!.id, p.email],
     );
 
-    const envCount = `SELECT count(*)::int AS n FROM environments WHERE org_id = $1`;
-    const envs = (await db.query<{ n: number }>(envCount, [p.personalOrg])).rows[0]!.n;
+    const { rows: envRows } = await db.query<{ id: string }>(
+      `SELECT id FROM environments WHERE org_id = $1`,
+      [p.personalOrg],
+    );
+    const envs = envRows.length;
+    await as(p, http().post('/api/variables'))
+      .send({ name: 'contact', type: 'text', default_value: p.email, values: { [envRows[0]!.id]: p.email } })
+      .expect(201);
 
     await deleteAccount(p);
 

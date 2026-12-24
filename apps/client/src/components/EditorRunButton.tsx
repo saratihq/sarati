@@ -149,12 +149,22 @@ export default function EditorRunButton() {
         size="sm"
         onClick={() => run(true)}
         disabled={blocked}
+        focusableWhenDisabled={active !== null}
+        pending={active?.dry === true}
         title={missingTitle ?? DRY_RUN_EXPLAINED}
       >
         <CircleDashed size={12} />
         {active?.dry ? "Dry run…" : "Dry run"}
       </Button>
-      <Button variant="secondary" size="sm" onClick={() => run(false)} disabled={blocked} title={missingTitle}>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => run(false)}
+        disabled={blocked}
+        focusableWhenDisabled={active !== null}
+        pending={active?.dry === false}
+        title={missingTitle}
+      >
         <Play size={12} />
         {active && !active.dry ? "Running…" : "Run"}
       </Button>

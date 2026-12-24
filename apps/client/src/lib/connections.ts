@@ -1,4 +1,6 @@
 import type { AccountIdentity, Connection } from "@/api/client";
+import type { EnvironmentSlot } from "@/api/environments";
+import { formatDate, formatExactTime } from "@/lib/format";
 
 /**
  * Only rows a step can actually run as. A pending/expired/failed row hard-errors at run time, so every
@@ -25,14 +27,127 @@ export function describeAccount(account: AccountIdentity): string {
   return account.id !== null && account.id !== label ? `${label} (${account.id})` : label;
 }
 
-/** Human label for a connection option/row: its name, else the account it signs in as, else just the app. */
-export function connectionLabel(c: Connection): string {
-  const named = c.display_name || (c.account ? accountLabel(c.account) : "");
-  return named ? `${c.provider} · ${named}` : c.provider;
+/** What a connection is called: the name it was given, else the account the app told us; null with neither. */
+export function connectionName(c: Connection): string | null {
+  return c.display_name || (c.account ? accountLabel(c.account) : null);
 }
+
+const accountBesideName = (c: Connection): string | null => (c.display_name && c.account ? accountLabel(c.account) : null);
+
+const readsAs = (c: Connection) => JSON.stringify([appDisplayName(c.provider), connectionName(c), accountBesideName(c)]);
+
+/** The day `c` was connected, to the second where one of `among` would read the same. */
+function connectedOn(c: Connection, among: Connection[]): string | null {
+  if (!c.created_at) return null;
+  const day = formatDate(c.created_at);
+  const alike = among.some((o) => o.id !== c.id && readsAs(o) === readsAs(c) && formatDate(o.created_at) === day);
+  return `connected ${alike ? formatExactTime(c.created_at) : day}`;
+}
+
+/** What tells `c` apart beside its name: its account and the day it was connected. */
+export function connectionDetails(c: Connection, among: Connection[] = []): string[] {
+  return [accountBesideName(c), connectedOn(c, among)].filter((part) => part !== null);
+}
+
+/** The day `c` was connected, only where one of `among` has the same app, name and account. */
+export function connectedWhereAlike(c: Connection, among: Connection[]): string | null {
+  return among.some((o) => o.id !== c.id && readsAs(o) === readsAs(c)) ? connectedOn(c, among) : null;
+}
+
+/** `c` where only words can tell it apart: its name or else `app`, its account, and the day where one of `among` reads the same. */
+export function connectionCalled(c: Connection, app: string, among: Connection[]): string {
+  const parts = [c.display_name || app, c.account && accountLabel(c.account), connectedWhereAlike(c, among)];
+  return [...new Set(parts.filter(Boolean))].join(", ");
+}
+
+/** `c` in one line for a list: its app and its name, with its details where one of `among` is called the same. */
+export function connectionLabel(c: Connection, among: Connection[] = []): string {
+  const short = (o: Connection) => [appDisplayName(o.provider), connectionName(o)].filter(Boolean).join(" · ");
+  const alike = among.some((o) => o.id !== c.id && short(o) === short(c));
+  return alike ? [short(c), ...connectionDetails(c, among)].join(" · ") : short(c);
+}
+
+/** `c` in a sentence that names its app itself. */
+export function accountInWords(c: Connection, among: Connection[] = []): string {
+  const name = c.display_name ? `“${c.display_name}”` : connectionName(c);
+  const details = connectionDetails(c, among).join(", ");
+  if (name) return details ? `${name} (${details})` : name;
+  return details ? `the account ${details}` : "this account";
+}
+
+/** The connection a slot holds: as the pool has it, else what the slot tells of another member's. */
+export function connectionInSlot(slot: EnvironmentSlot, pool: Connection[] = []): Connection {
+  const own = pool.find((c) => c.id === slot.connection_id);
+  if (own) return own;
+  // The service labels a connection with neither name nor account by its app's slug.
+  const unnamed = slot.account_label === slot.app || slot.app.startsWith(`${slot.account_label}-`);
+  return {
+    id: slot.connection_id,
+    provider: slot.app,
+    display_name: unnamed ? null : slot.account_label,
+    auth_type: "",
+    status: slot.status,
+    status_reason: slot.status_reason,
+    created_at: slot.connected_at,
+  };
+}
+
+type Trouble = Exclude<NonNullable<Connection["status"]>, "active">;
+
+// `hint` is fallback copy: the connection's own `status_reason` wins.
+const TROUBLE: Record<Trouble, { label: string; color: string; tint: string; hint: string }> = {
+  pending: {
+    label: "Pending",
+    color: "var(--orchestr-warning)",
+    tint: "var(--orchestr-warning-tint)",
+    hint: "Sign-in wasn't finished — reconnect to complete it",
+  },
+  expired: {
+    label: "Expired",
+    color: "var(--orchestr-danger)",
+    tint: "var(--orchestr-danger-tint)",
+    hint: "Access has expired — reconnect to fix it",
+  },
+  failed: {
+    label: "Failed",
+    color: "var(--orchestr-danger)",
+    tint: "var(--orchestr-danger-tint)",
+    hint: "This connection stopped working — reconnect to fix it",
+  },
+};
+
+/** How a connection's health reads everywhere: its dot's colour, its status word unless it is active, and why. */
+export function connectionHealth({ status, status_reason }: Pick<Connection, "status" | "status_reason">) {
+  const trouble = !status || status === "active" ? null : TROUBLE[status];
+  return {
+    trouble,
+    dot: trouble?.color ?? (status_reason ? "var(--orchestr-warning)" : "var(--orchestr-success)"),
+    reason: status_reason || trouble?.hint,
+  };
+}
+
+/** Apps that spell their name otherwise than capitals at the front of each word. */
+const SPELLED_OTHERWISE = new Map([
+  ["ai", "AI"],
+  ["clickup", "ClickUp"],
+  ["csv", "CSV"],
+  ["github", "GitHub"],
+  ["graphql", "GraphQL"],
+  ["hackernews", "Hacker News"],
+  ["http", "HTTP"],
+  ["hubspot", "HubSpot"],
+  ["json", "JSON"],
+  ["openai", "OpenAI"],
+  ["pdf", "PDF"],
+  ["qrcode", "QR Code"],
+  ["rss", "RSS"],
+  ["xml", "XML"],
+]);
 
 /** Human name for an app slug when the catalog name isn't at hand: "google-sheets" → "Google Sheets". */
 export function appDisplayName(slug: string): string {
+  const spelled = SPELLED_OTHERWISE.get(slug);
+  if (spelled) return spelled;
   return slug
     .split(/[-_]+/)
     .filter(Boolean)

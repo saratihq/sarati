@@ -1,6 +1,7 @@
 import type { ConfigService } from '@nestjs/config';
 import { DBOS } from '@dbos-inc/dbos-sdk';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 import type { JobsLifecycle } from '../jobs/jobs.module';
 import type { CodeRunner } from '../runtime/code-runner';
@@ -32,12 +33,27 @@ jest.mock('@dbos-inc/dbos-sdk', () => {
     },
     StatusString: {
       PENDING: 'PENDING',
+      ENQUEUED: 'ENQUEUED',
       SUCCESS: 'SUCCESS',
       ERROR: 'ERROR',
       CANCELLED: 'CANCELLED',
       MAX_RECOVERY_ATTEMPTS_EXCEEDED: 'MAX_RECOVERY_ATTEMPTS_EXCEEDED',
     },
   };
+});
+
+// Read as the file loads: each test clears the mocks.
+const REGISTERED = [
+  ...((DBOS.registerWorkflow as jest.Mock).mock.calls as Array<
+    [unknown, { name: string; maxRecoveryAttempts: number }]
+  >),
+];
+
+it('lets DBOS give up no run for the number of its starts', () => {
+  expect(REGISTERED.map(([, { name, maxRecoveryAttempts }]) => [name, maxRecoveryAttempts])).toEqual([
+    ['orchestr.runPlan', Number.MAX_SAFE_INTEGER],
+    ['orchestr.runPlan.v2', Number.MAX_SAFE_INTEGER],
+  ]);
 });
 
 const DBOS_CALLS = [
@@ -122,7 +138,13 @@ describe('DbosRuntime, held to the launch', () => {
     let launch!: () => void;
     (DBOS.launch as jest.Mock).mockReturnValue(new Promise<void>((resolve) => (launch = resolve)));
     const runtime = new DbosRuntime({} as DagInterpreter);
-    const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs, code);
+    const lifecycle = new DbosLifecycle(
+      config({ dbosEnabled: true }),
+      runtime,
+      jobs,
+      code,
+      new ShutdownDeadline(),
+    );
     const booting = lifecycle.onApplicationBootstrap();
 
     const calls = callEach(runtime);
@@ -141,14 +163,32 @@ describe('DbosRuntime, held to the launch', () => {
     (DBOS.launch as jest.Mock).mockRejectedValue(new Error('no system database'));
     const failed = runtime();
     await expect(
-      new DbosLifecycle(config({ dbosEnabled: true }), failed, jobs, code).onApplicationBootstrap(),
+      new DbosLifecycle(
+        config({ dbosEnabled: true }),
+        failed,
+        jobs,
+        code,
+        new ShutdownDeadline(),
+      ).onApplicationBootstrap(),
     ).rejects.toThrow('no system database');
 
     const off = runtime();
-    await new DbosLifecycle(config({ dbosEnabled: false }), off, jobs, code).onApplicationBootstrap();
+    await new DbosLifecycle(
+      config({ dbosEnabled: false }),
+      off,
+      jobs,
+      code,
+      new ShutdownDeadline(),
+    ).onApplicationBootstrap();
 
     const stopped = runtime();
-    await new DbosLifecycle(config({ dbosEnabled: true }), stopped, jobs, code).onModuleDestroy();
+    new DbosLifecycle(
+      config({ dbosEnabled: true }),
+      stopped,
+      jobs,
+      code,
+      new ShutdownDeadline(),
+    ).onModuleDestroy();
 
     for (const [runtimeOf, reason] of [
       [failed, 'DBOS failed to launch: no system database'],
@@ -163,9 +203,15 @@ describe('DbosRuntime, held to the launch', () => {
   it('keeps every call going through once DBOS has launched, whatever a later stop says', async () => {
     (DBOS.launch as jest.Mock).mockResolvedValue(undefined);
     const runtime = new DbosRuntime({} as DagInterpreter);
-    const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs, code);
+    const lifecycle = new DbosLifecycle(
+      config({ dbosEnabled: true }),
+      runtime,
+      jobs,
+      code,
+      new ShutdownDeadline(),
+    );
     await lifecycle.onApplicationBootstrap();
-    await lifecycle.onModuleDestroy();
+    lifecycle.onModuleDestroy();
 
     for (const { call } of callEach(runtime)) await call;
     expect(dbosCalled()).toBeGreaterThanOrEqual(METHODS.length);

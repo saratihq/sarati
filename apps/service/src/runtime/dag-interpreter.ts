@@ -20,6 +20,7 @@ import { routedPort } from './conditions';
 import type { DagIfNode, DagNode, DagPlan, DagSwitchNode, Guard } from './dag-plan';
 import { everyWait, waitsRoutedByStep } from './event-wait';
 import { HeldData } from './held-data';
+import { planRefusal } from './plan-size';
 import { whyStepFails } from './run-names';
 import type { RunResult } from './run-plan';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES, STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
@@ -71,6 +72,7 @@ export class DagInterpreter extends BasePlanInterpreter {
   }
 
   run(plan: DagPlan, opts: RunOptions): Promise<RunResult> {
+    if (plan.tooLarge) return Promise.reject(planRefusal(plan)!);
     return this.runProgram(
       plan,
       opts,

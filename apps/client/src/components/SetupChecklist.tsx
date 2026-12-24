@@ -30,7 +30,7 @@ function Item({ done, title, children }: { done: boolean; title: string; childre
         size={15}
         className="shrink-0 mt-0.5"
         aria-label={done ? "Done" : "To do"}
-        style={{ color: done ? "var(--orchestr-success)" : "var(--orchestr-ink-faint)" }}
+        style={{ color: done ? "var(--orchestr-success)" : "var(--orchestr-ink-subtle)" }}
       />
       <div className="min-w-0">
         <p className="text-[12.5px] font-medium m-0" style={{ color: "var(--orchestr-ink)" }}>

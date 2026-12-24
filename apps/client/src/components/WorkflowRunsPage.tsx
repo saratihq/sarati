@@ -16,15 +16,18 @@ import {
 } from "lucide-react";
 import * as api from "@/api/client";
 import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
-import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
+import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
+import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
+import { Button } from "./ui/button";
 import { ChipGroup, type Chip } from "./ui/chip-group";
 import { useWorkflowContext } from "./WorkflowDetail";
+import WorkflowFailureEmails from "./WorkflowFailureEmails";
 
 const LIST_POLL_MS = 3000;
 
@@ -68,39 +71,20 @@ function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
   );
 }
 
-// Step outputs arrive as a string preview or a small JSON value — render both.
-function previewText(value: unknown): string | null {
-  if (value == null) return null;
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-// An output too large to store is kept as its head — say so, in the unit the cap is counted in.
-function truncationNote(step: RunStepInfo): string | null {
-  const cut = step.output_truncated;
-  if (!cut) return null;
-  const n = (chars: number) => chars.toLocaleString("en-US");
-  return `Output too large to store — ${n(cut.size_chars)} characters, cap ${n(cut.max_chars)}. Showing the start of it.`;
-}
-
 function stepDuration(step: RunStepInfo): string | null {
   if (!step.started_at || !step.finished_at) return null;
   const ms = new Date(step.finished_at).getTime() - new Date(step.started_at).getTime();
   return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
 }
 
-function StepRow({ step, dry }: { step: RunStepInfo; dry: boolean }) {
+function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
+  const [open, setOpen] = useState(false);
   const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
-  // Only a dry run leaves markers; a real step is free to return an object that looks like one.
-  const withheld = dry ? dryRunMarkerOf(step.output) : null;
+  const withheld = step.withheld ?? null;
   const succeeded = !withheld && (step.status === "completed" || step.status === "success");
-  const output = withheld ? null : previewText(step.output_preview);
-  const truncated = truncationNote(step);
   const duration = stepDuration(step);
+  const name = step.name || step.node_id;
+  const outputLabel = `Output of ${name}`;
 
   return (
     <li className="flex items-start gap-2.5 py-2">
@@ -122,14 +106,28 @@ function StepRow({ step, dry }: { step: RunStepInfo; dry: boolean }) {
         <div className="flex items-baseline gap-2">
           <span
             className="text-[13px] truncate"
+            title={name}
             style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
           >
-            {step.name || step.node_id}
+            {name}
           </span>
           {duration && (
             <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {duration}
             </span>
+          )}
+          {step.has_output && !withheld && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto -my-1"
+              aria-expanded={open}
+              aria-label={outputLabel}
+              onClick={() => setOpen(!open)}
+            >
+              Output
+              {open ? <ChevronDown /> : <ChevronRight />}
+            </Button>
           )}
         </div>
         {step.waiting && (
@@ -181,23 +179,7 @@ function StepRow({ step, dry }: { step: RunStepInfo; dry: boolean }) {
             </div>
           </div>
         )}
-        {truncated && (
-          <p
-            className="text-[11px] m-0 mt-1.5 break-words"
-            style={{ color: "var(--orchestr-warning)" }}
-            data-testid="run-step-output-truncated"
-          >
-            {truncated}
-          </p>
-        )}
-        {output && (
-          <pre
-            className="m-0 mt-1.5 p-2.5 rounded-lg text-[10px] font-mono leading-relaxed overflow-x-auto max-h-40 overflow-y-auto whitespace-pre-wrap break-words"
-            style={{ background: "var(--orchestr-field-strong)", color: "var(--orchestr-ink-muted)" }}
-          >
-            {output}
-          </pre>
-        )}
+        {open && <RunStepOutput runId={runId} stepKey={step.step_key} label={outputLabel} />}
       </div>
     </li>
   );
@@ -226,7 +208,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           ) : (
             (calledBy.workflow_name ?? "another workflow")
           )}
-          {calledBy.step_key ? ` · step "${calledBy.step_key}"` : ""}
+          {calledBy.step_key ? ` · step "${calledBy.step_name ?? calledBy.step_key}"` : ""}
         </p>
       )}
       {calls.map((call) => (
@@ -236,7 +218,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           style={{ color: "var(--orchestr-ink-subtle)" }}
         >
           <CornerDownRight size={11} className="shrink-0" />
-          {call.step_key ? `"${call.step_key}" ran ` : "Ran "}
+          {call.step_key ? `"${call.step_name ?? call.step_key}" ran ` : "Ran "}
           {call.workflow_id ? (
             <Link href={`/workflows/${call.workflow_id}/runs`} style={linkStyle}>
               {call.workflow_name ?? "a workflow"}
@@ -300,8 +282,8 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
           </p>
         ) : (
           <ul className="list-none m-0 p-0 divide-y divide-white/5">
-            {detail.steps.map((step, i) => (
-              <StepRow key={`${step.node_id}:${i}`} step={step} dry={detail.dry_run === true} />
+            {detail.steps.map((step) => (
+              <StepRow key={step.step_key} step={step} runId={runId} />
             ))}
           </ul>
         )}
@@ -318,7 +300,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
           </p>
         )}
         <SubWorkflowLinks detail={detail} />
-        <p className="text-[10px] m-0 mt-2 break-all" style={{ color: "var(--orchestr-ink-faint)" }}>
+        <p className="text-[10px] m-0 mt-2 break-all" style={{ color: "var(--orchestr-ink-subtle)" }}>
           Run ID: {runId}
         </p>
       </div>
@@ -374,7 +356,7 @@ function RunRow({
                 className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
                 style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
               >
-                {run.source}
+                {run.source.replace("_", " ")}
               </span>
             )}
             {teammate && (
@@ -393,7 +375,7 @@ function RunRow({
               className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
               style={{
                 background: "var(--orchestr-accent-tint)",
-                color: run.environment ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
+                color: "var(--orchestr-ink-muted)",
               }}
             >
               {run.environment ?? "Default"}
@@ -404,7 +386,7 @@ function RunRow({
             className={`text-[12px] font-mono ${run.version_number == null ? "max-md:hidden" : ""}`}
             style={{
               color:
-                run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-faint)",
+                run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
             }}
           >
             {run.version_number != null ? `v${run.version_number}` : "—"}
@@ -421,7 +403,7 @@ function RunRow({
         </span>
         <span
           className="order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden"
-          style={{ color: run.error ? "var(--orchestr-danger)" : "var(--orchestr-ink-faint)" }}
+          style={{ color: "var(--orchestr-danger)" }}
           title={run.error ?? undefined}
         >
           {run.error ?? ""}
@@ -527,7 +509,7 @@ export default function WorkflowRunsPage() {
     let next: ReturnType<typeof setTimeout> | undefined;
     const fetchDetail = async () => {
       try {
-        const d = await api.getRun(expanded);
+        const d = await api.getRun(expanded, { stepOutputs: false });
         if (cancelled) return;
         setDetail(d);
         setDetailError(null);
@@ -566,23 +548,17 @@ export default function WorkflowRunsPage() {
 
   return (
     <div>
-      <div className="mb-6">
-        <div className="flex flex-wrap items-center gap-3 min-h-8">
-          <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">Runs</h2>
-          {anyActive && (
-            <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              auto-refreshing…
-            </span>
-          )}
-          {workspace.kind === "team" && (
-            <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} className="ml-auto" />
-          )}
-        </div>
-        {workspace.kind === "team" && (
-          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {`Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
+      <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 min-h-8 text-[12px]">
+        {(workspace.kind === "team" || anyActive) && (
+          <p className="flex-auto m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            {workspace.kind === "team" && `Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
+            {anyActive && <span className={workspace.kind === "team" ? "ml-3" : undefined}>auto-refreshing…</span>}
           </p>
         )}
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 md:ml-auto">
+          <WorkflowFailureEmails key={workflowId} workflowId={workflowId} />
+          {workspace.kind === "team" && <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} />}
+        </div>
       </div>
 
       {linked && (

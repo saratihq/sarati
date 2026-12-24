@@ -22,6 +22,7 @@ import { RunsService } from '../src/runs/runs.service';
 import type { RunPlan } from '../src/runtime/run-plan';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
 import { listenOnLoopback } from './support/listen';
@@ -44,19 +45,21 @@ const INSTANCE_ENV = [
   'INSTANCE_COMPOSIO_MONTHLY_ACTIONS_PER_PERSON',
 ];
 
+const SECRET_KEY = 'an-e2e-secret-key-for-instance-composio-sessions';
+
 interface Person {
   id: string;
   personal: string;
   name: string;
-  /** The person's API key for each org they act in, since a key acts only in its own (constitution row 24). */
-  keys: Map<string, string>;
+  /** What the person acts with in each org: a key in their own, since a key acts only there (constitution row 24), their session in a shared one. */
+  bearers: Map<string, string>;
 }
 
 const person = (name: string): Person => ({
   id: randomUUID(),
   personal: randomUUID(),
   name,
-  keys: new Map(),
+  bearers: new Map(),
 });
 
 /** The first day of next UTC month as an instant, read off the database's clock. */
@@ -80,6 +83,7 @@ async function boot(
     DATABASE_URL: url,
     PGBOSS_ENABLED: 'false',
     MOCK_AUTH: 'false',
+    SECRET_KEY,
     THROTTLE_LIMIT: '10000',
     COMPOSIO_BASE_URL: fixture.origin,
     ...env,
@@ -126,18 +130,19 @@ async function seedPeople(
     [shared.id, shared.owner.id, shared.member.id],
   );
   await seedDefaultEnvironments(db, shared.id);
-  for (const p of people) p.keys.set(p.personal, await insertApiKey(db, p.id, p.personal, { name: p.name }));
+  for (const p of people)
+    p.bearers.set(p.personal, await insertApiKey(db, p.id, p.personal, { name: p.name }));
   for (const p of [shared.owner, shared.member]) {
-    p.keys.set(shared.id, await insertApiKey(db, p.id, shared.id, { name: p.name }));
+    p.bearers.set(shared.id, await sessionFor(db, p.id, SECRET_KEY));
   }
 }
 
 function harness(boot: () => { app: INestApplication; db: Client }) {
   const http = (): ReturnType<typeof request> => request(boot().app.getHttpServer());
   const as = (p: Person, r: request.Test, org = p.personal): request.Test => {
-    const key = p.keys.get(org);
-    if (!key) throw new Error(`${p.name} has no key for org ${org}`);
-    return r.set('Authorization', `Bearer ${key}`).set('X-Org-Id', org);
+    const bearer = p.bearers.get(org);
+    if (!bearer) throw new Error(`${p.name} has nothing to act with in org ${org}`);
+    return r.set('Authorization', `Bearer ${bearer}`).set('X-Org-Id', org);
   };
   const plan = (actionId: string, props: Record<string, unknown>, connectionId?: string): RunPlan => ({
     id: `step-${randomUUID()}`,
@@ -170,7 +175,7 @@ function harness(boot: () => { app: INestApplication; db: Client }) {
   };
   const scopedKey = async (p: Person, scopes: string[]): Promise<Person> => ({
     ...p,
-    keys: new Map([
+    bearers: new Map([
       [p.personal, await insertApiKey(boot().db, p.id, p.personal, { scopes, name: 'scoped' })],
     ]),
   });
@@ -666,6 +671,7 @@ describe('an instance with its own Composio account (e2e, isolated DB, loopback 
 
     const run = await app.get(RunsService).run(plan('trello.add_boards', { name: 'Ops board' }), {
       externalUserId: b.id,
+      startedBy: null,
       environment: 'production',
       environmentId: production,
       orgId: shared.id,

@@ -5,6 +5,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 import { principalScopes, type Principal } from '../auth/principal';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
+import { varsUsedBy } from '../compiler/vars-used';
 import { runVerdict, type ValidationError } from '../compose/author-validation';
 import { ConnectionsService } from '../connections/connections.service';
 import { isIdShape } from '../database/ids';
@@ -18,6 +19,8 @@ import { environmentByName } from '../environments/env-lookup';
 import { canonicalEnvName, ENV_NAME_SHAPE, PROD_ENV } from '../environments/env-name';
 import { assertEnvSlotsCover, envSlotGaps, type EnvSlotGaps } from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
+import { envPointerSql, prodAlias } from '../environments/live-versions';
+import { holdValues } from '../environments/run-values';
 import { EventsService } from '../events/events.service';
 import { OrgsService } from '../orgs/orgs.service';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
@@ -48,14 +51,6 @@ const PROMOTE_ACTS: Record<PromoteAct, { doing: (env: string) => string; instead
     instead: ', the same as promoting to it — test it on Default (your connections)',
   },
 };
-
-/** What one environment runs of one workflow; null when nothing is live there. */
-export interface LiveVersion {
-  workflowId: string;
-  workflowName: string;
-  environment: string;
-  versionId: string | null;
-}
 
 /** One pointer as the workflow-detail response carries it. */
 export interface EnvPointerView {
@@ -125,35 +120,6 @@ export class EnvPointersService {
       env.name,
     ]);
     return rows[0]?.version_id ?? prodAlias(env, wf.activeVersionId);
-  }
-
-  /** What every environment of a workspace runs of every workflow in it, by {@link resolveVersionIdForEnv}'s rule, production first. */
-  async liveVersionsOf(em: EntityManager, orgId: string): Promise<LiveVersion[]> {
-    const rows = await rawQuery<{
-      workflow_id: string;
-      workflow_name: string;
-      active_version_id: string | null;
-      environment: string;
-      is_prod: boolean;
-      version_id: string | null;
-    }>(
-      em,
-      `SELECT w.id AS workflow_id, w.name AS workflow_name, w.active_version_id,
-              e.name AS environment, e.is_prod,
-              (${envPointerSql('w.id', 'e.id', 'e.name')}) AS version_id
-         FROM workflows w
-         JOIN environments e ON e.org_id = w.org_id
-        WHERE w.org_id = $1
-        ORDER BY w.name, w.id, e.is_prod DESC, e.name`,
-      [orgId],
-    );
-    return rows.map((row) => ({
-      workflowId: row.workflow_id,
-      workflowName: row.workflow_name,
-      environment: row.environment,
-      versionId:
-        row.version_id ?? prodAlias({ isProd: row.is_prod, name: row.environment }, row.active_version_id),
-    }));
   }
 
   /** Move an environment's pointer (upsert) onto the environment the caller holds, never resolving or creating one; a prod move syncs the legacy alias in the SAME transaction. */
@@ -361,24 +327,36 @@ export class EnvPointersService {
     return this.environments.byIdForOrg(em, wf.orgId, target.environmentId, 'pessimistic_read');
   }
 
-  /** Refuse a promote, publish or restore of a version no live run of which can succeed (`runVerdict`), or whose steps or app triggers the environment's slots can't serve, by the run-as slot rule; creating a workflow asks neither here. Answers with what to warn of. */
+  /** Refuse a promote, publish or restore of a version no live run of which can succeed (`runVerdict`), whose steps or app triggers the environment's slots can't serve, by the run-as slot rule, or that reads a variable not set there ({@link holdVariables}); creating a workflow live asks only the last. Answers with what to warn of. */
   async assertEnvCanRun(
     em: EntityManager,
     env: PointerEnvironment,
     version: WorkflowVersionEntity,
   ): Promise<ValidationError[]> {
-    const { problem, warnings } = runVerdict(version.workflowIr ?? version.workflowJson, version.workflowId);
+    const document = version.workflowIr ?? version.workflowJson;
+    const { problem, warnings } = runVerdict(document, version.workflowId);
     if (problem) {
       const { message, ...details } = problem;
       throw new DomainError(`Version ${version.versionNumber} can't run: ${message}`, 422, details);
     }
-    if (typeof env === 'string') return warnings;
-    await assertEnvSlotsCover(
-      version.workflowIr ?? version.workflowJson,
-      env,
-      this.connections.accountsOn(em),
-    );
+    if (typeof env !== 'string') {
+      await assertEnvSlotsCover(document, env, this.connections.accountsOn(em));
+    }
+    await this.holdVariables(em, env, document);
     return warnings;
+  }
+
+  /** Holds the variables `document` reads until the caller, who holds `env`, commits, so none is cleared or deleted before its pointer is seen; refuses (409) one that is not set there. */
+  holdVariables(
+    em: EntityManager,
+    env: PointerEnvironment,
+    document: Record<string, unknown>,
+  ): Promise<void> {
+    const place =
+      typeof env === 'string'
+        ? { orgId: null, environment: env, environmentId: null }
+        : { orgId: env.orgId, environment: env.name, environmentId: env.id };
+    return holdValues(em, varsUsedBy(document), place);
   }
 
   /** What `env`'s slots can't serve in `version`, the gaps `assertEnvCanRun` refuses; an org-less workflow's environment has no slots to ask. */
@@ -424,24 +402,6 @@ export class EnvPointersService {
     const role = await this.orgs.roleOf(em, actor.user.id, orgId);
     return role === 'owner' || role === 'admin' ? null : 'role';
   }
-}
-
-/** A workflow's pointer for an environment row, over SQL expressions: the one carrying the row's id, else one that carries only its name. */
-function envPointerSql(workflowId: string, environmentId: string, environmentName: string): string {
-  return `SELECT version_id FROM workflow_env_pointers
-           WHERE workflow_id = ${workflowId}
-             AND (environment_id = ${environmentId}
-                  OR (environment_id IS NULL AND lower(environment) = ${environmentName}))
-           ORDER BY (environment_id IS NULL)
-           LIMIT 1`;
-}
-
-/** What production runs when it has no pointer row. */
-function prodAlias(
-  env: Pick<EnvironmentEntity, 'isProd' | 'name'>,
-  activeVersionId: string | null,
-): string | null {
-  return env.isProd || env.name === PROD_ENV ? activeVersionId : null;
 }
 
 /** Env names are case-insensitive slugs — lowercase at the pointer seam (like tags). */

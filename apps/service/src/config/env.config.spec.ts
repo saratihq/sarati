@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { Logger } from '@nestjs/common';
 
-import { parseCorsOrigins, validateEnv, warnRetiredEnv } from './env.config';
+import { failureEmailsOff, parseCorsOrigins, validateEnv, warnRetiredEnv } from './env.config';
 
 const PROD = {
   ENVIRONMENT: 'production',
@@ -372,6 +372,21 @@ describe('env config', () => {
     for (const name of ['RUN_HISTORY_MAX_AGE_HOURS', 'STEP_OUTPUT_MAX_BYTES']) {
       expect(() => validateEnv({ [name]: '1.5' })).toThrow(`${name} must be a whole number, got "1.5"`);
     }
+  });
+
+  it('reads FAILURE_EMAILS_PER_DAY; 0 allowed, empty the default; a negative or a fraction refused; and says why no email about a failed workflow is sent', () => {
+    expect(validateEnv({}).failureEmailsPerDay).toBe(20);
+    expect(validateEnv({ FAILURE_EMAILS_PER_DAY: ' ' }).failureEmailsPerDay).toBe(20);
+    expect(validateEnv({ FAILURE_EMAILS_PER_DAY: ' 5 ' }).failureEmailsPerDay).toBe(5);
+    expect(() => validateEnv({ FAILURE_EMAILS_PER_DAY: '-1' })).toThrow('Invalid environment configuration');
+    expect(() => validateEnv({ FAILURE_EMAILS_PER_DAY: '1.5' })).toThrow(
+      'FAILURE_EMAILS_PER_DAY must be a whole number, got "1.5"',
+    );
+    const off = (raw: Record<string, string>): string | null => failureEmailsOff(validateEnv(raw));
+    expect(off({ PGBOSS_ENABLED: 'true' })).toBe('no_mail');
+    expect(off({ ...RESEND, PGBOSS_ENABLED: 'true' })).toBeNull();
+    expect(off({ ...RESEND, PGBOSS_ENABLED: 'true', FAILURE_EMAILS_PER_DAY: '0' })).toBe('turned_off');
+    expect(off({ ...RESEND, PGBOSS_ENABLED: 'false' })).toBe('turned_off');
   });
 
   it('.env.example lists every variable validateEnv reads', () => {

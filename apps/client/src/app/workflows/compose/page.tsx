@@ -7,13 +7,12 @@ import { useComposer } from "@/store/useComposer";
 import { UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
 import { adoptSessionForWorkflow } from "@/store/useComposer";
 import { Button } from "@/components/ui/button";
-import ComposerBar from "@/components/ComposerBar";
-import ComposerPanelHeader from "@/components/ComposerPanelHeader";
-import ComposerOpener from "@/components/ComposerOpener";
+import ComposerCanvas from "@/components/ComposerCanvas";
 import InlineRename from "@/components/InlineRename";
 import MissingFields from "@/components/MissingFields";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
+import { leaveFocusTo } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
@@ -23,6 +22,8 @@ import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { hasStepBeyondTrigger, useMissingRequired } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
+import { composerCovers } from "@/lib/composerCovers";
 import { irContentKey } from "@/lib/irCompare";
 import { ApiError } from "@/api/client";
 import { getTemplate } from "@/api/templates";
@@ -42,6 +43,14 @@ export default function ComposeNewWorkflowPage() {
       <ComposeNewWorkflow />
     </Suspense>
   );
+}
+
+/** `mayPublish` is null until it is known. */
+function whatFirstSaveDoes(mayPublish: boolean | null): string {
+  if (mayPublish === null) return "Save creates its first version";
+  return mayPublish
+    ? "the first Save puts it live, later ones wait until you publish"
+    : "Save keeps it off until an owner or admin turns it on";
 }
 
 type TemplateLoad =
@@ -80,8 +89,8 @@ function ComposeNewWorkflow() {
   const [name, setName] = useState("");
   // A person's own rename is final: the composer may re-plan, but it never renames over them.
   const renamedByHand = useRef(false);
-  // Collapsed, never unmounted — unmounting would kill the composer's SSE stream and thread.
-  const [panelOpen, setPanelOpen] = useState(true);
+  // Over the canvas it would hide the template that was picked.
+  const [panelOpen, setPanelOpen] = useState(() => templateSlug === null || !composerCovers());
   // Assume present while the probe is out: this page opens with the panel expanded, and flashing it
   // shut on every normal install is worse than the brief opener on one that has no composer.
   const composer = useComposerAvailable();
@@ -121,6 +130,10 @@ function ComposeNewWorkflow() {
     if (!seeded || !name || docName === name) return;
     setWorkflowDocName(name);
   }, [seeded, name, docName, setWorkflowDocName]);
+
+  // Who saves decides whether the first save goes live, and nothing else on this page asks for the workspaces.
+  const mayPublish = useOrgs(actsAsOwner);
+  useEffect(() => void useOrgs.getState().fetchOrgs(), []);
 
   const hasSteps = hasStepBeyondTrigger(workflowJson);
   // The create gate: nothing incomplete deploys straight to LIVE.
@@ -181,6 +194,11 @@ function ComposeNewWorkflow() {
     }
   }, [createdId, streaming, router]);
 
+  const openStep = (nodeId: string) => {
+    if (composerCovers()) setPanelOpen(false);
+    canvas.current?.openStep(nodeId);
+  };
+
   const handleBack = () => {
     if (keepsDraft && draft.flush()) toast.success("Draft saved");
     router.push("/");
@@ -202,6 +220,7 @@ function ComposeNewWorkflow() {
     const created = useWorkflow.getState().workflowId;
     if (created) {
       adoptSessionForWorkflow(created); // the conversation follows the workflow
+      leaveFocusTo();
       router.replace(editorUrl(created, useWorkflow.getState().templateSlug));
     } else {
       manualNav.current = false; // deploy failed — the composer path stays armed
@@ -209,7 +228,7 @@ function ComposeNewWorkflow() {
   };
 
   return (
-    <div className="h-screen flex flex-col" style={{ background: "var(--orchestr-surface)" }}>
+    <div className="h-dvh flex flex-col" style={{ background: "var(--orchestr-surface)" }}>
       <header
         className="shrink-0 min-h-14 flex flex-wrap items-center gap-x-3 gap-y-2 px-6 py-2"
         style={{ borderBottom: "1px solid var(--orchestr-line)" }}
@@ -241,7 +260,7 @@ function ComposeNewWorkflow() {
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {fromTemplate
               ? "From a template · Save keeps it as a draft until you publish it"
-              : "New workflow · Save creates the first version on Sarati"}
+              : `New workflow · ${whatFirstSaveDoes(mayPublish)}`}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
@@ -256,72 +275,51 @@ function ComposeNewWorkflow() {
             </span>
           )}
           {hasSteps && missing.length > 0 && !error && (
-            <MissingFields missing={missing} onOpen={(nodeId) => canvas.current?.openStep(nodeId)} />
+            <MissingFields missing={missing} onOpen={openStep} />
           )}
-          <Button size="sm" onClick={() => void handleCreate()} disabled={!canCreate}>
+          <Button
+            size="sm"
+            onClick={() => void handleCreate()}
+            disabled={!canCreate}
+            focusableWhenDisabled={isLoading || createdId !== null}
+            pending={isLoading}
+          >
             <Rocket size={13} />
             {saveLabel(isLoading, fromTemplate)}
           </Button>
         </div>
       </header>
-      <div className="flex-1 min-h-0 flex">
-        {/* Width-animated, never unmounted — collapsing must not drop the composer stream or thread. */}
-        <aside
-          className="shrink-0 flex flex-col min-h-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none"
-          style={{ width: composerHere && panelOpen ? 452 : 0 }}
-          aria-label="Composer"
-          hidden={!composerHere}
-        >
-          {/* A detached card, inset just enough that the header stays anchored to the opener. */}
-          <div className="w-[452px] flex-1 min-h-0 flex flex-col p-1.5">
-            <div
-              className="flex-1 min-h-0 flex flex-col rounded-2xl overflow-hidden"
-              style={{
-                background: "var(--orchestr-surface-card, var(--orchestr-surface))",
-                border: "1px solid var(--orchestr-line)",
-                boxShadow: "0 10px 34px rgba(0,0,0,0.30)",
+      <ComposerCanvas here={composerHere} open={panelOpen} onOpenChange={setPanelOpen} canvasRef={canvasArea}>
+        {seeded && <PreviewPanel ref={canvas} scratch bare />}
+        {!seeded && templateSlug && template.state === "loading" && (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3">
+            <SaratiLoader size={44} />
+            <p className="text-sm m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+              Loading the template…
+            </p>
+          </div>
+        )}
+        {!seeded && templateSlug && template.state === "failed" && (
+          <div className="max-w-[480px] w-full mx-auto mt-16 flex flex-col gap-3">
+            <InlineError
+              message={template.message}
+              retry={template.missing ? undefined : { handBack: templateHandBack, load: loadTemplate }}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="self-start"
+              onClick={() => {
+                setTemplateSlug(null);
+                window.history.replaceState(null, "", "/workflows/compose");
+                startScratch();
               }}
             >
-              <ComposerPanelHeader onClose={() => setPanelOpen(false)} />
-              <div className="flex-1 min-h-0 flex flex-col">
-                <ComposerBar panel />
-              </div>
-            </div>
+              Start blank instead
+            </Button>
           </div>
-        </aside>
-        {composerHere && <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />}
-        <main ref={canvasArea} className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
-          {seeded && <PreviewPanel ref={canvas} scratch bare />}
-          {!seeded && templateSlug && template.state === "loading" && (
-            <div className="flex-1 flex flex-col items-center justify-center gap-3">
-              <SaratiLoader size={44} />
-              <p className="text-sm m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-                Loading the template…
-              </p>
-            </div>
-          )}
-          {!seeded && templateSlug && template.state === "failed" && (
-            <div className="max-w-[480px] w-full mx-auto mt-16 flex flex-col gap-3">
-              <InlineError
-                message={template.message}
-                retry={template.missing ? undefined : { handBack: templateHandBack, load: loadTemplate }}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                className="self-start"
-                onClick={() => {
-                  setTemplateSlug(null);
-                  window.history.replaceState(null, "", "/workflows/compose");
-                  startScratch();
-                }}
-              >
-                Start blank instead
-              </Button>
-            </div>
-          )}
-        </main>
-      </div>
+        )}
+      </ComposerCanvas>
 
       {resumeDraft && !templateSlug && (
         <ResumeDraftModal

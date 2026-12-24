@@ -97,15 +97,18 @@ describe('a team workspace’s runs, listed and opened (e2e, isolated DB, real s
         200,
       )
     ).body.runs as Listed[];
-  const opens = async (who: Omit<Caller, 'label'>, id: string): Promise<boolean> =>
-    (await as(who, http().get(`/api/runs/${encodeURIComponent(id)}`)).expect(200)).body.status !==
-    'not_found';
-  // Seeded, since a key made today is its holder's personal workspace's; earlier versions made a team's too.
+  const opens = async (who: Omit<Caller, 'label'>, id: string): Promise<boolean> => {
+    const { status, body } = await as(who, http().get(`/api/runs/${encodeURIComponent(id)}`));
+    if (status === 403) expect(body.code).toBe('not_your_agents_run');
+    else expect(status).toBe(200);
+    return status === 200 && body.status !== 'not_found';
+  };
+  // Seeded, since no release issues a key for a shared workspace, whose keys hold permissions of their own.
   const keyOf = async (who: Account, org: string): Promise<string> => {
     const key = `ork_${randomBytes(20).toString('hex')}`;
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'CI', $3, $4, '["workflow:read"]'::json, now())`,
+       VALUES (gen_random_uuid(), $1, $2, 'CI', $3, $4, '["workflow:read", "workflow:view"]'::json, now())`,
       [who.id, org, createHash('sha256').update(key).digest('hex'), key.slice(0, 12)],
     );
     return key;
@@ -207,8 +210,9 @@ describe('a team workspace’s runs, listed and opened (e2e, isolated DB, real s
       { label: 'Bo in their own workspace', token: bo.session, sees: ['bo-early', 'bo-run'] },
       { label: 'someone in another workspace', token: cy.session, org: other, sees: [] },
       { label: 'someone who left', token: gone.session, sees: [] },
-      { label: 'Ada’s team key', token: adaTeamKey, sees: ['ada-run', 'ada-unsaved', 'the hook'] },
-      { label: 'Bo’s team key', token: boTeamKey, sees: ['bo-early', 'bo-run'] },
+      // People and a trigger started all of these, and a team's key sees only what its person's keys and agents did.
+      { label: 'Ada’s team key', token: adaTeamKey, sees: [] },
+      { label: 'Bo’s team key', token: boTeamKey, sees: [] },
       { label: 'Ada’s personal key', token: adaKey, sees: ['ada-personal'] },
     ];
     for (const { label, sees, ...who } of callers) {

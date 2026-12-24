@@ -203,7 +203,7 @@ function KeyRow({ copy, row, canManage, open, anotherOpen, onOpen, onClose, onSa
             maxLength={4096}
             aria-label={copy.label}
             autoComplete="off"
-            className={`${SETTINGS_INPUT} flex-1 font-mono !text-xs max-[560px]:basis-full`}
+            className={`${SETTINGS_INPUT} flex-1 font-mono sm:text-xs max-[560px]:basis-full`}
           />
           <Button type="button" variant="ghost" size="sm" disabled={saving} focusableWhenDisabled onClick={close} className="max-[560px]:ml-auto">
             Cancel

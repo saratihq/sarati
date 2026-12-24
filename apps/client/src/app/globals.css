@@ -15,8 +15,8 @@
  *    A white-on-white hierarchy would be invisible, which is the whole risk here.
  *  - Alpha inks/lines become BLACK alpha, at slightly different strengths:
  *    black-on-white and white-on-black do not read equally at equal alpha.
- *    `ink-muted` is held at 4.5:1 (AA body text); `subtle` is meta text;
- *    `faint` is decorative only.
+ *    `ink-muted` and `ink-subtle` hold 4.5:1 (globals.spec); `faint` is
+ *    decoration only, never words.
  *  - Status hues are re-picked, not reused. #55c98a / #f5b453 are tuned for a
  *    near-black backdrop and wash out on white, so light uses darker ones whose
  *    words keep AA on their own tint (globals.spec).
@@ -70,7 +70,7 @@
   --orchestr-ink: #18181b;
   --orchestr-ink-strong: #09090b;
   --orchestr-ink-muted: rgba(9, 9, 11, 0.62);
-  --orchestr-ink-subtle: rgba(9, 9, 11, 0.5);
+  --orchestr-ink-subtle: rgba(9, 9, 11, 0.59);
   --orchestr-ink-faint: rgba(9, 9, 11, 0.3);
   --orchestr-line: rgba(9, 9, 11, 0.1);
   --orchestr-line-strong: rgba(9, 9, 11, 0.18);
@@ -117,6 +117,9 @@
   --orchestr-info-tint: rgba(21, 101, 192, 0.1);
   --orchestr-violet: #7b1fa2;
   --orchestr-violet-tint: rgba(123, 31, 162, 0.1);
+  /* A changed step in Compare, as it was and as it is now. */
+  --orchestr-diff-before: #a85050;
+  --orchestr-diff-after: #a04808;
 
   /* Recessed field/well fill (inputs, code blocks, JSON viewers). Dark used a
      25% black hole; on a light page that is a dark grey box holding near-black
@@ -175,7 +178,7 @@
   --orchestr-ink: #fafafa;
   --orchestr-ink-strong: #ffffff;
   --orchestr-ink-muted: rgba(250, 250, 250, 0.6);
-  --orchestr-ink-subtle: rgba(250, 250, 250, 0.38);
+  --orchestr-ink-subtle: rgba(250, 250, 250, 0.52);
   --orchestr-ink-faint: rgba(250, 250, 250, 0.18);
   --orchestr-line: rgba(250, 250, 250, 0.07);
   --orchestr-line-strong: rgba(250, 250, 250, 0.13);
@@ -215,6 +218,8 @@
   --orchestr-info-tint: rgba(33, 150, 243, 0.15);
   --orchestr-violet: #ce93d8;
   --orchestr-violet-tint: rgba(156, 39, 176, 0.15);
+  --orchestr-diff-before: #d18b8b;
+  --orchestr-diff-after: #d8c896;
 
   /* The exact well fills these were before they became tokens. */
   --orchestr-field: rgba(0, 0, 0, 0.25);
@@ -598,6 +603,27 @@ html:has([data-page-header]) {
 
 .dark .canvas-inset {
   background: rgba(0, 0, 0, 0.3);
+}
+
+/* Safari on an iPhone, upright or on its side, zooms the page in on a field whose text is smaller than 16px. Text that large needs a field that shrinks, or it pushes the button beside it out of its box. */
+@media (pointer: coarse) and (max-width: 639px), (pointer: coarse) and (max-height: 500px) {
+  input,
+  textarea,
+  select,
+  .cm-editor .cm-scroller {
+    min-width: 0;
+    font-size: 16px;
+  }
+}
+
+/* A finger on a canvas scrolls the page it is on; React Flow turns that off on its pane. */
+.two-finger-canvas .react-flow__pane {
+  touch-action: pan-x pan-y;
+}
+
+/* React Flow never moves a canvas from one of its connections, which nothing is done with here. */
+.two-finger-canvas .react-flow__edge {
+  pointer-events: none;
 }
 
 /* React Flow dark theme overrides */

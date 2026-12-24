@@ -1,6 +1,7 @@
 import type { AgentProvider, DagAgentTool } from './agent';
 import type { Condition } from './conditions';
 import type { ActionNode, CodeNode, DelayNode, WaitForEventNode } from './run-plan';
+import type { VariableUse } from './variable-rules';
 
 /**
  * DagPlan — the FLAT general-DAG executable shape, and the ONE plan the runtime executes (
@@ -40,6 +41,8 @@ export type DagCodeNode = Omit<CodeNode, 'onErrorBranch' | 'language'> & {
   guards: Guard[];
   /** Error lane, compiled as a nested sub-plan (empty guards at its roots). */
   onErrorBranch?: DagPlan;
+  /** Its code reads the run's variables out of `steps` itself, so it is given them there. */
+  takesVars?: true;
 };
 
 /** A conditional router carrying NO nested branches — its lanes are the guards on downstream nodes. */
@@ -154,7 +157,7 @@ export type DagDelayNode = DelayNode & { guards: Guard[] };
 /** Human-in-the-loop wait (reuses `WaitForEventNode`), flattened with guards. */
 export type DagWaitForEventNode = WaitForEventNode & { guards: Guard[] };
 
-export type DagNode =
+export type DagNode = (
   | DagActionNode
   | DagCodeNode
   | DagIfNode
@@ -165,12 +168,22 @@ export type DagNode =
   | DagAgentNode
   | DagCallWorkflowNode
   | DagDelayNode
-  | DagWaitForEventNode;
+  | DagWaitForEventNode
+) & {
+  /** The name a person knows the step by — what its run shows. */
+  name?: string;
+};
 
 /** A flat, deterministically topo-sorted DAG of nodes (Kahn, tie-broken by IR order). */
 export interface DagPlan {
   id: string;
   nodes: DagNode[];
+  /** Each variable a workflow's steps read, with the first step that does; absent when they read none. */
+  vars?: VariableUse[];
+  /** A Code step mentions `$vars`, so its run is given every variable set where it runs beside those named in `vars`. */
+  allVars?: true;
+  /** Set on a plan its compile left without steps, as it came to more than this: `planRefusal` refuses it, and nothing runs it. */
+  tooLarge?: string;
 }
 
 // No step can have this id: a "#" is refused in one.

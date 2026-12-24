@@ -46,6 +46,8 @@ export interface ReviewTestSummary {
   base: ReviewTestSide;
   head: ReviewTestSide;
   regression: RunOutputRegression;
+  /** Every step both sides ran whose output differs, however many fields did; absent on a test kept before this was. */
+  changed_steps?: string[];
 }
 
 /** A step a test would refuse for want of an account, as the review card names it. */

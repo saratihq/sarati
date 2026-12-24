@@ -9,6 +9,10 @@ export class IdempotencyKeyEntity {
   @Column({ name: 'user_id', type: 'uuid' })
   userId!: string;
 
+  /** The key or agent's connection that sent it, or the user's own id for a session; null when an earlier release kept it. */
+  @Column({ name: 'made_by', type: 'uuid', nullable: true })
+  madeBy!: string | null;
+
   @Column({ name: 'idempotency_key', type: 'varchar', length: 255 })
   idempotencyKey!: string;
 

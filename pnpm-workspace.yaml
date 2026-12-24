@@ -6,3 +6,6 @@ packages:
 overrides:
   'next>@opentelemetry/api': '-'
   'vitest>@opentelemetry/api': '-'
+
+patchedDependencies:
+  class-transformer@0.5.1: patches/class-transformer@0.5.1.patch

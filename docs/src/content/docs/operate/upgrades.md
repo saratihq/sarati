@@ -28,7 +28,7 @@ docker pull sarati/sarati && docker stop -t 30 sarati && docker rm sarati
 ```
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati:/data sarati/sarati
 ```
 
 Pin a version instead of tracking `latest` by setting `SARATI_VERSION` in `.env`. Pin 0.2.26 or
@@ -74,6 +74,8 @@ the version you go back to.
 v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
 engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
+A run that has been through more than a hundred starts of the service is given up there: it stays listed,
+takes no decision, and goes on once you come back to this version.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -163,6 +165,9 @@ through the instance's account, which lives in the instance's Composio project, 
 again. The `composio_usage` table and the new column on the table of Composio deliveries stay,
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
+
+**Going back to v0.2.39 or earlier**, first take the [variables](#variables) out of your live workflows.
+v0.2.38 and earlier don't fill them in: a step sends the text `{{$vars.channel}}` itself.
 
 **Going back to v0.2.38** undoes what [v0.2.39 changed](#v0239).
 
@@ -350,6 +355,208 @@ and so can anything that reaches the machine when the service runs outside Docke
 describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
+
+### v0.2.40
+
+**An instance that sends [traces](/operate/configuration/#tracing) now also sends one of each run of a
+workflow:** its id, how long it took, and what each step does and whether it failed, never what a step
+was given or returned, nor the names of workflows and steps. Expect more entries at your receiver: one
+for each run and one for each of its steps. With no address set nothing changes and nothing is sent.
+
+Saving now warns of a tool wire from a step that is no **AI Agent**. No run ever followed one, and the
+step it leads to runs as if the wire weren't there. The composer and connected agents can no longer
+draw one.
+
+**Whoever made a workflow is now emailed when it fails**, where [email](/operate/configuration/#email) is set up:
+at most once a day for each workflow and environment, and 20 a day from the whole instance. It is on for
+everybody from this version on. To send none, set `FAILURE_EMAILS_PER_DAY=0` before you upgrade; each person can
+also turn them off for one workflow or for all
+([what is sent, and when](/run/runs/#when-a-workflow-fails-youre-emailed)). Runs that failed before the upgrade email nobody.
+Going back, none is sent; coming forward again, a workflow that failed there in the last 24 hours is emailed about.
+
+A workspace's name in an invite email no longer turns into a link when it looks like a web address.
+
+The composer and connected agents now hear, with each edit, what saving would newly warn of, such as a
+Wait longer than a chat waits for its reply. The composer is told to put right what its own change got
+wrong, and to tell you the rest and leave it alone.
+
+**In one container, a part that ends right after its start is now tried again for 75 days.** Until now the
+database could stay down after it was killed, until you restarted the container. A stop also no longer
+waits for a query left behind. If you run it by hand, the `docker run` line now gives the container 30
+seconds to stop (`--stop-timeout 30`). The one you have keeps Docker's 10 until you make it anew, so stop
+it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade) do.
+
+#### Variables
+
+A workspace can now have variables: one name, with a different value in each environment, which a step
+reads as `{{$vars.name}}`. There is no screen for them yet: an owner or admin sets them through the
+API, at `/api/variables`. Nothing changes until somebody adds one.
+
+**Before you go back, take the variables out of every live workflow.** Write the value into the step
+itself and publish. Another environment has its own value: save a version with that one and promote it
+there. If you leave a variable in:
+
+- **On v0.2.38 and earlier the step sends the text as it stands.** The run doesn't fail, and somebody
+  gets a mail that says *to {{$vars.channel}}!*.
+- **On v0.2.39 no new run of that workflow starts.** A webhook's sender is told why, and a schedule's
+  trigger shows it.
+- **A Code step that reads `$vars` fails** on all of them.
+
+This lists the live workflows that use one. (On one container, use `exec sarati psql -h 127.0.0.1` in
+place of `exec db psql`; running it by hand, `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text LIKE '%\$vars%' ORDER BY 1, 2"
+```
+
+A run already under way finishes there with the values it was given. The variables stay, and workflows
+that use them run again once you come back.
+
+#### New email in Outlook watches the inbox only
+
+- **If a workflow needs mail from another folder, choose that folder after the upgrade.** Until you do, that
+  mail starts no more runs. Choose it in the trigger's *Folder* field and publish; in an environment other
+  than production, promote it too. Only mail that comes from then on starts a run.
+- **See which ones that could be.** This lists every live workflow that starts with *New email* in Outlook and
+  has no folder chosen, before the upgrade and after it. (On one container, use
+  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
+
+  ```bash
+  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id WHERE a.trigger_type = 'outlook.new_email' AND COALESCE(a.props->>'folder', '') = '' ORDER BY w.name, e.name"
+  ```
+
+- **Sent mail, drafts and mail in other folders start nothing any more,** nor does mail that a rule in Outlook
+  moves out of the inbox before the next check. A mail you move soon after it came no longer starts a second
+  run.
+- **In a folder you choose,** mail counts when it is put there within five minutes after it came, as a rule in
+  Outlook does. Mail you move there later starts nothing.
+
+#### Triggers find what their app lists late
+
+- **Up to five minutes late** instead of two, in Google Drive, Notion, Outlook and on a Gmail connection with
+  your own credentials. The first check after the upgrade still looks two minutes back, so nothing older starts.
+- **On a Gmail connection with your own credentials,** *New email* with a label and no search text now also
+  starts for mail you send to yourself. What you send to others still starts nothing.
+
+#### A pasted key is checked with its app
+
+- **For Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion and Stripe,** Sarati now asks the app
+  whether it takes a key, when you paste it and on each **Test** under **Integrations**. Until now a test said
+  only that the key was stored.
+- **A key the app refuses is marked Failed,** and nothing runs as that connection until it works again. The
+  upgrade checks no key by itself: one you connected before is asked about when you test it.
+- **Reconnect on a connection with a pasted key** now asks for the new key. Until now it opened one-click
+  sign-in. A new key the app refuses isn't kept, and the old connection stays as it was.
+- **Reconnect on a connection made through an OAuth app of your own, or one the operator set up,** now signs in
+  through that app again, with nothing to enter. Until now it opened one-click sign-in, which connected through
+  a different app or, without a Composio key, failed.
+- **Every Reconnect** now keeps the old connection if it works again by then, and names the environments that
+  still use it. Until now the first was removed, and the second stayed without a word.
+
+[What each answer means](/build/connections/#is-the-key-right).
+
+#### Two steps at once no longer end a sign-in
+
+Some apps take each renewal of a sign-in only once. On a connection made through an OAuth app of your own, or
+one the operator set up, two steps that needed a renewal at the same moment each asked for one. One of them
+failed, and the connection could end as **Expired** though it still worked. Now they share one renewal, a
+**Test** at the same moment included.
+
+If a connection says *The provider declined to renew access*, press **Test** once before you reconnect it.
+
+- **The step that finds a sign-in ended** now says that its account isn't active, as every later one does. The
+  app's own words are in the service's log.
+- **An authorization URL with a `?` in it** now works for an OAuth app of your own.
+
+#### An API key is told less of other workspaces
+
+A connection can be assigned to environments in several workspaces. To an API key,
+`GET /api/connections/<id>/references` and a refused `DELETE /api/connections/<id>` now name only those in the
+workspace the key is for. `unlisted` says how many more there are.
+
+#### An `Idempotency-Key` answers only whoever sent it
+
+A key or agent now gets back only its own kept answers. If you change your API key, or reconnect an
+agent, between a request and its retry, the retry is refused with `422` and the code
+`idempotency_key_taken`. The first request may have gone through: check before you send it again.
+
+#### An API key ends with its owner's place in the workspace
+
+A key whose owner isn't a member of the workspace it acts in was refused already. The upgrade deletes it, and
+from now on a key goes when its owner's membership goes, as a connected agent does. No release has made such a
+key: each is for its owner's own workspace. So you have one only if someone changed the database by hand.
+
+To see before the upgrade whether you do, run this. No rows means nothing is deleted:
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT k.name AS key, k.prefix AS starts_with, u.email AS owner, o.name AS workspace FROM api_keys k JOIN users u ON u.id = k.user_id JOIN organizations o ON o.id = k.org_id WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at >= now()) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = k.org_id AND m.user_id = k.user_id)"
+```
+
+Its owner makes a new key under **Settings → Keys** for whatever used it. Afterwards the log names each one the
+upgrade deleted, except those already revoked or expired:
+
+```bash
+cd sarati && docker compose logs sarati | grep '080 '
+```
+
+On a five-container install it is `docker compose logs service`; running it by hand, `docker logs sarati`.
+
+#### A review's test no longer takes a run a key or an agent started
+
+**Test this branch** on the latest run now takes your newest finished one that you or a trigger started. If
+you tested with runs that an API key or a connected agent starts, paste that run's trigger data as JSON
+instead. See [Reviews](/version-control/reviews/).
+
+#### The AI composer follows `ANTHROPIC_BASE_URL`
+
+A line of that name in your `.env` did nothing for the composer's conversations. Now they go to the address it
+names, with the composer's key. Take the line out if they should go to Anthropic.
+
+#### What a failed Code step says
+
+Its error now starts with `The Code step` or `The code stopped`, where it was `Code node`: `Code node threw:`
+is now `The code stopped with an error:`, and `Code node timed out after 5000ms` is
+`The Code step timed out after 5000ms`. What a save says of a Code step it refuses changed alike. Runs that
+failed before keep the old words, so a workflow or a script that looks for them should look for both.
+
+#### Runs that wait no longer hold up a stop
+
+A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval
+or on a **Wait** step. Until now one of them was enough to hold the service until Docker killed it. While
+it stops, the service finishes the steps it is working on and begins no others, and every run goes on
+where it was at the next start, except for what the stop cuts off:
+
+- **A step that needs more than the 8 seconds** runs again at the next start, as before. The log names it.
+- **A step that waits for its next retry** isn't waited for. It goes on at the next start with the tries it has
+  left: a step's tries now count over a restart too.
+- **A workflow that a run was calling** starts over from its first step, if the call takes longer than the stop
+  waits.
+
+This upgrade still stops the version you have now, so it can take longer one last time.
+
+#### A step that takes the service down is given up after three times
+
+Until now a step that ended the whole service, by filling its memory for example, was run again at every
+start, and took it down each time until the run was given up after about a hundred. Now such a step fails
+after the third, with a message, and the runs beside it go on. Only a step that was running beside it all
+three times fails with it. In a loop it is five times at most for the whole run, or twelve if it happens
+only in some rounds. A loop that runs beside such a step can lose the rounds that were running then. Its
+other rounds go on, unless three stops cost it rounds with none ending in between, or ten did in all:
+[A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down). A service that stands
+still for about three minutes now ends itself, so that it is started again.
+
+**A run that waits is no longer given up after about a hundred restarts.** One an earlier version had
+given up, and that is still listed as running or waiting, goes on once you upgrade.
+
+#### A large workflow that others call is prepared once
+
+A workflow called in a loop was read and prepared again for each call. For a very large one that took up to
+half a minute a time, and the service answered nobody meanwhile. Now it takes about half a second at most, and
+is done once for each version while there is memory to keep it. A workflow others call may come to at most
+[50,000 steps and 20 MB](/operate/configuration/#workflow-size); there was no maximum before. A larger one,
+which only an older version can have saved, no longer goes live, and a call of it fails and says so. Let fewer
+steps in it share a long error path, or split it.
 
 ### v0.2.39
 
@@ -2501,7 +2708,7 @@ docker run --rm -v sarati-restored:/data -v "$PWD":/backup alpine tar xzf /backu
 ```
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati-restored:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati-restored:/data sarati/sarati
 ```
 
 **Without downtime**, dump the database and copy the keys out instead. This covers workflows,

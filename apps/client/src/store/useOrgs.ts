@@ -47,14 +47,19 @@ export function orgLabel(o: Pick<OrgSummary, "is_personal" | "name">): string {
   return o.is_personal ? "Personal" : o.name;
 }
 
+/** Whether you act as an owner or admin of the active workspace, as everyone does of their own; null until the list says your role. */
+export function actsAsOwner(s: Pick<OrgState, "orgs" | "activeOrgId">): boolean | null {
+  if (s.activeOrgId === null) return true;
+  const org = activeOrgOf(s);
+  return org ? org.is_personal || org.role === "owner" || org.role === "admin" : null;
+}
+
 /**
  * Env-pointer moves (publish/promote/restore), and a branch test under an environment, are owner/admin-only in a
- * non-personal org. Returns true while the org list loads — the service stays the backstop, so nobody is falsely locked out.
+ * non-personal org. True while your role isn't known, as when the org list failed to load: the service refuses who may not, so nobody is falsely locked out.
  */
 export function canMoveEnvPointers(s: Pick<OrgState, "orgs" | "activeOrgId">): boolean {
-  const org = activeOrgOf(s);
-  if (!org || org.is_personal) return true;
-  return org.role === "owner" || org.role === "admin";
+  return actsAsOwner(s) ?? true;
 }
 
 /** Copy for a control the gate above disables: a pointer move, or a branch test under an environment. */

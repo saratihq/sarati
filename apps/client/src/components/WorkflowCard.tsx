@@ -22,6 +22,8 @@ const ENV_CHIP_COLORS: Record<string, { bg: string; text: string }> = {
   dev: { bg: "var(--orchestr-violet-tint)", text: "var(--orchestr-violet)" },
 };
 
+const SOURCE_LABELS: Record<string, string> = { imported: "Imported", example: "Example" };
+
 function envChipColor(env: string) {
   return (
     ENV_CHIP_COLORS[env] || {
@@ -52,6 +54,8 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
     const timer = setTimeout(clearHighlight, 3000);
     return () => clearTimeout(timer);
   }, [highlighted, clearHighlight]);
+
+  const sourceLabel = SOURCE_LABELS[workflow.source ?? ""];
 
   // Integration stack — one chip per distinct node type.
   const distinctTypes = Array.from(new Set(workflow.node_types || []));
@@ -116,7 +120,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
             className="text-[10px] shrink-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
-            {timeAgo(workflow.created_at)}
+            {`created ${timeAgo(workflow.created_at)}`}
           </span>
         )}
       </div>
@@ -129,7 +133,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
         >
           {workflow.name}
         </h4>
-        {workflow.source === "imported" && (
+        {sourceLabel && (
           <span
             className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase shrink-0"
             style={{
@@ -137,7 +141,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
               color: "var(--orchestr-ink-muted)",
             }}
           >
-            Imported
+            {sourceLabel}
           </span>
         )}
         {/* Env chips (H1) — only when a NON-prod pointer exists, so the common
@@ -170,7 +174,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
         </span>
         <span style={{ color: "var(--orchestr-ink-faint)" }}>·</span>
         <span>
-          {workflow.node_count} node{workflow.node_count !== 1 ? "s" : ""}
+          {workflow.node_count} step{workflow.node_count !== 1 ? "s" : ""}
         </span>
         {workflow.version_count != null && workflow.version_count > 0 && (
           <>

@@ -5,11 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import type { CanvasHandle } from "@/components/PreviewPanel";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
+import { leaveFocusTo } from "@/lib/focusReturn";
 import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { toast } from "@/lib/toast";
+import { windowOf } from "@/lib/windowWidth.testing";
 import { useWorkflow } from "@/store/useWorkflow";
 
 let search = "";
+const push = vi.fn();
 vi.mock("./SetupChecklist", () => ({
   default: ({ slug, onDismiss }: { slug: string; onDismiss: () => void }) => (
     <button onClick={onDismiss}>Setup for {slug}</button>
@@ -17,11 +20,13 @@ vi.mock("./SetupChecklist", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "wf-1" }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push, replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
-vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: false }) }));
+let composer = false;
+vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: composer }) }));
+vi.mock("./ComposerBar", () => ({ default: () => null }));
 // The canvas itself needs a layout engine jsdom lacks; the banner is the part that reads the document.
 const openStep = vi.hoisted(() => vi.fn());
 vi.mock("./PreviewPanel", async () => {
@@ -42,6 +47,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   composeMerge: vi.fn(),
   listNodeTypes: vi.fn(),
   runAsAccounts: vi.fn(),
+  listReviews: vi.fn(),
 }));
 
 const step = (to: string) => ({
@@ -94,6 +100,7 @@ const runsAs = (state: api.StepAccountState, accounts: string[]) =>
 beforeEach(() => {
   vi.clearAllMocks();
   search = "";
+  composer = false;
   localStorage.clear();
   useWorkflow.getState().reset();
   vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1 } as Awaited<
@@ -116,6 +123,21 @@ beforeEach(() => {
         parameters: { to: { type: "STRING", required: true } },
       },
     ],
+  });
+});
+
+describe("WorkflowEditPage opened by a new workflow's first Save", () => {
+  it.each([true, false])("has the focus on its own Save only then (%s)", async (afterSave) => {
+    const { rerender } = render(<button>Save</button>);
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    if (afterSave) leaveFocusTo();
+
+    rerender(<WorkflowEditPage />);
+    expect(document.activeElement).toBe(afterSave ? await screen.findByRole("button", { name: "Save new version" }) : document.body);
+    rerender(<p>Elsewhere</p>);
+    rerender(<WorkflowEditPage />);
+    expect(document.body).toHaveFocus();
+    await waitFor(() => expect(api.runAsAccounts).toHaveBeenCalled());
   });
 });
 
@@ -241,7 +263,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
   it("says in the header which version already holds the canvas, until the next edit", async () => {
     render(<WorkflowEditPage />);
-    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
     editRecipient();
     vi.mocked(api.commitVersion).mockResolvedValue({
       id: "v1",
@@ -260,7 +282,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
   it("says so after a rebase that lands on what the moved-on head already holds", async () => {
     render(<WorkflowEditPage />);
-    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
     editRecipient();
     const mine = useWorkflow.getState().workflowJson!;
     act(() =>
@@ -288,7 +310,7 @@ describe("WorkflowEditPage when the branch moved on while you edited", () => {
   it("keeps focus on Save while it saves, so leaving the dialog with Escape gives it back there", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const saving = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
     vi.mocked(api.commitVersion).mockReturnValue(saving.promise);
@@ -325,7 +347,7 @@ describe("WorkflowEditPage when the branch moved on while you edited", () => {
   it.each(["Rebase onto latest", "Discard my changes"])("gives focus back to Save, held with nothing to save, once %s settles it", async (choice) => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const mine = useWorkflow.getState().workflowJson!;
     vi.mocked(api.commitVersion)
@@ -358,7 +380,7 @@ describe("WorkflowEditPage once a save goes through", () => {
   it("keeps focus on Save, held now there is nothing to save", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as Awaited<
       ReturnType<typeof api.commitVersion>
@@ -604,7 +626,7 @@ describe("WorkflowEditPage from an older version", () => {
     render(<WorkflowEditPage />);
     await waitFor(() => expect(recipient()).toBe("first@example.test"));
     await saveAnEdit();
-    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
 
     expect(recipient()).toBe("new@example.test");
     expect(api.listVersions).toHaveBeenCalledTimes(1);
@@ -638,6 +660,23 @@ describe("WorkflowEditPage with a required field emptied", () => {
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "a@example.test" } }));
     await waitFor(() => expect(line).not.toBeInTheDocument());
   });
+
+  it.each([
+    [390, true],
+    [1440, false],
+  ])("opens the step at %i px where the composer may cover it: closed first is %s", async (width, closed) => {
+    windowOf(width);
+    composer = true;
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByTestId("composer-panel-toggle"));
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "" } }));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Fill in to save: Email the report: To" }));
+
+    expect(openStep.mock.calls).toEqual([["send_report"]]);
+    expect(screen.getByLabelText("Composer").hasAttribute("inert")).toBe(closed);
+    expect(screen.getByRole("main")).not.toHaveAttribute("inert");
+  });
 });
 
 describe("WorkflowEditPage on a workflow never published", () => {
@@ -653,6 +692,44 @@ describe("WorkflowEditPage on a workflow never published", () => {
   });
 });
 
+describe("WorkflowEditPage on the example", () => {
+  const strip = () => screen.queryByRole("region", { name: "Example" });
+  const opened = async (source: string) => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1, source } as Awaited<ReturnType<typeof api.getWorkflow>>);
+    vi.mocked(api.listReviews).mockResolvedValue({
+      reviews: [{ id: "r1", status: "open", title: "Add Swiss francs" }],
+    } as Awaited<ReturnType<typeof api.listReviews>>);
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [{ id: "v1", version_number: 1, workflow_json: docOf("a@example.test") }],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Rename/ }); // there only once the workflow is open
+  };
+
+  it("points at the review waiting, and keeps unsaved edits as a draft on the way there", async () => {
+    await opened("example");
+    await waitFor(() => expect(strip()).toBeInTheDocument());
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    await userEvent.click(screen.getByRole("button", { name: "Review the change" }));
+
+    expect(push).toHaveBeenCalledWith("/workflows/wf-1/overview?review=r1");
+    expect(storedDraft()).toMatchObject({ ir: docOf("new@example.test") });
+  });
+
+  it.each([
+    ["an ordinary workflow, a copy of the example included", "composer", ""],
+    ["a branch of the example", "example", "?branch=add-swiss-francs"],
+    ["an older version of the example", "example", "?v=1"],
+  ])("says nothing on %s", async (_, source, address) => {
+    search = address;
+    await opened(source);
+
+    expect(api.listReviews).not.toHaveBeenCalled();
+    expect(strip()).toBeNull();
+  });
+});
+
 describe("WorkflowEditPage opened from a saved template", () => {
   it("shows the setup steps on main, and hiding them drops them from the address", async () => {
     search = "setup=daily-digest";
@@ -665,6 +742,20 @@ describe("WorkflowEditPage opened from a saved template", () => {
     search = "";
   });
 
+  it("keeps the Composer button beside the canvas, under the setup steps and never over them", async () => {
+    search = "setup=daily-digest";
+    composer = true;
+    render(<WorkflowEditPage />);
+
+    const opener = (await screen.findByRole("button", { name: "Show composer panel" })).parentElement!;
+    const canvas = screen.getByRole("main");
+    expect(opener).toHaveClass("absolute");
+    expect(opener.parentElement).toBe(canvas.parentElement);
+    expect(opener.parentElement).toHaveClass("relative");
+    expect(opener.parentElement).not.toContainElement(screen.getByRole("button", { name: "Setup for daily-digest" }));
+    expect(canvas).toHaveClass("pt-14", "sm:pt-4");
+  });
+
   it("shows no setup steps on a branch", async () => {
     search = "setup=daily-digest&branch=lane";
     vi.mocked(api.listVersions).mockResolvedValue({
@@ -673,7 +764,7 @@ describe("WorkflowEditPage opened from a saved template", () => {
     } as Awaited<ReturnType<typeof api.listVersions>>);
     render(<WorkflowEditPage />);
 
-    await screen.findByText(/Editing branch lane/);
+    await screen.findByText(/Editing branch "lane"/);
     expect(screen.queryByRole("button", { name: "Setup for daily-digest" })).toBeNull();
     search = "";
   });

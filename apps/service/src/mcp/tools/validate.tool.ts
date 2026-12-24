@@ -52,6 +52,7 @@ const Output = z.object({
 export class ValidateTool implements McpTool {
   readonly name = 'orchestr_validate';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Validate a workflow document';
   readonly description =
     'Will this document commit, compile and actually run? Returns blocking errors, advisory warnings, broken data references, and every step missing its connection. Persists nothing — call it before committing.';

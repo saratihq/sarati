@@ -9,6 +9,7 @@ import { Client as PgClient } from 'pg';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 type ToolResult = { structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -115,16 +116,7 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
        VALUES ($1, 'mcpedit@e2e.local', 'MCP Editor', now(), now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1, 'MCP Edit Workspace', false, now(), now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [orgId, userId],
-    );
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'MCP Edit Workspace' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'edit', $3, 'ork_mcpedit', '["workflow:read","workflow:write","run:dry"]', now())`,
@@ -461,12 +453,13 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
         headers: { authorization: `Bearer ${editKey}`, 'content-type': 'application/json' },
         body: JSON.stringify({ ir: two.workflow_ir, ops: [cases('order')] }),
       });
-      const answer = (await composer.json()) as { ir: unknown; applied: string[] };
+      const answer = (await composer.json()) as { ir: unknown; applied: string[]; warnings: unknown[] };
       expect(answer.applied).toEqual([
         'updated node "route": set parameters cases. The default is now output 1; the wire from output 1 to "Tell finance" now belongs to the default; the wire from output 2 leads nowhere now.',
       ]);
 
       const saved = await ok('orchestr_create_workflow', { name: 'Shrunk', workflow_ir: answer.ir });
+      expect(answer).toMatchObject({ warnings: saved.warnings, ref_warnings: [], may_be_older: false });
       expect((saved.warnings as { code: string; message: string }[]).map((w) => [w.code, w.message])).toEqual(
         [
           [
@@ -481,5 +474,149 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
         spam: ['finance'],
       });
     });
+
+    it('include no tool: one asked for from a step that is no agent is refused, and one saved long ago is warned about and not run', async () => {
+      const tool = { source_node_id: 'one', target_node_id: 'two', port_type: 'tool' };
+      const { workflow_ir } = await editing({ nodes: [], edges: [] }, [say('one'), say('two')]);
+      const refused = await call('orchestr_edit_workflow', {
+        workflow_ir,
+        ops: [{ op: 'connect', ...tool }],
+      });
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent?.error).toBe(
+        'ops[0] connect: only an agent has tools — "one" (text.concat) is not an orchestr:agent; start the tool edge from one, or leave port_type out to run "two" after it',
+      );
+
+      const old = { ...workflow_ir, edges: [{ id: 'e', source_port: 0, target_port: 0, ...tool }] };
+      const saved = await ok('orchestr_create_workflow', { name: 'Old', workflow_ir: old });
+      expect((saved.warnings as { message: string }[]).map((w) => w.message)).toEqual([
+        'The tool wire from "Tell one" to "Tell two" isn\'t followed: only an AI Agent has tools, so a run goes on as if it weren\'t there.',
+      ]);
+      const ways = await taken(saved.workflow_id, ['any']);
+      expect(ways.any!.sort()).toEqual(['one', 'two']);
+      const mended = await editing(old, [{ op: 'disconnect', ...tool }]);
+      expect(mended.workflow_ir.edges).toEqual([]);
+    });
+  });
+
+  it('answers with what a save would newly warn of, how much it warned of before, and why it is refused for as long as it is', async () => {
+    const start = node('trigger', 'orchestr:trigger', {}, 0);
+    const wait = node('wait', 'orchestr:wait_for_duration', { amount: 2, unit: 'hours' }, 300);
+    const waits = {
+      ...irJson(),
+      nodes: [start, wait],
+      edges: [edge({ source_node_id: 'trigger', target_node_id: 'wait' })],
+    };
+    const told = async (workflow_ir: unknown, ops: unknown[]) => {
+      const { structuredContent } = await call('orchestr_edit_workflow', { workflow_ir, ops });
+      const { warnings, ref_warnings, may_be_older, older_warnings, errors } = structuredContent!;
+      const codes = (warnings as { code: string; node_id: string }[]).map((w) => [w.code, w.node_id]);
+      const refused = (errors as { message: string }[]).map((e) => e.message);
+      return {
+        ir: structuredContent!.workflow_ir,
+        codes,
+        ref_warnings,
+        may_be_older,
+        older_warnings,
+        refused,
+      };
+    };
+    const say = (id: string, text: string) => ({
+      op: 'add_node',
+      node: { id, name: id, node_type: 'text.concat', parameters: { texts: [text], separator: '' } },
+    });
+
+    const chat = await told(waits, [{ op: 'update_node', node_id: 'trigger', node_type: 'orchestr:chat' }]);
+    expect(chat).toMatchObject({
+      codes: [['chat_waits_too_long', 'wait']],
+      ref_warnings: [],
+      may_be_older: false,
+      older_warnings: undefined,
+      refused: [],
+    });
+    const next = await told(chat.ir, [
+      { op: 'update_node', node_id: 'wait', name: 'Finance decides' },
+      say('reply', '{{gone.text}}'),
+      { op: 'connect', source_node_id: 'wait', target_node_id: 'reply' },
+    ]);
+    expect(next).toMatchObject({
+      codes: [],
+      ref_warnings: [
+        '"reply" references {{gone.text}}, but no step "gone" exists — the run would fail there',
+      ],
+      may_be_older: false,
+      older_warnings: '1 older warning remains; orchestr_validate lists it.',
+      refused: [],
+    });
+
+    const { structuredContent: all } = await call('orchestr_validate', { workflow_ir: next.ir });
+    expect(all).toMatchObject({
+      warnings: [{ code: 'chat_waits_too_long' }],
+      ref_warnings: [expect.any(String)],
+    });
+
+    const half = { op: 'add_node', node: { id: 'route', node_type: 'orchestr:switch' } };
+    const broken = await told(next.ir, [half]);
+    expect(broken).toMatchObject({ codes: [], ref_warnings: [], may_be_older: false });
+    const { structuredContent: judged } = await call('orchestr_validate', { workflow_ir: broken.ir });
+    expect(broken.refused).toEqual((judged!.errors as { message: string }[]).map((e) => e.message));
+    expect(broken.refused).toHaveLength(1);
+    const later = await told(broken.ir, [{ op: 'set_meta', name: 'Half done' }]);
+    expect(later).toMatchObject({ codes: [], ref_warnings: [], refused: broken.refused });
+    const saved = await call('orchestr_create_workflow', { name: 'Half done', workflow_ir: later.ir });
+    expect(saved).toMatchObject({ isError: true, structuredContent: { error: broken.refused[0] } });
+    expect(await told(broken.ir, [{ op: 'remove_node', node_id: 'route' }])).toMatchObject({
+      codes: [['chat_waits_too_long', 'wait']],
+      ref_warnings: [],
+      may_be_older: true,
+      refused: [],
+    });
+  });
+
+  it('is judged on the composer’s route against what the turn began with, so a repair that didn’t work is still named', async () => {
+    const post = async (body: object) => {
+      const res = await fetch(`${baseUrl}/api/compose/apply-ops`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${editKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    const texts = (text: string) => ({ parameters: { texts: [text], separator: '' } });
+    const add = (id: string, text: string) => ({
+      op: 'add_node',
+      node: { id, name: id, node_type: 'text.concat', ...texts(text) },
+    });
+    const after = (id: string) => ({ op: 'connect', source_node_id: 'trigger', target_node_id: id });
+    const chat = {
+      ...irJson(),
+      nodes: [
+        node('trigger', 'orchestr:chat', {}, 0),
+        node('reply', 'text.concat', texts('hi').parameters, 300),
+      ],
+      edges: [edge({ source_node_id: 'trigger', target_node_id: 'reply' })],
+    };
+    const codes = ({ body }: { body: Record<string, unknown> }) =>
+      (body.warnings as { code: string }[]).map((w) => w.code);
+
+    const broken = await post({ ir: chat, ops: [add('log', '{{gone.x}}'), after('log')] });
+    expect([codes(broken), broken.body.ref_warnings]).toEqual([['two_last_steps'], [expect.any(String)]]);
+    const { ir, known } = broken.body;
+    const swap = [{ op: 'remove_node', node_id: 'log' }, add('note', '{{gone.x}}'), after('note')];
+    const mended = await post({ ir, known, ops: swap });
+    expect([codes(mended), mended.body.ref_warnings]).toEqual([['two_last_steps'], [expect.any(String)]]);
+    expect(mended.body.known).toEqual(known);
+    const gone = await post({ ir: mended.body.ir, known, ops: [{ op: 'remove_node', node_id: 'note' }] });
+    expect([codes(gone), gone.body.ref_warnings, gone.body.errors]).toEqual([[], [], []]);
+
+    const itself = {
+      op: 'add_node',
+      node: { id: 'again', node_type: 'orchestr:call_workflow', parameters: { workflow_id: 'w1' } },
+    };
+    const errorsFor = async (workflow_id: string) =>
+      ((await post({ ir: chat, ops: [itself], workflow_id })).body.errors as unknown[]).length;
+    expect([await errorsFor('w2'), await errorsFor('w1')]).toEqual([0, 1]);
+    const bad = await post({ ir: chat, known: { about: 'all', complete: true }, ops: [after('reply')] });
+    expect(bad.status).toBe(400);
   });
 });

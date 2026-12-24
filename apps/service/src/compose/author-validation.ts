@@ -1,17 +1,21 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { compileForCall, compileForRun } from '../compiler/compile-for-run';
+import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
+import { VARS_ROOT } from '../compiler/vars-ref';
+import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
+import { cut, nameSaid } from '../common/said';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
-import { planRefusal } from '../runtime/plan-size';
+import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
@@ -33,6 +37,15 @@ export function nodeIdProblem(id: string): string | null {
     : `Node id "${id}" is invalid — use a short identifier (letters, digits, _ or -, max 60 chars).`;
 }
 
+/** Why a document can't be compiled: the first id of a step that is none, which a plan would repeat at every place that reads the step; null when all are. */
+export function wrongIdIn(ir: { nodes?: unknown }): string | null {
+  for (const { id } of nodesOf(ir)) {
+    const problem = nodeIdProblem(id);
+    if (problem) return problem;
+  }
+  return null;
+}
+
 /** The minimum a node must show to be categorised: its type, plus the app-trigger marker. */
 type CategorizableNode = Pick<DocNode, 'node_type'> & { metadata?: Record<string, unknown> };
 
@@ -51,6 +64,11 @@ export function getNodeCategory(nodeType: string, metadata?: Record<string, unkn
   }
   if (nodeType === 'orchestr:code') return 'transform';
   return 'action';
+}
+
+/** Can a `port_type:'tool'` edge leave this step (invariant #14)? */
+export function hasTools(node: { node_type: string }): boolean {
+  return node.node_type === 'orchestr:agent';
 }
 
 /** Can a `port_type:'tool'` edge bind this target as an agent tool (invariant #14)? */
@@ -76,7 +94,7 @@ export interface ConnectionRequirement {
   configured: boolean;
 }
 
-/** The full answer to "will this commit, compile and actually run?". */
+/** The full answer to "will this commit, compile and actually run?", its steps called by the start of their names and each list of what is wrong cut to its first {@link MOST_TOLD}. */
 export interface ValidationReport {
   valid: boolean;
   /** Blocking: a commit carrying any of these is refused. */
@@ -100,11 +118,15 @@ export interface CatalogFacts {
 export interface AuthoringFacts extends CatalogFacts {
   /** Whether the trigger picker offers `type` there, or why it can't say: only Composio's listing could, and it can't be read now. */
   offersTrigger: (nodeType: string) => boolean | UnreadListing;
+  /** The names of the variables the workspace has. */
+  variables: ReadonlySet<string>;
 }
 
 interface DocNode {
   id: string;
   name: string;
+  /** RAW, as `position` is. */
+  givenName: unknown;
   node_type: string;
   parameters: Record<string, unknown>;
   /** RAW, never defaulted: the gate's job is to say whether the author supplied a usable one. */
@@ -117,6 +139,7 @@ function nodesOf(ir: Record<string, unknown>): DocNode[] {
   return raw.filter(isRecord).map((node) => ({
     id: typeof node.id === 'string' ? node.id : '',
     name: typeof node.name === 'string' ? node.name : '',
+    givenName: node.name,
     node_type: typeof node.node_type === 'string' ? node.node_type : '',
     parameters: isRecord(node.parameters) ? node.parameters : {},
     position: node.position,
@@ -128,6 +151,34 @@ function nodesOf(ir: Record<string, unknown>): DocNode[] {
 function hasUsablePosition(position: unknown): boolean {
   if (!isRecord(position)) return false;
   return [position.x, position.y].every((v) => typeof v === 'number' && Number.isFinite(v));
+}
+
+/** `ir` with its steps called as a report calls them: what is said of a document is read from this one. */
+function withNamesSaid(ir: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(ir.nodes)) return ir;
+  const nodes = ir.nodes.map((node: unknown) =>
+    isRecord(node) && typeof node.name === 'string' ? { ...node, name: nameSaid(node.name) } : node,
+  );
+  return { ...ir, nodes };
+}
+
+const MOST_TOLD = 100;
+
+function firstOf<T>(list: T[], more: (text: string) => T): T[] {
+  if (list.length <= MOST_TOLD) return list;
+  return [...list.slice(0, MOST_TOLD), more(`And ${counted(list.length - MOST_TOLD)} more.`)];
+}
+
+const firstProblems = (list: ValidationError[]): ValidationError[] =>
+  firstOf(list, (message) => ({ code: 'and_more', message }));
+
+function answered(report: ValidationReport): ValidationReport {
+  return {
+    ...report,
+    errors: firstProblems(report.errors),
+    warnings: firstProblems(report.warnings),
+    ref_warnings: firstOf(report.ref_warnings, String),
+  };
 }
 
 function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
@@ -154,6 +205,13 @@ function checkNodes(
       });
     }
     seen.add(node.id);
+    if (typeof (node.givenName ?? '') !== 'string') {
+      errors.push({
+        code: 'invalid_node_name',
+        node_id: node.id,
+        message: `Node "${node.id}" has a name that isn't text — set "name" to a string, or leave it out.`,
+      });
+    }
 
     // Layout is presentation, not history — the engine runs such a node fine, so this never blocks.
     if (!hasUsablePosition(node.position)) {
@@ -318,30 +376,36 @@ function checkEdges(
         code: 'tool_edge_ineligible_target',
         node_id: target,
         node_name: targetNode.name,
-        message: `A tool edge's target must be an action the agent can call — "${target}" (${targetNode.node_type}) isn't tool-eligible.`,
+        message: `A tool edge's target must be an action the agent can call — "${target}" (${cut(targetNode.node_type)}) isn't tool-eligible.`,
       });
     }
   }
 }
 
-/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large to start, or it always reaches a step no run gets past; null when one can, with what to warn of. A call starts one of any size, so size is not asked of a document others may call. */
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
   workflowId?: string,
 ): { problem: ValidationError | null; warnings: ValidationError[] } {
-  const { plan, problem } = compiled(ir, workflowId);
-  if (problem) return { problem, warnings: [] };
-  const tooLarge = contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+  const called = contractOfDocument(ir, 'workflow') !== null;
+  const { plan, problem } = compiled(ir, workflowId, called ? compileForCall : compileForRun);
+  if (!plan) return { problem, warnings: [] };
+  const tooLarge = called ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
-  const warnings = nameClashWarnings(ir, plan);
+  const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
-  return { problem: stuck || null, warnings };
+  return { problem: stuck || null, warnings: firstProblems(warnings) };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
   const refusal = planRefusal(plan);
-  return refusal && { code: String(refusal.details?.code), message: refusal.message };
+  return refusal && sizeRefusal(refusal);
 }
+
+const sizeRefusal = (refusal: DomainError): ValidationError => ({
+  code: String(refusal.details?.code),
+  message: refusal.message,
+});
 
 /** Each loop a chat's visitor would be answered with: they read one entry a round, not a reply. */
 function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
@@ -356,7 +420,7 @@ function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): Validati
 }
 
 /** Two last steps of a chat, or of a workflow others call, that both run: which one answers is then a matter of time. */
-function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
   if (!chat && !contractOfDocument(ir, 'workflow')) return [];
   const [first, second] = (lastStepsRunTogether(plan) ?? []).map((id) => nodes.find((n) => n.id === id));
@@ -367,7 +431,7 @@ function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
     'two_last_steps',
     (name) =>
       `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. Lead both into one step that ${chat ? 'writes the reply' : 'returns the answer'}.`,
-  );
+  ).map((warning) => [warning, second.id]);
 }
 
 /** The Wait or decision a chat's visitor gets no reply after: the intake stops waiting for a run that takes this long. */
@@ -422,20 +486,34 @@ type WaitNode = DagDelayNode | DagWaitForEventNode;
 
 const longestWait = (node: WaitNode): number => (node.kind === 'delay' ? node.ms : node.timeoutMs);
 
+/** A warning, and what of its step it is about, where a step can have several of the kind or one after another. */
+type Told = [ValidationError, about: unknown];
+
+function wireWarning(
+  edge: Record<string, unknown>,
+  source: DocNode,
+  code: string,
+  message: (name: string) => string,
+): Told[] {
+  const wire = [edgePortType(edge), edge.source_port, edge.target_node_id, edge.target_port];
+  return warnAt([source], code, message).map((warning) => [warning, wire]);
+}
+
 /** Each wire of an error output that leads to a step of the normal path or of another loop, which no run follows. */
-function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const ignored = ignoredErrorWires(ir as unknown as WorkflowIR, plan);
   const nameOf = (id: string): string => nodes.find((node) => node.id === id)?.name ?? id;
   return nodes.flatMap((node) =>
     ignored
       .filter(({ from }) => from === node.id)
-      .flatMap(({ from, to, failing }) =>
-        warnAt([node], 'error_wire_not_followed', (name) =>
+      .flatMap(({ from, to, failing }) => {
+        const wire = { port_type: from === failing ? 'error' : MAIN_PORT_TYPE, target_node_id: to };
+        return wireWarning(wire, node, 'error_wire_not_followed', (name) =>
           from === failing
             ? `"${nameOf(to)}" doesn't run when "${name}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${name}" a step of its own.`
             : `"${nameOf(to)}" doesn't run after "${name}" when "${nameOf(failing)}" has failed: the wire isn't followed, because steps outside the error output of "${nameOf(failing)}" lead to "${nameOf(to)}" too. Put a copy of "${nameOf(to)}" after "${name}" instead.`,
-        ),
-      ),
+        );
+      }),
   );
 }
 
@@ -457,7 +535,7 @@ export function outputsText(node: Parameters<typeof outputsOf>[0] & Pick<DocNode
 }
 
 /** Each wire from an output its If or Switch doesn't have; a run follows any other step's wires whatever their number. */
-function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const routers = nodes.filter(({ node_type: type }) => type === 'orchestr:if' || type === 'orchestr:switch');
   const outputs = new Map(routers.map((node) => [node.id, outputsOf(node)?.length]));
@@ -470,11 +548,29 @@ function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): Valid
     if (typeof port === 'number' && Number.isInteger(port) && port >= 0 && port < count) return [];
     const from = typeof port === 'number' ? `output ${port} of ` : '';
     const unnamed = from ? '' : "it doesn't say which output it leaves by, and ";
-    return warnAt(
-      [source],
+    return wireWarning(
+      edge,
+      source,
       'wire_not_followed',
       () =>
         `The wire from ${from}"${stepName(source)}" to "${stepName(target)}" isn't followed: ${unnamed}${outputsText(source)}.`,
+    );
+  });
+}
+
+/** Each tool wire from a step that is no agent; a run goes on as if it weren't there. */
+function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return edgesOf(ir).flatMap((edge) => {
+    const source = byId.get(String(edge.source_node_id));
+    const target = byId.get(String(edge.target_node_id));
+    if (!source || !target || edgePortType(edge) !== AGENT_TOOL_PORT_TYPE || hasTools(source)) return [];
+    return wireWarning(
+      edge,
+      source,
+      'wire_not_followed',
+      () =>
+        `The tool wire from "${stepName(source)}" to "${stepName(target)}" isn't followed: only an AI Agent has tools, so a run goes on as if it weren't there.`,
     );
   });
 }
@@ -512,8 +608,9 @@ function warnAt(nodes: DocNode[], code: string, message: (name: string) => strin
 function compiled(
   ir: Record<string, unknown>,
   workflowId: string | undefined,
-): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError } {
-  const refused = (problem: ValidationError) => ({ plan: null, problem });
+  compile: typeof compileForCall,
+): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError; tooLarge: boolean } {
+  const refused = (problem: ValidationError, tooLarge = false) => ({ plan: null, problem, tooLarge });
   if (!Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) {
     return refused({
       code: 'invalid_workflow_structure',
@@ -522,8 +619,9 @@ function compiled(
     });
   }
   try {
-    return { plan: compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId), problem: null };
+    return { plan: compile(ir as unknown as WorkflowIR, workflowId), problem: null };
   } catch (err) {
+    if (err instanceof PlanTooLarge) return refused(sizeRefusal(err), true);
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
     const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
     const node = nodesOf(ir).find((candidate) => candidate.id === nodeId);
@@ -537,17 +635,20 @@ function compiled(
 }
 
 /** A warning for each step whose id is a name the run fills in too. */
-function nameClashWarnings(ir: Record<string, unknown>, plan: DagPlan): ValidationError[] {
+function nameClashWarnings(ir: Record<string, unknown>, plan: DagPlan): Told[] {
   const clashes = nameClashes(plan);
   if (clashes.length === 0) return [];
   const byId = new Map(nodesOf(ir).map((node) => [node.id, node]));
-  return clashes.map((clash) => ({
-    code: 'reserved_node_id',
-    message: clashMessage(clash, (id) => byId.get(id)?.name || id),
-    node_id: clash.id,
-    node_name: byId.get(clash.id)?.name,
-    node_type: byId.get(clash.id)?.node_type,
-  }));
+  return clashes.map((clash) => [
+    {
+      code: 'reserved_node_id',
+      message: clashMessage(clash, (id) => byId.get(id)?.name || id),
+      node_id: clash.id,
+      node_name: byId.get(clash.id)?.name,
+      node_type: byId.get(clash.id)?.node_type,
+    },
+    [clash.by, clash.effect],
+  ]);
 }
 
 /** Every node whose type needs a credential — the ONE answer to "is this step's auth wired up?". */
@@ -575,8 +676,12 @@ export function unconfiguredConnections(
   return connectionRequirements(ir, facts).filter((req) => !req.configured);
 }
 
-/** Every save-time warning about a document's data refs: {@link lintDataRefs}, and one for `{{$account…}}` on a step whose action signs in to nothing. */
-export function refWarningsOf(ir: Record<string, unknown>, facts: CatalogFacts): string[] {
+/** Every save-time warning about a document's data refs: {@link lintDataRefs}, one for `{{$account…}}` on a step whose action signs in to nothing, and one for a variable the workspace doesn't have. */
+export function refWarningsOf(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
+  return firstOf(everyRefWarning(withNamesSaid(ir), facts), String);
+}
+
+function everyRefWarning(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
   const signsInToNothing = (node: Pick<DocNode, 'node_type' | 'metadata'>): boolean =>
     !isTriggerNode(node) && isRoutableActionType(node.node_type) && facts.authOf(node.node_type) === 'none';
   const accountless = nodesOf(ir).flatMap((node) => {
@@ -586,7 +691,13 @@ export function refWarningsOf(ir: Record<string, unknown>, facts: CatalogFacts):
       `"${node.name}" uses ${accountRefText(field)}, but its action signs in to nothing, so nothing can fill it`,
     ];
   });
-  return [...lintDataRefs(ir, signsInToNothing), ...accountless];
+  const unknown = varsUsedBy(ir)
+    .filter(({ name }) => !facts.variables.has(name))
+    .map(
+      ({ name, node_name }) =>
+        `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — write the value itself`,
+    );
+  return [...lintDataRefs(ir, signsInToNothing), ...accountless, ...unknown];
 }
 
 /** The most steps, the trigger included, and connections a saved workflow may hold, and cases one Switch may. */
@@ -642,15 +753,21 @@ export function validateForSave(
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
+  return answered(judgedForSave(ir, facts, workflowId).report);
+}
+
+function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
   const tooLarge = sizeProblem(ir);
   // Nothing past the count reads the document.
   if (tooLarge) {
-    return { valid: false, errors: [tooLarge], warnings: [], ref_warnings: [], unconfigured_connections: [] };
+    const unread = { warnings: [], ref_warnings: [], unconfigured_connections: [] };
+    return { report: { valid: false, errors: [tooLarge], ...unread }, plan: null, tooLarge, told: new Map() };
   }
-  const { report, plan } = gate(ir, facts, workflowId);
-  const error = plan && planSizeProblem(plan);
-  if (!error) return report;
-  return { ...report, valid: false, errors: [...report.errors, error] };
+  const judged = gate(ir, facts, workflowId);
+  const error = judged.tooLarge ?? (judged.plan && planSizeProblem(judged.plan));
+  if (!error) return judged;
+  const errors = [...judged.report.errors, error];
+  return { ...judged, report: { ...judged.report, valid: false, errors } };
 }
 
 /** The ONE author-time gate, run by every path that persists a document (`assertAuthoredIrValid`'s callers; a rollback re-heads a stored version unchecked, row 15), by the run doors given one (from-ir, async, `orchestr_test_workflow`) and by `orchestr_validate`; `apply_ops`, editing a draft, runs only its per-op subset through the predicates exported here; what it accepts the compiler must compile whole; without `workflowId` the self-call guard can't fire. */
@@ -659,14 +776,19 @@ export function validateAuthoredIr(
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
-  return gate(ir, facts, workflowId).report;
+  return answered(gate(ir, facts, workflowId).report);
 }
 
-function gate(
-  ir: Record<string, unknown>,
-  facts: AuthoringFacts,
-  workflowId: string | undefined,
-): { report: ValidationReport; plan: DagPlan | null } {
+interface Judged {
+  report: ValidationReport;
+  plan: DagPlan | null;
+  /** Why it has no plan, when it is only that it came to more than a run may start on: no fault of the document itself. */
+  tooLarge: ValidationError | null;
+  told: ReadonlyMap<ValidationError, unknown>;
+}
+
+function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
+  const ir = withNamesSaid(document);
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
   const nodes = nodesOf(ir);
@@ -674,23 +796,102 @@ function gate(
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
-  const { plan, problem } = compiled(ir, workflowId);
-  if (problem) errors.push(problem);
-  else {
-    warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
+  if (wrongIdIn(ir)) {
+    const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
+    return { report, plan: null, tooLarge: null, told: new Map() };
+  }
+  const outcome = compiled(document, workflowId, compileForRun);
+  const { plan, problem } = outcome;
+  const tooLarge = !plan && outcome.tooLarge ? problem : null;
+  const told = new Map<ValidationError, unknown>(
+    plan
+      ? [
+          ...wiresNotFollowed(ir, plan, nodes),
+          ...nameClashWarnings(ir, plan),
+          ...wiresFromNoOutput(ir, nodes),
+          ...toolWiresWithoutAgent(ir, nodes),
+          ...racingAnswers(ir, plan, nodes),
+        ]
+      : [],
+  );
+  if (problem) {
+    if (!tooLarge) errors.push(problem);
+  } else {
+    warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
-    warnings.push(...wiresNotFollowed(ir, plan, nodes), ...nameClashWarnings(ir, plan));
-    warnings.push(...wiresFromNoOutput(ir, nodes));
+    warnings.push(...told.keys());
   }
 
   const report = {
     valid: errors.length === 0,
     errors,
     warnings,
-    ref_warnings: refWarningsOf(ir, facts),
+    ref_warnings: everyRefWarning(ir, facts),
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
-  return { report, plan };
+  return { report, plan, tooLarge, told };
+}
+
+/** What each warning a save of a document gives is about, however it is worded: what later edits of the document are judged against. */
+export interface WarnedOf {
+  about: string[];
+  /** False for a document that doesn't compile, which is warned of only in part. */
+  complete: boolean;
+}
+
+/** What a save of an edited document says. */
+export interface EditVerdict extends Pick<ValidationReport, 'errors' | 'warnings' | 'ref_warnings'> {
+  /** Whether `warnings` may hold some the document had before the edit: it didn't compile, so they couldn't be told apart. */
+  may_be_older: boolean;
+  /** How many more warnings it gives, all of them known before the edit. */
+  older_warnings: number;
+}
+
+/** What a save of `ir` warns of, for {@link verdictSince}. */
+export function warnedOf(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): WarnedOf {
+  const judged = judgedForSave(ir, facts, workflowId);
+  return { about: aboutEach(judged, ir, facts), complete: judged.plan !== null };
+}
+
+/** Why a save of `ir` is refused, whatever brought it, and the warnings it gives beyond those `known`, whatever its steps were called then. */
+export function verdictSince(
+  known: WarnedOf,
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+  workflowId?: string,
+): EditVerdict {
+  const judged = judgedForSave(ir, facts, workflowId);
+  const { errors, warnings, ref_warnings: refs } = judged.report;
+  const news = beyond(aboutEach(judged, ir, facts), known.about);
+  const fresh = news.filter((at) => at < warnings.length).map((at) => warnings[at]!);
+  const freshRefs = news.filter((at) => at >= warnings.length).map((at) => refs[at - warnings.length]!);
+  return {
+    errors: firstProblems(errors),
+    warnings: firstProblems(fresh),
+    ref_warnings: firstOf(freshRefs, String),
+    may_be_older: fresh.length > 0 && judged.plan !== null && !known.complete,
+    older_warnings: warnings.length + refs.length - news.length,
+  };
+}
+
+/** What each of a report's warnings, then each of its `ref_warnings`, is about: its kind, its step and what of it, never the step's name. */
+function aboutEach({ report, told }: Judged, ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
+  const about = report.warnings.map((one) => JSON.stringify([one.code, one.node_id, told.get(one)]));
+  if (report.ref_warnings.length === 0) return about;
+  const byId = withNamesSaid({ ...ir, nodes: nodesOf(ir).map((node) => ({ ...node, name: node.id })) });
+  return [...about, ...everyRefWarning(byId, facts).map((text) => JSON.stringify([text]))];
+}
+
+/** Where in `now` stands more than `before` had: one there twice before and three times now is there once. */
+function beyond(now: string[], before: string[]): number[] {
+  const left = new Map<string, number>();
+  for (const one of before) left.set(one, (left.get(one) ?? 0) + 1);
+  return now.flatMap((one, at) => {
+    const known = left.get(one) ?? 0;
+    if (known === 0) return [at];
+    left.set(one, known - 1);
+    return [];
+  });
 }
 
 /** The commit path's face: the first error becomes a 422 carrying its machine code. */

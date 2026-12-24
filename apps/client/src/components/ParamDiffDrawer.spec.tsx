@@ -1,4 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import ParamDiffDrawer from "@/components/ParamDiffDrawer";
 import { PageHeader } from "@/components/ui/page-header";
@@ -37,9 +39,19 @@ describe("ParamDiffDrawer", () => {
     expect(screen.getByText("null")).toBeInTheDocument();
   });
 
+  it("says a changed step type in words", () => {
+    const change = { section: "type", path: "node_type", kind: "modified", oldValue: "gmail.send_message", newValue: "slack.send_message" } as const;
+    render(
+      <ParamDiffDrawer detail={{ key: "send", name: "Send", nameShared: false, status: "modified", changes: [change] }} nodeType="slack.send_message" onClose={vi.fn()} />,
+    );
+    const drawer = screen.getByRole("dialog");
+    expect(drawer).toHaveTextContent(/Gmail · Send message.*Slack · Send message/);
+    expect(drawer).not.toHaveTextContent(/node_type|send_message/);
+  });
+
   it.each([
-    [true, "gmail.send_message · mail_2"],
-    [false, "gmail.send_message"],
+    [true, "Gmail · Send message mail_2"],
+    [false, "Gmail · Send message"],
   ])("says the step's id under its name when another step has it too (%s)", (nameShared, line) => {
     render(
       <ParamDiffDrawer
@@ -48,7 +60,34 @@ describe("ParamDiffDrawer", () => {
         onClose={vi.fn()}
       />,
     );
-    expect(screen.getByText(/^gmail\.send_message/)).toHaveTextContent(line);
+    expect(screen.getByText(/^Gmail · Send message/)).toHaveTextContent(line);
     expect(screen.getByRole("dialog")).toHaveTextContent(nameShared ? "mail_2" : /^(?!.*mail_2)/);
+  });
+});
+
+describe("ParamDiffDrawer by keyboard", () => {
+  it("takes the focus as it opens, keeps Tab inside, and gives the focus back once Escape closes it", async () => {
+    function Page() {
+      const [open, setOpen] = useState(false);
+      const detail = { key: "send", name: "Send", nameShared: false, status: "modified" as const, changes: [] };
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Step</button>
+          <ParamDiffDrawer detail={open ? detail : null} onClose={() => setOpen(false)} />
+        </>
+      );
+    }
+    render(<Page />);
+    act(() => screen.getByRole("button", { name: "Step" }).focus());
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "Diff for Send" })).toHaveFocus();
+
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Step" })).toHaveFocus();
   });
 });

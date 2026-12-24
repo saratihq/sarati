@@ -147,6 +147,39 @@ export class DeterminismError extends Error {
   }
 }
 
+/** How many of a run's lanes are live, and how many of those only wait. */
+export class LaneCount {
+  private live = 0;
+  private atRest = 0;
+
+  /** `fn` as a lane, live from now until it ends. */
+  lane<T>(fn: () => Promise<T>): () => Promise<T> {
+    this.live++;
+    return async () => {
+      try {
+        return await fn();
+      } finally {
+        this.live--;
+      }
+    };
+  }
+
+  /** `wait`, during which its lane only waits. */
+  async waiting<T>(wait: Promise<T>): Promise<T> {
+    this.atRest++;
+    try {
+      return await wait;
+    } finally {
+      this.atRest--;
+    }
+  }
+
+  /** Whether there are lanes and each waits, `others` of them on something not counted here. */
+  allWaitBut(others: number): boolean {
+    return this.live > 0 && this.atRest + others === this.live;
+  }
+}
+
 class PlainLanes {
   private next = 0;
   private readonly ends = new Map<number, Promise<Outcome>>();
@@ -271,34 +304,32 @@ export class PassThroughDurableStep extends PlainDurableStep {
   private readonly waiters = new Map<string, (value: unknown) => void>();
   private readonly onCancel = new Set<() => void>();
   private readonly nested = new Set<PassThroughDurableStep>();
+  private readonly count = new LaneCount();
   private cancelled = false;
-  private liveLanes = 0;
-  private waitingLanes = 0;
 
   /** Whether the run is parked: it has lanes, and each waits on a park, on other lanes, or on a run nested in it that is parked. */
   parked(): boolean {
-    const parkedNests = [...this.nested].filter((run) => run.parked()).length;
-    return this.liveLanes > 0 && this.waitingLanes + parkedNests === this.liveLanes;
+    return this.count.allWaitBut([...this.nested].filter((run) => run.parked()).length);
   }
 
   override root<T>(fn: () => Promise<T>): Promise<T> {
-    return this.lane(fn);
+    return this.count.lane(fn)();
   }
 
   override spawn(fn: () => Promise<unknown>): Lane {
-    return super.spawn(() => this.lane(fn));
+    return super.spawn(this.count.lane(fn));
   }
 
   override joinAny(lanes: readonly Lane[]): Promise<{ lane: Lane; outcome: Outcome }> {
-    return this.waiting(super.joinAny(lanes));
+    return this.count.waiting(super.joinAny(lanes));
   }
 
   override joinAll(lanes: readonly Lane[]): Promise<Outcome[]> {
-    return this.waiting(super.joinAll(lanes));
+    return this.count.waiting(super.joinAll(lanes));
   }
 
   protected override parkedOn<T>(wait: Promise<T>): Promise<T> {
-    return this.waiting(wait);
+    return this.count.waiting(wait);
   }
 
   override async run<T>(_name: string, fn: () => Promise<T>): Promise<T> {
@@ -377,24 +408,6 @@ export class PassThroughDurableStep extends PlainDurableStep {
     } finally {
       this.onCancel.delete(cascade);
       this.nested.delete(nested);
-    }
-  }
-
-  private async lane<T>(fn: () => Promise<T>): Promise<T> {
-    this.liveLanes++;
-    try {
-      return await fn();
-    } finally {
-      this.liveLanes--;
-    }
-  }
-
-  private async waiting<T>(wait: Promise<T>): Promise<T> {
-    this.waitingLanes++;
-    try {
-      return await wait;
-    } finally {
-      this.waitingLanes--;
     }
   }
 

@@ -73,6 +73,7 @@ function selectProperties(
 export class DescribeActionTool implements McpTool {
   readonly name = 'orchestr_describe_action';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Describe an action or trigger';
   readonly description =
     'One type to its full parameter schema, auth requirements and example configuration. Resolves triggers as well as actions. A large schema comes back trimmed with the omitted parameter names listed — re-request those by name with include_properties.';

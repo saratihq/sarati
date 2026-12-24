@@ -2,17 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import type { Principal } from '../auth/principal';
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
-import { withoutStepLog } from '../runs/run-failure';
-import { CANNOT_POLL_NOTE, mayReadRuns } from '../runs/run-read-access';
+import { starterOf } from '../runs/run-access';
+import { toldFailure, withoutStepLog } from '../runs/run-failure';
+import { cannotPollNote, mayReadRuns } from '../runs/run-read-access';
 import { RunsService } from '../runs/runs.service';
 import type { RunOutcome } from '../runtime/run-plan';
-import { extractChatReply, withoutAgentSteps } from '../runtime/terminal-output';
+import { extractChatReply, visitorReply, withoutAgentSteps } from '../runtime/terminal-output';
 import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
 import { EnvPointersService, PROD_ENV } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
@@ -90,15 +91,19 @@ export class WorkflowInvokeService {
       workflowVersionId: target.versionId,
       source: 'mcp',
       initialScope: { trigger: args },
+      startedBy: starterOf(principal),
       ...(target.environmentId
         ? { environment: target.environment, environmentId: target.environmentId, orgId: wf.orgId }
         : {}),
       awaitMs,
     });
     const outcome = await running.catch((err: unknown) => {
+      if (isTeamKey(principal)) {
+        throw toldFailure(err, (id) => ir.nodes.find((step) => step.id === id)?.name ?? id);
+      }
       throw readsRuns ? err : withoutStepLog(err);
     });
-    return this.answer(ir, outcome, readsRuns);
+    return this.answer(ir, outcome, principal);
   }
 
   /**
@@ -157,17 +162,18 @@ export class WorkflowInvokeService {
   }
 
   /** The workflow's ANSWER, never its whole output scope — one rule, shared with chat and sub-workflows. */
-  private answer(ir: WorkflowIR, outcome: RunOutcome, readsRuns: boolean): InvokeResult {
+  private answer(ir: WorkflowIR, outcome: RunOutcome, principal: Principal): InvokeResult {
+    const readsRuns = mayReadRuns(principal);
     if ('status' in outcome) {
       return readsRuns
         ? { run_id: outcome.run_id, status: 'running', poll_with: `/api/runs/${outcome.run_id}` }
-        : { run_id: outcome.run_id, status: 'running', note: CANNOT_POLL_NOTE };
+        : { run_id: outcome.run_id, status: 'running', note: cannotPollNote(principal) };
     }
     const reply = extractChatReply(ir, outcome);
     return {
       run_id: outcome.run_id ?? '',
       status: 'completed',
-      output: readsRuns ? reply : withoutAgentSteps(reply),
+      output: isTeamKey(principal) ? visitorReply(reply) : readsRuns ? reply : withoutAgentSteps(reply),
     };
   }
 }

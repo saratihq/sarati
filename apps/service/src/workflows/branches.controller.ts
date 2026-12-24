@@ -10,7 +10,7 @@ import { BranchService } from './branch.service';
 import { MergeOrchestrationService } from './merge-orchestration.service';
 import { MergeDecisionDto, mergeDecisionOf } from './merge-decision.dto';
 import { branchView, WorkflowsReadService } from './workflows-read.service';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from './workflow-access.service';
 
 class CreateBranchDto {
@@ -57,6 +57,7 @@ export class BranchesController {
   ) {}
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get()
   async list(@Req() req: Request, @Param('workflowId') workflowId: string): Promise<Record<string, unknown>> {
     await this.authorize(req, workflowId, 'read');
@@ -66,6 +67,7 @@ export class BranchesController {
 
   /** The branch's editable head: its document plus the branches and live pointers to reason about it. */
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':branchName/head')
   async head(
     @Req() req: Request,
@@ -77,6 +79,7 @@ export class BranchesController {
   }
 
   @Scope('workflow:write')
+  @OpenToTeamKeys()
   @Post()
   async create(
     @Req() req: Request,
@@ -84,7 +87,7 @@ export class BranchesController {
     @Body() body: CreateBranchDto,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
-    await this.authorize(req, workflowId, 'write');
+    await this.authorize(req, workflowId, 'propose');
     return branchView(
       await this.branches.createBranch(
         workflowId,

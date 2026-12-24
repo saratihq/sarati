@@ -713,46 +713,93 @@ describe('invite mail (e2e)', () => {
       }
     });
 
-    it.each<[string, MailCatcherOptions, abstract new (...args: never[]) => MailError, string]>([
+    it.each<
+      [
+        string,
+        MailCatcherOptions,
+        abstract new (...args: never[]) => MailError,
+        string,
+        MailError['concerns'],
+      ]
+    >([
       [
         'a recipient deferred for now',
         { refuseRecipient: (address) => ({ code: 450, message: `4.2.0 <${address}>: Greylisted` }) },
         MailThrottled,
         'Email could not be sent yet: the mail server answered 450 4.2.0',
+        'message',
       ],
       [
         'a recipient whose mailbox is full',
         { refuseRecipient: (address) => ({ code: 452, message: `4.2.2 <${address}>: Mailbox full` }) },
         MailThrottled,
         'Email could not be sent yet: the mail server answered 452 4.2.2',
+        'message',
+      ],
+      [
+        'a recipient while the relay is over its peak',
+        {
+          refuseRecipient: () => ({
+            code: 450,
+            message: '4.2.1 Peak SMTP relay limit exceeded for customer',
+          }),
+        },
+        MailThrottled,
+        'Email could not be sent yet: the mail server answered 450 4.2.1',
+        'unclear',
       ],
       [
         'the message itself',
         { refuseMessage: { code: 554, message: '5.7.1 Message rejected as spam' } },
         MailRecipientRefused,
         'Email could not be sent: the mail server refused the message (554 5.7.1)',
+        'unclear',
       ],
       [
         'the message for now',
         { refuseMessage: { code: 451, message: '4.7.1 Try again later' } },
         MailThrottled,
         'Email could not be sent yet: the mail server answered 451 4.7.1',
+        'unclear',
+      ],
+      [
+        'a recipient unknown there',
+        { refuseRecipient: () => ({ code: 550, message: '5.1.1 No such user' }) },
+        MailRecipientRefused,
+        'Email could not be sent: the mail server refused the recipient (550 5.1.1)',
+        'message',
+      ],
+      [
+        'to relay',
+        { refuseRecipient: () => ({ code: 554, message: '5.7.1 Relay access denied' }) },
+        MailRecipientRefused,
+        'Email could not be sent: the mail server refused the recipient (554 5.7.1)',
+        'unclear',
+      ],
+      [
+        'a recipient, with no code that names it',
+        { refuseRecipient: () => ({ code: 550, message: 'No such user' }) },
+        MailRecipientRefused,
+        'Email could not be sent: the mail server refused the recipient (550)',
+        'unclear',
       ],
       [
         'the whole session at the recipient',
         { refuseRecipient: () => ({ code: 421, message: '4.3.2 Shutting down' }) },
         MailUnavailable,
         'Email could not be sent: the mail server answered 421 4.3.2',
+        'everybody',
       ],
       [
         'the sender',
         { refuseSender: { code: 451, message: '4.3.0 Sender refused for now' } },
         MailUnavailable,
         'Email could not be sent: the mail server answered 451 4.3.0',
+        'everybody',
       ],
     ])(
-      'takes a refusal of %s as only that message’s, or as every message’s, by what was refused',
-      async (_case, refusing, kind, message) => {
+      'takes a refusal of %s as only that message’s, as every message’s or as either, by what was refused',
+      async (_case, refusing, kind, message, concerns) => {
         const catcher = await startMailCatcher(refusing);
         try {
           const failure = await new SmtpTransport(config(catcher.port), 'localhost')
@@ -760,6 +807,7 @@ describe('invite mail (e2e)', () => {
             .catch((err: unknown) => err);
           expect(failure).toBeInstanceOf(kind);
           expect((failure as Error).message).toBe(message);
+          expect((failure as MailError).concerns).toBe(concerns);
           expect(catcher.messages).toEqual([]);
         } finally {
           await catcher.close();
@@ -767,13 +815,39 @@ describe('invite mail (e2e)', () => {
       },
     );
 
+    it.each<[string, 'recipient' | 'message', string, MailError['concerns']]>([
+      ['5.1.1 No such user', 'recipient', 'recipient', 'message'],
+      ['5.1.10 The domain takes no mail', 'recipient', 'recipient', 'message'],
+      ['5.2.1 Mailbox disabled', 'recipient', 'recipient', 'message'],
+      ['5.1.1 No such user', 'message', 'recipient', 'message'],
+      ['5.1.0 Sender address rejected', 'recipient', 'recipient', 'unclear'],
+      ['5.1.8 Sender address rejected', 'recipient', 'recipient', 'unclear'],
+      ['Sender verify failed', 'recipient', 'recipient', 'unclear'],
+      ['5.4.5 Daily user sending limit exceeded', 'message', 'message', 'unclear'],
+      ['5.2.252 SendAsDenied', 'message', 'message', 'unclear'],
+      ['5.2.2 Submission quota exceeded', 'message', 'message', 'unclear'],
+      ['5.2.3 Message too long', 'message', 'message', 'unclear'],
+    ])('reads 550 %s to the %s as a refused %s, about: %s', async (answer, at, refused, concerns) => {
+      const refusal = { code: 550, message: answer };
+      const catcher = await startMailCatcher(
+        at === 'recipient' ? { refuseRecipient: () => refusal } : { refuseMessage: refusal },
+      );
+      try {
+        await expect(
+          new SmtpTransport(config(catcher.port), 'localhost').deliver(MESSAGE),
+        ).rejects.toMatchObject({ name: 'MailRecipientRefused', refused, concerns });
+      } finally {
+        await catcher.close();
+      }
+    });
+
     describe('says whether a failure surely sent nothing:', () => {
-      const failing = async (port: number, over: Partial<SmtpConfig> = {}): Promise<boolean> => {
-        const failure = await new SmtpTransport(config(port, over), 'localhost')
+      const failure = async (port: number, over: Partial<SmtpConfig> = {}): Promise<MailError> => {
+        const failed = await new SmtpTransport(config(port, over), 'localhost')
           .deliver(MESSAGE)
           .catch((err: unknown) => err);
-        expect(failure).toBeInstanceOf(MailError);
-        return (failure as MailError).surelyUnsent;
+        expect(failed).toBeInstanceOf(MailError);
+        return failed as MailError;
       };
 
       it.each<[string, MailCatcherOptions, Partial<SmtpConfig>]>([
@@ -784,7 +858,7 @@ describe('invite mail (e2e)', () => {
       ])('yes for %s', async (_case, behaviour, over) => {
         const catcher = await startMailCatcher(behaviour);
         try {
-          expect(await failing(catcher.port, over)).toBe(true);
+          expect((await failure(catcher.port, over)).surelyUnsent).toBe(true);
           expect(catcher.messages).toEqual([]);
         } finally {
           await catcher.close();
@@ -795,15 +869,48 @@ describe('invite mail (e2e)', () => {
         const hangsUp = createTcpServer((socket) => socket.destroy());
         await new Promise<void>((resolve) => hangsUp.listen(0, '127.0.0.1', resolve));
         const { port } = hangsUp.address() as AddressInfo;
-        expect(await failing(port)).toBe(true);
-        await new Promise((resolve) => hangsUp.close(resolve));
-        expect(await failing(port)).toBe(true);
+        const everybodys = { surelyUnsent: true, concerns: 'everybody' };
+        const hungUp = await failure(port).finally(() => new Promise((resolve) => hangsUp.close(resolve)));
+        expect(hungUp).toMatchObject(everybodys);
+        expect(await failure(port)).toMatchObject(everybodys);
       });
+
+      it('yes where a server hangs before it lets anyone in, and no where it hangs after, which may be about this message alone', async () => {
+        const hanging = async (answers: (line: string) => string | null, greeting = '') => {
+          const server = createTcpServer((socket) => {
+            socket.on('error', () => undefined).write(greeting);
+            socket.on('data', (sent) => {
+              for (const line of sent.toString().split('\r\n').filter(Boolean)) {
+                const answer = answers(line);
+                if (answer) socket.write(`${answer}\r\n`);
+              }
+            });
+          });
+          await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+          return failure((server.address() as AddressInfo).port).finally(() => server.close());
+        };
+        const until = (stop: RegExp) => (line: string) =>
+          stop.test(line)
+            ? null
+            : /^(EHLO|MAIL|RCPT)/.test(line)
+              ? '250 ok'
+              : /^DATA/.test(line)
+                ? '354 go'
+                : null;
+        const [greeting, recipient, message] = await Promise.all([
+          hanging(() => null),
+          hanging(until(/^RCPT/), '220 mail ESMTP\r\n'),
+          hanging(until(/^\.$/), '220 mail ESMTP\r\n'),
+        ]);
+        expect(greeting).toMatchObject({ surelyUnsent: true, concerns: 'everybody' });
+        expect(recipient).toMatchObject({ surelyUnsent: false, concerns: 'unclear' });
+        expect(message).toMatchObject({ surelyUnsent: false, concerns: 'unclear' });
+      }, 40_000);
 
       it('no where the server took the message and hung up without an answer', async () => {
         const catcher = await startMailCatcher({ losesAnswer: () => true });
         try {
-          expect(await failing(catcher.port)).toBe(false);
+          expect(await failure(catcher.port)).toMatchObject({ surelyUnsent: false, concerns: 'unclear' });
           expect(catcher.messages).toHaveLength(1);
         } finally {
           await catcher.close();

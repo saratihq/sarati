@@ -3,9 +3,13 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { ORG_ROLES, OrgMemberEntity, type OrgRole } from '../database/entities/organization.entity';
-import { reachesOrg, type Principal } from '../auth/principal';
+import { isTeamKey, reachesOrg, type Principal } from '../auth/principal';
 
-export type PolicyAction = 'read' | 'write' | 'deploy' | 'merge' | 'manage';
+/** `propose` is what of `write` waits for a person before it counts: a commit to a branch, a branch, a review, a comment, a draft. */
+export type PolicyAction = 'read' | 'propose' | 'write' | 'deploy' | 'merge' | 'manage';
+
+/** All a key or agent of a team workspace may do, as far as its person's role goes. */
+const TEAM_KEY_ALLOWS: ReadonlySet<PolicyAction> = new Set(['read', 'propose']);
 
 export interface PolicySubject {
   orgId?: string | null;
@@ -14,11 +18,11 @@ export interface PolicySubject {
 }
 
 const ROLE_ALLOWS: Record<OrgRole, ReadonlySet<PolicyAction>> = {
-  owner: new Set(['read', 'write', 'deploy', 'merge', 'manage']),
-  admin: new Set(['read', 'write', 'deploy', 'merge', 'manage']),
+  owner: new Set(['read', 'propose', 'write', 'deploy', 'merge', 'manage']),
+  admin: new Set(['read', 'propose', 'write', 'deploy', 'merge', 'manage']),
   // 'member' gets everything workflow-related; org administration stays owner/admin-only.
-  member: new Set(['read', 'write', 'deploy', 'merge']),
-  editor: new Set(['read', 'write', 'deploy', 'merge']),
+  member: new Set(['read', 'propose', 'write', 'deploy', 'merge']),
+  editor: new Set(['read', 'propose', 'write', 'deploy', 'merge']),
   viewer: new Set(['read']),
 };
 
@@ -33,9 +37,13 @@ export class PolicyService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
   async can(principal: Principal, action: PolicyAction, subject: PolicySubject): Promise<boolean> {
-    const userId = principal.user.id;
     if (!reachesOrg(principal, subject.orgId ?? null)) return false;
+    if (isTeamKey(principal) && !TEAM_KEY_ALLOWS.has(action)) return false;
+    return this.personCan(principal.user.id, action, subject);
+  }
 
+  /** What {@link can} answers for the account `userId` signed in, asked where no request carries a principal. */
+  async personCan(userId: string, action: PolicyAction, subject: PolicySubject): Promise<boolean> {
     if (subject.orgId) {
       const member = await this.dataSource.manager.findOne(OrgMemberEntity, {
         where: { orgId: subject.orgId, userId },

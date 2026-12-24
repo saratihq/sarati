@@ -13,7 +13,7 @@ cd sarati && docker compose up -d
 Running it by hand without the installer, they are `-e` flags instead:
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati:/data -e LOG_LEVEL=debug sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati:/data -e LOG_LEVEL=debug sarati/sarati
 ```
 
 Four values are owned by the install and should not be set by hand: `SECRET_KEY`, `FERNET_KEY`,
@@ -77,6 +77,10 @@ MAX_REQUEST_BODY_BYTES=2097152
 
 # The Claude model the AI composer calls — change it when your Anthropic key cannot use this one.
 COMPOSER_MODEL=claude-opus-4-8
+
+# Where the AI composer reaches Claude, when that is your own gateway: everything written to the
+# composer, and its key, goes there. Empty is Anthropic itself. AI steps in a workflow don't use it.
+ANTHROPIC_BASE_URL=
 ```
 
 ## Run limits
@@ -107,11 +111,16 @@ so the workspace limits bound what runs at once in one workspace, not what one p
   back; it isn't tried again, and nothing after it starts.
 - **A run the workspace has no room for** is refused before anything is recorded: the caller gets
   `429` with a `Retry-After` header, a webhook is answered `429`, and a schedule or polling trigger
-  keeps its place and takes the event on its next poll. A Composio event several workspaces' triggers
-  share still runs in every workspace with room; the one without shows why on its trigger and runs
-  when Composio sends the event again. A branch test needs room for both of its runs, or runs
-  neither, and a live run over MCP that is refused costs none of the caller's hourly live runs. A run
-  another run calls is never counted or refused.
+  keeps its place and takes the event on its next poll. A branch test needs room for both of its runs,
+  or runs neither, and a live run over MCP that is refused costs none of the caller's hourly live runs.
+  A run another run calls is never counted or refused.
+- **An event an app sends while there is no room can be lost**, since it runs only if the sender tries
+  again once there is. Composio tries four times within about 15 seconds. After that the event is gone:
+  its trigger shows the limit until a later event starts a run, but not that one was lost. An event that
+  triggers in several workspaces share still runs in each one with room. For the webhooks Sarati sets up
+  in an app, it depends on the app: GitHub never tries again, Stripe does for up to three days, and the
+  trigger shows nothing. So leave room: cancel runs waiting on approvals nobody needs any more, or raise
+  the limit.
 - **What unfinished runs hold in memory** is counted for the whole instance. Until it ends, a run keeps
   its trigger's data, its steps and every result so far in memory, also while it waits. A new run that
   would take all of them past `UNFINISHED_RUNS_MAX_BYTES`, or its workspace past half of it, is refused
@@ -168,7 +177,8 @@ way, a workflow may come to at most 10,000 steps and 4 MB: 300 steps that share 
 come to 3,300. A save over that is refused too: *This workflow is too large to run*. Let fewer steps
 share a long error path, or split the workflow. One saved before still opens. Each
 run of it fails with that reason, and from v0.2.38 on publishing or promoting it is refused, until it is
-saved smaller. One that others call as a step still goes live, and still runs there.
+saved smaller. One that others call as a step may come to 50,000 steps and 20 MB: up to there it still goes
+live, and still runs where it is called.
 
 ## Run history and step output
 
@@ -426,6 +436,22 @@ EMAIL_FROM="Sarati <no-reply@mail.example.com>"
   it, doesn't give its place back. Where [sign-up is open](#open-sign-up), every invite counts the
   moment it is made, emailed or not, and past either none is made.
 
+### Emails about failed workflows
+
+Once a transport is set, [whoever made a workflow is emailed when it fails](/run/runs/#when-a-workflow-fails-youre-emailed).
+Nothing else needs setting up.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `FAILURE_EMAILS_PER_DAY` | `20` | The most of these emails the instance sends in any 24 hours, to everybody together. `0` sends none. |
+
+At the most, the others wait, and the log says how many once a day:
+`10 email(s) about failed workflows are held back: 20 were sent in the last 24 hours, …`. The default leaves
+room for sign-up codes and invites on a free plan of 100 emails a day; raise it if yours allows more.
+With `PGBOSS_ENABLED=false` none is sent.
+
+### What stops the service at boot
+
 The service stops at boot, naming the variable and never its value, when `SMTP_PORT`,
 `SMTP_USERNAME` or `SMTP_PASSWORD` is set without `SMTP_HOST`; when only one of `SMTP_USERNAME`
 and `SMTP_PASSWORD` is set; when both transports are set; when either is set without
@@ -487,7 +513,9 @@ passwords, are each emailed to the account, with a link to reset the password, a
 or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
 new backup codes and a pause after too many wrong codes, or after too many wrong passwords or codes
 on a device that's signed in, at an address the account holds confirmed,
-or through an invite while no other account holds it confirmed. None
+or through an invite while no other account holds it confirmed. An email about a failed workflow names the
+workflow, its environment, the step, how often and when it failed, and links to the run; it never holds the
+error or what the run was given. None
 of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
 `password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,
@@ -495,8 +523,8 @@ of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key
 `method_connected:<identity id>`, `method_disconnected:<identity id>`,
 `email_change_code:<challenge id>:<send>`, `email_changed:<challenge id>`,
 `two_step_enabled:<random id>`, `two_step_disabled:<random id>`,
-`backup_codes_regenerated:<random id>`, `two_step_paused:<user id>:<paused until>` or
-`confirm_paused:<user id>:<time>`, so a request
+`backup_codes_regenerated:<random id>`, `two_step_paused:<user id>:<paused until>`,
+`confirm_paused:<user id>:<time>` or `workflow_failed:<email id>`, so a request
 it sees twice is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When
@@ -513,7 +541,9 @@ While it sends none, every screen that asks for a code says no code was sent, wh
 known, when to try again, the same for every address and counting against none of its limits; a
 screen already waiting for a code says one that hasn't arrived won't. Where Google, GitHub or single
 sign-on is set up, the sign-up screens offer it, as it needs no email. An invite is still made, its
-link shown to send yourself, and a notice is not sent later. Restart the service once a higher limit
+link shown to send yourself, and a notice is not sent later. An email about a failed workflow is the exception:
+it waits and goes once email works again, for up to a day. One whose answer never came is tried up to three times, five
+minutes apart, so over SMTP it can, rarely, arrive twice. Restart the service once a higher limit
 is in place to send again sooner.
 
 The log names each message by its purpose and id, and how the provider knows it — `Emailed invite
@@ -818,17 +848,17 @@ without retrying and names where it pointed, so neither the key nor the request 
 
 ## Tracing
 
-Sarati can send an OpenTelemetry trace of each request it answers to a receiver you run or rent, such
-as Jaeger, Grafana Tempo or Axiom: which route, how long it took, which database queries were slow or
-failed, and how many tokens an answer of the AI composer used. It is off until you set an address, and
-what it sends goes to that address only.
+Sarati can send an OpenTelemetry trace of each request it answers and each run of a workflow to a
+receiver you run or rent, such as Jaeger, Grafana Tempo or Axiom: which route or which steps, how long
+each took, which database queries were slow or failed, and how many tokens an answer of the AI
+composer used. It is off until you set an address, and what it sends goes to that address only.
 
 | Variable | What it sets |
 |---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | The receiver's address, such as `http://collector:4318`. Sarati adds `/v1/traces` to it. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | The whole address for traces, used as it is. Goes before the one above. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | What the receiver wants with each delivery, usually its key: `authorization=Bearer%20<key>`. Separate several with commas. |
-| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which requests are traced. All of them unless set; `traceidratio` and `0.1` trace one in ten. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which requests and runs are traced. All of them unless set; `traceidratio` and `0.1` trace one in ten. A run is traced if the request that started it is. |
 | `OTEL_SERVICE_NAME` | The name the traces carry. Unless set, it is `sarati-agent` for the AI composer and `sarati-service` for the rest; once set, both carry yours. |
 | `OTEL_SDK_DISABLED` | `true` turns tracing off, whatever else is set. |
 
@@ -841,16 +871,29 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
   (`/api/workflows/:workflowId/invoke`, never the address that was asked for), its status, how long it
   took, and how many database queries it made, with the time they took and how many failed. A request
   its caller broke off before the answer says so instead of a status.
+- **What is sent of a run:** its id, when it started, how long it took, how many steps it made and how
+  many of them failed, and whether it failed or was cancelled. It stands under the request that
+  started it. An id your own program chose for the run is left out unless it is a UUID.
+- **What is sent of a step:** what it does (the action by its name in the catalog, such as
+  `gmail.send_email`, or `code`, `workflow` or `model`), how long it took with its retries, and, if it
+  failed, the HTTP status the app answered or a fixed word such as `transport_timeout`. An AI Agent
+  shows each call to its model and to a tool as a step. If, Switch, Loop, waits and pinned steps aren't
+  shown. A run and those it calls show up to 500 steps between them, and count all.
 - **What is sent of a query:** its SQL with every value taken out, its time and its error code. Only
-  a request's two slowest queries from 5 ms and its first three failed ones are sent; the rest are
-  counted. Up to three more that end after the request are sent too, outside that count. SQL that
-  Sarati can't read to its end is left out.
+  the two slowest queries from 5 ms and the first three failed ones of a request, a run or a step are
+  sent; the rest are counted. Up to three more that end after it are sent too, outside that count. SQL
+  that Sarati can't read to its end is left out.
 - **What is sent of an answer of the AI composer:** which model gave it, how long it took, how many
   tokens it read and wrote, and whether it failed, with a fixed word for the reason such as
   `overloaded`, `rate_limit` or `refusal`. Its request leaves without the number of queries.
-- **What is never sent:** what you write to the composer and what it answers, names, emails, visitors'
-  addresses, web addresses, headers, keys, what a request or its answer held, the text of an error,
-  and anything about the machine.
+- **What is never sent:** what you write to the composer and what it answers, what a step was given
+  and what it returned, names, those of workflows and steps included, emails, visitors' addresses, web
+  addresses, headers, keys, what a request or its answer held, the text of an error, and anything about
+  the machine.
+- **A run that a restart cut off** is sent once, when it ends, from its first start on. Steps that were
+  done before the restart aren't sent again, and its queries are counted from the restart on. A run
+  cancelled while it waits is sent up to ten seconds later. A run the reaper ends shows its steps, but
+  usually has no entry of its own.
 - **Health checks** aren't traced, nor is a trace that a caller started carried on.
 - **What it costs:** requests and runs take about 10 to 20% more processor time. The service takes 20
   to 30 MB more memory, and the AI composer's program 30 to 40 MB. Tracing one request in ten sends a
@@ -858,6 +901,16 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
 - **A receiver that is slow or down** never holds up a request or a run. In each of the two programs
   up to 8,192 entries wait in memory, and what comes on top is dropped. The log says how many were
   lost, at most once a minute.
+- **A program that is killed** instead of stopped, by a power cut or by running out of memory, sends
+  nothing of its last seconds, and the log doesn't say so.
+
+A run names its workflow by a code in `sarati.workflow`, not by its id: whoever knows the id can call
+the workflow's webhook and its public chat. To find the workflow, put the code in place of `CODE` (on
+one container, `exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT id, name FROM workflows WHERE encode(sha256(id::text::bytea), 'hex') LIKE 'CODE%'"
+```
 
 ## Container defaults differ from the source template
 

@@ -45,6 +45,7 @@ const Output = z.object({
 export class CreateWorkflowTool implements McpTool {
   readonly name = 'orchestr_create_workflow';
   readonly scope: ApiScope = 'workflow:write';
+  readonly openToTeamKeys = true;
   readonly title = 'Create a workflow';
   readonly description =
     'Create a new workflow as a draft. It is saved, not live: no trigger fires it and no published-tool or sub-workflow call reaches it until it is published or promoted, which no MCP tool does; a test run (orchestr_test_workflow) can still run it on demand. Version 1 lands on the default branch through the same commit path and author-time gate as every later version, so a document that would be refused at commit is refused here.';
@@ -64,7 +65,7 @@ export class CreateWorkflowTool implements McpTool {
 
   async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const args = Input.parse(input);
-    await this.access.requireCreate(ctx.principal, 'write');
+    await this.access.requireCreate(ctx.principal, 'propose');
 
     const created = await this.lifecycle.createDraft({
       principal: ctx.principal,

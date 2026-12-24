@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Ref } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
@@ -9,7 +9,10 @@ import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
 import type { CanvasHandle } from "@/components/PreviewPanel";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { loadDrafts } from "@/lib/drafts";
+import { takeFocusOver } from "@/lib/focusReturn";
+import { windowOf } from "@/lib/windowWidth.testing";
 import { useComposer } from "@/store/useComposer";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const replace = vi.fn();
@@ -23,7 +26,8 @@ vi.mock("@/api/templates", async (importOriginal) => ({
   getTemplate: vi.fn(),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
-vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: true }) }));
+let composer = true;
+vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: composer }) }));
 vi.mock("@/components/ComposerBar", () => ({ default: () => null }));
 const openStep = vi.hoisted(() => vi.fn());
 vi.mock("@/components/PreviewPanel", async () => {
@@ -44,6 +48,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   deployWorkflow: vi.fn(),
   listNodeTypes: vi.fn(),
+  listOrgs: vi.fn(),
 }));
 
 const step = (id: string, name: string) => ({
@@ -64,6 +69,15 @@ const trigger = {
   position: { x: 60, y: 300 },
   metadata: {},
 };
+const sendReport = (subject: string) => ({
+  id: "send_report",
+  name: "Email me the report",
+  node_type: "gmail.send_email",
+  type_version: 1,
+  parameters: { to: "{{$account.email}}", subject },
+  position: { x: 600, y: 300 },
+  metadata: {},
+});
 const docOf = (nodes: unknown[]) => ({ version: "1", name: "Digest", nodes, edges: [] });
 const draftKey = "orchestr:draft:user-1:scratch";
 const unsaved = {
@@ -84,6 +98,8 @@ beforeEach(() => {
   useComposer.getState().reset();
   useWorkflow.getState().reset();
   vi.mocked(agent.composerStream).mockImplementation(async function* () {});
+  useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
+  vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [] });
   vi.mocked(api.listNodeTypes).mockResolvedValue({
     node_types: [
       {
@@ -95,6 +111,84 @@ beforeEach(() => {
         parameters: { to: { type: "STRING", required: true }, subject: { type: "STRING", required: true } },
       },
     ],
+  });
+});
+
+describe("the compose page's line under the name", () => {
+  const line = () => screen.getByText(/^New workflow · /).textContent!.replace("New workflow · ", "");
+
+  it("says the first save goes live in a workspace of your own", () => {
+    render(<ComposeNewWorkflowPage />);
+    expect(line()).toBe("the first Save puts it live, later ones wait until you publish");
+  });
+
+  it.each<[api.OrgRole, string]>([
+    ["admin", "the first Save puts it live, later ones wait until you publish"],
+    ["member", "Save keeps it off until an owner or admin turns it on"],
+  ])("in an organization says what it does for a %s, and neither before the role is known", async (role, words) => {
+    useOrgs.setState({ activeOrgId: "org-a" });
+    const answer = Promise.withResolvers<{ orgs: api.OrgSummary[] }>();
+    vi.mocked(api.listOrgs).mockReturnValue(answer.promise);
+    render(<ComposeNewWorkflowPage />);
+    expect(line()).toBe("Save creates its first version");
+
+    await act(async () => answer.resolve({ orgs: [{ id: "org-a", name: "Acme", is_personal: false, role }] }));
+    expect(line()).toBe(words);
+  });
+});
+
+describe("the Composer button on the compose page", () => {
+  afterEach(() => void (composer = true));
+
+  it("stands beside the canvas, which leaves it a row of its own on a phone", () => {
+    render(<ComposeNewWorkflowPage />);
+
+    const opener = screen.getByTestId("composer-panel-toggle").parentElement!;
+    expect(opener).toHaveClass("absolute");
+    expect(opener.parentElement).toBe(screen.getByRole("main").parentElement);
+    expect(opener.parentElement).toHaveClass("relative");
+    expect(screen.getByRole("main")).toHaveClass("pt-14", "sm:pt-4");
+  });
+
+  it("takes no room where there is no composer", () => {
+    composer = false;
+    render(<ComposeNewWorkflowPage />);
+
+    expect(screen.queryByTestId("composer-panel-toggle")).toBeNull();
+    expect(screen.getByRole("main")).toHaveClass("pt-4");
+    expect(screen.getByRole("main")).not.toHaveClass("pt-14");
+  });
+});
+
+describe("the compose page where the composer covers the canvas", () => {
+  const composerIsOpen = () => !screen.getByLabelText("Composer").hasAttribute("inert");
+
+  it.each([
+    [390, "", true],
+    [390, "template=daily-digest", false],
+    [1440, "template=daily-digest", true],
+  ])("at %i px and with the address %j, opens with the composer open: %s", (width, address, open) => {
+    windowOf(width);
+    search = address;
+    vi.mocked(templatesApi.getTemplate).mockReturnValue(new Promise(() => {}));
+    render(<ComposeNewWorkflowPage />);
+
+    expect(composerIsOpen()).toBe(open);
+  });
+
+  it.each([
+    [390, false],
+    [1440, true],
+  ])("at %i px, opening the step a field is missing in leaves the composer open: %s", async (width, open) => {
+    windowOf(width);
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, sendReport("")])));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Fill in to save: Email me the report: Subject" }));
+
+    expect(openStep.mock.calls).toEqual([[sendReport("").id]]);
+    expect(composerIsOpen()).toBe(open);
   });
 });
 
@@ -137,6 +231,23 @@ describe("the compose page once its workflow exists", () => {
     expect(storedDrafts()).toHaveLength(1);
     return view;
   };
+
+  it("keeps the focus on Save while it is sent, and hands it on to the editor", async () => {
+    const answer = Promise.withResolvers<api.DeployResult>();
+    vi.mocked(api.deployWorkflow).mockReturnValue(answer.promise);
+    const view = await openWithWork();
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(screen.getByRole("button", { name: "Saving…" })).toHaveFocus();
+    await act(async () => answer.resolve({ workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true }));
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    expect(api.deployWorkflow).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    render(<button ref={takeFocusOver}>Save new version</button>);
+    expect(screen.getByRole("button", { name: "Save new version" })).toHaveFocus();
+  });
 
   it("leaves no draft of it behind, which would make a second one", async () => {
     vi.mocked(api.deployWorkflow).mockResolvedValue({ workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true });
@@ -278,15 +389,6 @@ describe("the compose page with a stored draft", () => {
 });
 
 describe("the composer's offer to save, on the compose page", () => {
-  const sendReport = (subject: string) => ({
-    id: "send_report",
-    name: "Email me the report",
-    node_type: "gmail.send_email",
-    type_version: 1,
-    parameters: { to: "{{$account.email}}", subject },
-    position: { x: 600, y: 300 },
-    metadata: {},
-  });
   const lastNote = () => vi.mocked(agent.composerStream).mock.calls.at(-1)?.[0].message;
 
   it("replayed onto a blank canvas creates nothing, says why, and tells the composer its draft isn't there", async () => {

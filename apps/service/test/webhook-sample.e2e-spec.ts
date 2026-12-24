@@ -8,9 +8,9 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import type { EnvConfig } from '../src/config/env.config';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SAMPLE = '/api/triggers/webhook-sample';
@@ -57,7 +57,7 @@ describe('a pasted webhook sample is the trigger a webhook run of the same body 
   let app: INestApplication;
   let db: Client;
   let env: EnvConfig;
-  let orgId = '';
+  const orgId = randomUUID();
   let hook = '';
   const userId = randomUUID();
   const fullKey = 'ork_e2e_webhooksample_full_aaaaaaaa';
@@ -96,6 +96,7 @@ describe('a pasted webhook sample is the trigger a webhook run of the same body 
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'paste@e2e.local', 'Paste', now(), now())`,
       [userId],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'Paste' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -110,7 +111,6 @@ describe('a pasted webhook sample is the trigger a webhook run of the same body 
     await app.init();
     await listenOnLoopback(app);
 
-    orgId = (await app.get(OrgManagementService).createOrg(userId, 'Acme')).id;
     await insertApiKey(db, userId, orgId, { key: fullKey });
     await insertApiKey(db, userId, orgId, { key: readKey, scopes: ['workflow:read'] });
     const deployed = await http()

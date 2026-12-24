@@ -5,9 +5,10 @@
  * loop ours and every credential on the existing opaque-auth seam.
  */
 
+import { cut } from '../common/said';
 import { accountRefText } from './account-ref';
+import type { DryRun } from './dry-run';
 import { referencesIn } from './reference-scan';
-import { cut } from './step-warnings';
 
 /** The provider families the agent's model call supports (set). */
 export type AgentProvider = 'openai' | 'claude' | 'gemini' | 'mistral';
@@ -90,6 +91,8 @@ export interface AgentModelAuth {
   orgId?: string | null;
   /** The agent step's name, for a message that has to name it. */
   stepName?: string;
+  /** The run's own: one that may use no account calls no model. */
+  dryRun: DryRun;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import { sizeText } from './size-text';
+import type { VariableValue } from './variable-rules';
 
 /** The most lists and objects a run's data may hold inside one another, whatever the settings. */
 export const MAX_DATA_DEPTH = 200;
@@ -227,9 +228,28 @@ class StoredDataWalk {
   }
 }
 
+interface Counted {
+  bytes: number;
+  lists: number;
+  keys: number;
+}
+
+// What each value {@link storesWithin} walked to its end comes to, which nothing changes afterwards.
+const counted = new WeakMap<object, Counted>();
+
+/** Whether a run can store all of `value` under a limit of `maxBytes`; what it comes to is kept for {@link startHeldBytes} and {@link jsonBytesExceed}. */
+export function storesWithin(value: object, maxBytes: number): boolean {
+  const bounds = { bytes: maxBytes, cost: costMaximum(maxBytes), depth: MAX_DATA_DEPTH };
+  const { over, bytes, lists, keys } = new StoredDataWalk(bounds).walk(value);
+  if (over === null) counted.set(value, { bytes, lists, keys });
+  return over === null;
+}
+
 /** Whether `value`, stored as JSON, takes more than `max` bytes; it stops once past `max`, so its cost is bounded by `max` but for listing an object's keys. */
 export function jsonBytesExceed(value: unknown, max: number): boolean {
   if (value === undefined) return false;
+  const known = counted.get(value as object);
+  if (known) return known.bytes > max;
   return new StoredDataWalk({ bytes: max, cost: Infinity, depth: Infinity }).walk(value).over !== null;
 }
 
@@ -258,7 +278,7 @@ export function startHeldBytes({ plan, pins, initialScope }: RunStart, stored: b
   let [bytes, lists, keys] = [0, 0, 0];
   const count = (value: unknown, places = 1): void => {
     if (value === undefined) return;
-    const walked = new StoredDataWalk(UNBOUNDED).walk(value);
+    const walked = counted.get(value as object) ?? new StoredDataWalk(UNBOUNDED).walk(value);
     bytes += places * walked.bytes;
     lists += walked.lists;
     keys += walked.keys;
@@ -383,6 +403,8 @@ function placeOf(stepKey: string): Place {
 export interface CalledRunsData {
   bytes: number;
   cost: number;
+  /** The variables they read that their callers lack, by name, each with its one value for the whole tree. */
+  vars?: Record<string, VariableValue>;
 }
 
 /** What one run holds: its trigger's data and every step's output, counted as each comes back, so a replay counts alike. */

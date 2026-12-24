@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeEach } from "vitest";
 
 // Node ships its own no-op `localStorage` global, and it SHADOWS jsdom's inside the test environment
 // — every setItem/removeItem call would throw. Install a real in-memory Storage instead.
@@ -39,6 +39,11 @@ Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T 
   return removeChild.call(this, child) as T;
 };
 
+// Chromium's scroll calls answer with a promise, which React calls as a clean-up if an effect hands it back; jsdom answers nothing.
+const scrolled = () => Promise.resolve();
+Element.prototype.scrollIntoView = scrolled;
+for (const target of [Element.prototype, window]) Object.assign(target, { scroll: scrolled, scrollTo: scrolled, scrollBy: scrolled });
+
 // `globals` is off, so RTL's own auto-cleanup never registers.
 afterEach(cleanup);
 
@@ -51,3 +56,16 @@ beforeEach(() => {
     if (name) document.cookie = `${name}=; Path=/; Max-Age=0`;
   }
 });
+
+// No test reaches a real server: one that brings no answer of its own gets a refused connection's, at once.
+globalThis.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+
+// The app leaves short timers behind ("Copied" for a moment): one that fires once a file's page is gone fails the whole run.
+const { setTimeout: start } = globalThis;
+const started = new Set<ReturnType<typeof start>>();
+globalThis.setTimeout = Object.assign((...args: Parameters<typeof start>) => {
+  const timer = start(...args);
+  started.add(timer);
+  return timer;
+}, start);
+afterAll(() => started.forEach((timer) => clearTimeout(timer)));

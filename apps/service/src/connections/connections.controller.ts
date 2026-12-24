@@ -20,7 +20,7 @@ import type { Request } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal } from '../auth/principal';
 import { isIdShape } from '../database/ids';
-import { EnvironmentsService, type ConnectionReference } from '../environments/environments.service';
+import { EnvironmentsService, type ConnectionReferences } from '../environments/environments.service';
 import { ConnectionsService, type ConnectionSummary, type ConnectionTestResult } from './connections.service';
 import { planForRunner, type RunAsRefusalReason } from './run-as-account';
 import { Scope } from '../auth/scope.decorator';
@@ -138,17 +138,14 @@ export class ConnectionsController {
     return { steps };
   }
 
-  /** The environments whose slots reference this connection; ownership-scoped, so a foreign one is a 404. */
+  /** The environments whose slots reference this connection; ownership-scoped, so a foreign one is a 404, and a key is told the names in its own workspace only. */
   @Scope('connection:read')
   @Get(':id/references')
-  async references(
-    @Req() req: Request,
-    @Param('id') id: string,
-  ): Promise<{ references: ConnectionReference[] }> {
+  async references(@Req() req: Request, @Param('id') id: string): Promise<ConnectionReferences> {
     this.validId(id);
     const ref = await this.connections.managedRef(this.userId(req), id);
     if (!ref) throw new HttpException({ detail: 'Connection not found' }, 404);
-    return { references: await this.environments.referencesOf(id) };
+    return this.environments.referencesOf(id, requirePrincipal(req));
   }
 
   @Scope('connection:write')
@@ -177,13 +174,13 @@ export class ConnectionsController {
     const userId = this.userId(req);
     if (force !== 'true') {
       const owned = await this.connections.managedRef(userId, id);
-      const references = owned ? await this.environments.referencesOf(id) : [];
-      if (references.length > 0) {
+      const held = owned && (await this.environments.referencesOf(id, requirePrincipal(req)));
+      if (held && held.references.length + held.unlisted > 0) {
         throw new HttpException(
           {
             detail: 'This connection is assigned to environment slots — those runs will fail on it',
             code: 'CONNECTION_IN_USE',
-            references,
+            ...held,
           },
           409,
         );

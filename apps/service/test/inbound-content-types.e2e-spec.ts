@@ -7,9 +7,9 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET = 'content-types-signing-secret';
@@ -74,7 +74,7 @@ describe('inbound bodies of every content type reach the run, signed over their 
   const keyA = 'ork_e2e_contenttypes_aaaaaaaaaaaaaaaa';
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
-  let orgId = '';
+  const orgId = randomUUID();
   let openWf = '';
   let githubWf = '';
   let stripeWf = '';
@@ -119,6 +119,7 @@ describe('inbound bodies of every content type reach the run, signed over their 
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'types@e2e.local', 'Types', now(), now())`,
       [userA],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Types' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -133,7 +134,6 @@ describe('inbound bodies of every content type reach the run, signed over their 
     await app.init();
     await listenOnLoopback(app);
 
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
     openWf = await deploy(webhookDoc('open webhook'));
     githubWf = await deploy(webhookDoc('github-signed webhook', { preset: 'github' }));

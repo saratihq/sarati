@@ -695,8 +695,8 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
   });
 
   it('a key that may create but not publish saves a draft, asked for or not; one that may publish creates live', async () => {
-    const writer = await insertApiKey(db, userA, orgId, { scopes: ['workflow:read', 'workflow:write'] });
-    const publisher = await insertApiKey(db, userA, orgId, {
+    const writer = await insertApiKey(db, userA, personalA, { scopes: ['workflow:read', 'workflow:write'] });
+    const publisher = await insertApiKey(db, userA, personalA, {
       scopes: ['workflow:read', 'workflow:write', 'workflow:deploy'],
     });
     const create = (key: string, body: Record<string, unknown>) =>
@@ -714,7 +714,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     const drafted = await create(publisher, { live: false }).expect(201);
     expect(drafted.body.is_live).toBe(false);
 
-    const reader = await insertApiKey(db, userA, orgId, { scopes: ['workflow:read'] });
+    const reader = await insertApiKey(db, userA, personalA, { scopes: ['workflow:read'] });
     const refused = await create(reader, { live: false }).expect(403);
     expect(refused.body.detail).toMatch(/workflow:write/);
   });
@@ -760,11 +760,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       [cluster, userA, orgId],
     );
     try {
-      const teamKey = await insertApiKey(db, userA, orgId, { scopes: ['connection:read'] });
-      const seen = await http()
-        .get(`/api/orgs/${orgId}/clusters`)
-        .set('Authorization', `Bearer ${teamKey}`)
-        .expect(200);
+      const seen = await asA(http().get(`/api/orgs/${orgId}/clusters`)).expect(200);
       expect((seen.body.clusters as Array<{ id: string }>).map((c) => c.id)).toContain(cluster);
       for (const route of [
         asPinned(http().get(`/api/orgs/${orgId}/clusters`)),
@@ -837,11 +833,12 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     expect(memberships.length).toBeGreaterThan(2);
 
     const home = await insertApiKey(db, userA, personalA, { scopes: ['workflow:read'] });
-    const team = await insertApiKey(db, userA, orgId, { scopes: ['workflow:read'] });
+    const team = await insertApiKey(db, userA, orgId, { scopes: ['workflow:view'] });
     expect(await listed(home)).toEqual([
       { id: personalA, name: 'Owner A', is_personal: true, role: 'owner' },
     ]);
-    expect((await listed(team)).map((o) => [o.id, o.is_personal])).toEqual([[orgId, false]]);
+    const closed = await http().get('/api/orgs').set('Authorization', `Bearer ${team}`).expect(403);
+    expect(closed.body.code).toBe('closed_to_team_keys');
     expect((await listed(sessionA)).map((o) => o.id).sort()).toEqual([...memberships].sort());
   });
 
@@ -964,6 +961,8 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     const listed = await asB(http().get(`/api/runs?workflow_id=${theirs}`)).expect(200);
     expect(listed.body.runs.length).toBeGreaterThan(0);
 
+    await asB(http().get(`/api/runs/${parked}/step-output?step_key=approve`)).expect(200);
+
     const { role } = (
       await db.query<{ role: string }>(
         `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 RETURNING role`,
@@ -981,6 +980,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       ).toBeNull();
       const waiting = await asB(http().get('/api/runs/waiting')).expect(200);
       expect(waiting.body.runs.map((r: { id: string }) => r.id)).not.toContain(parked);
+      await asB(http().get(`/api/runs/${parked}/step-output?step_key=approve`)).expect(404);
       await asB(http().post(`/api/runs/${parked}/events`).send({ topic: 'approve' })).expect(404);
       await asB(http().post(`/api/runs/${parked}/cancel`).send({})).expect(404);
     } finally {
@@ -1102,14 +1102,12 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     }
   });
 
-  /** Org-wide approvals are a SESSION capability (proven in mcp-runs.e2e-spec); a key reaches only its own runs. */
+  /** Org-wide approvals are a SESSION capability (proven in mcp-runs.e2e-spec); a key of the workspace has none. */
   it('a KEY gets no org-wide reach: another member cannot see or resume a parked run through one', async () => {
-    const keyA = await insertApiKey(db, userA, orgId);
-    const keyB = await insertApiKey(db, userB, orgId);
-    const asKeyA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
+    const keyB = await insertApiKey(db, userB, orgId, { scopes: ['workflow:view'] });
     const asKeyB = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyB}`);
     // The run is NOT awaited — it parks on the wait node. Its owner is A.
-    const dep = await asKeyA(
+    const dep = await asA(
       http()
         .post('/api/deploy')
         .set('X-Org-Id', orgId)
@@ -1117,25 +1115,23 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     ).expect(201);
     const apprWf = dep.body.workflow_id as string;
 
-    const pending = asKeyA(
+    const pending = asA(
       http()
         .post('/api/runs/from-ir')
         .set('X-Org-Id', orgId)
-        // A key may not choose its own run id — the server mints one, read back off the inbox.
         .send({ workflow_ir: approvalIr('approve'), workflow_id: apprWf }),
     ).then((r) => r);
 
-    // The owner's own key sees it; the inbox hands back the UNIQUE handle (`<owner>:<run>`).
+    // Its owner sees it; the inbox hands back the UNIQUE handle (`<owner>:<run>`).
     let waiting: Record<string, unknown> | undefined;
     for (let i = 0; i < 100 && !waiting; i++) {
-      const res = await asKeyA(http().get('/api/runs/waiting').set('X-Org-Id', orgId)).expect(200);
+      const res = await asA(http().get('/api/runs/waiting').set('X-Org-Id', orgId)).expect(200);
       waiting = (res.body.runs as Array<Record<string, unknown>>).find((r) => r.workflow_id === apprWf);
       if (!waiting) await new Promise((r) => setTimeout(r, 50));
     }
     expect(waiting).toBeDefined();
     expect(waiting).toMatchObject({ workflow_id: apprWf, topic: 'approve' });
     expect((waiting!.triggered_by as { id: string }).id).toBe(userA);
-    const runId = waiting!.run_id as string;
     const runRef = waiting!.id as string;
     expect(runRef).toContain(userA);
     const ref = encodeURIComponent(runRef);
@@ -1146,18 +1142,24 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       asKeyB(http().get('/api/runs/waiting').set('X-Org-Id', orgId)),
       asKeyB(http().get('/api/runs/waiting')),
     ]) {
-      const res = await inbox.expect(200);
-      expect((res.body.runs as Array<{ run_id: string }>).map((r) => r.run_id)).not.toContain(runId);
+      expect((await inbox.expect(403)).body.code).toBe('closed_to_team_keys');
     }
-    await asKeyB(http().post(`/api/runs/${ref}/events`).send({ topic: 'approve', payload: {} })).expect(404);
-    await asKeyB(
-      http().post(`/api/runs/${ref}/events`).set('X-Org-Id', orgId).send({ topic: 'approve', payload: {} }),
-    ).expect(404);
+    for (const answer of [
+      asKeyB(http().post(`/api/runs/${ref}/events`).send({ topic: 'approve', payload: {} })),
+      asKeyB(
+        http().post(`/api/runs/${ref}/events`).set('X-Org-Id', orgId).send({ topic: 'approve', payload: {} }),
+      ),
+    ]) {
+      expect((await answer.expect(403)).body.code).toBe('closed_to_team_keys');
+    }
     const denied = await asKeyB(http().get(`/api/runs/${ref}`).set('X-Org-Id', orgId)).expect(200);
     expect(denied.body.status).toBe('not_found');
+    await asKeyB(http().get(`/api/runs/${ref}/step-output?step_key=approve`).set('X-Org-Id', orgId)).expect(
+      404,
+    );
 
     // The owner resumes their own run.
-    await asKeyA(
+    await asA(
       http()
         .post(`/api/runs/${ref}/events`)
         .set('X-Org-Id', orgId)
@@ -1168,12 +1170,12 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     expect(result.status).toBe(201);
     expect(result.body.outputs.approval).toEqual({ decision: 'approved' });
 
-    const detail = await asKeyA(http().get(`/api/runs/${ref}`).set('X-Org-Id', orgId)).expect(200);
+    const detail = await asA(http().get(`/api/runs/${ref}`).set('X-Org-Id', orgId)).expect(200);
     expect(detail.body.decided_by?.id).toBe(userA);
     expect(detail.body.decided_at).toBeTruthy();
 
     // Resolved → off the inbox.
-    const after = await asKeyA(http().get('/api/runs/waiting').set('X-Org-Id', orgId)).expect(200);
+    const after = await asA(http().get('/api/runs/waiting').set('X-Org-Id', orgId)).expect(200);
     expect((after.body.runs as Array<{ run_id: string }>).map((r) => r.run_id)).not.toContain('org-appr-1');
   }, 20_000);
 

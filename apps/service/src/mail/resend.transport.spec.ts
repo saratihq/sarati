@@ -100,6 +100,20 @@ describe('mail through Resend', () => {
     },
   );
 
+  it.each([
+    [400, 'validation_error', 'unclear'],
+    [422, 'validation_error', 'unclear'],
+    [403, 'validation_error', 'unclear'],
+    [403, 'suspended_api_key', 'everybody'],
+    [409, 'invalid_idempotent_request', 'message'],
+    [409, 'concurrent_idempotent_requests', 'message'],
+    [429, 'rate_limit_exceeded', 'everybody'],
+    [401, 'missing_api_key', 'everybody'],
+    [500, 'application_error', 'unclear'],
+  ])('answering %i %s, speaks of: %s', async (status, name, concerns) => {
+    expect((await refusalOf(status, name)).concerns).toBe(concerns);
+  });
+
   it('takes an answer with no id as the provider unavailable, the message perhaps sent', async () => {
     answer = { status: 200, body: {} };
     const refusal = await send().catch((err: unknown) => err);

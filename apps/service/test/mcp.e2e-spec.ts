@@ -10,8 +10,8 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** The MCP surface, exercised by the real MCP client over the real transport. */
@@ -47,17 +47,7 @@ describe('Platform MCP (e2e, real client, isolated DB)', () => {
        VALUES ($1, 'mcp@e2e.local', 'MCP Owner', now(), now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1, 'MCP Workspace', false, now(), now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [orgId, userId],
-    );
-    await seedDefaultEnvironments(db, orgId);
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'MCP Workspace' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'full',  $3, 'ork_mcp_full', NULL, now()),
@@ -117,6 +107,33 @@ describe('Platform MCP (e2e, real client, isolated DB)', () => {
       ['uat', false],
     ]);
     await client.close();
+  });
+
+  it('orchestr_context names the variables a step can read, with their types and no value', async () => {
+    const environment = await db.query<{ id: string }>(
+      `SELECT id FROM environments WHERE org_id = $1 AND is_prod`,
+      [orgId],
+    );
+    const add = (body: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .post('/api/variables')
+        .set('Authorization', `Bearer ${fullKey}`)
+        .send(body)
+        .expect(201);
+    const values = { [environment.rows[0]!.id]: '#value-in-production' };
+    await add({ name: 'channel', type: 'text', default_value: '#value-by-default', values });
+    await add({ name: 'amount', type: 'number', default_value: 48151623 });
+    await add({ name: 'unset', type: 'boolean' });
+
+    const client = await connect(readKey);
+    const result = await client.callTool({ name: 'orchestr_context', arguments: {} });
+    await client.close();
+    expect((result.structuredContent as { variables: unknown }).variables).toEqual([
+      { name: 'amount', type: 'number' },
+      { name: 'channel', type: 'text' },
+      { name: 'unset', type: 'boolean' },
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(/#value|48151623/);
   });
 
   it('orchestr_context only reads: a deleted staging stays deleted', async () => {

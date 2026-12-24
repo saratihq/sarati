@@ -8,11 +8,11 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** An `orchestr:chat` node → step → sink; the sink is the unique terminal leaf, so its output is the reply. */
@@ -126,7 +126,7 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
   const userA = randomUUID();
   const keyA = 'ork_e2e_chattrig_aaaaaaaaaaaaaaaaaaaaa';
 
-  let orgId = '';
+  const orgId = randomUUID();
   let wfId = '';
   let v1Id = '';
   let webhookWfId = '';
@@ -144,6 +144,7 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
        VALUES ($1, 'owner-chat@e2e.local', 'Owner Chat', now(), now())`,
       [userA],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Owner Chat' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -167,7 +168,6 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     await app.init();
     await listenOnLoopback(app);
 
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
   }, 30_000);
 

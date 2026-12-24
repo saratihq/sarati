@@ -39,6 +39,13 @@ export function diffRunOutputs(
   return { changed, added, removed };
 }
 
+/** Every node both runs have an output of that differs, each judged by itself: `diffRunOutputs` stops at its limit, this doesn't. */
+export function changedSteps(base: Record<string, unknown>, head: Record<string, unknown>): string[] {
+  return Object.keys(base)
+    .filter((id) => Object.hasOwn(head, id) && !deepEqual(base[id], head[id]))
+    .sort();
+}
+
 type Emit = (path: string, before: unknown, after: unknown, count?: number) => void;
 
 /** Walk two JSON values in parallel, emitting a change at each differing leaf/shape boundary. */

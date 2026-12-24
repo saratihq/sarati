@@ -1,15 +1,19 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { EncryptionService } from '../src/common/crypto/encryption.service';
 import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionEntity } from '../src/database/entities/connection.entity';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -32,6 +36,9 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
   let providerHits = 0;
   /** What the fake provider answers to refresh grants (the health tests break it). */
   let refreshReply: 'ok' | 'invalid_grant' | '503' | '429' | 'redirect' | 'truncate' = 'ok';
+  /** Set, the fake provider takes each refresh token once, a new one with every answer, which it gives after as long as the outcome has here. */
+  let rotation: { live: string; redeemed: string[]; grantedAfterMs: number; refusedAfterMs: number } | null =
+    null;
   const savedOauthEnv = new Map<string, string | undefined>();
 
   beforeAll(async () => {
@@ -66,6 +73,24 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
           const grant = new URLSearchParams(lastTokenBody);
           if (grant.get('grant_type') === 'refresh_token') {
             refreshGrants += 1;
+            if (rotation && refreshReply === 'ok') {
+              const sent = grant.get('refresh_token')!;
+              rotation.redeemed.push(sent);
+              const granted = sent === rotation.live;
+              const turn = rotation.redeemed.length;
+              if (granted) rotation.live = `refresh-${turn}`;
+              const answer = granted
+                ? { access_token: `access-${turn}`, refresh_token: `refresh-${turn}`, expires_in: 3600 }
+                : { error: 'invalid_grant' };
+              setTimeout(
+                () => {
+                  res.writeHead(granted ? 200 : 400, { 'content-type': 'application/json' });
+                  res.end(JSON.stringify(answer));
+                },
+                granted ? rotation.grantedAfterMs : rotation.refusedAfterMs,
+              );
+              return;
+            }
             if (refreshReply === '503' || refreshReply === '429') {
               res.writeHead(Number(refreshReply), { 'content-type': 'application/json' });
               res.end(JSON.stringify({ error: 'temporarily_unavailable' }));
@@ -398,12 +423,84 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
     const me = await request(app.getHttpServer()).get('/api/auth/me').expect(200);
     // Credential resolution (what every run does) both throws AND records why.
     await expect(app.get(ConnectionsService).getCredential(me.body.user.id, id)).rejects.toThrow(
-      /token refresh failed/,
+      "This acme account isn't active — its owner tests it under Integrations once it works again, or reconnects it there",
     );
     refreshReply = 'ok';
     expect(await listedRow(id)).toMatchObject({
       status: 'expired',
       status_reason: 'The provider declined to renew access — reconnect this account.',
+    });
+  });
+
+  describe('the run that finds a sign-in ended', () => {
+    const rows = () => app.get(DataSource).getRepository(ConnectionEntity);
+    const profileAs = async (connectionId: string): Promise<string> => {
+      const plan = {
+        id: 'ended',
+        nodes: [
+          {
+            kind: 'action',
+            id: 's0',
+            actionId: 'asana.get_task',
+            props: { task_gid: '1' },
+            auth: { connectionId },
+          },
+        ],
+      };
+      const run = await request(app.getHttpServer()).post('/api/runs').send({ plan });
+      return run.body.detail as string;
+    };
+    const rewrite = async (id: string, change: (credential: Record<string, unknown>) => void) => {
+      const encryption = app.get(EncryptionService);
+      const row = await rows().findOneByOrFail({ id });
+      const credential = JSON.parse(encryption.decryptToken(row.credential)) as Record<string, unknown>;
+      change(credential);
+      await rows().update({ id }, { credential: encryption.encryptToken(JSON.stringify(credential)) });
+    };
+
+    let warned: jest.SpyInstance;
+    beforeEach(() => {
+      warned = jest.spyOn(Logger.prototype, 'warn');
+    });
+    afterEach(() => {
+      warned.mockRestore();
+      refreshReply = 'ok';
+    });
+
+    it.each([
+      {
+        how: 'the provider declines to renew it',
+        end: () => void (refreshReply = 'invalid_grant'),
+        logged: /token refresh failed: .*invalid_grant/,
+      },
+      {
+        how: 'it ran out with nothing to renew it by',
+        end: (id: string) => rewrite(id, (credential) => delete credential.refresh_token),
+        logged: /access token expired and no refresh_token was granted/,
+      },
+      {
+        how: "it ran out and its app isn't set up any more",
+        end: (id: string) => rows().update({ id }, { oauthClient: null }),
+        logged: /access token expired and provider "asana" is not configured/,
+      },
+    ])('says what every later run says, and leaves the cause to the log: $how', async ({ end, logged }) => {
+      const id = await mintByoConnection('auth-code-expired', 'asana');
+      await end(id);
+      const first = await profileAs(id);
+      expect(first).toBe(
+        'Step "s0" runs as a asana account that isn\'t active — pick another of your asana accounts on the step',
+      );
+      expect(await profileAs(id)).toBe(first);
+      expect(await listedRow(id)).toMatchObject({ status: 'expired' });
+      const lines = warned.mock.calls.map(([line]) => String(line)).filter((line) => logged.test(line));
+      expect(lines).toEqual([expect.stringContaining(id)]);
+    });
+
+    it('still names an outage, after which the connection works on', async () => {
+      const id = await mintByoConnection('auth-code-expired', 'asana');
+      refreshReply = '503';
+      expect(await profileAs(id)).toContain('token refresh failed');
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
     });
   });
 
@@ -467,12 +564,49 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
     expect(JSON.stringify(res.body)).not.toContain('byo-secret'); // secret never returned
   });
 
-  /** Full BYO authorize → callback → connection, returning its id. */
-  async function mintByoConnection(code: string): Promise<string> {
-    const auth = await request(app.getHttpServer())
+  it.each([
+    { entered: '?audience=api&prompt=consent', keeps: { audience: 'api', prompt: 'consent' } },
+    { entered: '?', keeps: {} },
+    {
+      entered:
+        '?audience=api&state=theirs&client_id=theirs&redirect_uri=https%3A%2F%2Felsewhere.test%2F&response_type=token&scope=theirs&code_challenge=theirs&code_challenge_method=plain',
+      keeps: { audience: 'api' },
+    },
+  ])('adds to the query an authorization URL already has: $entered', async ({ entered, keeps }) => {
+    const res = await request(app.getHttpServer())
       .post('/api/connections/oauth/authorize')
       .send({
         provider: 'byoapp',
+        oauth_client: {
+          ...BYO_CLIENT,
+          auth_url: `${providerUrl}/authorize${entered}`,
+          token_url: `${providerUrl}/token`,
+        },
+      })
+      .expect(201);
+
+    const url = new URL(res.body.authorize_url);
+    expect(url.origin + url.pathname).toBe(`${providerUrl}/authorize`);
+    const { code_challenge: challenge, ...rest } = Object.fromEntries(url.searchParams);
+    expect(challenge).toMatch(/^[\w-]{43}$/);
+    expect(rest).toEqual({
+      ...keeps,
+      response_type: 'code',
+      client_id: 'byo-client',
+      redirect_uri: REDIRECT_URI,
+      state: res.body.state,
+      scope: 'read:data',
+      code_challenge_method: 'S256',
+    });
+    expect([...url.searchParams]).toHaveLength(Object.keys(rest).length + 1);
+  });
+
+  /** Full BYO authorize → callback → connection, returning its id. */
+  async function mintByoConnection(code: string, provider = 'byoapp'): Promise<string> {
+    const auth = await request(app.getHttpServer())
+      .post('/api/connections/oauth/authorize')
+      .send({
+        provider,
         oauth_client: {
           ...BYO_CLIENT,
           auth_url: `${providerUrl}/authorize`,
@@ -485,7 +619,7 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       .send({ code, state: auth.body.state })
       .expect(201);
     expect(cb.body.connection.auth_type).toBe('oauth2');
-    expect(cb.body.connection.provider).toBe('byoapp');
+    expect(cb.body.connection.provider).toBe(provider);
     expect(JSON.stringify(cb.body)).not.toContain('byo-secret'); // still no secret
     return cb.body.connection.id as string;
   }
@@ -585,5 +719,351 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       })
       .expect(400);
     expect(res.body.detail).toMatch(/authorization_url must use https/);
+  });
+
+  describe('signing in again through the app a connection was made with', () => {
+    const rows = () => app.get(DataSource).getRepository(ConnectionEntity);
+    const again = (id: string, provider = 'byoapp') =>
+      request(app.getHttpServer())
+        .post('/api/connections/oauth/authorize')
+        .send({ provider, same_app_as: id });
+    const listed = async (id: string) => {
+      const res = await request(app.getHttpServer()).get('/api/connections').expect(200);
+      expect(JSON.stringify(res.body)).not.toContain('byo-secret');
+      return (res.body as Array<{ id: string }>).find((c) => c.id === id);
+    };
+
+    it("uses the person's own app, its secret and all, and keeps it for the new connection", async () => {
+      const old = await mintByoConnection('auth-code-1');
+      const res = await again(old).expect(201);
+      const url = new URL(res.body.authorize_url);
+      expect(url.origin + url.pathname).toBe(`${providerUrl}/authorize`);
+      expect(url.searchParams.get('client_id')).toBe('byo-client');
+      expect(url.searchParams.get('scope')).toBe('read:data');
+      expect(JSON.stringify(res.body)).not.toContain('byo-secret');
+
+      const done = await request(app.getHttpServer())
+        .post('/api/connections/oauth/callback')
+        .send({ code: 'auth-code-again', state: res.body.state })
+        .expect(201);
+      expect(Object.fromEntries(new URLSearchParams(lastTokenBody))).toMatchObject({
+        code: 'auth-code-again',
+        client_id: 'byo-client',
+        client_secret: 'byo-secret',
+      });
+      expect(done.body.connection.id).not.toBe(old);
+      expect(await listed(done.body.connection.id as string)).toHaveProperty(
+        'oauth_client.client_id',
+        'byo-client',
+      );
+    });
+
+    it("uses the operator's app for a connection made through that", async () => {
+      const auth = await request(app.getHttpServer())
+        .post('/api/connections/oauth/authorize')
+        .send({ provider: 'acme' })
+        .expect(201);
+      const cb = await request(app.getHttpServer())
+        .post('/api/connections/oauth/callback')
+        .send({ code: 'auth-code-1', state: auth.body.state })
+        .expect(201);
+      const id = cb.body.connection.id as string;
+      expect(await listed(id)).not.toHaveProperty('oauth_client');
+      const res = await again(id, 'acme').expect(201);
+      expect(new URL(res.body.authorize_url as string).searchParams.get('client_id')).toBe('acme-client');
+    });
+
+    it('says in the list what the own app is, all but its secret', async () => {
+      expect(await listed(await mintByoConnection('auth-code-1'))).toHaveProperty('oauth_client', {
+        client_id: 'byo-client',
+        auth_url: `${providerUrl}/authorize`,
+        token_url: `${providerUrl}/token`,
+        scopes: ['read:data'],
+        use_pkce: true,
+      });
+    });
+
+    it('lists a connection whose own app can no longer be read, and asks for its details again', async () => {
+      const id = await mintByoConnection('auth-code-1');
+      const { oauthClient } = await rows().findOneByOrFail({ id });
+      await rows().update({ id }, { oauthClient: `${oauthClient!.slice(0, -4)}AAA=` });
+      expect(await listed(id)).toHaveProperty('oauth_client', {});
+      const res = await again(id).expect(409);
+      expect(res.body.detail).toBe(
+        'The details of your own OAuth app can no longer be read — enter them again.',
+      );
+    });
+
+    it("refuses someone else's connection, one of an organization, one of another app and one that is gone", async () => {
+      const [theirs, shared, mine] = [
+        await mintByoConnection('auth-code-1'),
+        await mintByoConnection('auth-code-1'),
+        await mintByoConnection('auth-code-1'),
+      ];
+      const { userId } = await rows().findOneByOrFail({ id: theirs });
+      const em = app.get(DataSource).manager;
+      const [other] = await em.query<Array<{ id: string }>>(
+        `INSERT INTO users (id, email, name) VALUES (gen_random_uuid(), 'someone-else@example.com', 'Else') RETURNING id`,
+      );
+      const [org] = await em.query<Array<{ id: string }>>(
+        `SELECT org_id AS id FROM org_members WHERE user_id = $1 LIMIT 1`,
+        [userId],
+      );
+      await rows().update({ id: theirs }, { userId: other!.id });
+      await rows().update({ id: shared }, { orgId: org!.id });
+
+      const before = providerHits;
+      await again(theirs).expect(404);
+      await again(shared).expect(404);
+      await again(mine, 'acme').expect(404);
+      await again(randomUUID()).expect(404);
+      await again('not-an-id').expect(400);
+      expect(providerHits).toBe(before);
+    });
+
+    it('refuses a connection no sign-in made, though the operator has an app for it', async () => {
+      const pasted = await request(app.getHttpServer())
+        .post('/api/connections')
+        .send({ provider: 'acme', credential: { token: 'pasted' } })
+        .expect(201);
+      const res = await again(pasted.body.id as string, 'acme').expect(400);
+      expect(res.body.detail).toBe(
+        "This connection wasn't made by signing in, so it has no app to use again.",
+      );
+    });
+
+    it('checks the endpoints again, which an operator may have closed since', async () => {
+      const id = await mintByoConnection('auth-code-1');
+      const saved = process.env.ORCHESTR_HTTP_ALLOWED_HOSTS;
+      process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = '';
+      try {
+        const res = await again(id).expect(400);
+        expect(res.body.detail).toMatch(/^OAuth token_url must use https/);
+      } finally {
+        process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = saved;
+      }
+    });
+  });
+
+  describe('renewing one sign-in from several places at once', () => {
+    const rows = () => app.get(DataSource).getRepository(ConnectionEntity);
+    const DECLINED = 'The provider declined to renew access — reconnect this account.';
+
+    const minted = {
+      "the operator's app": () => mintConnection('auth-code-expired'),
+      "a person's own app": () => mintByoConnection('auth-code-expired'),
+    };
+    const answers = {
+      'the good answer first': { grantedAfterMs: 50, refusedAfterMs: 150 },
+      'the refusal first': { grantedAfterMs: 150, refusedAfterMs: 50 },
+    };
+
+    let userId: string;
+    const step = (id: string) =>
+      app.get(ConnectionsService).getCredential(userId, id) as Promise<Record<string, unknown>>;
+    const pressTest = (id: string) => request(app.getHttpServer()).post(`/api/connections/${id}/test`);
+    const until = async (done: () => boolean): Promise<void> => {
+      while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    /** Holds a renewal back until `count` callers have asked for one; returns what lets go of it. */
+    const renewOnceAskedBy = (count: number): (() => void) => {
+      type Renewing = Record<'renew' | 'refreshAndPersist', (...args: unknown[]) => Promise<unknown>>;
+      const service: Renewing = app.get(ConnectionsService);
+      const redeem = service.refreshAndPersist.bind(service);
+      const asked = jest.spyOn(service, 'renew');
+      const held = jest.spyOn(service, 'refreshAndPersist').mockImplementation(async (...args) => {
+        await until(() => asked.mock.calls.length >= count);
+        return redeem(...args);
+      });
+      return () => [asked, held].forEach((spy) => spy.mockRestore());
+    };
+    /** Another service's renewal of `id`, as it leaves the row: `access-elsewhere`, for an hour. */
+    const renewElsewhere = async (id: string): Promise<void> => {
+      const encryption = app.get(EncryptionService);
+      const { credential } = await rows().findOneByOrFail({ id });
+      const renewed = {
+        ...(JSON.parse(encryption.decryptToken(credential)) as object),
+        access_token: 'access-elsewhere',
+        refresh_token: 'refresh-elsewhere',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      };
+      await rows().update({ id }, { credential: encryption.encryptToken(JSON.stringify(renewed)) });
+    };
+
+    beforeEach(async () => {
+      userId = await currentUserId();
+      rotation = { live: REFRESH_TOKEN, redeemed: [], ...answers['the good answer first'] };
+    });
+
+    afterEach(() => {
+      rotation = null;
+      refreshReply = 'ok';
+    });
+
+    describe.each(Object.keys(minted) as Array<keyof typeof minted>)('through %s', (through) => {
+      it.each(Object.keys(answers) as Array<keyof typeof answers>)(
+        'two steps whose token has run out both get the new one, %s',
+        async (order) => {
+          const id = await minted[through]();
+          Object.assign(rotation!, answers[order]);
+          const both = await Promise.all([step(id), step(id)]);
+          expect(both.map((credential) => credential.access_token)).toEqual(['access-1', 'access-1']);
+          expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+          expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+        },
+      );
+
+      it.each(Object.keys(answers) as Array<keyof typeof answers>)(
+        'Test pressed while a step renews finds the connection working, %s',
+        async (order) => {
+          const id = await minted[through]();
+          Object.assign(rotation!, answers[order]);
+          const [credential, tested] = await Promise.all([step(id), pressTest(id).expect(200)]);
+          expect(credential.access_token).toBe('access-1');
+          expect(tested.body).toEqual({
+            ok: true,
+            status: 'active',
+            detail: 'Access was renewed with the provider.',
+          });
+          expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+          expect((await step(id)).access_token).toBe(`access-${rotation!.redeemed.length}`);
+        },
+      );
+    });
+
+    it('a step that read the connection before a renewal and asks after it takes the token now stored', async () => {
+      const id = await mintConnection('auth-code-expired');
+      const before = await rows().findOneByOrFail({ id });
+      await step(id);
+      const read = jest.spyOn(app.get(DataSource).manager, 'findOne').mockResolvedValueOnce(before);
+      try {
+        expect((await step(id)).access_token).toBe('access-1');
+      } finally {
+        read.mockRestore();
+      }
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+    });
+
+    it('Test renews a token that is still good for an hour', async () => {
+      const id = await mintConnection('auth-code-expired');
+      await step(id);
+      await pressTest(id).expect(200);
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN, 'refresh-1']);
+      expect((await step(id)).access_token).toBe('access-2');
+    });
+
+    it('a rename that read the connection before a renewal leaves the new token in place', async () => {
+      const id = await mintConnection('auth-code-expired');
+      const before = await rows().findOneByOrFail({ id });
+      await step(id);
+      const read = jest.spyOn(app.get(DataSource).manager, 'findOne').mockResolvedValueOnce(before);
+      try {
+        await app.get(ConnectionsService).rename(id, userId, 'Work');
+      } finally {
+        read.mockRestore();
+      }
+      expect(await listedRow(id)).toMatchObject({ display_name: 'Work' });
+      expect((await step(id)).access_token).toBe('access-1');
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+    });
+
+    it('a step refused a token another service has redeemed goes on with the one that service stored', async () => {
+      const id = await mintConnection('auth-code-expired');
+      Object.assign(rotation!, { live: 'refresh-elsewhere', refusedAfterMs: 200 });
+      const going = step(id);
+      await until(() => rotation!.redeemed.length === 1);
+      await renewElsewhere(id);
+      expect((await going).access_token).toBe('access-elsewhere');
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+    });
+
+    it('Test refused a token another service has redeemed leaves the connection active', async () => {
+      const id = await mintConnection('auth-code-expired');
+      Object.assign(rotation!, { live: 'refresh-elsewhere', refusedAfterMs: 200 });
+      const going = pressTest(id).expect(200);
+      const tested = going.then((res) => res.body as unknown);
+      await until(() => rotation!.redeemed.length === 1);
+      await renewElsewhere(id);
+      expect(await tested).toMatchObject({ ok: true, status: 'active' });
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+    });
+
+    it.each([
+      ['invalid_grant', { status: 'expired', status_reason: DECLINED }],
+      ['503', { status: 'active', status_reason: null }],
+    ] as const)('two steps share one %s, and both fail', async (reply, left) => {
+      const id = await mintConnection('auth-code-expired');
+      refreshReply = reply;
+      const before = refreshGrants;
+      const release = renewOnceAskedBy(2);
+      try {
+        const both = await Promise.allSettled([step(id), step(id)]);
+        expect(both.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      } finally {
+        release();
+      }
+      expect(refreshGrants).toBe(before + 1);
+      expect(await listedRow(id)).toMatchObject(left);
+    });
+
+    /** The database refuses to store a renewed credential `times` times; counts the tries. */
+    const refusingWrites = (times: number) => {
+      const { manager } = app.get(DataSource);
+      const update = manager.update.bind(manager);
+      let tries = 0;
+      const spy = jest.spyOn(manager, 'update').mockImplementation((entity, where, values) => {
+        if (entity !== ConnectionEntity || !('credential' in values)) return update(entity, where, values);
+        tries += 1;
+        return tries <= times
+          ? Promise.reject(new Error('Connection terminated unexpectedly'))
+          : update(entity, where, values);
+      });
+      return { tries: () => tries, restore: () => spy.mockRestore() };
+    };
+
+    it('keeps the token the provider answered with when the database fails to store it at first', async () => {
+      const id = await mintConnection('auth-code-expired');
+      const writes = refusingWrites(2);
+      try {
+        expect((await step(id)).access_token).toBe('access-1');
+        expect(writes.tries()).toBe(3);
+      } finally {
+        writes.restore();
+      }
+      expect((await step(id)).access_token).toBe('access-1');
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+    });
+
+    it('gives up after two seconds of a database that stores nothing, and calls nothing declined', async () => {
+      const id = await mintConnection('auth-code-expired');
+      const writes = refusingWrites(Infinity);
+      const began = Date.now();
+      try {
+        await expect(step(id)).rejects.toThrow(/token refresh failed: Connection terminated unexpectedly/);
+      } finally {
+        writes.restore();
+      }
+      expect(Date.now() - began).toBeLessThan(3_000);
+      expect(writes.tries()).toBeGreaterThanOrEqual(3);
+      expect(writes.tries()).toBeLessThanOrEqual(6);
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+    });
+
+    it('a renewal that failed holds up no later one, and each connection renews on its own', async () => {
+      const [one, other] = [
+        await mintConnection('auth-code-expired'),
+        await mintConnection('auth-code-expired'),
+      ];
+      refreshReply = '503';
+      await expect(step(one)).rejects.toThrow(/token refresh failed/);
+      refreshReply = 'ok';
+      rotation = null;
+      const before = refreshGrants;
+      const both = await Promise.all([step(one), step(other)]);
+      expect(both.map((credential) => credential.access_token)).toEqual([REFRESHED_TOKEN, REFRESHED_TOKEN]);
+      expect(refreshGrants).toBe(before + 2);
+    });
   });
 });

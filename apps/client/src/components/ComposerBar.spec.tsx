@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
@@ -59,10 +59,48 @@ describe("ComposerBar reattach", () => {
   });
 });
 
-describe("ComposerBar save offer", () => {
-  const offerFor = async (role: "member" | "owner"): Promise<string> => {
+describe("ComposerBar sending a message", () => {
+  it.each([[true], [false]])("keeps the focus where it was pressed from while it is answered, from Send too (panel: %s)", async (panel) => {
     composerStatus.mockResolvedValue({ available: true });
-    useOrgs.setState({ orgs: [{ id: "o1", name: "Team", is_personal: false, role }], activeOrgId: "o1" });
+    Element.prototype.scrollTo = vi.fn();
+    const answered = Promise.withResolvers<void>();
+    composerStream.mockImplementation(async function* () {
+      await answered.promise;
+    });
+    render(<ComposerBar workflowId="wf-1" panel={panel} />);
+    const message = await screen.findByLabelText("Composer message");
+    const send = screen.getByRole("button", { name: "Send" });
+
+    await userEvent.type(message, "Count the loaves{Enter}");
+    expect(message).toHaveFocus();
+    await userEvent.keyboard("and more{Enter}");
+    expect(message).toHaveValue("");
+    await act(async () => answered.resolve());
+
+    await userEvent.type(message, "Now the rolls");
+    act(() => send.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(composerStream).toHaveBeenCalledTimes(2);
+    expect(send).toHaveFocus();
+  });
+
+  it("lets go of the field under a finger, whose keyboard would cover the answer", async () => {
+    composerStatus.mockResolvedValue({ available: true });
+    Element.prototype.scrollTo = vi.fn();
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(pointer: coarse)" }));
+    render(<ComposerBar workflowId="wf-1" panel />);
+
+    await userEvent.type(await screen.findByLabelText("Composer message"), "Count the loaves{Enter}");
+    expect(composerStream).toHaveBeenCalledTimes(1);
+    expect(document.body).toHaveFocus();
+  });
+});
+
+describe("ComposerBar save offer", () => {
+  const offerFor = async (role: "member" | "owner" | "not known"): Promise<string> => {
+    composerStatus.mockResolvedValue({ available: true });
+    const orgs = role === "not known" ? [] : [{ id: "o1", name: "Team", is_personal: false, role }];
+    useOrgs.setState({ orgs, activeOrgId: "o1" });
     useComposer.setState({ offerPending: true });
     render(<ComposerBar />);
     return (await screen.findByTestId("offer-save-live")).textContent?.trim() ?? "";
@@ -74,6 +112,10 @@ describe("ComposerBar save offer", () => {
 
   it("offers only to save it to a member, whose new workflow an owner or admin turns on", async () => {
     expect(await offerFor("member")).toBe("Save");
+  });
+
+  it("promises nothing about turning it on while your role there isn't known", async () => {
+    expect(await offerFor("not known")).toBe("Save");
   });
 
   it("offers a draft, never to turn it on, for a new workflow started from a template", async () => {
@@ -297,10 +339,6 @@ describe("ComposerBar: keyboard focus", () => {
     ["bar", false],
   ])("rings its whole box when its field takes the keyboard, the field itself drawing none (%s)", async (_, panel) => {
     composerStatus.mockResolvedValue({ available: true });
-    Element.prototype.scrollTo = vi.fn();
-    onTestFinished(() => {
-      delete (Element.prototype as Partial<Element>).scrollTo;
-    });
     render(<ComposerBar panel={panel} />);
     const field = await screen.findByRole("textbox", { name: "Composer message" });
     const box = field.closest("form")!;

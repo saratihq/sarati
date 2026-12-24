@@ -113,7 +113,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:code',
     category: 'control',
     description:
-      "Run a code snippet in a secure sandbox to transform the run data. The snippet is an (async) function body: it receives the run so far as `steps` (prior nodes keyed by id — read a field as `steps.<nodeId>.body.<field>`) plus a `trigger` alias for the firing event, may `await`, and returns a value — that return becomes this node's output (downstream refs read it as {{<this node id>.path}}). No network, filesystem, `require`, `process`, or host access. Bounded: 5s wall-clock and 128MB memory; a throw, timeout, or overrun fails the node like any step.",
+      "Run a code snippet in a secure sandbox to transform the run data. The snippet is an (async) function body: it receives the run so far as `steps` (what each prior node returned, keyed by its id — read a field as `steps.<nodeId>.<field>`, the path a {{<nodeId>.<field>}} reference takes; only an output that has a `body`, as an HTTP request's does, is read through `.body`) plus a `trigger` alias for the firing event and the workspace's variables as `$vars` (`$vars.<name>`, which throws for one that isn't set), may `await`, and returns a value — that return becomes this node's output (downstream refs read it as {{<this node id>.path}}). No network, filesystem, `require`, `process`, or host access. Bounded: 5s wall-clock and 128MB memory; a throw, timeout, or overrun fails the node like any step.",
     auth: 'none',
     parameters: {
       language: {
@@ -126,7 +126,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
       code: {
         type: 'string',
         description:
-          'The snippet — an (async) function body. Read inputs via `steps`/`trigger` and `return` the output, e.g. `return { total: steps.calc.body.a + steps.calc.body.b };`',
+          'The snippet — an (async) function body. Read inputs via `steps`/`trigger` and `return` the output, e.g. `return { total: steps.calc.a + steps.calc.b };`',
         required: true,
       },
     },

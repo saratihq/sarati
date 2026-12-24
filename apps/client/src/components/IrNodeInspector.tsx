@@ -15,7 +15,7 @@ import SupportBadge from "./SupportBadge";
 import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
-import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
+import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
 import { REFERENCE } from "@/lib/copiedReferences";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
@@ -29,6 +29,7 @@ import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
+import { DOCS_URL } from "./HeaderLinks";
 import { Button } from "./ui/button";
 import { useTypeahead } from "./ui/menu";
 import { SaratiLoader } from "./SaratiLogo";
@@ -519,6 +520,8 @@ interface UpstreamStep {
   isTrigger: boolean;
   /** The trigger's kind; absent on a step. */
   triggerKind?: TriggerKind;
+  /** Whether it has a "Test this step"; absent on a trigger. */
+  testable?: boolean;
   /** Its live output; absent until the step has been tested. */
   sample?: unknown;
 }
@@ -610,7 +613,7 @@ function upstreamStepsFor(doc: Record<string, unknown>, nodeId: string): Upstrea
       id: n.id,
       name: n.name && n.name.trim() ? n.name : n.id,
       isTrigger,
-      ...(isTrigger ? { triggerKind: kindOf(n.node_type) } : {}),
+      ...(isTrigger ? { triggerKind: kindOf(n.node_type) } : { testable: canTestAlone(n) }),
     });
   }
   return out;
@@ -1141,7 +1144,7 @@ function ReferencePicker({
                   className="px-3 pb-1.5 pt-0.5 text-[9px] leading-snug"
                   style={{ color: "var(--orchestr-ink-subtle)" }}
                 >
-                  Open this step and Test it to list its fields.
+                  {s.testable ? "Open this step and Test it to list its fields." : "Run the workflow once to list its fields."}
                 </div>
               )}
             </div>
@@ -2473,6 +2476,9 @@ function GenericVerifyFields({
   );
 }
 
+const hasFields = (sample: unknown): boolean =>
+  sample != null && (typeof sample !== "object" || Object.keys(sample).length > 0);
+
 /**
  * "Sample event" on the trigger node itself; the payload lands in the same trigger sample every
  * `.field` picker reads. Kind decides the capture affordances.
@@ -2491,7 +2497,8 @@ function TriggerSampleSection({
   onSample: (payload: unknown) => void;
   onClear: () => void;
 }) {
-  const captured = Object.prototype.hasOwnProperty.call(samples, "trigger");
+  // A run by hand carries an empty one, which has no field to pick.
+  const captured = hasFields(samples.trigger);
   return (
     <div className="rounded-md p-2.5 space-y-1.5" style={{ border: "1px solid var(--orchestr-line)" }} data-testid="trigger-sample-section">
       <span className="block text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
@@ -2966,7 +2973,7 @@ function AppTriggerConfig({
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             data-testid="trigger-slot-connection"
           >
-            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{slot.account_label}</span> — production&apos;s{" "}
+            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{connectionName(connectionInSlot(slot)) ?? appDisplayName(app ?? "")}</span> — production&apos;s{" "}
             {appDisplayName(app ?? "")}{" "}slot. Change it under{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
@@ -3282,7 +3289,7 @@ function SwitchCasesEditor({
           <span style={{ color: "var(--orchestr-ink-subtle)" }}> · output {cases.length + 1}</span>
         </span>
         <span className="text-[10px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Runs when no case matches — wire it from the last handle on the node.
+          Runs when no case matches — wire it from the last handle on the step.
         </span>
       </div>
     </div>
@@ -3379,10 +3386,19 @@ function IfEditor({
         style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       >
         When the condition holds, the flow leaves on <strong>then</strong> (the first output); otherwise
-        it leaves on <strong>else</strong> (the second). Wire each from its handle on the node.
+        it leaves on <strong>else</strong> (the second). Wire each from its handle on the step.
       </p>
     </div>
   );
+}
+
+/** What fills the list of a step's fields where a Code step has none to offer. */
+function howToListFields(s: UpstreamStep): string {
+  if (s.triggerKind === "manual") return "Started by hand, it brings no data.";
+  if (s.triggerKind && TAKES_SAMPLES.has(s.triggerKind)) return "Open that step and load a sample event to list its fields.";
+  if (s.isTrigger) return "Its fields show here after a run that brings some.";
+  if (s.sample !== undefined) return "What it gave has no fields.";
+  return s.testable ? "Test that step to list its fields." : "Run the workflow once to list its fields.";
 }
 
 /**
@@ -3404,7 +3420,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   return (
     <div data-testid="code-upstream-refs">
       <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-        Data in scope
+        What your code can read
       </label>
       <div
         className="rounded-lg px-2 py-1.5 space-y-1"
@@ -3444,9 +3460,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
                 </div>
               ) : (
                 <p className="pl-2 text-[9px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {s.isTrigger
-                    ? "No sample yet — catch or paste one via a field's {} picker."
-                    : "Test that step to list its fields."}
+                  {howToListFields(s)}
                 </p>
               )}
             </div>
@@ -3454,11 +3468,15 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
         })}
       </div>
       <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        Click to copy a reference, then paste it into the snippet.
+        Click one to copy it.
       </p>
     </div>
   );
 }
+
+/** What a Code step does, for people; the catalog's own description is written for agents. */
+const CODE_SUMMARY = "Runs your code on what the steps before it gave, and hands on what you return.";
+const DOCS_CODE = `${DOCS_URL}/build/steps/#writing-code`;
 
 function CodeNodeEditor({
   nodeId,
@@ -3557,11 +3575,12 @@ function CodeNodeEditor({
         className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
         style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       >
-        Write an (async) function body. Read an earlier step as{" "}
-        <span className="font-mono">steps.&lt;stepId&gt;.body.&lt;field&gt;</span>{" "}and the firing event as{" "}
-        <span className="font-mono">trigger</span>; <span className="font-mono">await</span> is allowed.{" "}
-        <span className="font-mono">return</span>{" "}a value — it becomes this step&apos;s output, read
-        downstream as <span className="font-mono">{`{{${nodeId}.path}}`}</span>.
+        Later steps read what you <span className="font-mono">return</span> as{" "}
+        <span className="font-mono">{`{{${nodeId}.…}}`}</span>. <span className="font-mono">await</span> works. No network, no
+        files, 5 seconds at most.{" "}
+        <a href={DOCS_CODE} target="_blank" rel="noreferrer noopener" className="underline" style={{ color: "var(--orchestr-ink)" }}>
+          More about code
+        </a>
       </p>
     </div>
   );
@@ -3931,7 +3950,7 @@ function ConnectionSelectField({
                 <option value="">Not chosen — decided when it runs</option>
                 {offered.map((c) => (
                   <option key={c.id} value={c.id} style={{ background: "var(--orchestr-surface-card)" }}>
-                    {connectionLabel(c)}
+                    {connectionLabel(c, offered)}
                   </option>
                 ))}
               </select>
@@ -4159,7 +4178,7 @@ function AgentEditor({
         className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
         style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       >
-        Give the agent <strong>tools</strong> by wiring action nodes to the agent&apos;s{" "}
+        Give the agent <strong>tools</strong> by wiring action steps to the agent&apos;s{" "}
         <strong>tools</strong>{" "}handle (the AI-tinted socket at its base) — each becomes a tool it can call
         and return from. The agent&apos;s reply flows on from its normal output.
       </p>
@@ -5151,7 +5170,7 @@ export default function IrNodeInspector({
             className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
           >
-            {schema.description}
+            {isCode ? CODE_SUMMARY : schema.description}
           </p>
         )}
         {nodeIsTrigger(node) && (
@@ -5370,7 +5389,7 @@ export default function IrNodeInspector({
           </p>
         )}
         {/* Only explained when the {} button is actually on screen, i.e. when earlier steps exist. */}
-        {!isBroken && upstream.length > 0 && (
+        {!isBroken && !isCode && upstream.length > 0 && (
           <p className="text-[10px] mt-2 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                 containing an HTML entity (swc #11568). */}

@@ -12,16 +12,18 @@ import {
   type Guard,
   scopeStart,
 } from '../runtime/dag-plan';
-import { itemVarOf } from '../runtime/run-names';
+import { PlanRoom, PlanTooLarge } from '../runtime/plan-size';
+import { itemVarOf, VARS_NAME } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
-import { assertNoVarsRef } from './vars-ref';
+import { readFromRun } from './vars-ref';
 import {
   INTERNAL_ACTION_TYPE,
   PUBLIC_ACTION_TYPE,
   compileIfCondition,
   compileNativeCondition,
+  isCodeNode,
   isIfNode,
   isTriggerNode,
   makeTranslator,
@@ -88,6 +90,11 @@ export function isLoopBodyEdge(edge: IREdge, loopIds: ReadonlySet<string>): bool
   return loopIds.has(edge.source_node_id) && edge.source_port === LOOP_BODY_PORT;
 }
 
+/** `ir` with no error output wired, so that no step has an error path of its own. */
+export function withoutErrorOutputs(ir: WorkflowIR): WorkflowIR {
+  return { ...ir, edges: ir.edges.filter((e) => edgePortType(e) !== ERROR_PORT_TYPE) };
+}
+
 /** The single agent-type predicate (mirrors `isIfNode`); its tools peel from `port_type:'tool'` edges. */
 function isAgentNode(node: IRNode): boolean {
   return node.node_type === ORCHESTR_AGENT;
@@ -103,7 +110,7 @@ function loopModeOf(node: IRNode): 'items' | 'while' {
 }
 
 /** The single switch-type predicate (mirrors `isIfNode`); a flat N-way router, no nested scope. */
-function isSwitchNode(node: IRNode): boolean {
+export function isSwitchNode(node: IRNode): boolean {
   return node.node_type === ORCHESTR_SWITCH;
 }
 
@@ -111,12 +118,26 @@ function isSwitchNode(node: IRNode): boolean {
  * Compile a `WorkflowIR` to a flat `DagPlan`.
  * @param enclosingWorkflowId Id of the workflow being compiled — a `orchestr:call_workflow` tool
  *   pointing at it is a hard error; undefined skips the check.
+ * @param room What the plan may come to, past which it is refused before its copies are made; null for any size.
  */
-export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: string): DagPlan {
-  for (const node of ir.nodes) {
-    assertStepKeyId(node.id);
-    assertNoVarsRef(node);
-  }
+export function compileWorkflowIrDag(
+  ir: WorkflowIR,
+  enclosingWorkflowId?: string,
+  room: PlanRoom | null = new PlanRoom(),
+): DagPlan {
+  return compileFilling(ir, enclosingWorkflowId, room);
+}
+
+/** What hands on a step's values: the compiler's own translator, or whoever wants to see them. */
+type FillerFor = (node: IRNode) => (value: unknown) => unknown;
+
+function compileFilling(
+  ir: WorkflowIR,
+  enclosingWorkflowId: string | undefined,
+  room: PlanRoom | null,
+  seenBy?: FillerFor,
+): DagPlan {
+  for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
   const nameToId = new Map(ir.nodes.map((n) => [n.name, n.id]));
   const triggerIds = new Set(ir.nodes.filter(isTriggerNode).map((n) => n.id));
@@ -155,20 +176,10 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
       !skipped(e.source_node_id) &&
       !skipped(e.target_node_id),
   );
-  // Agent tool edges (invariant #14): `port_type: 'tool'` binds the target as a tool.
-  const toolEdges = ir.edges.filter(
-    (e) =>
-      edgePortType(e) === AGENT_TOOL_PORT_TYPE &&
-      byId.has(e.source_node_id) &&
-      byId.has(e.target_node_id) &&
-      !skipped(e.source_node_id) &&
-      !skipped(e.target_node_id) &&
-      isAgentNode(byId.get(e.source_node_id)!),
-  );
-  const lowering = lowerOnce(
-    (nodeId) => makeTranslator(nameToId, triggerIds, jsonReferent(nodeId)),
-    enclosingWorkflowId,
-  );
+  const toolEdges = ir.edges.filter((e) => bindsTool(e, byId));
+  const translatorFor: FillerFor = ({ id, name }) =>
+    makeTranslator(nameToId, triggerIds, jsonReferent(id), (text) => readFromRun(text, { id, name }));
+  const lowering = lowerOnce(seenBy ?? translatorFor, enclosingWorkflowId, room);
 
   return buildScopedDag(
     ir.name || 'workflow',
@@ -183,30 +194,90 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
   );
 }
 
+/** Whether `edge` binds its target to an agent as a tool (invariant #14); a trigger's never does. */
+function bindsTool(edge: IREdge, byId: ReadonlyMap<string, IRNode>): boolean {
+  if (edgePortType(edge) !== AGENT_TOOL_PORT_TYPE) return false;
+  const [from, to] = [byId.get(edge.source_node_id), byId.get(edge.target_node_id)];
+  return !!from && !!to && !isTriggerNode(from) && !isTriggerNode(to) && isAgentNode(from);
+}
+
+/** Each step of a document with the values a run fills references in, as compiling it hands them on. Of a document that can't be compiled, each step on its own, but for those that can't be; and of one too large for a run too, a tool there as the step it may be as well: no value a run fills is missed, though one it doesn't may be among them. */
+export function valuesFilledIn(ir: {
+  nodes?: unknown;
+  edges?: unknown;
+}): Array<{ node: IRNode; values: unknown[] }> {
+  const filled = new Map<IRNode, unknown[]>();
+  const recorderFor: FillerFor = (node) => {
+    const values = filled.get(node) ?? [];
+    filled.set(node, values);
+    return (value) => {
+      values.push(value);
+      return value;
+    };
+  };
+  const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+  const nodes = records(ir.nodes) as IRNode[];
+  let tooLarge = false;
+  try {
+    compileFilling(ir as WorkflowIR, undefined, new PlanRoom(), recorderFor);
+    return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
+  } catch (err) {
+    filled.clear();
+    tooLarge = err instanceof PlanTooLarge;
+  }
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
+  const tools = new Set(toolEdges.map((e) => e.target_node_id));
+  const lowering = lowerOnce(recorderFor, undefined, null);
+  return nodes.flatMap((node) => {
+    // Nothing of these two is filled, and a Code step's text would be translated for nothing.
+    if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values: [] }];
+    const isTool = tools.has(node.id);
+    const asTool = isTool && lowers(() => lowering.tool(node));
+    const asStep = (!isTool || tooLarge) && lowers(() => lowering.step(node, []));
+    return asTool || asStep ? [{ node, values: filled.get(node) ?? [] }] : [];
+  });
+}
+
+function lowers(lower: () => unknown): boolean {
+  try {
+    lower();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** What each step and agent tool compiles to, wherever in the plan it stands. */
 interface Lowering {
   step(node: IRNode, guards: Guard[]): DagNode;
   tool(node: IRNode): DagAgentTool;
+  room: PlanRoom | null;
 }
 
 // Error lanes repeat every step they share, so each is worked out once and only its own guards, body, tools and lane differ.
 function lowerOnce(
-  translatorFor: (nodeId: string) => (value: unknown) => unknown,
+  translatorFor: FillerFor,
   enclosingWorkflowId: string | undefined,
+  room: PlanRoom | null,
 ): Lowering {
   const steps = new Map<IRNode, DagNode>();
   const tools = new Map<IRNode, DagAgentTool>();
   return {
     step(node, guards) {
-      const known = steps.get(node) ?? buildDagNode(node, translatorFor(node.id), [], enclosingWorkflowId);
+      const known = steps.get(node) ?? {
+        ...buildDagNode(node, translatorFor(node), [], enclosingWorkflowId),
+        ...(node.name ? { name: node.name } : {}),
+      };
       steps.set(node, known);
       return { ...known, guards };
     },
     tool(node) {
-      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node.id), enclosingWorkflowId);
+      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node), enclosingWorkflowId);
       tools.set(node, known);
       return { ...known };
     },
+    room,
   };
 }
 
@@ -307,6 +378,18 @@ function assertNoCycle(nodes: IRNode[], mainEdges: IREdge[], byId: Map<string, I
     400,
     { node_id: cycle[0] },
   );
+}
+
+/** The steps of an error output, with the wires between them. */
+interface Lane {
+  starts: string[];
+  nodes: IRNode[];
+  main: IREdge[];
+  error: IREdge[];
+  tool: IREdge[];
+  /** How many steps it puts in the plan at least, and how many wires that lead to one. */
+  steps: number;
+  wires: number;
 }
 
 /**
@@ -499,13 +582,11 @@ function buildScopedDag(
   }
 
   // ── Attach each source's error lane (recursively compiled; its roots ungated) ───
-  const errorSourceIds = [...new Set(structErrorEdges.map((e) => e.source_node_id))];
-  const laneStartsOf = (srcId: string): string[] =>
-    structErrorEdges.filter((e) => e.source_node_id === srcId).map((e) => e.target_node_id);
+  const laneStartsBySource = successorsOf(structErrorEdges);
   // A lane holding its own source would peel the same lane again without end.
-  for (const srcId of errorSourceIds) {
+  for (const [srcId, starts] of laneStartsBySource) {
     if (nodeById.has(srcId)) continue;
-    const way = wayTo(srcId, laneStartsOf(srcId), fullSucc);
+    const way = wayTo(srcId, starts, fullSucc);
     if (way.length === 0) continue;
     const back = [srcId, ...way];
     const intoBody = back.findIndex((from, i) =>
@@ -521,7 +602,7 @@ function buildScopedDag(
       { node_id: srcId },
     );
   }
-  const errorSources = errorSourceIds.map((srcId) => {
+  const errorSources = [...laneStartsBySource.keys()].map((srcId) => {
     const source = nodeById.get(srcId);
     if (
       !source ||
@@ -536,19 +617,45 @@ function buildScopedDag(
     }
     return source;
   });
-  for (const source of errorSources) {
-    const laneStarts = laneStartsOf(source.id);
-    const laneIds = new Set([...reachable(laneStarts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
+  // Sources wired to the same first steps share one lane: what is in it is gathered once.
+  const lanes = new Map<string, Lane>();
+  const laneOf = (starts: string[]): Lane => {
+    const key = JSON.stringify(starts);
+    const known = lanes.get(key);
+    if (known) return known;
+    const ids = new Set([...reachable(starts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
+    const within = (e: IREdge): boolean => ids.has(e.source_node_id) && ids.has(e.target_node_id);
+    const main = scopeMain.filter(within);
+    const lane = {
+      starts,
+      nodes: nodes.filter((n) => ids.has(n.id)),
+      main,
+      error: scopeErr.filter(within),
+      tool: scopeTool.filter(within),
+      steps: [...ids].filter((lid) => !toolTargets.has(lid)).length,
+      wires: main.filter((e) => !startsBody(e)).length,
+    };
+    lanes.set(key, lane);
+    return lane;
+  };
+  let [steps, wires] = [0, 0];
+  // All of them are counted before the first copy is made.
+  const laneBySource = errorSources.map((source) => {
+    const lane = laneOf(laneStartsBySource.get(source.id)!);
+    lowering.room?.assertHolds((steps += lane.steps), (wires += lane.wires));
+    return { source, lane };
+  });
+  for (const { source, lane } of laneBySource) {
     source.onErrorBranch = buildScopedDag(
       `${id}#${source.id}:error`,
-      nodes.filter((n) => laneIds.has(n.id)),
-      scopeMain,
-      scopeErr,
-      scopeTool,
+      lane.nodes,
+      lane.main,
+      lane.error,
+      lane.tool,
       byId,
       irIndex,
       lowering,
-      laneStarts,
+      lane.starts,
     );
   }
 
@@ -568,6 +675,7 @@ function flattenDag(
   lowering: Lowering,
   entries: readonly string[],
 ): DagPlan {
+  lowering.room?.take(nodes.length, edges.length);
   const present = new Set(nodes.map((n) => n.id));
   const guardsByTarget = new Map<string, Guard[]>();
   const indegree = new Map<string, number>(nodes.map((n) => [n.id, 0]));
@@ -677,6 +785,13 @@ function buildForEachNode(
   // Read before its references are filled in, so what they hold never changes what the list is.
   const items = translate(listWrittenIn(rawItems) ?? rawItems) as string | unknown[];
   const itemVar = itemVarOf(node.parameters);
+  if (itemVar === VARS_NAME) {
+    throw new DomainError(
+      `Loop "${node.name}" can't call its item "${itemVar}": a run keeps the workflow's variables under that name.`,
+      400,
+      { node_id: node.id },
+    );
+  }
   const body = { id: `${node.id}:body`, nodes: [] };
   return { kind: 'forEach', id: node.id, name: node.name, items, itemVar, body, guards };
 }

@@ -20,7 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# A model that writes four words a second for a minute. The composer gives the program it starts no address but Anthropic's, so this one is handed over as that starts.
+# A model that writes four words a second for a minute. Its address is known only once it listens, so the program the composer starts is handed it as that starts.
 cat >"$dir/model.cjs" <<'JS'
 const child = require('node:child_process');
 const { createServer } = require('node:http');

@@ -13,6 +13,7 @@
   },
   "scripts": {
     "check": "pnpm -r --workspace-concurrency=1 check",
+    "check:but-e2e": "pnpm -r --workspace-concurrency=1 --filter '!sarati' --filter '!@sarati/service' check && pnpm --filter @sarati/service check:but-e2e",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
     "test": "pnpm -r test",

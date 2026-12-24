@@ -9,10 +9,10 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { LIVE_RUNS_PER_HOUR } from '../src/mcp/live-run-consent.service';
 import { irNode } from './support/golden-docs';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** A live run over MCP its workspace has no room for never ran, so it spends nothing an MCP caller is held to (real client, DBOS off). */
@@ -78,15 +78,7 @@ describe('run limits over MCP: a refused live run spends nothing (e2e, real clie
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1,'rl@e2e.local','RL',now(),now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1,'RL Org',false,now(),now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(),$1,$2,'owner',now())`,
-      [orgId, userId],
-    );
-    await seedDefaultEnvironments(db, orgId);
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'RL Org' });
     await db.query(
       `INSERT INTO api_keys (id,user_id,org_id,name,key_hash,prefix,scopes,created_at)
        VALUES (gen_random_uuid(),$1,$2,'all',$3,'ork_rl_mcp_a',$4,now())`,

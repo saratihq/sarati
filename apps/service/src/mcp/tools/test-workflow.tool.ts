@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 
-import { principalScopes } from '../../auth/principal';
+import { isTeamKey, principalScopes } from '../../auth/principal';
 import type { ApiScope } from '../../auth/scopes';
 import { scopeSatisfied } from '../../auth/scopes';
 import { DomainError } from '../../common/domain-error';
-import { CANNOT_POLL_NOTE, mayReadRuns } from '../../runs/run-read-access';
+import { dryRunFor, starterOf } from '../../runs/run-access';
+import { cannotPollNote, mayReadRuns } from '../../runs/run-read-access';
 import { RunsService } from '../../runs/runs.service';
+import { holdsAccountsBack, type DryRun } from '../../runtime/dry-run';
 import type { RunHandle, RunOutcome, RunResult } from '../../runtime/run-plan';
 import { WorkflowsReadService } from '../../workflows/workflows-read.service';
 import { WorkflowAccessService } from '../../workflows/workflow-access.service';
@@ -59,9 +61,9 @@ const Output = z.object({
   status: z.string().describe('`running` means it outlived the wait — poll with orchestr_get_run.'),
   dry_run: z.boolean(),
   credentials_used: z
-    .literal('personal_pool')
+    .enum(['personal_pool', 'none'])
     .describe(
-      "A test resolves connections from the caller's own pool, never an environment's slots, so a passing test does not prove the workflow will run in production.",
+      "A test resolves connections from the caller's own pool, never an environment's slots, so a passing test does not prove the workflow will run in production. `none`: this credential may not use accounts, so every step that needs one was left out.",
     ),
   steps: z
     .array(Step)
@@ -95,9 +97,10 @@ function stepsOf(result: RunResult): z.infer<typeof Step>[] {
 export class TestWorkflowTool implements McpTool {
   readonly name = 'orchestr_test_workflow';
   readonly scope: ApiScope = 'run:dry';
+  readonly openToTeamKeys = true;
   readonly title = 'Test a workflow';
   readonly description =
-    'Run a workflow to see what it does. Dry by default: mutating HTTP on the SDK rail is stubbed and Composio execution is skipped entirely — but GET and HEAD still hit real third-party systems with real credentials, and a step with no account to run as stops the run, as it would a real one. It resolves connections from your own pool, not an environment, so a passing test does not prove the workflow will run in production. Firing for real needs dry_run: false plus the confirmation_token from a dry run of the same document.';
+    'Run a workflow to see what it does. Dry by default: mutating HTTP on the SDK rail is stubbed and Composio execution is skipped entirely — but GET and HEAD still hit real third-party systems with real credentials, unless this credential may not use accounts, when each step that needs one is left out and says so, and a step with no account to run as stops the run, as it would a real one. It resolves connections from your own pool, not an environment, so a passing test does not prove the workflow will run in production. Firing for real needs dry_run: false plus the confirmation_token from a dry run of the same document.';
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -116,7 +119,7 @@ export class TestWorkflowTool implements McpTool {
 
   async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const args = Input.parse(input);
-    const dryRun = args.dry_run !== false;
+    const dryRun = dryRunFor(ctx.principal, args.dry_run !== false);
     const ir = await this.documentFor(args, ctx);
 
     const spent = dryRun ? [] : this.authorizeLiveRun(ctx, args.confirmation_token, ir);
@@ -131,6 +134,7 @@ export class TestWorkflowTool implements McpTool {
         dryRun,
         awaitMs: args.await_ms ?? DEFAULT_AWAIT_MS,
         authored: args.workflow_ir !== undefined,
+        startedBy: starterOf(ctx.principal),
       }),
     );
 
@@ -181,7 +185,7 @@ export class TestWorkflowTool implements McpTool {
 
   private report(
     outcome: RunOutcome,
-    dryRun: boolean,
+    dryRun: DryRun,
     ctx: McpCallContext,
     ir: unknown,
   ): z.infer<typeof Output> {
@@ -190,14 +194,16 @@ export class TestWorkflowTool implements McpTool {
     return {
       run_id: outcome.run_id ?? '',
       status: running ? 'running' : 'completed',
-      dry_run: dryRun,
-      credentials_used: 'personal_pool',
+      dry_run: Boolean(dryRun),
+      credentials_used: holdsAccountsBack(dryRun) ? 'none' : 'personal_pool',
       steps,
       output_summary: running ? null : outcome.outputs,
-      // A fresh dry run is what licenses the next live one, so the token rides its result.
-      ...(dryRun ? { confirmation_token: this.consent.issue(ctx.principal.user.id, ir) } : {}),
+      // A fresh dry run is what licenses the next live one, so the token rides its result, for one who may fire it.
+      ...(dryRun && !isTeamKey(ctx.principal)
+        ? { confirmation_token: this.consent.issue(ctx.principal.user.id, ir) }
+        : {}),
       ...(running && mayReadRuns(ctx.principal) ? { poll_with: 'orchestr_get_run' } : {}),
-      ...(running && !mayReadRuns(ctx.principal) ? { note: CANNOT_POLL_NOTE } : {}),
+      ...(running && !mayReadRuns(ctx.principal) ? { note: cannotPollNote(ctx.principal) } : {}),
     };
   }
 }

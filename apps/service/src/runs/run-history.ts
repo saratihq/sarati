@@ -14,6 +14,11 @@ export function sampleSource(alias: string): string {
   return `${alias}.workflow_id IS NOT NULL AND ${alias}.status = 'completed' AND ${alias}.outputs IS NOT NULL`;
 }
 
+/** SQL test that no key and no agent started the run `alias`: a person did, or a trigger, or it is too old to say. */
+export function notByAKey(alias: string): string {
+  return `COALESCE(${alias}.started_by_kind, 'person') = 'person'`;
+}
+
 /** The CTE `tree`: the run `root` names and every run it called, through `parent_run_id`. */
 export function treeOf(root: string): string {
   return `WITH RECURSIVE tree AS (

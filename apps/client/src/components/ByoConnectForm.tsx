@@ -1,17 +1,20 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Check, ChevronLeft, Copy, Search } from "lucide-react";
 import * as api from "@/api/client";
-import type { ByoOAuthClient } from "@/api/client";
+import type { ByoOAuthClient, Connection, SameOAuthApp } from "@/api/client";
+import { deleteConnection } from "@/api/environments";
 import {
   connectByoOAuth,
   personalTokenOf,
   shapeDirectCredential,
   type ByoApp,
 } from "@/lib/byoConnect";
-import { toast } from "@/lib/toast";
+import { accountLabel, activeConnections, appDisplayName } from "@/lib/connections";
+import { pointAt, retireReplaced } from "@/lib/replaceConnection";
+import { toast, type ToastKind } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import NodeIcon from "./NodeIcon";
@@ -20,6 +23,9 @@ import NodeIcon from "./NodeIcon";
 export default function ByoConnectForm({
   apps,
   envProviders,
+  replaces,
+  connections,
+  settled,
   onConnected,
   onBack,
 }: {
@@ -27,12 +33,22 @@ export default function ByoConnectForm({
   apps: ByoApp[];
   /** App slugs that also have an env-configured OAuth app (offer our one-click). */
   envProviders: Set<string>;
-  /** New connection stored — refresh the list. */
+  /** The connection a new one takes the place of, as it stands now: its app's form opens at once. */
+  replaces?: Connection;
+  /** The person's connections as last listed. */
+  connections: Connection[];
+  /** The connections since removed or found working outside this form. */
+  settled: ReadonlySet<string>;
+  /** A connection stored, or its state changed — refresh the list. */
   onConnected: () => void;
   /** Optional "back to the managed grid" affordance (cloud only). */
   onBack?: () => void;
 }) {
-  const [chosen, setChosen] = useState<ByoApp | null>(null);
+  const [chosen, setChosen] = useState<ByoApp | null>(
+    () => (replaces ? appToReconnect(replaces, apps) : null),
+  );
+  // Only the form its Reconnect opened takes its place, never another app's.
+  const [replacing, setReplacing] = useState(chosen !== null);
 
   if (!chosen) {
     return <AppPicker apps={apps} onPick={setChosen} onBack={onBack} />;
@@ -41,10 +57,24 @@ export default function ByoConnectForm({
     <AppCredentialForm
       app={chosen}
       hasEnvProvider={envProviders.has(chosen.slug)}
-      onBack={() => setChosen(null)}
+      replaces={replacing ? replaces : undefined}
+      connections={connections}
+      settled={settled}
+      onBack={() => {
+        setChosen(null);
+        setReplacing(false);
+      }}
       onConnected={onConnected}
+      onReplaced={() => setReplacing(false)}
     />
   );
+}
+
+/** The app whose form a connection is made again in: one made by a sign-in gets that form, whatever its app takes here. */
+function appToReconnect({ provider, auth_type }: Connection, apps: ByoApp[]): ByoApp | null {
+  const app = apps.find(({ slug }) => slug === provider);
+  if (auth_type !== "oauth2" || app?.scheme.type === "oauth2") return app ?? null;
+  return { slug: provider, name: app?.name ?? appDisplayName(provider), scheme: { type: "oauth2", scopes: [] } };
 }
 
 /** Searchable list of BYO-able apps. */
@@ -154,42 +184,79 @@ function AppPicker({
   );
 }
 
-/** How an OAuth app is connected: through the operator's app, with a token made in it, or through the person's own app. */
-type OAuthWay = "sign-in" | "token" | "own-app";
+/** How an OAuth app is connected: through the person's own app as kept, the operator's app, a token made in it, or the person's own app newly entered. */
+type OAuthWay = "again" | "sign-in" | "token" | "own-app";
+
+/** The way a connection was made. */
+function wayOf({ auth_type, oauth_client }: Connection): OAuthWay {
+  if (auth_type === "token") return "token";
+  if (!oauth_client) return "sign-in";
+  return oauth_client.client_id ? "again" : "own-app";
+}
+
+/** How a try went, said in the form itself. */
+interface Outcome {
+  kind: ToastKind;
+  title: string;
+  text?: string;
+  /** The old connection `text` is about: once that is gone, only the title holds. */
+  about?: string;
+}
+
+/** The connection a form saved last, by the credential entered for it. */
+interface Saved {
+  connection: Connection;
+  entered: string;
+  works: boolean;
+  outcome: Outcome;
+}
 
 /** The per-app credential form, rendered from the app's auth scheme. */
 function AppCredentialForm({
   app,
   hasEnvProvider,
+  replaces,
+  connections,
+  settled,
   onBack,
   onConnected,
+  onReplaced,
 }: {
   app: ByoApp;
   hasEnvProvider: boolean;
+  replaces?: Connection;
+  connections: Connection[];
+  settled: ReadonlySet<string>;
   onBack: () => void;
   onConnected: () => void;
+  /** A new connection was saved for `replaces`: what is saved next stands for itself. */
+  onReplaced: () => void;
 }) {
   const { scheme } = app;
   const personalToken = personalTokenOf(app);
-  const [displayName, setDisplayName] = useState("");
+  const [displayName, setDisplayName] = useState(replaces?.display_name ?? "");
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  // One way at a time, the easiest first; the others are links.
+  const kept = replaces?.oauth_client;
+  // One way at a time, the one it was made by or else the easiest first; the others are links.
   const oauthWays: OAuthWay[] =
     scheme.type === "oauth2"
       ? [
+          ...(kept?.client_id ? (["again"] as const) : []),
           ...(hasEnvProvider ? (["sign-in"] as const) : []),
           ...(personalToken ? (["token"] as const) : []),
           "own-app",
         ]
       : [];
-  const [oauthWay, setOauthWay] = useState(oauthWays[0]);
+  const [picked, setPicked] = useState<OAuthWay>();
+  const oauthWay = [picked, replaces && wayOf(replaces)].find((way) => way && oauthWays.includes(way)) ?? oauthWays[0];
   const wayLabels: Record<OAuthWay, string> = {
+    again: "Sign in through your own OAuth app again",
     "sign-in": `Sign in with ${app.name} instead`,
     token: "Paste a token instead",
-    "own-app": "Use your own OAuth app →",
+    "own-app": kept?.client_id ? "Change your OAuth app’s details →" : "Use your own OAuth app →",
   };
   const [own, setOwn] = useState<ByoOAuthClient>(() => ({
     client_id: "",
@@ -198,67 +265,155 @@ function AppCredentialForm({
     token_url: scheme.type === "oauth2" ? (scheme.tokenUrl ?? "") : "",
     scopes: scheme.type === "oauth2" ? scheme.scopes : [],
     use_pkce: true,
+    ...kept,
   }));
-  const [scopesText, setScopesText] = useState(
-    scheme.type === "oauth2" ? scheme.scopes.join(" ") : "",
-  );
+  const [scopesText, setScopesText] = useState((own.scopes ?? []).join(" "));
+
+  const [last, setLast] = useState<Saved | null>(null);
+  const [notice, setNotice] = useState<Outcome | null>(null);
+  // The next one saved here takes the place of one that isn't known to work, as with Reconnect.
+  const unsettled = last && !last.works ? last : null;
+  const old = replaces ?? unsettled?.connection;
+
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+
+  // The answer can come after the dialog was closed.
+  const sayElsewhere = (subject: string, { kind, title, text }: Outcome) => {
+    if (!shown.current) toast.about(subject, kind, title, text);
+  };
+  const say = (outcome: Outcome) => {
+    setNotice(outcome);
+    sayElsewhere(app.slug, outcome);
+  };
+  const remember = (saved: Saved) => {
+    setLast(saved);
+    sayElsewhere(saved.connection.id, saved.outcome);
+  };
+
+  const refuse = (kept: Connection, why = "") => {
+    const reason = why && !/[.!?]$/.test(why) ? `${why}.` : why;
+    say({
+      kind: "error",
+      title: `${app.name} isn't ${replaces ? "reconnected" : "connected"}`,
+      text: `${reason} Nothing changed: ${pointAt(kept)} is still there.`.trim(),
+    });
+  };
+
+  const credential = shapeDirectCredential(scheme, { token, username, password });
+  const entered = JSON.stringify(credential);
+  const checksAgain = unsettled !== null && unsettled.entered === entered;
+
+  const clear = () => {
+    setToken("");
+    setUsername("");
+    setPassword("");
+    setDisplayName("");
+    setOwn((before) => ({ ...before, client_secret: "" }));
+  };
+  // Removed or found working under Connected: nothing said of it holds, and its key isn't entered twice.
+  if (last && settled.has(last.connection.id)) {
+    setLast(null);
+    if (entered === last.entered) clear();
+  }
+
+  /** `before` is the one it takes the place of; `named` where nobody was asked for a name: it gets that one's. */
+  const connected = async (connection: Connection, before?: Connection, named?: boolean) => {
+    const stays = before ? await retireReplaced(before, connection.id, named) : null;
+    const title = `Connected ${app.name}`;
+    const outcome: Outcome = stays
+      ? { kind: "warning", title, text: `The old connection is still there. ${stays}`, about: before?.id }
+      : { kind: "success", title };
+    remember({ connection, entered, works: true, outcome });
+    clear();
+    onReplaced();
+  };
+
+  // Says a pasted key works only once its app was asked. It is saved whatever the answer, except that one the app refuses never takes another's place.
+  const settle = async (connection: Connection, before?: Connection) => {
+    const check = await api.testConnection(connection.id).catch((e: unknown) => {
+      if (api.isGone(e)) throw e;
+      return null;
+    });
+    if (check?.ok) return connected(connection, before);
+    const saved = { connection, entered, works: false };
+    if (check && check.status !== "active") {
+      const removed = before && (await deleteConnection(connection.id).then(() => true, () => false));
+      if (removed) return refuse(before, check.detail);
+      const text = [check.detail, !replaces && "It takes this one's place."].filter(Boolean).join(" ");
+      return remember({ ...saved, outcome: { kind: "error", title: `${app.name} is saved, but doesn't work`, text } });
+    }
+    const why = check?.detail ?? "It couldn't be checked just now. Test it under Connected.";
+    const stays = replaces || (before && (await retireReplaced(before, connection.id)));
+    const text = stays ? `${why} The old connection stays until you remove it.` : why;
+    remember({ ...saved, outcome: { kind: "warning", title: `${app.name} is saved`, text } });
+    onReplaced();
+  };
+
+  const saveNew = async (name: string, before?: Connection) => {
+    const connection = await api.createTokenConnection({ provider: app.slug, credential, display_name: name || undefined });
+    if (!before) onConnected();
+    await settle(connection, before);
+  };
+
+  const checkAgain = async ({ connection }: Saved, name: string) => {
+    try {
+      const named = name === (connection.display_name ?? "") ? connection : await api.renameConnection(connection.id, name || null);
+      await settle(named, replaces);
+    } catch (e) {
+      if (!api.isGone(e)) throw e;
+      // Removed elsewhere since, while its key is still in the form.
+      await saveNew(name, replaces);
+    }
+  };
 
   // Creates a token connection (apiKey / basic / custom / a personal token), then probes it for an immediate verdict.
   const saveToken = async () => {
-    const credential = shapeDirectCredential(scheme, {
-      token,
-      username,
-      password,
-    });
     if (!credential || busy) return;
     setBusy(true);
+    setNotice(null);
+    const name = displayName.trim();
     try {
-      const conn = await api.createTokenConnection({
-        provider: app.slug,
-        credential,
-        display_name: displayName.trim() || undefined,
-      });
-      toast.success(`Connected ${app.name}`, displayName.trim() || undefined);
+      await (checksAgain ? checkAgain(unsettled, name) : saveNew(name, old));
       onConnected();
-      try {
-        const res = await api.testConnection(conn.id);
-        if (!res.ok)
-          toast.warning(`${app.name} saved, but the check failed`, res.detail);
-      } catch {
-        /* the connection is saved regardless; the band's Test can re-check */
-      }
     } catch (e) {
-      toast.error(
-        `Couldn't connect ${app.name}`,
-        e instanceof Error ? e.message : undefined,
-      );
+      say({ kind: "error", title: `Couldn't connect ${app.name}`, text: e instanceof Error ? e.message : undefined });
     } finally {
       setBusy(false);
     }
   };
 
-  const startOAuth = async (ownClient?: ByoOAuthClient) => {
+  const startOAuth = async (ownClient?: ByoOAuthClient | SameOAuthApp) => {
     if (busy) return;
     setBusy(true);
+    setNotice(null);
     try {
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
-        toast.success(`Connected ${app.name}`);
+        await connected(outcome.connection, old, true);
         onConnected();
       } else if (outcome.reason === "blocked") {
-        toast.error(
-          "Sign-in popup was blocked",
-          "Allow popups for this site, then try again.",
-        );
+        say({ kind: "error", title: "Sign-in popup was blocked", text: "Allow popups for this site, then try again." });
       } else if (outcome.reason === "start-failed") {
-        toast.error(`Couldn't start connecting ${app.name}`, outcome.message);
+        say({ kind: "error", title: `Couldn't start connecting ${app.name}`, text: outcome.message });
+      } else if (outcome.reason === "superseded") {
+        const kept = replaces ? `; ${pointAt(replaces)} is still there` : "";
+        const text = `Another sign-in took over its window${kept}. If you had approved it already, the new connection shows under Connected.`;
+        say({ kind: "info", title: `${app.name} sign-in stopped`, text });
+        onConnected();
       } else if (outcome.reason === "timeout") {
-        toast.error(`${app.name} sign-in timed out`, "Try again.");
+        say({ kind: "error", title: `${app.name} sign-in timed out`, text: "Try again." });
+      } else if (outcome.message && replaces) {
+        refuse(replaces, outcome.message);
+      } else if (outcome.message) {
+        say({ kind: "error", title: `Couldn't connect ${app.name}`, text: outcome.message });
       } else {
-        toast.info(
-          "Sign-in window closed",
-          `No ${app.name} connection was added.`,
-        );
+        say({ kind: "info", title: "Sign-in window closed", text: `No ${app.name} connection was added.` });
       }
     } finally {
       setBusy(false);
@@ -271,8 +426,20 @@ function AppCredentialForm({
     own.auth_url.trim() !== "" &&
     own.token_url.trim() !== "";
 
-  const tokenValid =
-    shapeDirectCredential(scheme, { token, username, password }) !== null;
+  const saveLabel = checksAgain ? "Check again" : "Connect";
+  const savingLabel = checksAgain ? "Checking…" : "Connecting…";
+
+  const works = last?.works ? connections.find(({ id }) => id === last.connection.id) : undefined;
+  const who = works && (works.display_name || (works.account && accountLabel(works.account)));
+  const said = busy ? null : (notice ?? last?.outcome);
+  const moot = said?.about !== undefined && !connections.some(({ id }) => id === said.about);
+  const outcome = said && (
+    <OutcomeNote
+      kind={moot ? "success" : said.kind}
+      title={!notice && who ? `${said.title} as ${who}` : said.title}
+      text={moot ? undefined : said.text}
+    />
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -290,13 +457,20 @@ function AppCredentialForm({
           className="text-[14px] font-semibold"
           style={{ color: "var(--orchestr-ink)" }}
         >
-          Connect {app.name}
+          {replaces ? "Reconnect" : "Connect"} {app.name}
         </div>
       </div>
+      {replaces && (
+        <Hint>
+          {activeConnections([replaces]).length > 0
+            ? `The new one is added beside ${pointAt(replaces)}, which works again.`
+            : `Once the new one works, it takes the place of ${pointAt(replaces)}.`}
+        </Hint>
+      )}
 
       {/* apiKey / custom / a personal token: one secret field */}
       {(scheme.type === "apiKey" || scheme.type === "custom" || oauthWay === "token") && (
-        <>
+        <CredentialForm onSubmit={saveToken}>
           <Field label={personalToken?.label ?? (scheme.type === "apiKey" ? "API key" : "Secret")}>
             <Input
               type="password"
@@ -305,6 +479,7 @@ function AppCredentialForm({
               onChange={(e) => setToken(e.target.value)}
               placeholder={personalToken ? "Paste your token" : "Paste your key"}
               aria-describedby={personalToken ? "byo-token-hint" : undefined}
+              autoComplete="off"
               data-testid="byo-token"
             />
           </Field>
@@ -321,23 +496,19 @@ function AppCredentialForm({
               {scheme.prefix ? ` with the “${scheme.prefix}” prefix` : ""}.
             </Hint>
           )}
+          {outcome}
           <DisplayNameField value={displayName} onChange={setDisplayName} />
           <div className="flex justify-end pt-1">
-            <Button
-              variant="ai"
-              size="sm"
-              disabled={!tokenValid || busy}
-              onClick={() => void saveToken()}
-            >
-              {busy ? "Connecting…" : "Connect"}
+            <Button type="submit" variant="ai" size="sm" disabled={!credential} focusableWhenDisabled pending={busy}>
+              {busy ? savingLabel : saveLabel}
             </Button>
           </div>
-        </>
+        </CredentialForm>
       )}
 
       {/* basic: username + password */}
       {scheme.type === "basic" && (
-        <>
+        <CredentialForm onSubmit={saveToken}>
           <Field label="Username">
             <Input
               autoFocus
@@ -356,34 +527,48 @@ function AppCredentialForm({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               aria-describedby={scheme.passwordHint ? "byo-password-hint" : undefined}
+              autoComplete="off"
               data-testid="byo-password"
             />
           </Field>
           {scheme.passwordHint && (
             <Hint id="byo-password-hint">{scheme.passwordHint}</Hint>
           )}
+          {outcome}
           <DisplayNameField value={displayName} onChange={setDisplayName} />
           <div className="flex justify-end pt-1">
-            <Button
-              variant="ai"
-              size="sm"
-              disabled={!tokenValid || busy}
-              onClick={() => void saveToken()}
-            >
-              {busy ? "Connecting…" : "Connect"}
+            <Button type="submit" variant="ai" size="sm" disabled={!credential} focusableWhenDisabled pending={busy}>
+              {busy ? savingLabel : saveLabel}
             </Button>
           </div>
-        </>
+        </CredentialForm>
       )}
 
       {/* oauth2: our app (if configured) and/or the user's own client */}
       {scheme.type === "oauth2" && (
         <>
+          {oauthWay !== "token" && outcome}
+          {oauthWay === "again" && replaces && (
+            <>
+              <Hint>
+                Through your own OAuth app, with the client ID{" "}
+                <code className="[overflow-wrap:anywhere]">{kept?.client_id}</code> and the secret saved with it.
+              </Hint>
+              <Button
+                variant="ai"
+                size="sm"
+                pending={busy}
+                onClick={() => void startOAuth({ same_app_as: replaces.id })}
+              >
+                {busy ? "Connecting…" : "Sign in again"}
+              </Button>
+            </>
+          )}
           {oauthWay === "sign-in" && (
             <Button
               variant="ai"
               size="sm"
-              disabled={busy}
+              pending={busy}
               onClick={() => void startOAuth()}
               data-testid="byo-oauth-managed"
             >
@@ -391,8 +576,10 @@ function AppCredentialForm({
             </Button>
           )}
           {oauthWay === "own-app" && (
-            <div className="flex flex-col gap-3 pt-1">
-              {!hasEnvProvider && (
+            <CredentialForm onSubmit={() => startOAuth(own)}>
+              {kept?.client_id ? (
+                <Hint>The client secret is never shown, so enter it again.</Hint>
+              ) : !hasEnvProvider && (
                 <Hint>
                   Register an OAuth app with {app.name}, set its redirect URL to
                   the address below, and paste the client details.
@@ -415,6 +602,7 @@ function AppCredentialForm({
                   onChange={(e) =>
                     setOwn({ ...own, client_secret: e.target.value })
                   }
+                  autoComplete="off"
                   data-testid="byo-client-secret"
                 />
               </Field>
@@ -446,24 +634,18 @@ function AppCredentialForm({
                 />
               </Field>
               <div className="flex justify-end">
-                <Button
-                  variant="ai"
-                  size="sm"
-                  disabled={!ownClientValid || busy}
-                  onClick={() => void startOAuth(own)}
-                  data-testid="byo-oauth-own"
-                >
+                <Button type="submit" variant="ai" size="sm" disabled={!ownClientValid} focusableWhenDisabled pending={busy} data-testid="byo-oauth-own">
                   {busy ? "Connecting…" : "Connect"}
                 </Button>
               </div>
-            </div>
+            </CredentialForm>
           )}
           {oauthWays
             .filter((way) => way !== oauthWay)
             .map((way) => (
               <button
                 key={way}
-                onClick={() => setOauthWay(way)}
+                onClick={() => setPicked(way)}
                 className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
                 style={{ color: "var(--orchestr-accent)" }}
               >
@@ -479,6 +661,42 @@ function AppCredentialForm({
         </Hint>
       )}
     </div>
+  );
+}
+
+const OUTCOME_COLOR: Record<ToastKind, string> = {
+  success: "var(--orchestr-success)",
+  error: "var(--orchestr-danger)",
+  warning: "var(--orchestr-warning)",
+  info: "var(--orchestr-ink)",
+};
+
+function OutcomeNote({ kind, title, text }: Outcome) {
+  return (
+    <div role={kind === "error" ? "alert" : "status"} data-testid="byo-outcome" className="text-[12px] wrap-anywhere">
+      <p className="m-0 font-medium" style={{ color: OUTCOME_COLOR[kind] }}>
+        {title}
+      </p>
+      {text && (
+        <p className="m-0 mt-0.5" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function CredentialForm({ onSubmit, children }: { onSubmit: () => Promise<void>; children: ReactNode }) {
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onSubmit();
+      }}
+    >
+      {children}
+    </form>
   );
 }
 

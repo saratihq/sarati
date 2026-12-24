@@ -10,9 +10,9 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { ir, irEdge, irNode } from './support/golden-docs';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 type Doc = ReturnType<typeof ir>;
@@ -143,15 +143,7 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'size@e2e.local', 'Size', now(), now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, 'Size', false, now(), now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [orgId, userId],
-    );
-    await seedDefaultEnvironments(db, orgId);
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'Size' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'size', $3, 'ork_size', $4, now())`,
@@ -357,21 +349,64 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       await post(`/api/workflows/${id}/publish`, { version_number: 2 }).expect(201);
     }, 30_000);
 
-    it('saved before, one that others call still goes live and runs in them', async () => {
-      const called = irNode('trigger', 'orchestr:tool_trigger', {
-        tool_name: 'large',
-        description: 'Shares a long error path',
-        inputs: [],
-      });
-      const { id } = await stored({ ...large, nodes: [called, ...(large.nodes as Step[]).slice(1)] });
-      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
-      const caller = ir(
+    const called = irNode('trigger', 'orchestr:tool_trigger', {
+      tool_name: 'large',
+      description: 'Shares a long error path',
+      inputs: [],
+    });
+    const callable = (doc: Doc): Doc => ({ ...doc, nodes: [called, ...(doc.nodes as Step[]).slice(1)] });
+    const callerOf = (id: string): Doc =>
+      ir(
         [TRIGGER, irNode('call', 'orchestr:call_workflow', { workflow_id: id })],
         [irEdge('trigger', 'call')],
       );
-      const run = await post('/api/runs/from-ir', { workflow_ir: caller }).expect(201);
+
+    it('saved before, one that others call still goes live and runs in them', async () => {
+      const { id } = await stored(callable(large));
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) }).expect(201);
       expect(run.body).toMatchObject({ outputs: { call: expect.stringMatching(/^a\d+$/) } });
     }, 30_000);
+
+    it('saved before, one others call may come to 20 MB, and its runs still name their steps', async () => {
+      const text = 'x'.repeat(400);
+      const nodes = (large.nodes as Step[]).map((node) => {
+        if (!String(node.id).startsWith('b')) return node;
+        return { ...node, name: `Say ${node.id}`, parameters: { texts: [text], separator: '' } };
+      });
+      const { id } = await stored(callable({ ...large, nodes }));
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      await post('/api/runs/from-ir', { workflow_ir: callerOf(id) }).expect(201);
+      const { rows } = await db.query(
+        `SELECT plan ->> 'truncated' AS cut, (plan ->> 'size_chars')::int AS size, plan -> 'step_names' ->> 'b59' AS named
+           FROM runtime_runs WHERE workflow_id = $1`,
+        [id],
+      );
+      expect(rows).toEqual([{ cut: 'true', size: expect.any(Number), named: 'Say b59' }]);
+      expect(rows[0]!.size).toBeGreaterThan(4 * 1024 * 1024);
+    }, 30_000);
+
+    it('saved before, one others call that comes to more than 50,000 steps no longer goes live, and a call of a live one says why', async () => {
+      const { id, v1 } = await stored(callable(sharedPath(700, 80)));
+      const reason = PLAN_TOO_LARGE.replace('10,000', '50,000');
+      const refused = await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(422);
+      expect(refused.body).toMatchObject({
+        detail: `Version 1 can't run: ${reason}`,
+        code: 'plan_too_large',
+      });
+
+      await db.query(`UPDATE workflows SET active_version_id = $2 WHERE id = $1`, [id, v1]);
+      const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) });
+      expect(run.body.detail).toBe(`Sub-workflow "stored" can't run: ${reason}`);
+      const listed = await as(http().get('/api/workflows/callable-by-steps')).expect(200);
+      const row = (listed.body.workflows as Array<{ workflow_id: string }>).find((w) => w.workflow_id === id);
+      expect(row).toMatchObject({ environments: [{ environment: 'production', unavailable: 'cannot_run' }] });
+    }, 30_000);
+
+    it('is still tested by its AI step alone', async () => {
+      const test = post('/api/runs/test-agent', { workflow_ir: large, node_id: 'a0' });
+      expect((await test.expect(400)).body.detail).toBe('"a0" isn\'t an AI Agent node in this workflow');
+    });
 
     it('is refused with the reason when its copies come to more than 4 MB', async () => {
       const doc = sharedPath(900, 1);
@@ -453,6 +488,24 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
     expect((await test(201).expect(400)).body.detail).toContain(TOO_MANY_CASES);
     await test(200).expect(201);
   });
+
+  it.each(['not one', 'a'.repeat(61)])(
+    'a step whose id is "%s" is tested neither alone nor as an agent',
+    async (id) => {
+      const wrong = 'is invalid — use a short identifier';
+      const [start, step] = row(2).nodes as Step[];
+      const alone = await post('/api/runs/test-step', { node: { ...step, id }, sample_scope: {} }).expect(
+        400,
+      );
+      expect(alone.body.detail).toContain(wrong);
+      const agent = { ...step, id: 'agent', node_type: 'orchestr:agent', parameters: {} };
+      const document = { ...row(2), nodes: [start, agent, { ...step, id }], edges: [] };
+      const asAgent = await post('/api/runs/test-agent', { workflow_ir: document, node_id: 'agent' }).expect(
+        400,
+      );
+      expect(asAgent.body.detail).toContain(wrong);
+    },
+  );
 
   it('a plan sent to run holds the same number of steps', async () => {
     const plan = (count: number) => ({

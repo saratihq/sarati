@@ -146,8 +146,8 @@ export function getNodeTypeLabel(nodeType: string): string {
 export const DIFF_COLORS = {
   added: "var(--orchestr-success)", // success green — exists only on HEAD
   removed: "var(--orchestr-danger)", // danger red — exists only on BASE
-  modifiedOld: "#d18b8b", // muted red — the pre-change version on BASE
-  modifiedNew: "#d8c896", // amber — the post-change version on HEAD
+  modifiedOld: "var(--orchestr-diff-before)", // muted red — the pre-change version on BASE
+  modifiedNew: "var(--orchestr-diff-after)", // amber — the post-change version on HEAD
   neutral: "var(--orchestr-line-strong)", // unchanged / ghost outline in diff mode
   accent: "var(--orchestr-ink-muted)", // edge/“edges” counter
 } as const;

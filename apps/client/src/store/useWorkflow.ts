@@ -13,6 +13,7 @@ import { newestVersion } from "@/lib/branchChanges";
 import { namesLeftBehind, referToCopies } from "@/lib/copiedReferences";
 import { freeStepId } from "@/lib/stepIds";
 import { defaultParamsFromSchema } from "@/lib/constants";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import type {
   ExtractionResult,
   DiscoveredNode,
@@ -202,6 +203,8 @@ interface WorkflowState {
   editFromVersion: number | null;
   /** The version production runs for the workflow open in the editor; null until it is published. */
   editLiveVersion: number | null;
+  /** The workflow being edited is the example, not a copy of it. */
+  editIsExample: boolean;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
   baseVersionId: string | null;
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
@@ -596,6 +599,12 @@ export async function mergeOntoCanvas(
   }
 }
 
+/** What is left to do for a first save that put nothing live; `owner` is null while your role isn't known. */
+function whoTurnsItOn(owner: boolean | null): string {
+  if (owner === null) return "it isn't on yet";
+  return owner ? "publish it to turn it on" : "an owner or admin turns it on";
+}
+
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
   step: "chat",
@@ -621,6 +630,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranchProtected: false,
   editFromVersion: null,
   editLiveVersion: null,
+  editIsExample: false,
   baseVersionId: null,
   branchMoved: null,
   dirty: false,
@@ -644,6 +654,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const session = editSession;
     const left = () => session !== editSession;
     const own = draftOnScreen();
+    const owner = actsAsOwner(useOrgs.getState());
 
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
@@ -673,13 +684,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           templateSlug ? "Saved as a draft" : "Saved on Sarati",
           templateSlug
             ? `"${deployResult.name}" is saved and off — set it up, then publish it`
-            : `"${deployResult.name}" v1 is saved on main — an owner or admin turns it on`,
+            : `"${deployResult.name}" v1 is saved on main — ${whoTurnsItOn(owner)}`,
         );
         return { left: left() };
       }
       toast.success(
         "Created on Sarati",
-        `"${deployResult.name}" is under version control — v1 on main`,
+        `"${deployResult.name}" v1 is on main and live — later saves wait until you publish them`,
       );
       warnInactiveTrigger(deployResult);
       return { left: left() };
@@ -725,6 +736,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editBranch: "main",
       editBranchProtected: false,
       editLiveVersion: null,
+      editIsExample: false,
       baseVersionId: null,
       branchMoved: null,
       dirty: false,
@@ -1202,7 +1214,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const saved = left() ? `v${version.version_number} of "${String(workflowJson.name)}" saved` : `v${version.version_number} saved`;
     if (!onMain) {
       toast.success(
-        `${saved} on ${editBranch}`,
+        `${saved} on "${editBranch}"`,
         "Committed to this branch — merge into main when it's ready to release.",
       );
     } else {
@@ -1299,7 +1311,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         set({ isLoading: false });
         toast.error(
           "Nothing to edit yet",
-          `This workflow has no committed version on ${branch}.`,
+          `This workflow has no committed version on "${branch}".`,
         );
         return NOT_OPENED;
       }
@@ -1313,7 +1325,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         set({ isLoading: false });
         toast.error(
           "Version not found",
-          `v${fromVersion} doesn't exist on ${branch}.`,
+          `v${fromVersion} doesn't exist on "${branch}".`,
         );
         return NOT_OPENED;
       }
@@ -1339,6 +1351,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
+        editIsExample: detail.source === "example",
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
         baseVersionId: newest?.id ?? null,
         branchMoved: null,

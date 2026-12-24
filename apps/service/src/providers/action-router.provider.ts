@@ -16,6 +16,7 @@ import {
 } from '../connections/run-as-account';
 import { isComposioDirectApp } from '../connections/managed-app-rails';
 import { accountRefText, isAccountRefField } from '../runtime/account-ref';
+import { holdsAccountsBack } from '../runtime/dry-run';
 import { accountProbeFor, type AccountTarget, identityFrom } from './account-probes';
 import {
   composioTriggerSpec,
@@ -24,7 +25,7 @@ import {
   type ComposioTriggerSpec,
 } from './composio-trigger.registry';
 import { pollThroughComposio } from './composio-polling';
-import { withheldManagedStep } from './dry-run-marker';
+import { withheldAccount, withheldManagedStep } from './dry-run-marker';
 import { alignComposioOutput } from './composio-output-shape';
 import {
   actionNeedsAccount,
@@ -36,6 +37,7 @@ import {
 import { SdkActionsProvider } from './sdk-actions.provider';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
+import { stepIs } from '../tracing/load';
 import type {
   ManagedIntegrationProvider,
   RunActionInput,
@@ -65,6 +67,11 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   async runAction(input: RunActionInput): Promise<RunActionResult> {
     // The commit check's own gate, before any connection lookup or provider call: commit-reject ⟺ run-400.
     const appSlug = this.routableAppSlug(input.actionId);
+    stepIs('action', input.actionId);
+    // Asked before an account is looked up, so nothing about the person's accounts is read, not even that there is one.
+    if (holdsAccountsBack(input.dryRun) && actionNeedsAccount(input.actionId)) {
+      return { output: withheldAccount() };
+    }
     // The account is decided BEFORE routing, so every rail runs as the same one (#18).
     input = await this.runAs(input, appSlug);
     // Only now is the connection the step runs as decided, so only now can `{{$account…}}` be filled (#17).

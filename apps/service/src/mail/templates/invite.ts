@@ -1,4 +1,4 @@
-import { render, supplied, type MailContent } from './letter';
+import { render, supplied, suppliedName, type MailContent } from './letter';
 
 const EXPIRY_DATE = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });
 
@@ -14,13 +14,13 @@ export interface InviteMail {
 
 /** The email inviting someone into an organization, its link built from FRONTEND_URL alone. */
 export function inviteMail(invite: InviteMail): MailContent {
-  const org = supplied(invite.orgName);
-  const inviter = supplied(invite.inviterName) || 'A teammate';
+  const org = suppliedName(invite.orgName);
+  const inviter = suppliedName(invite.inviterName) || 'A teammate';
   const role = invite.role === 'member' ? 'a member' : `an ${invite.role}`;
   const base = invite.frontendUrl.replace(/\/+$/, '');
   return render(
     {
-      subject: `Join ${org} on Sarati`,
+      subject: `Join ${supplied(invite.orgName)} on Sarati`,
       heading: `Join ${org} on Sarati`,
       paragraphs: [
         `${inviter} invited you to join ${org} on Sarati as ${role}.`,

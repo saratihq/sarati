@@ -84,6 +84,8 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
 
   const countdown = timeoutCountdown(run.timeout_at, now);
   const overdue = countdown === "timed out";
+  // One step can wait twice in a run, on an error path two others share, so its key is shown where it says more.
+  const place = run.step_name && run.step_key === run.node_id ? null : run.step_key;
 
   return (
     <li
@@ -112,9 +114,14 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
             >
               {run.topic}
             </span>
-            {run.step_key && (
+            {run.step_name && (
+              <span className="text-[12px] md:truncate" style={{ color: "var(--orchestr-ink-muted)" }}>
+                {run.step_name}
+              </span>
+            )}
+            {place && (
               <span className="text-[11px] font-mono md:truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {run.step_key}
+                {place}
               </span>
             )}
             {run.waits > 1 && (
@@ -228,7 +235,7 @@ export default function ApprovalsInboxPage() {
   const visible = (waiting ?? []).filter((r) => (scope === "mine" ? isMine(r) : true));
 
   return (
-    <main className="flex-1 overflow-y-auto py-6 px-8">
+    <div className="py-6 px-8">
       <div className="max-w-[760px] mx-auto">
         <div className="flex items-center gap-2.5 mb-6">
           <Inbox size={18} style={{ color: "var(--orchestr-ink-muted)" }} />
@@ -301,6 +308,6 @@ export default function ApprovalsInboxPage() {
           )}
         </RetryRegion>
       </div>
-    </main>
+    </div>
   );
 }

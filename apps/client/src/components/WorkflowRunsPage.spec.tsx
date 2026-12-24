@@ -10,6 +10,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listRuns: vi.fn(),
   getRun: vi.fn(),
+  getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
+  getStepOutput: vi.fn(),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -22,6 +24,7 @@ vi.mock("@/components/WorkflowDetail", () => ({
 
 const listRuns = vi.mocked(api.listRuns);
 const getRun = vi.mocked(api.getRun);
+const getStepOutput = vi.mocked(api.getStepOutput);
 
 const ME = "u-me";
 const run = (over: Partial<api.ListedRun>): api.ListedRun => ({
@@ -43,6 +46,7 @@ describe("WorkflowRunsPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     getRun.mockReset();
+    getStepOutput.mockReset();
     useAuth.setState({ user: null });
   });
 
@@ -57,7 +61,7 @@ describe("WorkflowRunsPage", () => {
     beforeEach(() => {
       useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
       listRuns.mockResolvedValue({ runs: teamRuns });
-      getRun.mockImplementation((id) => Promise.resolve({ ...run({ run_id: id }), steps: [{ node_id: `step of ${id}`, status: "completed" }] }));
+      getRun.mockImplementation((id) => Promise.resolve({ ...run({ run_id: id }), steps: [{ step_key: `step of ${id}`, node_id: `step of ${id}`, status: "completed" }] }));
       Element.prototype.scrollIntoView = vi.fn();
     });
     afterEach(() => {
@@ -68,6 +72,19 @@ describe("WorkflowRunsPage", () => {
       render(<WorkflowRunsPage />);
       const rows = await screen.findAllByRole("button", { expanded: false });
       expect(rows.map((row) => /by (\S+?)(?=Default)/.exec(row.textContent ?? "")?.[1] ?? null)).toEqual(["Ada", null, null, "bo@example.com"]);
+    });
+
+    it("leaves its name to the line above it, which has it already", async () => {
+      render(<WorkflowRunsPage />);
+      await screen.findAllByRole("button", { expanded: false });
+      expect(screen.queryByRole("heading")).toBeNull();
+    });
+
+    it("says in words what started a run", async () => {
+      listRuns.mockResolvedValue({ runs: [run({ source: "review_test" }), run({ run_id: "called", source: "sub_workflow" })] });
+      render(<WorkflowRunsPage />);
+      expect(await screen.findByText("review test")).toBeInTheDocument();
+      expect(screen.getByText("sub workflow")).toBeInTheDocument();
     });
 
     it("opens a teammate's run by its own handle, one row at a time where two runs share a run id", async () => {
@@ -164,6 +181,13 @@ describe("WorkflowRunsPage", () => {
   });
 
   // The editor's Run is the one control that starts a run for every trigger kind; the overview has none.
+  it("has the switch for emails about this workflow, even before it ever ran", async () => {
+    listRuns.mockResolvedValue({ runs: [] });
+    render(<WorkflowRunsPage />);
+    expect(await screen.findByRole("switch", { name: "Email me when it fails" })).toBeChecked();
+    expect(api.getWorkflowFailureEmails).toHaveBeenLastCalledWith("wf-1");
+  });
+
   it("an empty history points to Run in the editor, never to the overview", async () => {
     listRuns.mockResolvedValue({ runs: [] });
     render(<WorkflowRunsPage />);
@@ -240,25 +264,25 @@ describe("WorkflowRunsPage", () => {
     ]);
   });
 
-  // The step outputs are a dry run's own, as a live instance recorded them.
+  // The markers are a dry run's own, as a live instance recorded them.
   it("an opened dry run says what it did with each step it did not carry out", async () => {
     listRuns.mockResolvedValue({ runs: [run({ run_id: "r-dry", dry_run: true })] });
     getRun.mockResolvedValue({
       ...run({ run_id: "r-dry", dry_run: true }),
       steps: [
         {
-          node_id: "pause",
+          step_key: "pause", node_id: "pause",
           status: "completed",
-          output: { dry_run: true, withheld: "delay", skipped_delay_ms: 172_800_000 },
-          output_preview: '{"dry_run":true,"withheld":"delay","skipped_delay_ms":172800000}',
+          has_output: true,
+          withheld: { dry_run: true, withheld: "delay", skipped_delay_ms: 172_800_000 },
         },
         {
-          node_id: "approve",
+          step_key: "approve", node_id: "approve",
           status: "completed",
-          output: { dry_run: true, withheld: "wait", skipped: "wait-for-event (dry run)" },
-          output_preview: '{"dry_run":true,"withheld":"wait","skipped":"wait-for-event (dry run)"}',
+          has_output: true,
+          withheld: { dry_run: true, withheld: "wait", skipped: "wait-for-event (dry run)" },
         },
-        { node_id: "read", status: "completed", output: { status: 200 }, output_preview: '{"status":200}' },
+        { step_key: "read", node_id: "read", status: "completed", has_output: true, withheld: null },
       ],
     });
     const user = userEvent.setup();
@@ -271,9 +295,8 @@ describe("WorkflowRunsPage", () => {
       "Wait skipped — 48h 0m",
       "Not waited for — a dry run does not pause for an event",
     ]);
-    // A step that ran shows its output; a withheld one shows the sentence instead of its marker.
-    expect(screen.getByText('{"status":200}')).toBeInTheDocument();
-    expect(screen.queryByText(/"withheld"/)).not.toBeInTheDocument();
+    // Only the step that ran has an output to open; a withheld one has the sentence instead.
+    expect(screen.getAllByRole("button", { name: /^Output of/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Output of read"]);
   });
 
   it("an opened waiting run says what it waits for: a Wait step its wake time, an approval the inbox", async () => {
@@ -317,9 +340,9 @@ describe("WorkflowRunsPage", () => {
     getRun.mockResolvedValue({
       ...run({ run_id: "r-both", status: "waiting" }),
       steps: [
-        { node_id: "pause", status: "running", waiting: { kind: "timer", until: "2026-10-12T09:30:00.000Z" } },
-        { node_id: "approve", status: "running", waiting: { kind: "event", until: "2026-10-09T10:00:00.000Z" } },
-        { node_id: "fetch", status: "completed", waiting: null },
+        { step_key: "pause", node_id: "pause", status: "running", waiting: { kind: "timer", until: "2026-10-12T09:30:00.000Z" } },
+        { step_key: "approve", node_id: "approve", status: "running", waiting: { kind: "event", until: "2026-10-09T10:00:00.000Z" } },
+        { step_key: "fetch", node_id: "fetch", status: "completed", waiting: null },
       ],
       waiting: { kind: "event", until: "2026-10-09T10:00:00.000Z" },
     });
@@ -344,7 +367,7 @@ describe("WorkflowRunsPage", () => {
     listRuns.mockResolvedValue({ runs: [run({ run_id: "r-decided", status: "waiting" })] });
     getRun.mockResolvedValue({
       ...run({ run_id: "r-decided", status: "waiting" }),
-      steps: [{ node_id: "approve", status: "running", waiting: decided }],
+      steps: [{ step_key: "approve", node_id: "approve", status: "running", waiting: decided }],
       waiting: decided,
     });
     const user = userEvent.setup();
@@ -370,19 +393,19 @@ describe("WorkflowRunsPage", () => {
       decided_at: decidedAt,
       steps: [
         {
-          node_id: "legal",
+          step_key: "legal", node_id: "legal",
           status: "completed",
           decided_by: { id: "u-bo", name: "Bo Member", email: "bo@example.com" },
           decided_at: decidedAt,
         },
         {
-          node_id: "finance",
+          step_key: "finance", node_id: "finance",
           status: "completed",
           decided_by: { id: "u-ada", name: null, email: "ada@example.com" },
           decided_at: decidedAt,
         },
-        { node_id: "audit", status: "completed", decided_by: { id: "u-gone", name: null, email: null } },
-        { node_id: "notify", status: "completed", decided_by: null, decided_at: null },
+        { step_key: "audit", node_id: "audit", status: "completed", decided_by: { id: "u-gone", name: null, email: null } },
+        { step_key: "notify", node_id: "notify", status: "completed", decided_by: null, decided_at: null },
       ],
     });
     const user = userEvent.setup();
@@ -410,8 +433,8 @@ describe("WorkflowRunsPage", () => {
       decided_at: decidedAt,
       unattributed_decision: { decided_by: bo, decided_at: decidedAt },
       steps: [
-        { node_id: "legal", status: "completed", decided_by: null, decided_at: null },
-        { node_id: "finance", status: "completed", decided_by: null, decided_at: null },
+        { step_key: "legal", node_id: "legal", status: "completed", decided_by: null, decided_at: null },
+        { step_key: "finance", node_id: "finance", status: "completed", decided_by: null, decided_at: null },
       ],
     });
     const user = userEvent.setup();
@@ -433,12 +456,12 @@ describe("WorkflowRunsPage", () => {
       unattributed_decision: { decided_by: { id: "u-ada", name: "Ada Owner", email: null }, decided_at: decidedAt },
       steps: [
         {
-          node_id: "legal",
+          step_key: "legal", node_id: "legal",
           status: "completed",
           decided_by: { id: "u-bo", name: "Bo Member", email: null },
           decided_at: decidedAt,
         },
-        { node_id: "finance", status: "completed", decided_by: null, decided_at: null },
+        { step_key: "finance", node_id: "finance", status: "completed", decided_by: null, decided_at: null },
       ],
     });
     const user = userEvent.setup();
@@ -452,31 +475,108 @@ describe("WorkflowRunsPage", () => {
     expect(screen.getByTestId("run-decider").textContent).toBe("Resolved by Ada Owner · 5m ago");
   });
 
-  it("a real run's step that returns an object shaped like a marker is shown as its output", async () => {
-    listRuns.mockResolvedValue({ runs: [run({ run_id: "r-live" })] });
-    getRun.mockResolvedValue({
-      ...run({ run_id: "r-live" }),
-      steps: [
-        {
-          node_id: "validate",
-          status: "completed",
-          output: { dry_run: true, accepted: 3 },
-          output_preview: '{"dry_run":true,"accepted":3}',
-        },
-      ],
+  describe("what a step returned", () => {
+    const steps: api.RunStepInfo[] = [
+      { step_key: "list", node_id: "list", name: "List the orders", status: "completed", has_output: true },
+      { step_key: "loop#1/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
+      { step_key: "hold", node_id: "hold", name: null, status: "completed", has_output: false },
+    ];
+    const returned = (output: unknown, over: Partial<api.StepOutput> = {}): api.StepOutput => ({
+      step_key: "list",
+      output,
+      output_preview: JSON.stringify(output),
+      output_truncated: null,
+      ...over,
     });
-    const user = userEvent.setup();
-    render(<WorkflowRunsPage />);
+    const openRun = async () => {
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1" })] });
+      getRun.mockResolvedValue({ ...run({ run_id: "r-1" }), steps });
+      const user = userEvent.setup();
+      render(<WorkflowRunsPage />);
+      await user.click((await screen.findAllByRole("button", { expanded: false }))[0]!);
+      await screen.findByText("List the orders");
+      return user;
+    };
+    const outputButton = (name: string) => screen.getByRole("button", { name: `Output of ${name}` });
 
-    await user.click((await screen.findAllByRole("button", { expanded: false }))[0]!);
+    it("is left out of what the page keeps asking for, and read by the step's own key once it is opened", async () => {
+      getStepOutput.mockResolvedValue(returned({ order: 2 }));
+      const user = await openRun();
+      expect(getRun.mock.calls).toEqual([[`${ME}:r-1`, { stepOutputs: false }]]);
+      expect(getStepOutput).not.toHaveBeenCalled();
+      // A step known by its name reads by it; one recorded without, by its id. Nothing to open where nothing was returned.
+      expect(screen.getByText("hold")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Output of/ })).toHaveLength(2);
 
-    expect(await screen.findByText('{"dry_run":true,"accepted":3}')).toBeInTheDocument();
-    expect(screen.queryByTestId("run-step-withheld")).not.toBeInTheDocument();
+      await user.click(outputButton("Ship it"));
+      expect((await screen.findByRole("region", { name: "Output of Ship it" })).textContent).toBe('{\n  "order": 2\n}');
+      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "loop#1/ship"]]);
+      expect(outputButton("Ship it")).toHaveAttribute("aria-expanded", "true");
+      expect(outputButton("List the orders")).toHaveAttribute("aria-expanded", "false");
+
+      await user.click(outputButton("Ship it"));
+      expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["a text as it is", "two\nlines", "two\nlines"],
+      ["an empty text in quotes, so it shows", "", '""'],
+      ["no", false, "false"],
+    ])("reads %s", async (_, output, shown) => {
+      getStepOutput.mockResolvedValue(returned(output));
+      const user = await openRun();
+      await user.click(outputButton("List the orders"));
+      expect((await screen.findByRole("region")).textContent).toBe(shown);
+    });
+
+    it("too large to store, it shows its start and says so", async () => {
+      getStepOutput.mockResolvedValue(
+        returned({ truncated: true }, { output_preview: '"xxxx…', output_truncated: { size_chars: 20_002, max_chars: 16_000 } }),
+      );
+      const user = await openRun();
+      await user.click(outputButton("List the orders"));
+      expect((await screen.findByRole("region")).textContent).toBe('"xxxx…');
+      expect(screen.getByTestId("run-step-output-truncated").textContent).toBe(
+        "Output too large to store — 20,002 characters, cap 16,000. Showing the start of it.",
+      );
+    });
+
+    it("that can't be loaded says why, and Retry loads it", async () => {
+      getStepOutput.mockRejectedValueOnce(new Error("This run, or this step of it, is gone.")).mockResolvedValue(returned([1, 2]));
+      const user = await openRun();
+      await user.click(outputButton("List the orders"));
+      expect((await screen.findByRole("alert")).textContent).toBe("This run, or this step of it, is gone.");
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect((await screen.findByRole("region")).textContent).toBe("[\n  1,\n  2\n]");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("a called workflow's link names the step that called it", async () => {
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1" })] });
+      const link = { workflow_id: "wf-2", workflow_name: "Refunds", status: "completed" };
+      getRun.mockResolvedValue({
+        ...run({ run_id: "r-1" }),
+        steps: [],
+        called_by: { ...link, run_id: "up", step_key: "node_9", step_name: "Refund it" },
+        calls: [
+          { ...link, run_id: "down", step_key: "node_4", step_name: "Ask the bank" },
+          { ...link, run_id: "old", step_key: "node_5", step_name: null },
+        ],
+      });
+      render(<WorkflowRunsPage />);
+      await userEvent.setup().click((await screen.findAllByRole("button", { expanded: false }))[0]!);
+      const links = await screen.findByTestId("sub-workflow-links");
+      expect([...links.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+        'Run by Refunds · step "Refund it"',
+        '"Ask the bank" ran Refunds· completed',
+        '"node_5" ran Refunds· completed',
+      ]);
+    });
   });
 
   describe("an opened run", () => {
     const STEPS = 'li[id^="run-"] ul > li';
-    const answerOf = (id: string, status: api.RunStatus = "completed"): api.RunDetail => ({ ...run({ run_id: id, status }), steps: [{ node_id: `step of ${id}`, status: "completed" }] });
+    const answerOf = (id: string, status: api.RunStatus = "completed"): api.RunDetail => ({ ...run({ run_id: id, status }), steps: [{ step_key: `step of ${id}`, node_id: `step of ${id}`, status: "completed" }] });
     /** Opens the page on two runs; each request for a run is answered or refused by the test. */
     const open = async () => {
       const asked: { id: string; answer: (d: api.RunDetail) => void; refuse: (e: Error) => void }[] = [];

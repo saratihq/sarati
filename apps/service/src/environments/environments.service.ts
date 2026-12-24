@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { type Principal, reachesOrg } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { accountLabel, storedAccount } from '../connections/account-identity';
 import { providersServing, REVIVES_SLOT } from '../connections/run-as-account';
@@ -35,6 +36,9 @@ export interface SlotView {
   owner_label: string;
   /** The connection's H4 health status (`active`/`pending`/`expired`/`failed`). */
   status: string;
+  /** Why it isn't active, or what its last check left open: one of the service's own sentences. */
+  status_reason: string | null;
+  connected_at: string | null;
 }
 
 export interface EnvironmentView {
@@ -87,8 +91,17 @@ const HAND_GIVEN_URLS = [
 export interface ConnectionReference {
   environment_id: string;
   environment: string;
+  /** The workspace the environment is in; `Personal` for a person's own. */
+  workspace: string;
   /** Distinct workflows with a pointer on that env — the blast radius. */
   workflows_affected: number;
+}
+
+/** What refers to a connection, as far as the caller may know it. */
+export interface ConnectionReferences {
+  references: ConnectionReference[];
+  /** How many more there are in workspaces the caller's key doesn't reach. */
+  unlisted: number;
 }
 
 /**
@@ -132,10 +145,13 @@ export class EnvironmentsService {
       owner_user_id: string;
       owner_email: string | null;
       status: string;
+      status_reason: string | null;
+      created_at: Date | null;
     }>(
       em,
       `SELECT ec.environment_id, ec.app, ec.connection_id, c.display_name, c.provider, c.account,
-              c.user_id AS owner_user_id, ${shownEmailSql('u')} AS owner_email, c.status
+              c.user_id AS owner_user_id, ${shownEmailSql('u')} AS owner_email, c.status,
+              c.status_reason, c.created_at
          FROM environment_connections ec
          JOIN environments e ON e.id = ec.environment_id
          JOIN connections c ON c.id = ec.connection_id
@@ -157,6 +173,8 @@ export class EnvironmentsService {
           owner_user_id: s.owner_user_id,
           owner_label: s.owner_email ?? s.owner_user_id,
           status: s.status,
+          status_reason: s.status_reason,
+          connected_at: s.created_at?.toISOString() ?? null,
         })),
       pointer_count: e.pointer_count,
       trigger_count: e.trigger_count,
@@ -490,26 +508,26 @@ export class EnvironmentsService {
     for (const { workflow_id } of rows) await this.triggerSignals.enqueue(workflow_id);
   }
 
-  /** Every environment whose slots reference this connection (delete warning). */
-  async referencesOf(connectionId: string): Promise<ConnectionReference[]> {
-    return (
-      await rawQuery<{ environment_id: string; environment: string; workflows_affected: number }>(
-        this.dataSource.manager,
-        `SELECT e.id AS environment_id, e.name AS environment,
+  /** Every environment whose slots reference this connection (delete warning), by name only where `principal` reaches its workspace. */
+  async referencesOf(connectionId: string, principal: Principal): Promise<ConnectionReferences> {
+    const rows = await rawQuery<ConnectionReference & { org_id: string }>(
+      this.dataSource.manager,
+      `SELECT e.org_id, e.id AS environment_id, e.name AS environment,
+                CASE WHEN o.is_personal THEN 'Personal' ELSE o.name END AS workspace,
                 (SELECT COUNT(DISTINCT p.workflow_id)
                    FROM workflow_env_pointers p WHERE p.environment_id = e.id)::int AS workflows_affected
            FROM environment_connections ec
            JOIN environments e ON e.id = ec.environment_id
+           JOIN organizations o ON o.id = e.org_id
           WHERE ec.connection_id = $1
-          GROUP BY e.id, e.name, e.is_prod
-          ORDER BY e.is_prod DESC, e.name`,
-        [connectionId],
-      )
-    ).map((r) => ({
-      environment_id: r.environment_id,
-      environment: r.environment,
-      workflows_affected: r.workflows_affected,
-    }));
+          GROUP BY e.id, e.name, e.is_prod, o.is_personal, o.name
+          ORDER BY e.is_prod DESC, e.name, workspace`,
+      [connectionId],
+    );
+    const references = rows
+      .filter(({ org_id }) => reachesOrg(principal, org_id))
+      .map(({ org_id: _, ...reference }) => reference);
+    return { references, unlisted: rows.length - references.length };
   }
 
   /** The org's env row by canonicalized NAME, or null; never creates one. `lock` holds it FOR SHARE until the caller commits. */

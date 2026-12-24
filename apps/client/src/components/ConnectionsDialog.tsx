@@ -9,9 +9,10 @@ import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
 import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
-import { accountLabel, appDisplayName, describeAccount } from "@/lib/connections";
+import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
+import { environmentNames, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import ByoConnectForm from "./ByoConnectForm";
@@ -47,32 +48,9 @@ const POPULAR_SLUGS = [
 ];
 const POPULAR_SET = new Set(POPULAR_SLUGS);
 
-// How a non-active connection reads in the band; `hint` is fallback copy — `status_reason` wins.
-const STATUS_META: Record<
-  "pending" | "expired" | "failed",
-  { label: string; color: string; tint: string; hint: string }
-> = {
-  pending: {
-    label: "Pending",
-    color: "var(--orchestr-warning)",
-    tint: "var(--orchestr-warning-tint)",
-    hint: "Sign-in wasn't finished — reconnect to complete it",
-  },
-  expired: {
-    label: "Expired",
-    color: "var(--orchestr-danger)",
-    tint: "var(--orchestr-danger-tint)",
-    hint: "Access has expired — reconnect to fix it",
-  },
-  failed: {
-    label: "Failed",
-    color: "var(--orchestr-danger)",
-    tint: "var(--orchestr-danger-tint)",
-    hint: "This connection stopped working — reconnect to fix it",
-  },
-};
 // Attention-first band order: broken first, then pending, then the healthy actives.
 const STATUS_ORDER: Record<string, number> = { failed: 0, expired: 1, pending: 2, active: 3 };
+const NO_PROVIDERS = new Set<string>();
 
 /** The connect-an-app picker: connected band on top, searchable catalog below; never navigates. */
 export default function ConnectionsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -94,12 +72,21 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     null,
   );
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
+  /** The connection whose form is open for a new one in its place. */
+  const [replacing, setReplacing] = useState<{ id: string; asked: number }>();
   // `managedAvailable` picks the lead surface; `mode` stays null until known so nothing flashes.
   const [managedAvailable, setManagedAvailable] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
   const [byoApps, setByoApps] = useState<ByoApp[] | null>(null);
   const [byoError, setByoError] = useState<string | null>(null);
-  const [envProviders, setEnvProviders] = useState<Set<string>>(new Set());
+  // Null while unknown: a guess could sign someone in through the wrong app.
+  const [envProviders, setEnvProviders] = useState<Set<string> | null>(null);
+  /** Connections removed here, or found working: what was said of one before no longer holds. */
+  const [settled, setSettled] = useState<ReadonlySet<string>>(new Set());
+  const settle = (id: string) => {
+    toast.settled(id);
+    setSettled((before) => new Set(before).add(id));
+  };
 
   // The band shows EVERY connection with its status: pending/failed rows would otherwise be
   // invisible and unrecoverable. The grid's de-dup reads the same list.
@@ -110,6 +97,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
    * Which account each connection answers as. The list carries every answer the provider has given;
    * a connection never asked yet is asked after the list lands, so a chip without one is honest.
    */
+  const asked = useRef(new Set<string>());
   const fillAccounts = useCallback((rows: Connection[]) => {
     for (const row of rows) {
       const known = row.account;
@@ -117,6 +105,10 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         setAccounts((prev) => ({ ...prev, [row.id]: known }));
         continue;
       }
+      // Once per state it is in: every try of a key reads the list again, and requests are limited by the minute.
+      const question = `${row.id} ${row.status}`;
+      if (asked.current.has(question)) continue;
+      asked.current.add(question);
       void api
         .connectionAccount(row.id)
         .then(({ account }) => {
@@ -124,6 +116,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         })
         .catch(() => {
           /* identity is additive — a connection that cannot answer just stays unlabelled */
+          asked.current.delete(question);
         });
     }
   }, []);
@@ -177,7 +170,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         api
           .listIntegrationProviders()
           .then(({ providers }) => setEnvProviders(new Set(providers.map((p) => p.provider))))
-          .catch(() => setEnvProviders(new Set())),
+          .catch(() => setEnvProviders(null)),
       ]),
     [],
   );
@@ -212,6 +205,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     setConnections((prev) => prev.filter((x) => x.id !== c.id));
     try {
       await envApi.deleteConnection(c.id, force);
+      settle(c.id);
       toast.success(`Disconnected ${c.display_name || appLabel(c.provider)}`);
     } catch (e) {
       if (e instanceof envApi.ConnectionInUseError) {
@@ -232,37 +226,48 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     try {
       const res = await api.testConnection(c.id);
       if (res.ok) {
+        settle(c.id);
         // Health is not identity: a valid token on the WRONG workspace passes every check, so ask again.
         const named = await api.connectionAccount(c.id, true).catch(() => null);
         toast.success(`${label} is working`, named?.detail ?? res.detail);
         const identity = named?.account;
         if (identity) setAccounts((prev) => ({ ...prev, [c.id]: identity }));
+      } else if (res.status === "active") {
+        toast.about(c.id, "warning", `${label} is still connected`, res.detail);
       } else {
-        toast.error(`${label} needs attention`, res.detail);
+        toast.about(c.id, "error", `${label} needs attention`, res.detail);
       }
       refreshConnections();
     } catch (e) {
-      toast.error(`Couldn't check ${label}`, e instanceof Error ? e.message : undefined);
+      toast.about(c.id, "error", `Couldn't check ${label}`, e instanceof Error ? e.message : undefined);
     } finally {
       setTestingId(null);
     }
   };
 
-  // Reconnect re-runs the hosted connect flow, then retires the dead row the fresh account supersedes.
+  /** One-click made it, or an operator's app that is gone since, which one-click stands in for. */
+  const isOneClick = (c: Connection) =>
+    c.auth_type === "managed" ||
+    (c.auth_type === "oauth2" && !c.oauth_client && envProviders?.has(c.provider) === false && managedAvailable !== false);
+
+  // Reconnect goes the way the connection was made: the form for a pasted key or an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
-    if (reconnectingId) return;
+    toast.settled(c.id);
+    if (!isOneClick(c)) {
+      setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
+      setMode("byo");
+      return;
+    }
     setReconnectingId(c.id);
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
       if (!newId) return;
-      try {
-        await api.deleteConnection(c.id);
-      } catch {
-        // Best-effort: the new connection already works; the stale row just lingers.
-      }
+      const stays = await retireReplaced(c, newId, true);
+      if (stays) toast.warning(`The old ${appLabel(c.provider)} connection is still there`, stays);
       refreshConnections();
     } finally {
-      setReconnectingId(null);
+      // Unless a later one took over.
+      setReconnectingId((now) => (now === c.id ? null : now));
     }
   };
 
@@ -278,6 +283,13 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     () => searchable.filter((a) => !connectedCountBySlug.has(a.slug)),
     [searchable, connectedCountBySlug],
   );
+
+  const named = useMemo(
+    () => connections.map((c) => ({ ...c, account: accounts[c.id] ?? c.account })),
+    [connections, accounts],
+  );
+  // As it stands now: a Test may find it working while its form is open.
+  const replaced = named.find((c) => c.id === replacing?.id);
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
@@ -301,6 +313,10 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
       ),
     [connections],
   );
+
+  const withAccount = (c: Connection) => ({ ...c, account: accounts[c.id] ?? c.account });
+  const known = connections.map(withAccount);
+  const called = (c: Connection) => connectionCalled(withAccount(c), appLabel(c.provider), known);
 
   return (
     <div
@@ -362,6 +378,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   connection={c}
                   label={c.display_name || appLabel(c.provider)}
                   account={accounts[c.id]}
+                  day={connectedWhereAlike(withAccount(c), known)}
+                  called={called(c)}
                   reconnecting={reconnectingId === c.id}
                   testing={testingId === c.id}
                   onTest={() => void testConn(c)}
@@ -428,10 +446,21 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                 </div>
               ) : (
                 <ByoConnectForm
+                  key={replacing?.asked}
+                  replaces={replaced}
+                  connections={named}
+                  settled={settled}
                   apps={byoApps}
-                  envProviders={envProviders}
+                  envProviders={envProviders ?? NO_PROVIDERS}
                   onConnected={refreshConnections}
-                  onBack={managedAvailable ? () => setMode("managed") : undefined}
+                  onBack={
+                    managedAvailable
+                      ? () => {
+                          setReplacing(undefined);
+                          setMode("managed");
+                        }
+                      : undefined
+                  }
                 />
               )}
             </RetryRegion>
@@ -496,13 +525,13 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         open={confirmRemove !== null}
         title={
           confirmRemove
-            ? `${(confirmRemove.status ?? "active") === "active" ? "Disconnect" : "Remove"} ${confirmRemove.display_name || appLabel(confirmRemove.provider)}?`
+            ? `${(confirmRemove.status ?? "active") === "active" ? "Disconnect" : "Remove"} ${called(confirmRemove)}?`
             : ""
         }
         message={
           confirmRemove && (confirmRemove.status ?? "active") === "pending"
             ? "This connection never finished connecting and isn't used by any step."
-            : "Steps using this connection will stop working until you reconnect."
+            : "Steps and triggers using it stop working until they have another account."
         }
         confirmLabel={confirmRemove && (confirmRemove.status ?? "active") !== "active" ? "Remove" : "Disconnect"}
         destructive
@@ -517,7 +546,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         open={forceRemove !== null}
         title={
           forceRemove
-            ? `Disconnect ${forceRemove.connection.display_name || appLabel(forceRemove.connection.provider)}?`
+            ? `Disconnect ${called(forceRemove.connection)}?`
             : ""
         }
         message={
@@ -539,12 +568,9 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
 
 // "prod (2 workflows), staging" — each referencing environment, with its workflow count when known.
 function referencesLabel(references: ConnectionReference[]): string {
+  const names = environmentNames(references);
   return references
-    .map((r) =>
-      r.workflows_affected > 0
-        ? `${r.environment} (${r.workflows_affected} workflow${r.workflows_affected === 1 ? "" : "s"})`
-        : r.environment,
-    )
+    .map(({ workflows_affected: count }, i) => (count > 0 ? `${names[i]} (${count} workflow${count === 1 ? "" : "s"})` : names[i]))
     .join(", ");
 }
 
@@ -553,6 +579,8 @@ function ConnectionChip({
   connection,
   label,
   account,
+  day,
+  called,
   reconnecting,
   testing,
   onTest,
@@ -564,6 +592,10 @@ function ConnectionChip({
   label: string;
   /** Which account it answered as — health alone cannot tell these apart. */
   account?: AccountIdentity;
+  /** When it was connected, where another one here reads the same. */
+  day: string | null;
+  /** All of that in one line, for its buttons. */
+  called: string;
   reconnecting: boolean;
   testing: boolean;
   onTest: () => void;
@@ -572,30 +604,29 @@ function ConnectionChip({
   onRename: (name: string) => Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
-  const status = (connection.status ?? "active") as "pending" | "active" | "expired" | "failed";
-  const meta = status === "active" ? null : STATUS_META[status];
-  // The service's stored reason wins; the static hint is the fallback copy.
-  const reason = connection.status_reason || meta?.hint;
+  const { trouble: meta, dot, reason } = connectionHealth(connection);
   const checked = connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
   return (
     <span
-      className="group inline-flex items-center gap-1.5 h-7 pl-2 pr-1.5 rounded-lg"
+      className="group inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-h-7 max-w-full py-0.5 pl-2 pr-1.5 rounded-lg"
       style={{
         background: meta ? meta.tint : "var(--orchestr-accent-tint)",
         border: `1px solid ${meta ? meta.color : "var(--orchestr-line)"}`,
       }}
     >
-      <span
-        aria-hidden
-        title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
-        className="w-1.5 h-1.5 rounded-full shrink-0"
-        style={{ background: meta ? meta.color : "var(--orchestr-success)" }}
-      />
-      <NodeIcon nodeType={`${connection.provider}.connection`} size={14} />
-      <span className="text-[11.5px]" style={{ color: "var(--orchestr-ink)" }}>
-        {label}
+      <span className="inline-flex items-center gap-1.5 min-w-0">
+        <span
+          aria-hidden
+          title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
+          className="w-1.5 h-1.5 rounded-full shrink-0"
+          style={{ background: dot }}
+        />
+        <NodeIcon nodeType={`${connection.provider}.connection`} size={14} />
+        <span className="text-[11.5px] min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink)" }}>
+          {label}
+        </span>
       </span>
       {accountName && (
         <span
@@ -607,67 +638,78 @@ function ConnectionChip({
           {accountName}
         </span>
       )}
+      {day && (
+        <span className="text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {day}
+        </span>
+      )}
       {meta && (
-        <>
+        <span className="inline-flex items-center gap-1.5">
           <span className="text-[10px] font-medium" style={{ color: meta.color }} title={`${reason}${checked}`}>
             {meta.label}
           </span>
           <button
             onClick={onReconnect}
             disabled={reconnecting}
-            aria-label={`Reconnect ${label}`}
+            aria-label={`Reconnect ${called}`}
             className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded disabled:cursor-default disabled:opacity-60"
             style={{ color: "var(--orchestr-accent)" }}
           >
             {reconnecting ? <SaratiLoader size={11} /> : <RefreshCw size={11} />}
             Reconnect
           </button>
-        </>
+        </span>
       )}
-      {renaming ? (
-        <input
-          autoFocus
-          defaultValue={connection.display_name ?? ""}
-          aria-label={`Name for ${label}`}
-          placeholder="e.g. Work Slack"
-          className="text-[10.5px] px-1 py-0.5 rounded outline-none w-[110px]"
-          style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void onRename((e.target as HTMLInputElement).value).then(() => setRenaming(false));
-            if (e.key === "Escape") setRenaming(false);
-          }}
-          onBlur={(e) => void onRename(e.target.value).then(() => setRenaming(false))}
-        />
-      ) : (
+      <span className="inline-flex items-center gap-1.5">
+        {renaming ? (
+          <input
+            autoFocus
+            defaultValue={connection.display_name ?? ""}
+            aria-label={`Name for ${called}`}
+            placeholder="e.g. Work Slack"
+            className="text-[10.5px] px-1 py-0.5 rounded outline-none w-[110px]"
+            style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void onRename((e.target as HTMLInputElement).value).then(() => setRenaming(false));
+              if (e.key === "Escape") setRenaming(false);
+            }}
+            onBlur={(e) => void onRename(e.target.value).then(() => setRenaming(false))}
+          />
+        ) : (
+          <button
+            onClick={() => setRenaming(true)}
+            aria-label={`Rename ${called}`}
+            title="Name this account (e.g. Work Slack vs Personal)"
+            className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
+            <Pencil size={11} />
+          </button>
+        )}
         <button
-          onClick={() => setRenaming(true)}
-          aria-label={`Rename ${label}`}
-          title="Name this account (e.g. Work Slack vs Personal)"
+          onClick={onTest}
+          disabled={testing}
+          aria-label={`Test ${called}`}
+          title={`Check this connection now${checked}`}
+          className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors disabled:cursor-default disabled:opacity-60"
+        >
+          {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
+          Test
+        </button>
+        <button
+          onClick={onRemove}
+          aria-label={`${meta ? "Remove" : "Disconnect"} ${called}`}
           className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
           style={{ color: "var(--orchestr-ink-muted)" }}
         >
-          <Pencil size={11} />
+          <X size={12} />
         </button>
+      </span>
+      {connection.status_reason && (
+        <span className="basis-full pb-0.5 text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {connection.status_reason}
+        </span>
       )}
-      <button
-        onClick={onTest}
-        disabled={testing}
-        aria-label={`Test ${label}`}
-        title={`Check this connection now${checked}`}
-        className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded opacity-60 hover:opacity-100 transition-opacity disabled:cursor-default disabled:opacity-60"
-        style={{ color: "var(--orchestr-ink-muted)" }}
-      >
-        {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
-        Test
-      </button>
-      <button
-        onClick={onRemove}
-        aria-label={`${meta ? "Remove" : "Disconnect"} ${label}`}
-        className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
-        style={{ color: "var(--orchestr-ink-muted)" }}
-      >
-        <X size={12} />
-      </button>
     </span>
   );
 }
@@ -742,9 +784,10 @@ function AppTile({
       type="button"
       data-testid={`managed-app-${app.slug}`}
       onClick={() => void connect()}
-      disabled={connecting}
+      aria-disabled={connecting}
+      aria-busy={connecting}
       aria-label={connectedCount > 0 ? `Add another ${app.name} account` : `Connect ${app.name}`}
-      className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150 disabled:cursor-default"
+      className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150 aria-disabled:cursor-default"
       style={{ background: "transparent", border: "1px solid var(--orchestr-line)" }}
       onMouseEnter={(e) => (e.currentTarget.style.borderColor = "var(--orchestr-line-strong)")}
       onMouseLeave={(e) => (e.currentTarget.style.borderColor = "var(--orchestr-line)")}

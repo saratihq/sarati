@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Check, ChevronDown, GitBranch, GitMerge, MessageSquare, Plus, Rocket, X } from "lucide-react";
 import * as api from "@/api/client";
 import type {
@@ -26,9 +26,10 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
-import { branchHasNothingNew, newestVersion } from "@/lib/branchChanges";
+import { newestVersion } from "@/lib/branchChanges";
 import { timeAgo } from "@/lib/format";
 import { getTagColor, isProtectedEnv } from "@/lib/envPresentation";
+import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/reviewCard";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import { FOCUS_ROWS } from "@/lib/useKeepFocus";
@@ -216,9 +217,15 @@ interface ReviewFeedCardProps {
   onCloseReview: (review: ReviewSummary) => void;
   /** Bumped after any pre-merge test in the feed: a test on one review can change whether another may merge. */
   testEpoch: number;
+  /** A test was pressed; what the last press was refused for no longer stands. */
+  onTestStart: () => void;
+  /** A test refused because a branch has changed since the card was loaded. */
+  onTestMoved: (refusal: unknown) => void;
   onTested: () => void;
   /** Bumped by the page after any change — a protection toggle or a merge can change the gate's answer too. */
   refreshKey: number;
+  /** Bumped when a refusal said this review's branches have changed, or the person changed them from here: its next answer's versions go on the card. */
+  told: number;
 }
 
 function UpdateLabel({ offer }: { offer: UpdateOffer }) {
@@ -226,6 +233,75 @@ function UpdateLabel({ offer }: { offer: UpdateOffer }) {
     <span className="truncate">
       Update {offer.source} from {offer.target}
     </span>
+  );
+}
+
+/** What a merge changed on its target, whatever either branch did since; nothing when no version of it is left to compare. */
+function MergedChanges({ workflowId, target, versionId }: { workflowId: string; target: string; versionId: string }) {
+  const [pair, setPair] = useState<{ before: WorkflowVersionSummary; merged: WorkflowVersionSummary } | "gone" | "failed" | null>(null);
+  useEffect(() => {
+    let current = true;
+    api
+      .listVersions(workflowId, target)
+      .then(({ versions }) => {
+        if (!current) return;
+        const merged = versions.find((v) => v.id === versionId);
+        const before = merged && versions.find((v) => v.id === merged.parent_id);
+        setPair(merged && before ? { before, merged } : "gone");
+      })
+      .catch(() => {
+        if (current) setPair("failed");
+      });
+    return () => {
+      current = false;
+    };
+  }, [workflowId, target, versionId]);
+
+  if (pair === "gone") return null;
+  if (pair === "failed") return <p className="text-[12px] text-[var(--orchestr-ink-subtle)] m-0 py-2">Couldn&apos;t load what this merge changed. Reopen to retry.</p>;
+  if (!pair) return <DetailsLoading />;
+  return (
+    <>
+      <p className="text-[12px] text-[var(--orchestr-ink-muted)] m-0 mb-1 wrap-anywhere">What the merge changed on {target}:</p>
+      <DiffView
+        workflowId={workflowId}
+        fromVersion={pair.before.version_number}
+        toVersion={pair.merged.version_number}
+        fromVersionId={pair.before.id}
+        toVersionId={pair.merged.id}
+        fromBranch={target}
+        toBranch={target}
+      />
+    </>
+  );
+}
+
+/** That a branch has changed since the versions on the card, which stay until the person asks for the newer ones. */
+function MovedLine({ branches, onShow }: { branches: string[]; onShow: () => void }) {
+  const moved = branches.length > 0;
+  return (
+    <div
+      className={moved ? "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-3 py-2 px-3 rounded-md" : undefined}
+      style={moved ? { background: "var(--orchestr-warning-tint)" } : undefined}
+    >
+      <p role="status" className="text-[12px] m-0 min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink)" }}>
+        {moved &&
+          `${branches.map((name) => `'${name}'`).join(" and ")} ${branches.length > 1 ? "have" : "has"} changed since you loaded this review.`}
+      </p>
+      {moved && (
+        <Button variant="secondary" size="sm" onClick={onShow}>
+          Show the changes
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function DetailsLoading() {
+  return (
+    <div className="flex items-center justify-center py-4">
+      <SaratiLoader size={24} />
+    </div>
   );
 }
 
@@ -241,8 +317,11 @@ function ReviewFeedCard({
   onUpdate,
   onCloseReview,
   testEpoch,
+  onTestStart,
+  onTestMoved,
   onTested,
   refreshKey,
+  told,
 }: ReviewFeedCardProps) {
   const [expanded, setExpanded] = useState(initiallyExpanded);
   // Each branch's newest version, resolved once on first expand.
@@ -250,17 +329,16 @@ function ReviewFeedCard({
   const [diffUnavailable, setDiffUnavailable] = useState(false);
   const [resolved, setResolved] = useState(false);
 
-  // Full review detail, re-fetched whenever the summary's updated_at moves so attribution stays live.
-  const [detail, setDetail] = useState<ReviewDetail | null>(null);
-  const [detailError, setDetailError] = useState(false);
+  const [card, update] = useReducer(reviewCard, EMPTY_CARD);
+  const { detail, shown, test: testResult, failed: detailError } = card;
+  const moved = movedBranches(card);
+  const changesRef = useRef<HTMLDivElement>(null);
   const [commentBody, setCommentBody] = useState("");
   const [postingComment, setPostingComment] = useState(false);
   const [note, setNote] = useState("");
-  // This review's latest pre-merge test, for the test panel; the merge-gate warning reads the service's answer.
-  const [testResult, setTestResult] = useState<ReviewTestSummary | null>(null);
 
   useEffect(() => {
-    if (!expanded || resolved) return;
+    if (!expanded || resolved || review.status === "merged") return;
     let cancelled = false;
     Promise.all([
       api.listVersions(workflowId, review.target_branch),
@@ -282,7 +360,16 @@ function ReviewFeedCard({
     return () => {
       cancelled = true;
     };
-  }, [expanded, resolved, workflowId, review.target_branch, review.source_branch]);
+  }, [expanded, resolved, workflowId, review.status, review.target_branch, review.source_branch]);
+
+  // A change made to a branch in another tab is said on the card once this one has focus back.
+  const [focused, setFocused] = useState(0);
+  useEffect(() => {
+    if (!expanded) return;
+    const askAgain = () => setFocused((n) => n + 1);
+    window.addEventListener("focus", askAgain);
+    return () => window.removeEventListener("focus", askAgain);
+  }, [expanded]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -290,31 +377,21 @@ function ReviewFeedCard({
     api
       .getReview(workflowId, review.id)
       .then((d) => {
-        if (!cancelled) {
-          setDetail(d);
-          setDetailError(false);
-          // Keep whichever test is newer: a re-fetch must not clobber a fresher just-run local result.
-          const incoming = d.last_test ?? null;
-          setTestResult((prev) => {
-            if (!incoming) return prev;
-            if (!prev) return incoming;
-            return new Date(incoming.tested_at) >= new Date(prev.tested_at) ? incoming : prev;
-          });
-        }
+        if (!cancelled) update({ type: "answered", detail: d, told });
       })
       .catch(() => {
-        if (!cancelled) setDetailError(true);
+        if (!cancelled) update({ type: "failed" });
       });
     return () => {
       cancelled = true;
     };
-  }, [expanded, workflowId, review.id, review.updated_at, testEpoch, refreshKey]);
+  }, [expanded, workflowId, review.id, review.updated_at, testEpoch, refreshKey, told, focused]);
 
   // Open, the card refetches its detail with the list, and the detail answered the gate; folded, only the list is kept up to date.
   const standing = (expanded && detail) || review;
   const { status } = standing;
-  const actionable = status !== "merged" && status !== "closed";
-  const nothingToReview = actionable && detail?.up_to_date === true;
+  const actionable = isOpenReview(status);
+  const nothingToReview = actionable && moved.length === 0 && detail?.up_to_date === true;
   // A protected merge needs an approval of the source's current version; an older one is stale.
   const approvalStale = status === "approved" && standing.target_protected === true && standing.approval_current === false;
   const pill = approvalStale
@@ -333,7 +410,7 @@ function ReviewFeedCard({
     setPostingComment(true);
     try {
       const created = await api.addReviewComment(workflowId, review.id, body);
-      setDetail((d) => (d ? { ...d, comments: [...d.comments, created] } : d));
+      update({ type: "commented", comment: created });
       setCommentBody("");
     } catch (e) {
       toast.error("Failed to post comment", e instanceof Error ? e.message : undefined);
@@ -343,12 +420,18 @@ function ReviewFeedCard({
   };
 
   const submitApproval = async (decision: "approved" | "rejected") => {
-    const recorded = await onApproval(review, decision, note.trim() || undefined, detail?.source_head_version_id ?? null);
+    const recorded = await onApproval(review, decision, note.trim() || undefined, shown?.source ?? null);
     if (recorded) setNote("");
   };
 
+  const showChanges = () => {
+    // The line goes with its button, so focus lands on what the button brought.
+    changesRef.current?.focus();
+    update({ type: "show" });
+  };
+
   return (
-    <div id={`feed-review-${review.id}`} className="rounded-xl p-4" style={CARD_STYLE}>
+    <div id={`feed-review-${review.id}`} className="rounded-xl p-4 scroll-mt-16" style={CARD_STYLE}>
       <div className="flex items-baseline gap-2">
         <span
           className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase shrink-0"
@@ -407,27 +490,35 @@ function ReviewFeedCard({
             </div>
           )}
 
-          {nothingToReview ? (
-            <div className="text-[12px] text-[var(--orchestr-ink-subtle)] py-2">
-              Nothing to review — {review.target_branch} already has every change on {review.source_branch}.
-            </div>
-          ) : diffUnavailable ? (
-            <div className="text-[12px] text-[var(--orchestr-ink-subtle)] py-2">Changes couldn&apos;t be loaded for these branches.</div>
-          ) : !diffVersions || (!detail && !detailError) ? (
-            <div className="flex items-center justify-center py-4">
-              <SaratiLoader size={24} />
-            </div>
-          ) : (
-            <DiffView
-              workflowId={workflowId}
-              fromVersion={diffVersions.from}
-              toVersion={diffVersions.to}
-              fromVersionId={detail?.target_head_version_id}
-              toVersionId={detail?.source_head_version_id}
-              fromBranch={review.target_branch}
-              toBranch={review.source_branch}
-            />
-          )}
+          <MovedLine branches={moved} onShow={showChanges} />
+          <div ref={changesRef} tabIndex={-1} role="group" aria-label="Changes" className="rounded-lg">
+            {status === "merged" ? (
+              <>
+                {!detail && !detailError && <DetailsLoading />}
+                {detail?.merged_version_id && (
+                  <MergedChanges workflowId={workflowId} target={review.target_branch} versionId={detail.merged_version_id} />
+                )}
+              </>
+            ) : nothingToReview ? (
+              <div className="text-[12px] text-[var(--orchestr-ink-subtle)] py-2">
+                Nothing to review — {review.target_branch} already has every change on {review.source_branch}.
+              </div>
+            ) : diffUnavailable ? (
+              <div className="text-[12px] text-[var(--orchestr-ink-subtle)] py-2">Changes couldn&apos;t be loaded for these branches.</div>
+            ) : !diffVersions || (!detail && !detailError) ? (
+              <DetailsLoading />
+            ) : (
+              <DiffView
+                workflowId={workflowId}
+                fromVersion={diffVersions.from}
+                toVersion={diffVersions.to}
+                fromVersionId={shown?.target}
+                toVersionId={shown?.source}
+                fromBranch={review.target_branch}
+                toBranch={review.source_branch}
+              />
+            )}
+          </div>
 
           {/* Pre-merge "Test this branch" */}
           {!nothingToReview && (
@@ -435,7 +526,7 @@ function ReviewFeedCard({
               workflowId={workflowId}
               reviewId={review.id}
               sourceBranch={review.source_branch}
-              sourceHeadVersionId={detail?.source_head_version_id ?? null}
+              shown={shown}
               environments={environments}
               result={testResult}
               current={testIsCurrent(testResult, detail)}
@@ -446,8 +537,10 @@ function ReviewFeedCard({
                   ? { blocked: !!detail.merge_blocked_by_test }
                   : null
               }
+              onStart={onTestStart}
+              onMoved={onTestMoved}
               onResult={(result) => {
-                setTestResult(result);
+                update({ type: "tested", test: result });
                 onTested();
               }}
               canRun={actionable}
@@ -456,10 +549,10 @@ function ReviewFeedCard({
 
           {/* ─── Conversation: reviewer verdicts + comment thread + input ─── */}
           <div className="mt-3 pt-3 space-y-3" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
-            {detailError && (
+            {detailError && !detail && (
               <div className="text-[11px]" style={{ color: "var(--orchestr-danger)" }}>
                 {actionable
-                  ? "Couldn't load this review, so you can't approve it or request changes yet. Reopen to retry."
+                  ? "Couldn't load this review, so you can't test it, approve it or request changes yet. Reopen to retry."
                   : "Couldn't load the conversation. Reopen to retry."}
               </div>
             )}
@@ -511,7 +604,9 @@ function ReviewFeedCard({
                       variant="secondary"
                       size="sm"
                       onClick={() => void handlePostComment()}
-                      disabled={postingComment || !commentBody.trim()}
+                      disabled={!commentBody.trim()}
+                      focusableWhenDisabled
+                      pending={postingComment}
                     >
                       {postingComment ? "Posting..." : "Comment"}
                     </Button>
@@ -548,7 +643,7 @@ function ReviewFeedCard({
                 >
                   {detail?.approval_stale_reason === "unversioned"
                     ? "Approved before approvals covered one exact version"
-                    : `Approved before the latest changes to ${review.source_branch}`}{" "}
+                    : `Approved before the latest changes to "${review.source_branch}"`}{" "}
                   — approve it again to merge into {review.target_branch}.
                 </div>
               )}
@@ -587,15 +682,11 @@ function ReviewFeedCard({
                         variant="secondary"
                         size="sm"
                         className="max-w-full"
-                        onClick={() =>
-                          updateOffer
-                            ? onUpdate(updateOffer)
-                            : onMergeRequest(review, {
-                                source: detail?.source_head_version_id,
-                                target: detail?.target_head_version_id,
-                              })
-                        }
-                        disabled={busy || !detail}
+                        onClick={() => {
+                          if (updateOffer) onUpdate(updateOffer);
+                          else if (shown) onMergeRequest(review, shown);
+                        }}
+                        disabled={busy || !shown}
                         focusableWhenDisabled={busy}
                       >
                         {updateOffer ? <UpdateLabel offer={updateOffer} /> : "Merge"}
@@ -627,6 +718,8 @@ interface ActivityFeedProps {
   refreshKey: number;
   /** Called after any mutation in the feed so siblings (environments rail) refetch too. */
   onChanged: () => void;
+  /** Called once a branch test has its result. */
+  onTested?: () => void;
   /** Called after a successful merge so the parent lands the view on the target branch. */
   onMerged: (targetBranch: string) => void;
   /** Deep link (?review=) — scroll that review card into view once loaded. */
@@ -640,6 +733,7 @@ export default function ActivityFeed({
   branch,
   refreshKey,
   onChanged,
+  onTested,
   onMerged,
   initialReviewId,
   initialVersion,
@@ -648,14 +742,24 @@ export default function ActivityFeed({
   const isMain = branch === "main";
 
   const [versions, setVersions] = useState<WorkflowVersionSummary[] | null>(null);
+  // Main has everything on this branch, so a review or a merge of it would hold nothing.
+  const [nothingNew, setNothingNew] = useState(false);
   const [testEpoch, setTestEpoch] = useState(0);
-  const bumpTestEpoch = useCallback(() => setTestEpoch((e) => e + 1), []);
+  const bumpTestEpoch = () => {
+    setTestEpoch((e) => e + 1);
+    onTested?.();
+  };
   const [reviews, setReviews] = useState<ReviewSummary[] | null>(null);
   // Per-environment live pointers: env badges and the promote picker both read from here.
   const [envPointers, setEnvPointers] = useState<EnvPointer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [updateOffer, setUpdateOffer] = useState<UpdateOffer | null>(null);
   const refusalToast = useRef<number | null>(null);
+  // Per review, how often its card was told to take its branches' newer versions.
+  const [told, setTold] = useState<Record<string, number>>({});
+  const tellCard = (reviewId: string | null) => {
+    if (reviewId) setTold((all) => ({ ...all, [reviewId]: (all[reviewId] ?? 0) + 1 }));
+  };
   const [warning, setWarning] = useState<string | null>(null);
   // When this branch was forked (branch row created_at) — null on main/unknown.
   const [branchedAt, setBranchedAt] = useState<string | null>(null);
@@ -668,6 +772,8 @@ export default function ActivityFeed({
     source: string;
     target: string;
     onResolve: (resolutions: MergeResolution[]) => Promise<MergeResultResponse>;
+    /** The review it was pressed on; null for a branch's own merge. */
+    reviewId: string | null;
     /** An update of a branch rather than a merge: what to say once it lands. */
     updated?: string;
   } | null>(null);
@@ -678,6 +784,7 @@ export default function ActivityFeed({
   if (resetKey !== lastResetKey) {
     setLastResetKey(resetKey);
     setVersions(null);
+    setNothingNew(false);
     setReviews(null);
     setEnvPointers([]);
     setError(null);
@@ -699,6 +806,7 @@ export default function ActivityFeed({
       .then(([v, r, b]) => {
         if (cancelled) return;
         setVersions(v.versions);
+        setNothingNew(v.up_to_date === true);
         setEnvPointers(v.env_pointers ?? []);
         setReviews(r.reviews);
         const row = b?.branches.find((entry) => entry.name === branch);
@@ -741,7 +849,10 @@ export default function ActivityFeed({
           ? `feed-version-${initialVersion}`
           : null;
     if (!targetId) return;
-    document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const card = document.getElementById(targetId);
+    // Centred, a tall card would open with its title out of sight.
+    const block = card && card.offsetHeight > window.innerHeight / 2 ? "start" : "center";
+    card?.scrollIntoView({ behavior: "smooth", block });
   }, [loading, initialReviewId, initialVersion]);
 
   // One confirm dialog for merges, closing a review and removing an environment's pointer.
@@ -762,7 +873,6 @@ export default function ActivityFeed({
     });
 
   const headVersionNumber = (versions ?? []).reduce((m, v) => Math.max(m, v.version_number), 0);
-  const nothingNew = !isMain && branchHasNothingNew(versions ?? []);
 
   // Gate: the Promote menu is the only pointer-mover, so gating this one button covers both
   // directions; a plain org member would otherwise hit a 403.
@@ -840,12 +950,13 @@ export default function ActivityFeed({
     refusalToast.current = null;
   };
 
-  /** Says why a press was refused, at the top of the feed and where the person is looking, and loads the state it was refused for. */
-  const sayRefused = (title: string, e: unknown): string => {
+  /** Says why a press was refused, at the top of the feed and where the person is looking, and loads the state it was refused for; `reviewId` is the card it was pressed on. */
+  const sayRefused = (title: string, e: unknown, reviewId: string | null = null): string => {
     const reason = e instanceof Error ? e.message : "Something went wrong. Please try again.";
     dismissRefusal();
     setError(reason);
     refusalToast.current = toast.error(title, reason);
+    if (api.isReviewMoved(e)) tellCard(reviewId);
     onChanged();
     return reason;
   };
@@ -884,14 +995,13 @@ export default function ActivityFeed({
     );
   };
 
-  const hasMoved = (e: unknown) => e instanceof api.ApiError && e.code === "review_moved";
-
   // Every merge path opens this same resolver on conflicts, and lands the picks only on the versions they were made on.
   const openResolver = (
     source: string,
     target: string,
     { conflicts, source_version_id, target_version_id }: MergeConflicts,
     resolve: (shown: ShownVersions, resolutions: MergeResolution[]) => Promise<MergeResultResponse>,
+    reviewId: string | null,
     updated?: string,
   ) => {
     const refusedTitle = updated ? "Couldn't update the branch" : "Couldn't merge";
@@ -904,14 +1014,14 @@ export default function ActivityFeed({
       try {
         return await resolve({ source: source_version_id, target: target_version_id }, resolutions);
       } catch (e) {
-        if (hasMoved(e)) {
+        if (api.isReviewMoved(e)) {
           setResolver(null);
-          sayRefused(refusedTitle, e);
+          sayRefused(refusedTitle, e, reviewId);
         }
         throw e;
       }
     };
-    setResolver({ source, target, conflicts, onResolve, updated });
+    setResolver({ source, target, conflicts, onResolve, reviewId, updated });
   };
 
   const handleResolverMerged = (result: MergeResultResponse) => {
@@ -920,6 +1030,7 @@ export default function ActivityFeed({
     warnSaved(ctx?.updated ? "Updated, with a warning" : "Merged, with a warning", result.warnings);
     if (ctx?.updated) {
       toast.success("Branch updated", ctx.updated);
+      tellCard(ctx.reviewId);
       setUpdateOffer(null);
       setError(null);
       onChanged();
@@ -949,7 +1060,7 @@ export default function ActivityFeed({
       onChanged();
       return true;
     } catch (e) {
-      sayRefused(decision === "approved" ? "Couldn't approve" : "Couldn't request changes", e);
+      sayRefused(decision === "approved" ? "Couldn't approve" : "Couldn't request changes", e, review.id);
       return false;
     } finally {
       setBusy(false);
@@ -967,12 +1078,16 @@ export default function ActivityFeed({
         warnSaved("Merged, with a warning", result.warnings);
         onMerged(review.target_branch);
       } else {
-        openResolver(review.source_branch, review.target_branch, result, (compared, resolutions) =>
-          api.mergeReview(workflowId, review.id, compared, resolutions),
+        openResolver(
+          review.source_branch,
+          review.target_branch,
+          result,
+          (compared, resolutions) => api.mergeReview(workflowId, review.id, compared, resolutions),
+          review.id,
         );
       }
     } catch (e) {
-      const refusal = sayRefused("Couldn't merge", e);
+      const refusal = sayRefused("Couldn't merge", e, review.id);
       offerUpdateOn(e, { source: review.source_branch, target: review.target_branch, reviewId: review.id, refusal });
     } finally {
       setBusy(false);
@@ -991,8 +1106,12 @@ export default function ActivityFeed({
         warnSaved("Merged, with a warning", result.warnings);
         onMerged("main");
       } else {
-        openResolver(branch, "main", result, (compared, resolutions) =>
-          api.mergeBranch(workflowId, branch, "main", compared, resolutions),
+        openResolver(
+          branch,
+          "main",
+          result,
+          (compared, resolutions) => api.mergeBranch(workflowId, branch, "main", compared, resolutions),
+          null,
         );
       }
     } catch (e) {
@@ -1010,7 +1129,7 @@ export default function ActivityFeed({
   };
 
   // The branch takes the target's changes and resolves the conflicts here, where a review and a test see them.
-  const handleUpdateFrom = async ({ source, target }: UpdateOffer) => {
+  const handleUpdateFrom = async ({ source, target, reviewId }: UpdateOffer) => {
     // The refusal's toast would sit over the resolver's footer; the offer itself stays until the update lands.
     dismissRefusal();
     setBusy(true);
@@ -1026,6 +1145,7 @@ export default function ActivityFeed({
             const resolved = await api.updateBranch(workflowId, source, target, compared, resolutions);
             return { ...resolved, status: resolved.status === "conflicts" ? "conflicts" : "merged" };
           },
+          reviewId,
           next,
         );
         return;
@@ -1034,9 +1154,10 @@ export default function ActivityFeed({
       setError(null);
       toast.success(result.status === "up_to_date" ? "Already up to date" : "Branch updated", next);
       warnSaved("Updated, with a warning", result.warnings);
+      tellCard(reviewId);
       onChanged();
     } catch (e) {
-      sayRefused("Couldn't update the branch", e);
+      sayRefused("Couldn't update the branch", e, reviewId);
     } finally {
       setBusy(false);
     }
@@ -1169,11 +1290,11 @@ export default function ActivityFeed({
         <span className="w-2 h-2 rounded-full" style={{ background: color.text }} />
         <span>Promote to {name}</span>
         {alreadyHere ? (
-          <span className="text-[9px] ml-auto opacity-50">active</span>
+          <span className="text-[9px] ml-auto">active</span>
         ) : mainOnlyBlocked ? (
-          <span className="text-[9px] ml-auto opacity-40">main only</span>
+          <span className="text-[9px] ml-auto">main only</span>
         ) : pointer ? (
-          <span className="text-[9px] ml-auto opacity-40">runs v{pointer.version_number}</span>
+          <span className="text-[9px] ml-auto" style={{ color: "var(--orchestr-ink-subtle)" }}>runs v{pointer.version_number}</span>
         ) : null}
       </button>
     );
@@ -1209,7 +1330,7 @@ export default function ActivityFeed({
           )}
         </div>
         <p className="text-[12px] m-0 mt-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
-          {branch} starts from {source} v{v.version_number}.
+          {`"${branch}" starts from ${source} v${v.version_number}.`}
           {isOnlyHistory && " What you change here stays on this branch until you merge it."}
         </p>
         {isOnlyHistory && (
@@ -1460,7 +1581,7 @@ export default function ActivityFeed({
           <span>{warning}</span>
           <button
             onClick={() => setWarning(null)}
-            className="text-[10px] opacity-60 hover:opacity-100 bg-transparent border-none cursor-pointer"
+            className="text-[10px] hover:underline bg-transparent border-none cursor-pointer"
             style={{ color: "var(--orchestr-warning)" }}
           >
             Dismiss
@@ -1472,7 +1593,14 @@ export default function ActivityFeed({
       {!isMain && (
         <div className="mb-4">
           {creating ? (
-            <div className="rounded-xl p-4 space-y-2" style={CARD_STYLE}>
+            <form
+              className="rounded-xl p-4 space-y-2"
+              style={CARD_STYLE}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleCreateReview();
+              }}
+            >
               <div className="text-[11px] font-semibold" style={{ color: "var(--orchestr-ink-muted)" }}>
                 {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                     containing an HTML entity (swc #11568). */}
@@ -1512,9 +1640,9 @@ export default function ActivityFeed({
               />
               <div className="flex items-center gap-2">
                 <Button
+                  type="submit"
                   variant="secondary"
                   size="sm"
-                  onClick={handleCreateReview}
                   disabled={submitting || !formTitle.trim()}
                   focusableWhenDisabled={submitting}
                 >
@@ -1529,7 +1657,7 @@ export default function ActivityFeed({
                   </span>
                 )}
               </div>
-            </div>
+            </form>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setCreating(true)} disabled={nothingNew}>
@@ -1544,7 +1672,9 @@ export default function ActivityFeed({
               </Tooltip>
               {nothingNew && (
                 <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  No changes on {branch} yet — save one to review or merge it.
+                  {(versions ?? []).some((v) => !v.is_fork_point)
+                    ? `main has everything on "${branch}" — save a change to review or merge it again.`
+                    : `No changes on "${branch}" yet — save one to review or merge it.`}
                 </span>
               )}
             </div>
@@ -1560,7 +1690,7 @@ export default function ActivityFeed({
         !error && (
           <div className="rounded-xl p-6 text-center" style={CARD_STYLE}>
             <div className="text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-              No activity on {branch} yet.
+              {`No activity on ${isMain ? branch : `"${branch}"`} yet.`}
             </div>
             <div className="text-[12px] mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
               Commit a version or open a review and it will show up here.
@@ -1593,8 +1723,11 @@ export default function ActivityFeed({
                 onUpdate={(offer) => void handleUpdateFrom(offer)}
                 onCloseReview={handleCloseRequest}
                 testEpoch={testEpoch}
+                onTestStart={startPress}
+                onTestMoved={(e) => sayRefused("Couldn't test this branch", e, item.review.id)}
                 onTested={bumpTestEpoch}
                 refreshKey={refreshKey}
+                told={told[item.review.id] ?? 0}
               />
             ),
           )}

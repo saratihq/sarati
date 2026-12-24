@@ -4,6 +4,7 @@ import * as api from "@/api/client";
 import type { BlockedStep, ReviewTestReadiness, ReviewTestSummary } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import ReviewTestPanel from "@/components/ReviewTestPanel";
+import { toast } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -35,12 +36,17 @@ const summary = (changed: ReviewTestSummary["regression"]["changed"]): ReviewTes
   regression: { changed, added: [], removed: [] },
 });
 
+const onCard = { source: "v-head", target: "v-base" };
+const unused = { onStart: vi.fn(), onMoved: vi.fn() };
+
 const renderPanel = (result: ReviewTestSummary) =>
   render(
     <ReviewTestPanel
       workflowId="wf"
       reviewId="rev"
       sourceBranch="add-email"
+      shown={onCard}
+      {...unused}
       environments={null}
       result={result}
       onResult={vi.fn()}
@@ -70,6 +76,34 @@ describe("ReviewTestPanel output regression", () => {
     expect(screen.getByText("new")).toBeInTheDocument();
   });
 
+  it("names each step it speaks of, with its id only where another has the name, and by its id one that is gone", () => {
+    renderPanel({
+      ...summary([
+        { node_id: "convert", path: "eur", before: 1, after: 2 },
+        { node_id: "mail_2", path: "ok", before: true, after: false },
+      ]),
+      regression: {
+        changed: [
+          { node_id: "convert", path: "eur", before: 1, after: 2 },
+          { node_id: "mail_2", path: "ok", before: true, after: false },
+        ],
+        added: ["log"],
+        removed: ["old_step"],
+      },
+      steps: {
+        convert: { name: "Convert the amount", name_shared: false },
+        mail_2: { name: "Send email", name_shared: true },
+        log: { name: "Write it down", name_shared: false },
+      },
+    });
+
+    for (const name of ["Convert the amount", "Send email", "mail_2", "Write it down", "old_step"]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("convert")).toBeNull();
+    expect(screen.queryByText("log")).toBeNull();
+  });
+
   it("says not set for no value, apart from the text null", () => {
     renderPanel(summary([{ node_id: "post", path: "body.text", before: null, after: "null" }]));
     expect(screen.getByText("not set")).toBeInTheDocument();
@@ -85,6 +119,8 @@ describe("ReviewTestPanel — where a result stands for merging", () => {
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
+        shown={onCard}
+        {...unused}
         environments={null}
         result={r}
         onResult={vi.fn()}
@@ -146,6 +182,8 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
+        shown={onCard}
+        {...unused}
         environments={[production]}
         result={null}
         onResult={vi.fn()}
@@ -156,7 +194,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
   it("names nothing when every step has an account to run as", async () => {
     renderRunnable();
     expect(await screen.findByRole("button", { name: "Test this branch" })).toBeEnabled();
-    expect(getReviewTestReadiness).toHaveBeenCalledWith("wf", "rev", undefined);
+    expect(getReviewTestReadiness).toHaveBeenCalledWith("wf", "rev", { source: "v-head" }, undefined);
     expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument();
   });
 
@@ -182,7 +220,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("you have 2 active gmail accounts — pick one on the step");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toHaveAttribute(
       "href",
       "/workflows/wf/edit?branch=add-email",
     );
@@ -201,7 +239,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("isn't active — pick another of your gmail accounts");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
 
@@ -221,7 +259,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "env-prod" } });
 
     const box = await screen.findByTestId("test-readiness");
-    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", "env-prod");
+    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
     expect(box).toHaveTextContent(/^production has no gmail account assigned/);
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
   });
@@ -239,7 +277,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs as an account for slack, not gmail");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
 
@@ -278,7 +316,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs only on a one-click (managed) slack account");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Integrations" })).toHaveAttribute("href", "/integrations");
   });
 
@@ -324,7 +362,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
 
     await waitFor(() => expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument());
-    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", "env-prod");
+    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled();
   });
 
@@ -335,7 +373,8 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
-        sourceHeadVersionId={sourceHead}
+        shown={{ source: sourceHead, target: "v-base" }}
+        {...unused}
         environments={[production]}
         result={null}
         onResult={vi.fn()}
@@ -345,11 +384,36 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     const { rerender } = render(panel("v-1"));
     await screen.findByTestId("test-readiness");
 
-    getReviewTestReadiness.mockResolvedValue(clean);
+    getReviewTestReadiness.mockReturnValue(new Promise(() => {}));
     rerender(panel("v-2"));
 
-    await waitFor(() => expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument());
-    expect(getReviewTestReadiness).toHaveBeenCalledTimes(2);
+    // Gone at once: what was said of the version before never stands beside this one.
+    expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument();
+    expect(getReviewTestReadiness.mock.calls).toEqual([
+      ["wf", "rev", { source: "v-1" }, undefined],
+      ["wf", "rev", { source: "v-2" }, undefined],
+    ]);
+  });
+
+  it("never lets one environment's answer stand beside another pick", async () => {
+    getReviewTestReadiness.mockResolvedValue({ environment: null, blocked: [blocked({ reason: "several" })] });
+    renderRunnable();
+    await screen.findByTestId("test-readiness");
+
+    getReviewTestReadiness.mockReturnValue(new Promise(() => {}));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "env-prod" } });
+    expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument();
+  });
+
+  it("asks nothing until the card has the version to ask about", async () => {
+    const panel = (shown: api.ShownVersions | null) => (
+      <ReviewTestPanel workflowId="wf" reviewId="rev" sourceBranch="add-email" shown={shown} {...unused} environments={null} result={null} onResult={vi.fn()} canRun />
+    );
+    const { rerender } = render(panel(null));
+    expect(getReviewTestReadiness).not.toHaveBeenCalled();
+
+    rerender(panel(onCard));
+    await waitFor(() => expect(getReviewTestReadiness).toHaveBeenCalledExactlyOnceWith("wf", "rev", { source: "v-head" }, undefined));
   });
 
   it("says when it couldn't check, and leaves the run available", async () => {
@@ -370,6 +434,8 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
+        shown={onCard}
+        {...unused}
         environments={[production]}
         result={null}
         onResult={vi.fn()}
@@ -394,8 +460,8 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
     );
     await runOn("env-prod");
 
-    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", {});
-    expect(getReviewTestReadiness).not.toHaveBeenCalledWith("wf", "rev", "env-prod");
+    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", onCard, {});
+    expect(getReviewTestReadiness).not.toHaveBeenCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
   });
 
   it("offers an admin every environment and runs under the one picked", async () => {
@@ -407,6 +473,123 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
     expect(screen.queryByTestId("test-env-gate")).not.toBeInTheDocument();
     await runOn("env-prod");
 
-    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", { environment_id: "env-prod" });
+    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", onCard, { environment_id: "env-prod" });
+  });
+});
+
+describe("ReviewTestPanel tests what the card shows", () => {
+  const named = {
+    source_version: { version_id: "v-head", version_number: 2, branch: "add-email" },
+    target_version: { version_id: "v-base", version_number: 5, branch: "main" },
+  };
+  const handlers = { onStart: vi.fn(), onMoved: vi.fn(), onResult: vi.fn() };
+  const panel = (over: Partial<React.ComponentProps<typeof ReviewTestPanel>> = {}) => (
+    <ReviewTestPanel
+      workflowId="wf"
+      reviewId="rev"
+      sourceBranch="add-email"
+      shown={onCard}
+      environments={null}
+      result={null}
+      canRun
+      {...handlers}
+      {...over}
+    />
+  );
+  const press = () => fireEvent.click(screen.getByRole("button", { name: "Test this branch" }));
+  const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Run test" }));
+
+  it("runs the versions that were on the card at the press, though the card refreshes under the question", async () => {
+    testReviewBranch.mockResolvedValue(summary([]));
+    const { rerender } = render(panel());
+    press();
+    rerender(panel({ shown: { source: "v-theirs", target: "v-theirs-too" } }));
+    confirm();
+
+    await waitFor(() => expect(handlers.onResult).toHaveBeenCalled());
+    expect(testReviewBranch).toHaveBeenCalledExactlyOnceWith("wf", "rev", onCard, {});
+  });
+
+  it("keeps the focus on the button while the test runs, and takes no second press", async () => {
+    const answer = Promise.withResolvers<api.ReviewTestSummary>();
+    testReviewBranch.mockReturnValue(answer.promise);
+    render(panel());
+    act(() => screen.getByRole("button", { name: "Test this branch" }).focus());
+    press();
+    confirm();
+
+    const running = await screen.findByRole("button", { name: "Running test…" });
+    expect(running).toHaveFocus();
+    fireEvent.click(running);
+    expect(screen.queryByRole("button", { name: "Run test" })).not.toBeInTheDocument();
+    await act(async () => answer.resolve(summary([])));
+    expect(screen.getByRole("button", { name: "Test this branch" })).toHaveFocus();
+  });
+
+  it("holds the test until the card has the versions it would run", async () => {
+    const { rerender } = render(panel({ shown: null }));
+    expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
+
+    rerender(panel());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
+  });
+
+  it.each([
+    ["a branch has changed", "review_moved", true],
+    ["anything else", "test_cancelled", false],
+  ])("hands a refusal because %s to the page only when the page must reload", async (_, code, reloads) => {
+    const refusal = new api.ApiError("why", 409, code);
+    testReviewBranch.mockRejectedValue(refusal);
+    render(panel());
+    press();
+    confirm();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
+    expect(handlers.onStart).toHaveBeenCalledOnce();
+    expect(handlers.onMoved.mock.calls).toEqual(reloads ? [[refusal]] : []);
+    expect(vi.mocked(toast.error).mock.calls).toEqual(reloads ? [] : [["Test failed to run", "why"]]);
+  });
+
+  it.each([
+    ["passed", {}, () => toast.success, "add-email v2 passed"],
+    [
+      "is failing",
+      { verdict: "red" as const, head: { run_id: "h", status: "error" as const, error: "boom" } },
+      () => toast.error,
+      "add-email v2 is failing",
+    ],
+  ])("says which version %s as the test ends", async (_, over, said, title) => {
+    testReviewBranch.mockResolvedValue({ ...summary([]), ...named, ...over });
+    render(panel());
+    press();
+    confirm();
+
+    await waitFor(() => expect(said()).toHaveBeenCalledWith(title, expect.any(String)));
+  });
+
+  it("names the versions a result belongs to, by their own branch, and leaves out what is gone", () => {
+    const { rerender } = render(panel({ result: { ...summary([]), ...named } }));
+    expect(screen.getByText(/^Tested add-email v2 against main v5 · /)).toBeInTheDocument();
+
+    rerender(panel({ result: { ...summary([]), ...named, source_version: { ...named.source_version, branch: null } } }));
+    expect(screen.getByText(/^Tested v2 against main v5 · /)).toBeInTheDocument();
+
+    rerender(panel({ result: { ...summary([]), ...named, target_version: null } }));
+    expect(screen.getByText(/^Tested (?!add-email)/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Passed", {}, "success"],
+    ["Failing", { verdict: "red" as const, head: { run_id: "h", status: "error" as const, error: "boom" } }, "danger"],
+  ])("shows %s in its color only beside the versions it is about", (label, over, token) => {
+    const result = { ...summary([]), ...named, ...over };
+    const { rerender } = render(panel({ result, current: true }));
+    expect(screen.getByTestId("test-verdict")).toHaveTextContent(label);
+    expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: `var(--orchestr-${token})` });
+
+    rerender(panel({ result, current: false }));
+    expect(screen.getByTestId("test-verdict")).toHaveTextContent(label);
+    expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+    expect(screen.getByTestId("test-standing")).toHaveTextContent("tested earlier versions");
   });
 });

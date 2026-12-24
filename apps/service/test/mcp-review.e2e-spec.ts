@@ -12,6 +12,7 @@ import { AppModule } from '../src/app.module';
 import { NOTHING_TO_REVIEW, REVIEW_ALREADY_OPEN } from '../src/reviews/reviews.service';
 import { configureApp } from '../src/bootstrap';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const FRONTEND_URL = 'https://app.orchestr.test';
@@ -190,16 +191,7 @@ describe('orchestr_open_review (e2e, real MCP client, isolated DB)', () => {
               ($2, 'foreign@e2e.local', 'Foreign User', now(), now())`,
       [userId, foreignUserId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1, 'Review Workspace', false, now(), now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [orgId, userId],
-    );
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'Review Workspace' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'author', $3, 'ork_review_a',

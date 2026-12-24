@@ -18,7 +18,7 @@ It only fetches [`install.sh`](install.sh) and
 Rather not pipe a script? The same product, one container:
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati:/data sarati/sarati
 ```
 
 Keep the `-v` — that volume holds your data and the keys that decrypt your credentials, so it has to

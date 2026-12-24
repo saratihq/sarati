@@ -8,6 +8,7 @@ import {
   validatedAppSlug,
 } from '../providers/sdk-actions.registry';
 import { AGENT_PROVIDER_LABEL, type AgentProvider } from '../runtime/agent';
+import { holdsAccountsBack, type DryRun } from '../runtime/dry-run';
 
 /** Where a run is: an `environmentId` (or the legacy NAME + `orgId`) is an environment run; none is a Default run. */
 export interface RunAsWhere {
@@ -19,6 +20,8 @@ export interface RunAsWhere {
 /** Who runs, and where: a Default run runs as `externalUserId`. */
 export interface RunAsScope extends RunAsWhere {
   externalUserId: string;
+  /** The run's own; a check that predicts a run gives none. */
+  dryRun?: DryRun;
 }
 
 /** A step as the rule sees it. */
@@ -137,6 +140,10 @@ export async function decideRunAs(
   scope: RunAsScope,
   accounts: RunAsAccounts,
 ): Promise<RunAsDecision> {
+  // A rail holds such a step back before it asks; one that asks all the same is given no account.
+  if (holdsAccountsBack(scope.dryRun)) {
+    throw new DomainError(`Step "${step.name}" may not use an account in this dry run`, 403);
+  }
   const nameOf = async () => (await environmentNamed(scope, accounts)) ?? '';
   if (scope.environmentId) {
     return decideBySlot(step, await accounts.resolveSlotConnection(scope.environmentId, step.app), nameOf);
@@ -247,6 +254,16 @@ const MEANWHILE: Record<WhileHeld, (label: string) => string> = {
   waits: (label) =>
     `a change to it waits, so it starts no run until the account is active again, and then starts afresh, without what happened at ${label} meanwhile`,
 };
+
+/** An account found not to be active when its credential was asked for, and marked so; its message is for where no step runs. */
+export class AccountInactiveError extends DomainError {
+  constructor(app: string) {
+    super(
+      `This ${app} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
+      422,
+    );
+  }
+}
 
 /** What a trigger held while its slot's account isn't active says: what it does meanwhile, and what releases it (#11). */
 export function heldTriggerMessage(environment: string, trigger: NamedStep, meanwhile: WhileHeld): string {

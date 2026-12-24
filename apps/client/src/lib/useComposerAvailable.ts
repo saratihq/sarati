@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { composerStatus, type ComposerAvailability } from "@/api/agent";
+import type { Workspace } from "@/store/useOrgs";
 
 /**
  * Whether the composer is available to you in the active workspace (whose Anthropic key it uses),
@@ -43,10 +44,12 @@ export function useComposerAvailable(): ComposerAvailability | null {
   return state;
 }
 
-/** The one-line explanation beside a disabled entry point; Settings says whose key it would be. */
-export function composerDisabledHint(a: ComposerAvailability): string {
+/** The one-line explanation beside a disabled entry point. In an organization the composer uses its key, never the person's own. */
+export function composerDisabledHint(a: ComposerAvailability, workspace: Workspace): string {
   return a.reason === "anthropic_api_key_missing"
-    ? "AI composer needs an Anthropic API key — add one under Settings"
+    ? workspace.kind === "team"
+      ? `AI composer needs an Anthropic API key for ${workspace.name ?? "this organization"} — an owner or admin adds it in Settings`
+      : "AI composer needs an Anthropic API key — add one under Settings"
     : a.reason === "caller_auth_unconfigured"
       ? "AI composer isn't configured on this instance — see docs"
       : a.reason === "rate_limited"

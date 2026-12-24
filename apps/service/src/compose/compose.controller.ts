@@ -1,12 +1,21 @@
 import { Body, Controller, Get, HttpException, Post, Query, UseGuards, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import { Allow, IsArray, IsObject, IsOptional } from 'class-validator';
+import { Type } from 'class-transformer';
+import { Allow, IsArray, IsBoolean, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator';
 
 import { AuthGuard } from '../auth/auth.guard';
 import type { WorkflowIR } from '../ir/models';
 
-import { ApplyOpsError, applyOpsDetailed, MAX_OPS_PER_BATCH, opNodeTypes, parseOp } from './apply-ops';
+import {
+  ApplyOpsError,
+  applyOpsJudged,
+  type JudgedEdit,
+  MAX_OPS_PER_BATCH,
+  parseOp,
+  triggerTypesIn,
+} from './apply-ops';
+import type { WarnedOf } from './author-validation';
 import type { DetailedCatalogEntry } from './catalog-entry';
 import {
   ComposeCatalogService,
@@ -14,7 +23,7 @@ import {
   type CatalogSearchPage,
 } from './compose-catalog.service';
 import { composerMerge, type ComposerMergeResult } from './compose-merge';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
 import { requirePrincipal } from '../auth/principal';
 
@@ -32,6 +41,15 @@ class MergeDto {
   theirs!: Record<string, unknown>;
 }
 
+class WarnedOfDto implements WarnedOf {
+  @IsArray()
+  @IsString({ each: true })
+  about!: string[];
+
+  @IsBoolean()
+  complete!: boolean;
+}
+
 class ApplyOpsDto {
   /** The draft document to mutate; null/omitted starts a blank workflow. */
   @IsOptional()
@@ -42,6 +60,17 @@ class ApplyOpsDto {
   @IsArray()
   @Allow()
   ops!: unknown[];
+
+  /** The `known` an earlier batch answered with, to be told every warning since; omitted, those this batch brings. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => WarnedOfDto)
+  known?: WarnedOfDto;
+
+  /** The workflow the draft belongs to, so that a step calling it is found out; nothing of it is read. */
+  @IsOptional()
+  @IsString()
+  workflow_id?: string;
 }
 
 /**
@@ -65,10 +94,7 @@ export class ComposeController {
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Scope('workflow:write')
   @Post('apply-ops')
-  async applyOps(
-    @Req() req: Request,
-    @Body() body: ApplyOpsDto,
-  ): Promise<{ ir: WorkflowIR; applied: string[] }> {
+  async applyOps(@Req() req: Request, @Body() body: ApplyOpsDto): Promise<JudgedEdit> {
     if (body.ops.length === 0) {
       throw new HttpException({ detail: 'ops must be a non-empty array' }, 422);
     }
@@ -78,11 +104,15 @@ export class ComposeController {
     const principal = requirePrincipal(req);
     try {
       const ops = body.ops.map((raw, i) => parseOp(raw, i));
-      const { offersTrigger } = await this.catalog.authoringFactsFor(opNodeTypes(ops), {
+      const draft = irOrNull(body.ir);
+      const facts = await this.catalog.authoringFactsFor(triggerTypesIn(draft, ops), {
         userId: principal.user.id,
         orgId: principal.activeOrgId,
       });
-      return applyOpsDetailed(irOrNull(body.ir), ops, this.catalog.allowedTypes(), offersTrigger);
+      return applyOpsJudged(draft, ops, this.catalog.allowedTypes(), facts, {
+        known: body.known,
+        workflowId: body.workflow_id,
+      });
     } catch (err) {
       if (err instanceof ApplyOpsError) {
         // 422 with the agent-facing message — the tool echoes it into the loop.
@@ -108,6 +138,7 @@ export class ComposeController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('catalog')
   async search(
     @Req() req: Request,

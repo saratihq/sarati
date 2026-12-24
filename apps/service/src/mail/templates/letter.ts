@@ -6,6 +6,11 @@ const LINE = '#e6e6e7';
 const BRAND = '#2563eb';
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 const MAX_SUPPLIED_LENGTH = 80;
+// Joiners and the emoji selector stay, since Persian, Indic scripts and emoji are written with them.
+const HIDDEN = /(?!\u200c|\u200d|\ufe0f)[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/** What a mail app finds a web or mail address by, wherever a name goes on after it. */
+const LINKING = /[.\u3002\uff0e\uff61:@](?=\S)/gu;
+const UNLINK = '\u200b';
 
 /** A message's subject and its two bodies. */
 export interface MailContent {
@@ -14,22 +19,35 @@ export interface MailContent {
   html: string;
 }
 
-/** What a message says: a heading, paragraphs, an optional code set apart, an optional button with its link, and small print. */
+/** What a message says: a heading, paragraphs, an optional code set apart, an optional button with its link, and small print with its own link. */
 export interface Letter {
   subject: string;
   heading: string;
   paragraphs: string[];
   code?: string;
-  action?: { label: string; url: string };
+  action?: Link;
   note?: string;
+  /** A link after the note, as text beside it. */
+  noteLink?: Link;
 }
 
-/** Text a person supplied, as one line of at most 80 characters. */
+interface Link {
+  label: string;
+  url: string;
+}
+
+/** Text a person supplied, as one line of at most 80 characters with nothing in it that is invisible or turns the text around it. */
 export function supplied(text: string): string {
-  return text
+  const line = text
     .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
-    .trim()
-    .slice(0, MAX_SUPPLIED_LENGTH);
+    .replace(HIDDEN, '')
+    .trim();
+  return Array.from(line).slice(0, MAX_SUPPLIED_LENGTH).join('');
+}
+
+/** A {@link supplied} name for a message's body, broken where a mail app would make a link of it, so “evil.com” stays a name. */
+export function suppliedName(text: string): string {
+  return supplied(text).replace(LINKING, (mark) => `${mark}${UNLINK}`);
 }
 
 /** How long a code works for, in words, rounded down so it never promises more time than the code has. */
@@ -51,7 +69,8 @@ function escapeHtml(text: string): string {
 function textBody(letter: Letter, footer: string): string {
   const code = letter.code ? [letter.code] : [];
   const action = letter.action ? [`${letter.action.label}: ${letter.action.url}`] : [];
-  const note = letter.note ? [letter.note] : [];
+  const link = letter.noteLink ? [`${letter.noteLink.label}: ${letter.noteLink.url}`] : [];
+  const note = letter.note ? [letter.note, ...link] : [];
   return (
     [letter.heading, ...letter.paragraphs, ...code, ...action, ...note, `— ${footer}`].join('\n\n') + '\n'
   );
@@ -71,12 +90,18 @@ function htmlCode(code: string | undefined): string {
   return `<p style="margin:16px 0 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;line-height:36px;font-weight:600;letter-spacing:6px;">${escapeHtml(code)}</p>`;
 }
 
+function htmlNoteLink(link: Letter['noteLink']): string {
+  return link
+    ? ` <a href="${escapeHtml(link.url)}" style="color:${BRAND};">${escapeHtml(link.label)}</a>`
+    : '';
+}
+
 function htmlBody(letter: Letter, footer: string): string {
   const paragraphs = letter.paragraphs
     .map((p) => `<p style="margin:0 0 12px;font-size:14px;line-height:22px;">${escapeHtml(p)}</p>`)
     .join('');
   const note = letter.note
-    ? `<p style="margin:24px 0 0;font-size:12px;line-height:18px;color:${MUTED};">${escapeHtml(letter.note)}</p>`
+    ? `<p style="margin:24px 0 0;font-size:12px;line-height:18px;color:${MUTED};">${escapeHtml(letter.note)}${htmlNoteLink(letter.noteLink)}</p>`
     : '';
   return [
     '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">',

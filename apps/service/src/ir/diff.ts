@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import { nameSaid } from '../common/said';
 import {
   cloneIr,
   deepEqual,
@@ -38,6 +39,7 @@ export type Place = readonly string[];
 export interface IRDiffEntry {
   operation: IRDiffOperationType;
   target_id: string;
+  /** For a person to read, so a long name's start: two steps can have the same one. */
   target_name: string | null;
   /** `keys` as text, by `pathOf`. */
   path: string | null;
@@ -62,9 +64,12 @@ export interface IRDiff {
   renames: RenamePair[];
 }
 
-function entry(partial: Partial<IRDiffEntry> & Pick<IRDiffEntry, 'operation' | 'target_id'>): IRDiffEntry {
+function entry({
+  target_name = null,
+  ...partial
+}: Partial<IRDiffEntry> & Pick<IRDiffEntry, 'operation' | 'target_id'>): IRDiffEntry {
   return {
-    target_name: null,
+    target_name: target_name && nameSaid(target_name),
     path: null,
     keys: null,
     old_value: null,
@@ -146,18 +151,35 @@ interface FieldChange {
   new_value: unknown;
 }
 
+/** Room for the places a list of changes repeats, in characters; once it is used up, what changed inside a long place is one change of the whole. */
+interface Room {
+  left: number;
+}
+
+const roomForPlaces = (): Room => ({ left: 10_000_000 });
+const LONG_PLACE = 200;
+
+const lengthOf = (at: Place): number => at.reduce((sum, key) => sum + key.length + 1, 0);
+
 /** Every place under `at` that differs, keys sorted; a list is one value. */
 function diffRecords(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
   at: Place,
+  room: Room,
 ): FieldChange[] {
   const allKeys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   return allKeys.flatMap((key) => {
     const keys = [...at, key];
     const [old, now] = [own(before, key), own(after, key)];
     if (sameAt(keys, old, now)) return [];
-    if (isPlainRecord(old) && isPlainRecord(now)) return diffRecords(old, now, keys);
+    const length = lengthOf(keys);
+    const isTold = (): boolean => room.left > 0 || length <= LONG_PLACE;
+    if (isPlainRecord(old) && isPlainRecord(now) && isTold()) {
+      const inside = diffRecords(old, now, keys, room);
+      if (isTold()) return inside;
+    }
+    room.left -= length;
     return [{ keys, old_value: old, new_value: now }];
   });
 }
@@ -178,7 +200,7 @@ function accountOf({ credentials }: IRNode): IRNode['credentials'] {
 }
 
 /** Every change from one version of a step to another, its new name first. */
-export function nodeChanges(before: IRNode, after: IRNode): IRDiffEntry[] {
+export function nodeChanges(before: IRNode, after: IRNode, room = roomForPlaces()): IRDiffEntry[] {
   const renamed =
     before.name === after.name
       ? []
@@ -204,9 +226,9 @@ export function nodeChanges(before: IRNode, after: IRNode): IRDiffEntry[] {
     deepEqual(old, now) ? [] : [{ keys: [key], old_value: old, new_value: now }],
   );
   const changes = [
-    ...diffRecords(before.parameters, after.parameters, ['parameters']),
+    ...diffRecords(before.parameters, after.parameters, ['parameters'], room),
     ...whole,
-    ...diffRecords(before.metadata, after.metadata, ['metadata']),
+    ...diffRecords(before.metadata, after.metadata, ['metadata'], room),
   ];
   return [...renamed, ...changes.map((change) => modified(after, change))];
 }
@@ -237,7 +259,7 @@ export function nodeDump(node: IRNode): Record<string, unknown> {
 
 /** A connection as a person knows it, by its two steps, and by where it leaves the first when that isn't its first output. */
 function nameOfEdge(edge: IREdge, steps: ReadonlyMap<string, IRNode>): string {
-  const nameOf = (id: string): string => steps.get(id)?.name || id;
+  const nameOf = (id: string): string => nameSaid(steps.get(id)?.name || id);
   const output = edge.source_port ? ` (output ${edge.source_port + 1})` : '';
   const lane = edge.port_type === MAIN_PORT_TYPE ? output : ` (${edge.port_type})`;
   return `${nameOf(edge.source_node_id)}${lane} → ${nameOf(edge.target_node_id)}`;
@@ -267,14 +289,20 @@ function contentNumbering(): (value: unknown) => number {
   };
 }
 
+/** The name of the step an entry adds or removes. */
+function wholeName({ new_value, old_value }: IRDiffEntry): unknown {
+  const node = new_value ?? old_value;
+  return isPlainRecord(node) ? node.name : null;
+}
+
 /** High-precision add+remove pairing — presentation only, never fed to applyDiff/merge. */
 function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; renames: RenamePair[] } {
   const added = entries.filter((e) => e.operation === IRDiffOperation.ADD_NODE);
   const removed = entries.filter((e) => e.operation === IRDiffOperation.REMOVE_NODE);
   // A step replaced by one of its name wasn't renamed: they are two steps, as a merge has them.
-  const [addedNames, removedNames] = [added, removed].map((side) => new Set(side.map((e) => e.target_name)));
-  const adds = added.filter((e) => !removedNames!.has(e.target_name));
-  const removes = removed.filter((e) => !addedNames!.has(e.target_name));
+  const [addedNames, removedNames] = [added, removed].map((side) => new Set(side.map(wholeName)));
+  const adds = added.filter((e) => !removedNames!.has(wholeName(e)));
+  const removes = removed.filter((e) => !addedNames!.has(wholeName(e)));
   if (adds.length === 0 || removes.length === 0) return { entries, renames: [] };
 
   const removesByType = new Map<unknown, IRDiffEntry[]>();
@@ -331,6 +359,7 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
   );
 
   const renames: RenamePair[] = [];
+  const room = roomForPlaces();
   for (const [add, rem] of matched) {
     const newValue = isPlainRecord(add.new_value) ? add.new_value : {};
     const oldValue = isPlainRecord(rem.old_value) ? rem.old_value : {};
@@ -353,7 +382,7 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
     const oldParams = isPlainRecord(oldValue.parameters) ? oldValue.parameters : {};
     const newParams = isPlainRecord(newValue.parameters) ? newValue.parameters : {};
     const renamed = { id: add.target_id, name: newName };
-    for (const change of diffRecords(oldParams, newParams, ['parameters'])) {
+    for (const change of diffRecords(oldParams, newParams, ['parameters'], room)) {
       surviving.push(modified(renamed, change));
     }
 
@@ -402,13 +431,21 @@ function normalizedSettings(ir: WorkflowIR): WorkflowSettings {
   };
 }
 
-/** The ids of the steps whose name another step has too, in either version. */
-export function stepsSharingAName(oldIr: WorkflowIR, newIr: WorkflowIR): Set<string> {
+/** The ids of the steps of either version that have each name, as an entry says it. */
+export function stepIdsByName(oldIr: WorkflowIR, newIr: WorkflowIR): Map<string, Set<string>> {
   const idsOf = new Map<string, Set<string>>();
   for (const { id, name } of [...normalizedNodes(oldIr).values(), ...normalizedNodes(newIr).values()]) {
-    if (name) idsOf.set(name, (idsOf.get(name) ?? new Set()).add(id));
+    const said = name && nameSaid(name);
+    if (said) idsOf.set(said, (idsOf.get(said) ?? new Set()).add(id));
   }
-  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
+  return idsOf;
+}
+
+/** The ids of the steps whose name another step has too, in either version. */
+export function stepsSharingAName(oldIr: WorkflowIR, newIr: WorkflowIR): Set<string> {
+  return new Set(
+    [...stepIdsByName(oldIr, newIr).values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]),
+  );
 }
 
 export function computeDiff(
@@ -445,8 +482,9 @@ export function computeDiff(
     );
   }
 
+  const room = roomForPlaces();
   for (const nid of [...oldNodes.keys()].filter((id) => newNodes.has(id)).sort()) {
-    for (const change of nodeChanges(oldNodes.get(nid)!, newNodes.get(nid)!)) entries.push(change);
+    for (const change of nodeChanges(oldNodes.get(nid)!, newNodes.get(nid)!, room)) entries.push(change);
   }
 
   const steps = new Map([...oldNodes, ...newNodes]);
@@ -457,33 +495,25 @@ export function computeDiff(
     .filter(([k]) => !oldEdges.has(k))
     .sort((a, b) => compareEdgeKeys(edgeKey(a[1]), edgeKey(b[1])));
   for (const [, edge] of addedKeys) {
-    entries.push(
-      entry({
-        operation: IRDiffOperation.ADD_EDGE,
-        target_id: edge.id,
-        target_name: nameOfEdge(edge, steps),
-        new_value: edgeDump(edge),
-      }),
-    );
+    entries.push({
+      ...entry({ operation: IRDiffOperation.ADD_EDGE, target_id: edge.id, new_value: edgeDump(edge) }),
+      target_name: nameOfEdge(edge, steps),
+    });
   }
 
   const removedKeys = [...oldEdges.entries()]
     .filter(([k]) => !newEdges.has(k))
     .sort((a, b) => compareEdgeKeys(edgeKey(a[1]), edgeKey(b[1])));
   for (const [, edge] of removedKeys) {
-    entries.push(
-      entry({
-        operation: IRDiffOperation.REMOVE_EDGE,
-        target_id: edge.id,
-        target_name: nameOfEdge(edge, steps),
-        old_value: edgeDump(edge),
-      }),
-    );
+    entries.push({
+      ...entry({ operation: IRDiffOperation.REMOVE_EDGE, target_id: edge.id, old_value: edgeDump(edge) }),
+      target_name: nameOfEdge(edge, steps),
+    });
   }
 
   const oldSettings = normalizedSettings(oldIr);
   const newSettings = normalizedSettings(newIr);
-  for (const change of diffRecords({ ...oldSettings }, { ...newSettings }, ['settings'])) {
+  for (const change of diffRecords({ ...oldSettings }, { ...newSettings }, ['settings'], room)) {
     entries.push(
       entry({
         operation: IRDiffOperation.MODIFY_SETTINGS,

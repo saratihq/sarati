@@ -32,14 +32,7 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
        VALUES ($1, 'apikey@e2e.local', 'Key Owner', now(), now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, 'Keys', false, now(), now())`,
-      [keysOrg],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [keysOrg, userId],
-    );
+    await insertPersonalOrgs(db, { id: keysOrg, userId, name: 'Key Owner' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'active', $3, 'ork_live_tes', now()),
@@ -71,15 +64,18 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
     const keys = app.get(ApiKeysService);
     await expect(keys.issue(userId, 'no scopes', null)).rejects.toThrow(/must name its scopes/);
     await expect(keys.issue(userId, 'empty scopes', [])).rejects.toThrow(/must name its scopes/);
-    await expect(keys.issue(userId, 'homeless', ['workflow:read'])).rejects.toMatchObject({ status: 409 });
+    const homeless = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'homeless@e2e.local', 'Homeless', now(), now())`,
+      [homeless],
+    );
+    await expect(keys.issue(homeless, 'homeless', ['workflow:read'])).rejects.toMatchObject({ status: 409 });
     expect((await db.query(`SELECT 1 FROM api_keys WHERE name = 'homeless'`)).rows).toEqual([]);
 
-    const personal = randomUUID();
-    await insertPersonalOrgs(db, { id: personal, userId, name: 'Key Owner' });
     const issued = await keys.issue(userId, 'scoped', ['workflow:read']);
     expect(issued.key).toMatch(/^ork_/);
     const row = await db.query(`SELECT scopes, org_id FROM api_keys WHERE prefix = $1`, [issued.prefix]);
-    expect(row.rows[0]).toEqual({ scopes: ['workflow:read'], org_id: personal });
+    expect(row.rows[0]).toEqual({ scopes: ['workflow:read'], org_id: keysOrg });
   });
 
   it('a valid ork_ key resolves to its owner + updates last_used_at', async () => {
@@ -193,30 +189,29 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
   });
 
   it('a key pinned to one org is refused when it asks for another', async () => {
-    const orgA = randomUUID();
     const orgB = randomUUID();
     const pinnedKey = 'ork_pinned_org_key_0000000000002';
     await db.query(
       `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1,'A',false,now(),now()), ($2,'B',false,now(),now())`,
-      [orgA, orgB],
+       VALUES ($1,'B',false,now(),now())`,
+      [orgB],
     );
     await db.query(
       `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(),$1,$3,'owner',now()), (gen_random_uuid(),$2,$3,'owner',now())`,
-      [orgA, orgB, userId],
+       VALUES (gen_random_uuid(),$1,$2,'owner',now())`,
+      [orgB, userId],
     );
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'org-a-only', $3, 'ork_pinned_o', $4::json, now())`,
-      [userId, orgA, hash(pinnedKey), JSON.stringify(['workflow:read'])],
+       VALUES (gen_random_uuid(), $1, $2, 'personal-only', $3, 'ork_pinned_o', $4::json, now())`,
+      [userId, keysOrg, hash(pinnedKey), JSON.stringify(['workflow:read'])],
     );
 
     // Its own org: fine.
     await request(app.getHttpServer())
       .get('/api/workflows')
       .set('Authorization', `Bearer ${pinnedKey}`)
-      .set('X-Org-Id', orgA)
+      .set('X-Org-Id', keysOrg)
       .expect(200);
 
     // A different org the OWNER legitimately belongs to — membership alone is too weak for a bearer key.

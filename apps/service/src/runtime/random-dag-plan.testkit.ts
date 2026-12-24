@@ -1,6 +1,7 @@
 import type { DagAgentTool } from './agent';
 import type { CompareOp, Condition } from './conditions';
 import type { DagNode, DagPlan, Guard } from './dag-plan';
+import { frozen } from './frozen.testkit';
 
 /** Test support, not in the production bundle: seeded random DAG plans covering every shape a durable replay meets. */
 
@@ -163,7 +164,7 @@ export function randomDagPlan(rand: () => number, id = 'fuzz', mix: PlanMix = FU
   const budget = builder.features.has('workflow-tool') ? builder.int(1, 2) : 64;
   if (budget < 64) builder.features.add('small-budget');
   return {
-    plan: { id, nodes },
+    plan: frozen({ id, nodes }),
     pins: builder.pins,
     budget,
     features: builder.features,

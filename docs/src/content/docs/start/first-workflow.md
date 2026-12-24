@@ -10,6 +10,10 @@ Follow it on [your own install](/start/install/) or on [try.sarati.io](https://t
 free demo. The demo supplies no AI model (AI steps need your own provider key), allows 50 app actions
 a month on one-click connections, and keeps no backups. This guide needs none of the three.
 
+**From v0.2.40 on**, you can see where this leads first: while your personal workspace is empty, its
+dashboard offers **Open the example**, a small workflow with a change waiting in review. Run it, click
+**Review the change**, approve it and merge it. It is under **Help** as well, wherever you are.
+
 ## 1. Create your account
 
 - **Your own install:** open <http://localhost:8080>. The first account is the owner; everyone after
@@ -50,7 +54,7 @@ Click the **Trigger** step → **Change** → **Incoming webhook**.
 
 Rename the workflow to `Daily digest`, then **Save**.
 
-> Daily digest is under version control — v1 on main
+> "Daily digest" v1 is on main and live — later saves wait until you publish them
 
 Saving is a commit. The first version of a new workflow goes live on production immediately; every
 version after this one needs an explicit publish. In a shared organization, a member's new workflow
@@ -90,14 +94,14 @@ Click **Daily digest** at the top to go back to the workflow. Click the branch s
 
 The view switches to the branch and tells you where it came from:
 
-> more-stories starts from main v1. What you change here stays on this branch until you merge it.
+> "more-stories" starts from main v1. What you change here stays on this branch until you merge it.
 
 ## 10. Change one field
 
 Click **Open in the editor**. Open **Fetch Top Stories**, set
 **Limit** to `25`, and **Save to more-stories**.
 
-> **v1 saved on more-stories**\
+> **v1 saved on "more-stories"**\
 > Committed to this branch — merge into main when it's ready to release.
 
 That is the branch's *own* v1. Main still has its v1, and production is untouched.

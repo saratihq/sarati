@@ -1,9 +1,6 @@
-const MAX_WARNINGS_PER_STEP = 20;
-const MAX_WARNING_CHARS = 200;
+import { cut } from '../common/said';
 
-/** `text`, or as much of its start as `max` characters hold, never half a character. */
-export const cut = (text: string, max = MAX_WARNING_CHARS): string =>
-  text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+const MAX_WARNINGS_PER_STEP = 20;
 
 /** The non-fatal warnings of a run's steps: the first of each step's, cut short, and how many more it had. */
 export class StepWarnings {

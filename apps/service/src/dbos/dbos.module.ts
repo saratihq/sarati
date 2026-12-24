@@ -11,6 +11,6 @@ import { RecoveryGuard } from './recovery-guard';
 @Module({
   imports: [RuntimeModule, JobsModule],
   providers: [DbosRuntime, DbosLifecycle, RecoveryGuard, LaunchGuard],
-  exports: [DbosRuntime],
+  exports: [DbosRuntime, LaunchGuard],
 })
 export class DbosModule {}

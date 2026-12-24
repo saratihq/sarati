@@ -8,7 +8,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
-import { insertApiKey } from './support/api-keys';
+import { sessionFor } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -54,8 +54,10 @@ function irDoc(prefix: string): Record<string, unknown> {
   };
 }
 
+const SECRET_KEY = 'an-e2e-secret-key-for-environment-promotion-sessions';
+
 /** Per-environment live pointers: prod runs v1 while staging runs v2 of the SAME workflow. */
-describe('env promotion (e2e, isolated DB, org owner + member via API keys)', () => {
+describe('env promotion (e2e, isolated DB, org owner + member signed in)', () => {
   let app: INestApplication;
   let db: Client;
 
@@ -63,8 +65,8 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
   const userB = randomUUID(); // plain org member
   const personalA = randomUUID();
   const personalB = randomUUID();
-  const keyA = 'ork_e2e_owner_aaaaaaaaaaaaaaaaaaaaaaaa';
-  const keyB = 'ork_e2e_member_bbbbbbbbbbbbbbbbbbbbbbbb';
+  let sessionA = '';
+  let sessionB = '';
 
   let orgId = '';
   let wfId = '';
@@ -73,8 +75,8 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
   let prodHookPath = ''; // /api/hooks/<wf>/production — fires the prod-pinned version
   let stagingHookPath = ''; // /api/hooks/<wf>/staging — fires the staging-pinned version
 
-  const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
-  const asB = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyB}`);
+  const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionA}`);
+  const asB = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionB}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
 
   beforeAll(async () => {
@@ -98,6 +100,7 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -113,8 +116,8 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
        VALUES (gen_random_uuid(), $1, $2, 'member', now())`,
       [orgId, userB],
     );
-    await insertApiKey(db, userA, orgId, { key: keyA });
-    await insertApiKey(db, userB, orgId, { key: keyB });
+    sessionA = await sessionFor(db, userA, SECRET_KEY);
+    sessionB = await sessionFor(db, userB, SECRET_KEY);
   }, 30_000);
 
   afterAll(async () => {
@@ -200,7 +203,6 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
       http()
         .post(`/api/workflows/${wfId}/commit`)
         .set('X-Org-Id', orgId)
-        // An API key must name the head it edited from — sessions are unaffected.
         .send({ workflow_ir: irDoc('v2'), commit_message: 'v2', base_version_id: v1Id }),
     ).expect(201);
     const versions = await asA(http().get(`/api/workflows/${wfId}/versions`).set('X-Org-Id', orgId)).expect(

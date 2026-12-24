@@ -47,6 +47,11 @@ describe('activationError', () => {
     expect(activationError(new Error('x'.repeat(2000)))).toHaveLength(1000);
   });
 
+  it('stores an answer with a NUL in it, and one cut in the middle of an emoji, as text every column takes', () => {
+    expect(activationError(new Error('not \0 allowed'))).toBe('not � allowed');
+    expect(activationError(new Error(`${'x'.repeat(999)}😀`))).toBe(`${'x'.repeat(999)}�`);
+  });
+
   it('survives a non-Error throw', () => {
     expect(activationError('polling is off')).toBe('polling is off');
   });

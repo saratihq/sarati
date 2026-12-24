@@ -9,6 +9,7 @@ import { useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 import { Button } from "@/components/ui/button";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { BranchMovedDialog } from "@/components/BranchMovedDialog";
+import { takeFocusOver } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
@@ -18,12 +19,12 @@ import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { useMissingRequired } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
+import { composerCovers } from "@/lib/composerCovers";
 import { SaratiLoader } from "./SaratiLogo";
-import ComposerBar from "./ComposerBar";
-import ComposerPanelHeader from "./ComposerPanelHeader";
-import ComposerOpener from "./ComposerOpener";
+import ComposerCanvas from "./ComposerCanvas";
 import MissingFields from "./MissingFields";
 import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
+import ExampleStrip from "@/components/ExampleStrip";
 import SetupChecklist from "./SetupChecklist";
 
 /** Standalone editor for a live workflow — loads a branch head, saves a new version, autosaves to a per-user draft. */
@@ -70,6 +71,7 @@ export default function WorkflowEditPage() {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowName = useWorkflow((s) => s.workflowName);
   const liveVersion = useWorkflow((s) => s.editLiveVersion);
+  const isExample = useWorkflow((s) => s.editIsExample);
   const dirty = useWorkflow((s) => s.dirty);
   const isLoading = useWorkflow((s) => s.isLoading);
   // Namespace drafts per user; the profile store isn't loaded on this route, so
@@ -132,8 +134,7 @@ export default function WorkflowEditPage() {
     };
   }, [id, branch, opened, loadForEdit, reset]);
 
-  const backToOverview = () =>
-    router.push(`/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`);
+  const overview = `/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`;
 
   // A stored draft is never written over before the person answers "Resume your draft?".
   const keepsDraft = dirty && state === "ready" && resumeDraft === null;
@@ -159,7 +160,8 @@ export default function WorkflowEditPage() {
 
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
-  const saveBlocked = branchProtected ? `${branch} is protected — changes come in through a review` : null;
+  const branchInText = onMain ? branch : `"${branch}"`;
+  const saveBlocked = branchProtected ? `${branchInText} is protected — changes come in through a review` : null;
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
@@ -185,6 +187,9 @@ export default function WorkflowEditPage() {
     const text = saved.matches === null ? "Nothing to save" : `Already saved as v${saved.matches}`;
     setUnchanged({ text, doc: useWorkflow.getState().workflowJson });
   };
+
+  const saveButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => takeFocusOver(saveButton.current), []);
 
   const [commitMessage, setCommitMessage] = useState("");
   const handleSave = async () => {
@@ -221,16 +226,21 @@ export default function WorkflowEditPage() {
     setResumeDraft(null);
   };
 
-  // Back never asks: flush the draft synchronously (the debounce may not have
+  const openStep = (nodeId: string) => {
+    if (composerCovers()) setPanelOpen(false);
+    canvas.current?.openStep(nodeId);
+  };
+
+  // Leaving never asks: flush the draft synchronously (the debounce may not have
   // fired) and confirm with a toast.
-  const handleBack = () => {
+  const leaveFor = (href: string) => {
     if (keepsDraft && draft.flush()) toast.success("Draft saved");
-    backToOverview();
+    router.push(href);
   };
 
   return (
     <div
-      className={`${composerHere ? "h-screen" : "min-h-screen"} flex flex-col`}
+      className={`${composerHere ? "h-dvh" : "min-h-screen"} flex flex-col`}
       style={{ background: "var(--orchestr-surface)" }}
     >
       <header
@@ -242,7 +252,7 @@ export default function WorkflowEditPage() {
           size="icon-sm"
           aria-label="Back to workflow"
           title="Back to workflow"
-          onClick={handleBack}
+          onClick={() => leaveFor(overview)}
         >
           <ArrowLeft size={15} />
         </Button>
@@ -272,14 +282,14 @@ export default function WorkflowEditPage() {
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {branchProtected
-              ? `${branch} is protected · start a branch and open a review to change it`
+              ? `${branchInText} is protected · start a branch and open a review to change it`
               : effectiveFromVersion
               ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
               : !onMain
-              ? `Editing branch ${branch} · saves commit to this branch, the live workflow is untouched`
+              ? `Editing branch ${branchInText} · saves commit to this branch, the live workflow is untouched`
               : liveVersion === null
               ? "Editing a draft · saves commit a new version, and it runs on its own once published"
-              : "Editing the live workflow · saves commit a new version on Sarati"}
+              : `Editing main · v${liveVersion} stays live until you publish what you save`}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
@@ -309,9 +319,10 @@ export default function WorkflowEditPage() {
             />
           )}
           {dirty && missing.length > 0 && !branchProtected && (
-            <MissingFields missing={missing} onOpen={(nodeId) => canvas.current?.openStep(nodeId)} />
+            <MissingFields missing={missing} onOpen={openStep} />
           )}
           <Button
+            ref={saveButton}
             size="sm"
             onClick={handleSave}
             disabled={!dirty || missing.length > 0 || branchProtected}
@@ -347,36 +358,19 @@ export default function WorkflowEditPage() {
         />
       )}
 
+      {state === "ready" && isExample && onMain && !effectiveFromVersion && id && (
+        <ExampleStrip
+          workflowId={id}
+          className="px-6 border-b"
+          onReview={(reviewId) => leaveFor(`/workflows/${id}/overview?review=${reviewId}`)}
+        />
+      )}
+
       {/* Body — composer-first when the composer serves this canvas, the classic editor otherwise. */}
       {composerHere && workflowJson ? (
-        <div className="flex-1 min-h-0 flex">
-          {/* Display-toggled, never unmounted — collapsing must not drop the composer stream or thread. */}
-          <aside
-            className="shrink-0 flex flex-col min-h-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none"
-            style={{ width: panelOpen ? 452 : 0 }}
-            aria-label="Composer"
-          >
-            <div className="w-[452px] flex-1 min-h-0 flex flex-col p-1.5">
-              <div
-                className="flex-1 min-h-0 flex flex-col rounded-2xl overflow-hidden"
-                style={{
-                  background: "var(--orchestr-surface-card, var(--orchestr-surface))",
-                  border: "1px solid var(--orchestr-line)",
-                  boxShadow: "0 10px 34px rgba(0,0,0,0.30)",
-                }}
-              >
-                <ComposerPanelHeader onClose={() => setPanelOpen(false)} />
-                <div className="flex-1 min-h-0 flex flex-col">
-                  <ComposerBar panel workflowId={id} saveBlocked={saveBlocked} />
-                </div>
-              </div>
-            </div>
-          </aside>
-          <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />
-          <main className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
-            <PreviewPanel ref={canvas} bare />
-          </main>
-        </div>
+        <ComposerCanvas open={panelOpen} onOpenChange={setPanelOpen} workflowId={id} saveBlocked={saveBlocked}>
+          <PreviewPanel ref={canvas} bare />
+        </ComposerCanvas>
       ) : (
         <main className="flex-1 min-h-0 w-full max-w-[1400px] mx-auto px-6 py-5 flex flex-col gap-3">
           {state === "loading" && (
@@ -392,7 +386,7 @@ export default function WorkflowEditPage() {
               <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
                 Couldn't open this workflow for editing.
               </p>
-              <Button variant="secondary" size="sm" onClick={backToOverview}>
+              <Button variant="secondary" size="sm" onClick={() => router.push(overview)}>
                 Back to overview
               </Button>
             </div>
@@ -408,7 +402,7 @@ export default function WorkflowEditPage() {
       {state === "ready" && resumeDraft && (
         <ResumeDraftModal
           title="Resume your draft?"
-          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the live version.`}
+          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the saved version.`}
           onContinue={handleResume}
           onStartFresh={handleStartFresh}
         />

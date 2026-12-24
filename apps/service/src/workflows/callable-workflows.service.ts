@@ -2,13 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForCall } from '../compiler/compile-for-run';
 import { rawQuery } from '../database/raw-query';
+import { PROD_ENV } from '../environments/env-name';
+import { liveVersionsOf, type LiveVersion } from '../environments/live-versions';
 import type { WorkflowIR } from '../ir/models';
 import { pausesForEvent } from '../runtime/event-wait';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import type { WorkflowToolInput } from '../runtime/workflow-tool-contract';
-import { EnvPointersService, PROD_ENV, type LiveVersion } from './env-pointers.service';
 
 export type { WorkflowToolInput };
 
@@ -47,10 +48,7 @@ interface PublishedRow {
 /** Which of an org's workflows can be called: those whose live version has an `orchestr:tool_trigger` with a description and a usable tool name — in production for MCP ({@link listFor}), which also drops a name two of them share, and in each environment for a step ({@link listForSteps}), which runs what is live in its own run's. */
 @Injectable()
 export class CallableWorkflowsService {
-  constructor(
-    @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly envPointers: EnvPointersService,
-  ) {}
+  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
   async listFor(orgId: string | null): Promise<WorkflowTool[]> {
     if (!orgId) return [];
@@ -73,7 +71,7 @@ export class CallableWorkflowsService {
   /** The workflows any environment's live version declares callable, with where a step calling them fails and why. */
   async listForSteps(orgId: string | null): Promise<StepCallable[]> {
     if (!orgId) return [];
-    const live = await this.envPointers.liveVersionsOf(this.dataSource.manager, orgId);
+    const live = await liveVersionsOf(this.dataSource.manager, orgId);
     const verdicts = await this.verdictsOn(live);
     // An environment nothing runs in yet would be named "not live" on every workflow.
     const inUse = new Set([PROD_ENV, ...live.flatMap((row) => (row.versionId ? [row.environment] : []))]);
@@ -130,9 +128,8 @@ function whyUncallable(
   if (!ir) return 'cannot_run';
   if (!contract) return 'not_callable';
   try {
-    return pausesForEvent(compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId))
-      ? 'waits_for_event'
-      : null;
+    const plan = compileForCall(ir as unknown as WorkflowIR, workflowId);
+    return pausesForEvent(plan) ? 'waits_for_event' : null;
   } catch {
     return 'cannot_run';
   }

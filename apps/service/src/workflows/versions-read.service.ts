@@ -7,6 +7,7 @@ import { isIdShape } from '../database/ids';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import type { WorkflowVersionTagEntity } from '../database/entities/workflow-version-tag.entity';
+import { BranchService } from './branch.service';
 import { EnvPointersService } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { versionResponse } from './workflow-responses';
@@ -29,6 +30,7 @@ export class VersionsReadService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly workflowsRead: WorkflowsReadService,
     private readonly envPointers: EnvPointersService,
+    private readonly branches: BranchService,
   ) {}
 
   async getBranchByName(workflowId: string, name: string): Promise<WorkflowBranchEntity | null> {
@@ -95,6 +97,8 @@ export class VersionsReadService {
       active_version_id: wf.activeVersionId,
       // Per-environment live pointers, prod first; `active_version_id` stays prod's legacy alias.
       env_pointers: await this.envPointers.listPointers(wf),
+      // On a branch only: main already holds all of it, so there is nothing to review or merge.
+      up_to_date: await this.mainHasAllOf(targetBranch),
       versions: versions.map((v) => {
         const tags = visibleTags(v);
         const isFork = forkPointId !== null && v.id === forkPointId;
@@ -107,6 +111,15 @@ export class VersionsReadService {
         });
       }),
     };
+  }
+
+  private async mainHasAllOf(branch: WorkflowBranchEntity | null): Promise<boolean> {
+    if (!branch || branch.isDefault) return false;
+    const em = this.dataSource.manager;
+    const main = await em.findOne(WorkflowBranchEntity, {
+      where: { workflowId: branch.workflowId, isDefault: true },
+    });
+    return main !== null && this.branches.hasAllOf(em, main, branch);
   }
 
   async getVersion(

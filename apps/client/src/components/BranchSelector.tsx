@@ -35,7 +35,14 @@ export default function BranchSelector({
   const [pendingDelete, setPendingDelete] = useState<BranchSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const defaultBranch = branches.find((b) => b.is_default)?.name ?? "main";
+
+  const close = useCallback(() => {
+    if (menuRef.current?.contains(document.activeElement)) buttonRef.current?.focus();
+    setOpen(false);
+  }, []);
 
   // Close dropdown on click outside or Escape.
   useEffect(() => {
@@ -45,7 +52,7 @@ export default function BranchSelector({
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") close();
     };
     if (open) {
       document.addEventListener("mousedown", handleClickOutside);
@@ -55,7 +62,7 @@ export default function BranchSelector({
         document.removeEventListener("keydown", handleKeyDown);
       };
     }
-  }, [open]);
+  }, [open, close]);
 
   const fetchBranches = useCallback(async () => {
     setError(null);
@@ -92,16 +99,16 @@ export default function BranchSelector({
   };
 
   const handleCreate = async () => {
-    if (!newName.trim()) return;
+    if (!newName.trim() || loading) return;
     setLoading(true);
     setError(null);
     try {
       await api.createBranch(workflowId, newName.trim());
-      setNewName("");
-      setCreating(false);
       await fetchBranches();
       onBranchChange(newName.trim());
-      setOpen(false);
+      close();
+      setNewName("");
+      setCreating(false);
       onBranchesChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create branch");
@@ -135,7 +142,7 @@ export default function BranchSelector({
   return (
     <div className="relative" ref={containerRef}>
       <Tooltip content={GLOSSARY.branch} side="bottom" bubbleClassName={open || currentBranch === defaultBranch ? "hidden" : ""}>
-        <Button variant="secondary" size="sm" onClick={() => setOpen(!open)}>
+        <Button ref={buttonRef} variant="secondary" size="sm" onClick={() => setOpen(!open)}>
           <GitBranch size={13} />
           {currentBranch}
           <ChevronDown size={12} />
@@ -144,6 +151,7 @@ export default function BranchSelector({
 
       {open && (
         <div
+          ref={menuRef}
           className="absolute top-full left-0 mt-1 w-[220px] rounded-lg overflow-hidden z-50"
           style={{
             background: "var(--orchestr-surface-raised)",
@@ -174,7 +182,7 @@ export default function BranchSelector({
                   <button
                     onClick={() => {
                       onBranchChange(b.name);
-                      setOpen(false);
+                      close();
                     }}
                     className="flex-1 min-w-0 text-left py-2 pl-3 pr-1.5 border-none cursor-pointer text-[12px] flex items-center gap-2 bg-transparent"
                     style={{ color: active ? "var(--orchestr-ink)" : "var(--orchestr-ink-muted)" }}
@@ -257,7 +265,7 @@ export default function BranchSelector({
                     color: "var(--orchestr-ink)",
                   }}
                 />
-                <Button variant="secondary" size="xs" onClick={handleCreate} disabled={loading || !newName.trim()}>
+                <Button variant="secondary" size="xs" onClick={handleCreate} disabled={!newName.trim()} pending={loading}>
                   {loading ? "..." : "Create"}
                 </Button>
               </div>

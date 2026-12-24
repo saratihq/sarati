@@ -11,7 +11,7 @@ export const DRY_RUN_EXPLAINED =
 export interface DryRunMarker {
   dry_run: true;
   /** Absent on runs recorded before the service named the reason. */
-  withheld?: "write" | "managed_step" | "delay" | "wait";
+  withheld?: "write" | "managed_step" | "account" | "delay" | "wait";
   skipped?: string;
   would_call?: Array<{ method: string; url: string }>;
   skipped_delay_ms?: number;
@@ -36,6 +36,9 @@ export function withheldSummary(marker: DryRunMarker): string {
   if (marker.withheld === "wait") return "Not waited for — a dry run does not pause for an event";
   if (marker.withheld === "managed_step") {
     return "Not run — a dry run does not run steps on a managed connection";
+  }
+  if (marker.withheld === "account") {
+    return "Not run — it needs an account, which the key or agent that started this may not use";
   }
   return marker.skipped ? `Not run — ${marker.skipped}` : "Not run";
 }

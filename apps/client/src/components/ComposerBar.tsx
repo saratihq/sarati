@@ -6,7 +6,7 @@ import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { useComposer, type ThreadEntry } from "@/store/useComposer";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useStepAccounts } from "@/store/useStepAccounts";
-import { canMoveEnvPointers, useOrgs } from "@/store/useOrgs";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { Button } from "@/components/ui/button";
 import ConnectAppButton from "./ConnectAppButton";
 import { SaratiLoader } from "./SaratiLogo";
@@ -31,7 +31,7 @@ export default function ComposerBar({
   const reset = useComposer((s) => s.reset);
   const offerPending = useComposer((s) => s.offerPending);
   // A member of a shared org saves a new workflow; turning it on is an owner's or admin's call.
-  const canTurnOn = useOrgs(canMoveEnvPointers);
+  const canTurnOn = useOrgs(actsAsOwner) === true;
   const fromTemplate = useWorkflow((s) => s.templateSlug !== null);
   const accepting = useComposer((s) => s.accepting);
   const acceptOffer = useComposer((s) => s.acceptOffer);
@@ -131,6 +131,8 @@ export default function ComposerBar({
         : message;
     setInput("");
     setAttachment(null);
+    // Kept in the field, a phone's keyboard would cover the answer.
+    if (window.matchMedia?.("(pointer: coarse)").matches) inputRef.current?.blur();
     void send(full, workflowId);
   };
 
@@ -318,17 +320,15 @@ export default function ComposerBar({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Describe a workflow to build…"
-              disabled={streaming}
-              className="w-full bg-transparent outline-none text-[13px] px-1 disabled:opacity-60"
+              readOnly={streaming}
+              className="w-full bg-transparent outline-none text-[13px] px-1 read-only:opacity-60"
               // The box rings instead; inline outline:none is required to beat the unlayered global `:focus-visible` ring.
               style={{ color: "var(--orchestr-ink)", outline: "none" }}
               aria-label="Composer message"
             />
             <div className="flex items-center justify-between">
               <AttachButton onClick={() => fileInputRef.current?.click()} disabled={streaming} />
-              <Button type="submit" size="sm" disabled={streaming || (input.trim().length === 0 && !attachment)}>
-                {streaming ? <SaratiLoader size={13} /> : <ArrowUp size={14} />}
-              </Button>
+              <SendButton streaming={streaming} disabled={input.trim().length === 0 && !attachment} />
             </div>
           </>
         ) : (
@@ -339,19 +339,26 @@ export default function ComposerBar({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Describe a workflow to build…"
-              disabled={streaming}
-              className="flex-1 bg-transparent outline-none text-[13px] disabled:opacity-60"
+              readOnly={streaming}
+              className="flex-1 bg-transparent outline-none text-[13px] read-only:opacity-60"
               // Same focus-ring suppression as the panel input above.
               style={{ color: "var(--orchestr-ink)", outline: "none" }}
               aria-label="Composer message"
             />
-            <Button type="submit" size="sm" disabled={streaming || (input.trim().length === 0 && !attachment)}>
-              {streaming ? <SaratiLoader size={13} /> : <ArrowUp size={14} />}
-            </Button>
+            <SendButton streaming={streaming} disabled={input.trim().length === 0 && !attachment} />
           </>
         )}
       </form>
     </div>
+  );
+}
+
+/** Sends what is typed — same in the boxed panel and the inline bar. */
+function SendButton({ streaming, disabled }: { streaming: boolean; disabled: boolean }) {
+  return (
+    <Button type="submit" size="sm" aria-label="Send" disabled={disabled} focusableWhenDisabled pending={streaming}>
+      {streaming ? <SaratiLoader size={13} /> : <ArrowUp size={14} />}
+    </Button>
   );
 }
 

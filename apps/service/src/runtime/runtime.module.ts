@@ -12,6 +12,7 @@ import { HeldData } from './held-data';
 import { RunRecorderService } from './run-recorder.service';
 import { RuntimeCompiler } from './runtime-compiler';
 import { STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
+import { UncleanEnds } from './unclean-ends';
 
 /**
  * The orchestration runtime — ONE engine (slice 4): the gating-scheduler `DagInterpreter`
@@ -25,6 +26,7 @@ import { STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
     RunRecorderService,
     RuntimeCompiler,
     CodeRunner,
+    UncleanEnds,
     // One in-process singleton wires both ends of the live agent step stream:
     // the subscribe surface, and the interpreter's publish sink behind AGENT_STEP_SINK.
     AgentStepBus,
@@ -42,6 +44,14 @@ import { STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
         new HeldData(config.get('env', { infer: true }).unfinishedRunsMaxBytes),
     },
   ],
-  exports: [DagInterpreter, RunRecorderService, RuntimeCompiler, CodeRunner, AgentStepBus, HeldData],
+  exports: [
+    DagInterpreter,
+    RunRecorderService,
+    RuntimeCompiler,
+    CodeRunner,
+    AgentStepBus,
+    HeldData,
+    UncleanEnds,
+  ],
 })
 export class RuntimeModule {}

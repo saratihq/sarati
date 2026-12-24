@@ -49,8 +49,6 @@ function open(node: Record<string, unknown>): void {
 }
 
 beforeEach(() => {
-  // jsdom has no layout, so an element can't scroll there.
-  Element.prototype.scrollTo = () => {};
   document.cookie = `${LOCAL_SESSION_COOKIE}=caller-jwt; Path=/`;
 });
 

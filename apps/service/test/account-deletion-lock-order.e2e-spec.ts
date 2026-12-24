@@ -7,6 +7,7 @@ import { deletionFinished, markDeletion } from '../src/accounts/account-deletion
 import { sqlOverClient } from '../src/database/sql-port';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
+import { columnsHolding } from './support/columns-holding';
 import { bootDeletionApp, deployAs, webhookDoc } from './support/deletion-harness';
 import { bounded, lockProbes } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -141,6 +142,56 @@ describe('account deletion takes its locks in the order row 20 sets (e2e, isolat
     await sweep();
 
     expect((await db.query(`SELECT 1 FROM workflows WHERE user_id = $1`, [p.id])).rows).toEqual([]);
+    expect(await finishedNow(p.id)).toBe(true);
+  });
+
+  it("13b: a variable saved in the person's workspace while the final step commits is deleted by the next pass", async () => {
+    const p = await person('late-variable');
+    const gate = probes.gateEmits('environment.value_changed');
+    try {
+      const saved = as(p, http().post('/api/variables'))
+        .send({ name: 'contact', type: 'text', default_value: p.email })
+        .then((res) => res);
+      await gate.arrived(0);
+      await deletion().mark(p.id);
+      expect(await deletion().finish(p.id)).toBe(true);
+      gate.release(0);
+      expect((await saved).status).toBe(201);
+      expect(await finishedNow(p.id)).toBe(false);
+    } finally {
+      gate.restore();
+    }
+
+    await sweep();
+
+    expect(await columnsHolding(db, p.email)).toEqual([]);
+    expect(await finishedNow(p.id)).toBe(true);
+  });
+
+  it("13c: a variable being deleted while the final step empties the person's workspace is waited for, never deadlocked with", async () => {
+    const p = await person('variable-deleter');
+    await as(p, http().post('/api/variables'))
+      .send({ name: 'contact', type: 'text', default_value: p.email })
+      .expect(201);
+    const before = await probes.deadlocks();
+    const hold = bounded(
+      probes.holdQuery(/UPDATE domain_events SET payload = \(payload::jsonb - /),
+      'the delete',
+    );
+    try {
+      const deleted = as(p, http().delete('/api/variables/contact')).then((res) => res);
+      await hold.arrived;
+      await deletion().mark(p.id);
+      const finish = deletion().finish(p.id);
+      await probes.lockWaiters(1, { until: finish });
+      hold.release();
+      expect((await deleted).status).toBe(200);
+      expect(await finish).toBe(true);
+    } finally {
+      hold.restore();
+    }
+    expect(await probes.deadlocksSince(before)).toBe(0);
+    expect(await columnsHolding(db, p.email)).toEqual([]);
     expect(await finishedNow(p.id)).toBe(true);
   });
 

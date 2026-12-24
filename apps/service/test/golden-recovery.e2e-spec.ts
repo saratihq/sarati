@@ -24,6 +24,11 @@ const ATTACHED = ['attach-async', 'attach-sync'];
 
 const raw = (shape: string): string => readFileSync(join(GOLDEN_DIR, LEGACY_BUILD, `${shape}.json`), 'utf8');
 
+// An error this build raises after the recovery says the same in its own words; one recorded before it stays as it was.
+const REWORDED: Record<string, [then: string, now: string]> = {
+  'parked-before-call-workflow': ['Code node threw: ', 'The code stopped with an error: '],
+};
+
 // A legacy fan-out issues its ops in whatever order they come, which is what row 19 ends for runs on v2.
 const FANS_OUT_AFTER_RECOVERY = new Set(['parked-before-fan-out', 'shared-receive-before-fan-out']);
 const comparable = (shape: string, outcome: GoldenOutcome | undefined): unknown =>
@@ -72,7 +77,9 @@ describe('legacy runs recovered on this build (e2e)', () => {
   it.each(RESUMED)(
     'resumes %s as the build that recorded it did: its steps, ops, outputs and deciders',
     async (shape) => {
-      const recorded = (JSON.parse(raw(shape)) as GoldenHistory).outcome;
+      const words = REWORDED[shape];
+      const history = words ? raw(shape).replaceAll(...words) : raw(shape);
+      const recorded = (JSON.parse(history) as GoldenHistory).outcome;
       expect(recorded).toBeDefined();
       const outcome = await driveGolden(service!.base, db, dbos, shape, DRIVES[shape]!);
       expect(comparable(shape, outcome)).toEqual(comparable(shape, recorded));

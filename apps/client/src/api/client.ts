@@ -1,6 +1,7 @@
 import { dropRenewal, dueForRefresh, onceNoneActs, refreshSession, type Renew, type Renewal, whileNoneRenews } from "@/api/session";
 import { sseFrames } from "@/api/sse";
 import { apiBaseUrl } from "@/lib/config";
+import type { DryRunMarker } from "@/lib/dryRun";
 import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
 import { givePageTo, itsPersonLeft, yieldsTo } from "@/lib/pageAccount";
 import { forgetResets } from "@/lib/resetEmail";
@@ -176,6 +177,9 @@ export class ApiError extends Error {
     this.retryAfterS = retryAfterS;
   }
 }
+
+/** Whether what was asked for is no longer there. */
+export const isGone = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
 
 /** No {@link ApiError}: this browser left the account a request was made for before its answer came, so nobody here knows whether it was done. */
 export class LeftMeanwhile extends Error {
@@ -924,6 +928,39 @@ export async function turnOffTwoStep(factor: SecondFactor | null): Promise<void>
   await request("/account/two-step", { method: "DELETE", body: JSON.stringify(factor ?? {}) });
 }
 
+// ─── The emails that say a workflow failed ───
+
+/** Whether the signed-in person wants these emails, and why this instance sends none, if it doesn't. */
+export interface FailureEmailSetting {
+  on: boolean;
+  unavailable: "no_mail" | "turned_off" | null;
+  /** Whether a mail server refused this person's address for good; an older service doesn't say. */
+  address_refused?: boolean;
+}
+
+/** The same for one workflow: `sent_as` is why its emails go to this person, null when they don't; `all_off` when they turned them off for every workflow. */
+export interface WorkflowFailureEmailSetting {
+  on: boolean;
+  sent_as: "maker" | "owner" | null;
+  all_off: boolean;
+}
+
+export function getFailureEmails(): Promise<FailureEmailSetting> {
+  return request("/account/failure-emails");
+}
+
+export function setFailureEmails(on: boolean): Promise<FailureEmailSetting> {
+  return request("/account/failure-emails", { method: "PUT", body: JSON.stringify({ on }) });
+}
+
+export function getWorkflowFailureEmails(workflowId: string): Promise<WorkflowFailureEmailSetting> {
+  return request(`/workflows/${workflowId}/failure-emails`);
+}
+
+export function setWorkflowFailureEmails(workflowId: string, on: boolean): Promise<WorkflowFailureEmailSetting> {
+  return request(`/workflows/${workflowId}/failure-emails`, { method: "PUT", body: JSON.stringify({ on }) });
+}
+
 export async function startProviderReverify(provider: SignInProvider, bindingHash: string): Promise<ProviderFlowStart> {
   return request(providerPath(provider, "reverify/start"), {
     method: "POST",
@@ -1309,6 +1346,8 @@ export interface WorkflowDetailResponse {
   name: string;
   /** The workspace the workflow belongs to, which need not be the active one; null for one made before workspaces. */
   org_id?: string | null;
+  /** How it came to be; `example` for the one "Open the example" makes. */
+  source?: string;
   active: boolean;
   nodes: Record<string, unknown>[];
   edges: Record<string, unknown>[];
@@ -1563,6 +1602,8 @@ export interface WorkflowVersionListResponse {
   /** Per-environment live pointers, prod first (H1) — env badges' data source. */
   env_pointers?: EnvPointer[];
   versions: WorkflowVersionSummary[];
+  /** Asked for a branch: main already has everything on it, so nothing is left to review or merge. */
+  up_to_date?: boolean;
 }
 
 export async function listVersions(
@@ -1593,6 +1634,8 @@ export interface BranchListResponse {
 export interface ConflictInfo {
   node_id: string;
   node_name: string;
+  /** Whether another step of either branch has this name too, one without a conflict included. */
+  name_shared?: boolean;
   /** `field` = changed on both sides; `edit_delete` = edited on one branch, deleted on the other. */
   kind: "field" | "edit_delete";
   /** The conflicting place as text (e.g. "parameters.texts"), read by `keysOfPath`; null for edit_delete. */
@@ -1603,6 +1646,7 @@ export interface ConflictInfo {
   leads_to?: Array<{
     node_id: string;
     node_name: string;
+    name_shared?: boolean;
     /** The others that lead to it, by node id. */
     also_from: string[];
     /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
@@ -1614,6 +1658,11 @@ export interface ConflictInfo {
   ancestor_value?: unknown;
 }
 
+/** What a merge refused for one of its resolutions says about itself; without `conflict`, it is about the whole merge. */
+export interface RefusedChoice {
+  conflict?: Pick<ConflictInfo, "node_id" | "field_path">;
+}
+
 /** One decision per conflict, re-POSTed to the merge endpoint; `field_path` must equal the conflict's. */
 export interface MergeResolution {
   node_id: string;
@@ -1622,11 +1671,14 @@ export interface MergeResolution {
   value?: unknown;
 }
 
-/** The heads the person merging was shown; the merge is refused with `review_moved` once either has moved. */
+/** The heads the person merging or testing was shown; either is refused with `review_moved` once a branch has moved. */
 export interface ShownVersions {
   source?: string | null;
   target?: string | null;
 }
+
+/** Whether a branch has changed since the version the caller named, so what they asked for was not done. */
+export const isReviewMoved = (e: unknown): boolean => e instanceof ApiError && e.code === "review_moved";
 
 const shownBody = (shown: ShownVersions) => ({
   source_version_id: shown.source ?? undefined,
@@ -1904,6 +1956,13 @@ export interface ReviewTestRegression {
   removed: string[];
 }
 
+/** A version by its number on its own branch; no branch once that one is deleted. */
+export interface NamedVersion {
+  version_id: string;
+  version_number: number;
+  branch: string | null;
+}
+
 /** The result of a pre-merge test; a review's `last_test` is the latest one run from it, and every result is kept for the merge gate. */
 export interface ReviewTestSummary {
   verdict: "green" | "red";
@@ -1911,9 +1970,14 @@ export interface ReviewTestSummary {
   environment_id: string | null;
   source_version_id: string | null;
   target_version_id: string | null;
+  /** What those versions are called; null once one is gone. */
+  source_version?: NamedVersion | null;
+  target_version?: NamedVersion | null;
   base: ReviewTestRun;
   head: ReviewTestRun;
   regression: ReviewTestRegression;
+  /** The steps the regression speaks of, by id, as the tested versions name them; one that is gone from both isn't here. */
+  steps?: Record<string, { name: string; name_shared: boolean }>;
 }
 
 /** A step a test would refuse for want of an account. */
@@ -1953,6 +2017,8 @@ export interface ReviewDetail extends ReviewSummary {
   source_head_version_id?: string | null;
   /** The target branch's head — the version the review is held against. */
   target_head_version_id?: string | null;
+  /** The version its merge made on the target; null while unmerged, when the merge brought nothing, and once that version is gone. */
+  merged_version_id?: string | null;
   /** True when the target already has every change on the source: nothing is left to review. */
   up_to_date?: boolean;
   /** Whose request for changes still holds the review; empty when nobody's does. */
@@ -2073,10 +2139,11 @@ export async function closeReview(
   });
 }
 
-/** Pre-merge test. REALLY executes both branches — confirm live effects before calling. */
+/** Pre-merge test. REALLY executes both versions in `shown` — confirm live effects before calling. If either branch has moved since, nothing runs and it is refused with `review_moved`. */
 export async function testReviewBranch(
   workflowId: string,
   reviewId: string,
+  shown: ShownVersions,
   body: {
     environment_id?: string;
     trigger_payload?: unknown;
@@ -2084,18 +2151,21 @@ export async function testReviewBranch(
 ): Promise<ReviewTestSummary> {
   return request(`/workflows/${workflowId}/reviews/${reviewId}/test`, {
     method: "POST",
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...shownBody(shown), ...body }),
   });
 }
 
-/** The branch's steps a test would refuse for want of an account — asked before anything runs. */
+/** The steps of the version in `shown` a test would refuse for want of an account — asked before anything runs. */
 export async function getReviewTestReadiness(
   workflowId: string,
   reviewId: string,
+  shown: ShownVersions,
   environmentId?: string,
 ): Promise<ReviewTestReadiness> {
-  const query = environmentId ? `?environment_id=${encodeURIComponent(environmentId)}` : "";
-  return request(`/workflows/${workflowId}/reviews/${reviewId}/test/readiness${query}`);
+  const query = new URLSearchParams();
+  if (shown.source) query.set("source_version_id", shown.source);
+  if (environmentId) query.set("environment_id", environmentId);
+  return request(`/workflows/${workflowId}/reviews/${reviewId}/test/readiness${query.size > 0 ? `?${query}` : ""}`);
 }
 
 // ── Built-in engine runs (the Sarati runtime) ──
@@ -2225,18 +2295,18 @@ export interface ListedRun extends RunSummary {
 }
 
 export interface RunStepInfo {
+  /** The step's own key in its run: a step in a loop has one for each round. */
+  step_key: string;
   node_id: string;
-  /** Display name when the plan carries one; fall back to node_id. */
+  /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
   started_at?: string | null;
   finished_at?: string | null;
-  /** The stored step output — a dry run's marker when the step was not carried out. */
-  output?: unknown;
-  /** Truncated step output — string preview or a small JSON value. */
-  output_preview?: unknown;
-  /** Set when the output was too large to store whole: `output_preview` is its head. */
-  output_truncated?: { size_chars: number; max_chars: number } | null;
+  /** Whether the step returned anything — {@link getStepOutput} reads it. */
+  has_output?: boolean;
+  /** What a dry run recorded in place of an output, for a step it did not carry out. */
+  withheld?: DryRunMarker | null;
   error?: string | null;
   /** Non-fatal honesty warnings: inputs the action ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[] | null;
@@ -2247,11 +2317,23 @@ export interface RunStepInfo {
   decided_at?: string | null;
 }
 
+/** What one step of a run returned. */
+export interface StepOutput {
+  step_key: string;
+  output: unknown;
+  /** The start of the output's JSON. */
+  output_preview: string | null;
+  /** Set when the output was too large to store whole: `output_preview` is its head. */
+  output_truncated: { size_chars: number; max_chars: number } | null;
+}
+
 /** One end of a sub-workflow call — the run that called this one, or one it called. */
 export interface SubWorkflowRunLink {
   run_id: string;
   /** The calling step's key in the parent run. */
   step_key: string | null;
+  /** That step's name; null for a run recorded before runs kept them. */
+  step_name?: string | null;
   workflow_id: string | null;
   workflow_name: string | null;
   status: string;
@@ -2299,6 +2381,8 @@ export interface WaitingRun {
   /** The parked step to send as `step_key`; null when several waits share one receive, answered by topic alone. */
   step_key: string | null;
   node_id: string | null;
+  /** That step's name; null for a run recorded without one. */
+  step_name?: string | null;
   /** How many waits this entry stands for — more than one when they share a receive, and only one of them takes the decision. */
   waits: number;
   topic: string;
@@ -2325,8 +2409,13 @@ export async function listRuns(params?: {
   return request(`/runs${qs ? `?${qs}` : ""}`);
 }
 
-export async function getRun(runId: string): Promise<RunDetail> {
-  return request(`/runs/${encodeURIComponent(runId)}`);
+/** A run and its steps; `stepOutputs: false` leaves out everything the steps returned, `outputs` too. */
+export async function getRun(runId: string, opts?: { stepOutputs: boolean }): Promise<RunDetail> {
+  return request(`/runs/${encodeURIComponent(runId)}${opts?.stepOutputs === false ? "?step_outputs=false" : ""}`);
+}
+
+export async function getStepOutput(runId: string, stepKey: string): Promise<StepOutput> {
+  return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
 }
 
 /** Waits parked on a wait-for-event step (approvals inbox), oldest first. */
@@ -2546,13 +2635,15 @@ export interface Connection {
   auth_type: string;
   /** Managed rows start `pending`; any row can later flip to expired/failed on a renewal or health-check failure. */
   status?: "pending" | "active" | "expired" | "failed";
-  /** Plain-language reason when the connection is expired/failed; null otherwise. */
+  /** Plain-language reason when the connection is expired/failed; of an active one, what its last check left open, if anything. */
   status_reason?: string | null;
   /** ISO time health was last verified (Test button, connect poll, or a run-time renewal). */
   last_checked_at?: string | null;
   created_at?: string | null;
   /** Which account the provider says this is; null until it has answered. */
   account?: AccountIdentity | null;
+  /** Of one made through the person's own OAuth app: that app without its secret, or `{}` when it can't be read. */
+  oauth_client?: Partial<Omit<ByoOAuthClient, "client_secret">>;
 }
 
 export async function listIntegrationProviders(): Promise<{
@@ -2642,6 +2733,11 @@ export interface ByoOAuthClient {
   use_pkce?: boolean;
 }
 
+/** The OAuth app one of the person's own connections was made with, in place of its details. */
+export interface SameOAuthApp {
+  same_app_as: string;
+}
+
 /** Rename a personal connection — the label that tells two accounts apart. */
 export async function renameConnection(
   id: string,
@@ -2655,15 +2751,17 @@ export async function renameConnection(
 
 /**
  * Start the OAuth flow; redirect the browser to the returned consent URL. `oauthClient` runs it against
- * the user's OWN app — its secret is sent once, stored encrypted keyed by `state`, and never returned.
+ * the user's OWN app — its secret is sent once, stored encrypted keyed by `state`, and never returned —
+ * or through the app an earlier connection was made with.
  */
 export async function startIntegrationOAuth(
   provider: string,
-  oauthClient?: ByoOAuthClient,
+  oauthClient?: ByoOAuthClient | SameOAuthApp,
 ): Promise<{ authorize_url: string; state: string }> {
+  const through = oauthClient && "same_app_as" in oauthClient ? oauthClient : { oauth_client: oauthClient };
   return request("/connections/oauth/authorize", {
     method: "POST",
-    body: JSON.stringify(oauthClient ? { provider, oauth_client: oauthClient } : { provider }),
+    body: JSON.stringify({ provider, ...through }),
   });
 }
 
@@ -2688,6 +2786,7 @@ export async function deleteConnection(
 
 /** Outcome of the liveness probe — POST /connections/:id/test. */
 export interface ConnectionTestResult {
+  /** Nothing was found wrong or left open; false beside an `active` status when the check didn't settle it. */
   ok: boolean;
   /** The connection's (possibly updated) status after the probe. */
   status: string;

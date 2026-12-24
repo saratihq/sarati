@@ -155,15 +155,55 @@ type and status.
 That holds for both kinds. A managed Slack connection runs a real action against the workspace, and
 the OAuth token appears nowhere in the API surface.
 
-Testing a connection checks that the stored secret is readable, **not** that the provider accepts
-it:
+## Is the key right?
+
+When you paste a key for **Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion or Stripe**, Sarati
+asks the app at once whether it takes the key, with one request that only reads. **Test** under
+**Integrations** asks again. A key for a new connection is saved whatever the app answers:
+
+| The app | The connection |
+|---|---|
+| accepts the key | is active |
+| refuses it | is marked **Failed**: steps and triggers don't run as it until a **Test** finds it working |
+| knows it, but won't let it read what Sarati asks for | stays active and says what the key may not read |
+| gives no clear answer within 10 seconds | stays as it was and says that the key couldn't be checked |
+
+The form says which of these it was. Enter another key there, and it takes the place of the one the app refused.
+With the same key the button reads **Check again**: that repeats the check and adds nothing.
+
+Over the API, `POST /api/connections/<id>/test` does the same:
+
+```json
+{"ok":false,"status":"failed",
+ "detail":"The app refuses this key — connect again with a new one."}
+```
+
+For any other app, a test only checks that the stored key can be read, **not** that the app accepts it:
 
 ```json
 {"ok":true,"status":"active",
  "detail":"The API key is stored and readable; it is verified with the provider when a step runs."}
 ```
 
-So a typo'd token still tests `active`. The first real check is the first real step.
+There a mistyped key still tests `active`, and the first step that uses it shows whether it works.
+
+### Putting a new key in place of an old one
+
+**Reconnect** on a connection that stopped working connects a new account the way the old one was made: with a
+new key where you pasted one, with a new sign-in elsewhere. A sign-in goes the same way as before: one-click,
+the OAuth app your operator set up, or your own. All sign-ins share one window: if another one takes it over, the
+first stops, and its old connection stays.
+
+For your own OAuth app, Sarati still has the client ID and secret, so you only sign in again. If the app
+refuses them, choose **Change your OAuth app's details**. The secret is never shown, so enter it again there.
+
+- **If the app refuses the new key,** Sarati doesn't keep it, and the old connection stays as it was.
+- **Once the new one works,** the old one is removed, and the new one has its name.
+- **Both stay, and Sarati says so,** if the old one works again by then or can't be tested just then, if an
+  environment still uses it, or if the app gave no clear answer about the new key.
+
+The new connection doesn't take over what pointed at the old one. Pick it on each step and trigger that names
+the old one. An environment holds it only once you assign it there, under **Integrations → Environments**.
 
 ## Losing the key
 

@@ -9,24 +9,17 @@ import type { Environment, EnvironmentSlot } from "@/api/environments";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import ConnectAppButton from "@/components/ConnectAppButton";
-import { accountLabel, appDisplayName } from "@/lib/connections";
+import { accountInWords, appDisplayName, connectionDetails, connectionHealth, connectionInSlot, connectionName } from "@/lib/connections";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
 import { RetryRegion } from "./ui/retry-region";
-import { useOrgs, activeOrgOf } from "@/store/useOrgs";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { isProtectedEnv } from "@/lib/envPresentation";
 
 // The environments surface: one row per environment, one slot per app. Slots are
 // references — assigning never moves the connection, and connecting an account never auto-assigns it.
-
-// Same status vocabulary as the pool chips: dot colour plus word, never colour alone.
-const SLOT_STATUS: Record<string, { label: string; color: string }> = {
-  pending: { label: "Pending", color: "var(--orchestr-warning)" },
-  expired: { label: "Expired", color: "var(--orchestr-danger)" },
-  failed: { label: "Failed", color: "var(--orchestr-danger)" },
-};
 
 const cardStyle: React.CSSProperties = {
   background: "var(--orchestr-surface-card)",
@@ -50,11 +43,9 @@ interface PendingAssign {
 }
 
 export default function EnvironmentsSettings() {
-  // Members see the curation read-only; the API 403s their writes anyway.
-  const canManage = useOrgs((s) => {
-    const org = activeOrgOf(s);
-    return !org || org.is_personal || org.role === "owner" || org.role === "admin";
-  });
+  // Members see the curation read-only, and so does anyone until the list says their role; this page has no other part that asks for it.
+  const canManage = useOrgs(actsAsOwner) === true;
+  useEffect(() => void useOrgs.getState().fetchOrgs(), []);
   const [environments, setEnvironments] = useState<Environment[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pool, setPool] = useState<Connection[]>([]);
@@ -110,7 +101,7 @@ export default function EnvironmentsSettings() {
     setPicker(null);
     const replacing = env.slots.find((s) => s.app === app) ?? null;
     if (replacing?.connection_id === connection.id) {
-      toast.info("Already assigned", `${connectionLabel(connection)} is ${env.name}'s ${appDisplayName(app)} account.`);
+      toast.info("Already assigned", `${sentence(accountInWords(connection, pool))} already handles ${appDisplayName(app)} in ${env.name}.`);
       return;
     }
     const alsoIn = (environments ?? [])
@@ -135,7 +126,7 @@ export default function EnvironmentsSettings() {
   const doAssign = async ({ env, app, connection }: PendingAssign) => {
     try {
       await envApi.assignSlot(env.id, app, connection.id);
-      toast.success(`Assigned ${connectionLabel(connection)}`, `${env.name} now runs ${appDisplayName(app)} on it.`);
+      toast.success(`Assigned to ${env.name}`, `${sentence(accountInWords(connection, pool))} now handles ${appDisplayName(app)} there.`);
       await load();
     } catch (e) {
       toast.error("Couldn't assign", e instanceof Error ? e.message : undefined);
@@ -249,10 +240,10 @@ export default function EnvironmentsSettings() {
       <ConfirmDialog
         open={pendingAssign !== null}
         title={pendingAssign ? `Assign to ${pendingAssign.env.name}?` : ""}
-        message={pendingAssign ? assignMessage(pendingAssign) : ""}
+        message={pendingAssign ? assignMessage(pendingAssign, pool) : ""}
         consequence={
           pendingAssign?.replacing
-            ? `Replacing ${pendingAssign.replacing.account_label} — ${pendingAssign.env.name} runs will be affected.`
+            ? `Replacing ${accountInWords(connectionInSlot(pendingAssign.replacing, pool), pool)} — ${pendingAssign.env.name} runs will be affected.`
             : undefined
         }
         confirmLabel="Assign"
@@ -287,9 +278,7 @@ export default function EnvironmentsSettings() {
         title={confirmDelete ? `Delete ${confirmDelete.name}?` : ""}
         message={
           confirmDelete
-            ? `Deleting ${confirmDelete.name} removes ${confirmDelete.pointer_count} deployment ` +
-              `pointer${confirmDelete.pointer_count === 1 ? "" : "s"} and unbinds ${confirmDelete.trigger_count} ` +
-              `trigger${confirmDelete.trigger_count === 1 ? "" : "s"}. Runs scoped to it will stop.`
+            ? whatDeletingStops(confirmDelete)
             : ""
         }
         confirmLabel="Delete environment"
@@ -350,8 +339,19 @@ function UrlChangeList({ changes }: { changes: envApi.UrlChange[] }) {
   );
 }
 
-function assignMessage({ app, connection, alsoIn }: PendingAssign): string {
-  const parts = [`${connectionLabel(connection)} will handle ${appDisplayName(app)}.`];
+function whatDeletingStops({ name, pointer_count: workflows, trigger_count: triggers }: Environment): string {
+  const [workflow, trigger] = [workflows === 1 ? "workflow stops" : "workflows stop", triggers === 1 ? "trigger" : "triggers"];
+  if (workflows === 0) return triggers === 0 ? `No workflow runs in ${name}.` : `${triggers} ${trigger} in ${name} will stop.`;
+  return `${workflows} ${workflow} running in ${name}${triggers > 0 ? `, with ${triggers} ${trigger}` : ""}.`;
+}
+
+const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
+
+function assignMessage({ env, app, connection, alsoIn }: PendingAssign, pool: Connection[]): string {
+  const parts = [`${sentence(accountInWords(connection, pool))} will handle ${appDisplayName(app)} in ${env.name}.`];
+  const { trouble, reason } = connectionHealth(connection);
+  const why = reason?.split(" — ")[0]!.replace(/\.$/, "");
+  if (trouble) parts.push(`${why}, so ${env.name}'s ${appDisplayName(app)} steps will fail until it's reconnected.`);
   if (alsoIn.length > 0) {
     const list = alsoIn.join(", ");
     parts.push(`This account is also ${list}'s — ${list} tests/runs share its data. Assign anyway?`);
@@ -359,8 +359,49 @@ function assignMessage({ app, connection, alsoIn }: PendingAssign): string {
   return parts.join(" ");
 }
 
-function connectionLabel(c: Connection): string {
-  return c.display_name || (c.account ? accountLabel(c.account) : appDisplayName(c.provider));
+/** An account as a slot and its picker show it: what tells it from the app's others, and its health in the dot and in words. */
+function AccountShown({
+  connection,
+  pool,
+  unnamed,
+  owner,
+}: {
+  connection: Connection;
+  pool: Connection[];
+  /** What stands for its name when it has none. */
+  unnamed?: string;
+  owner?: string | null;
+}) {
+  const { trouble, dot, reason } = connectionHealth(connection);
+  const name = connectionName(connection) ?? unnamed;
+  const details = connectionDetails(connection, pool);
+  if (owner) details.push(connection.created_at ? `${details.pop()} by ${owner}` : owner);
+  return (
+    <>
+      <span
+        aria-hidden
+        title={reason ?? "Connected and active"}
+        className="w-1.5 h-1.5 rounded-full shrink-0"
+        style={{ background: dot }}
+      />
+      <span className="min-w-0 wrap-anywhere text-[11px] max-sm:order-last max-sm:basis-full" style={{ color: "var(--orchestr-ink-muted)" }}>
+        {name && <span style={{ color: "var(--orchestr-ink)" }}>{name}</span>}
+        {name && details.length > 0 && " · "}
+        {details.join(" · ")}
+        {(trouble || connection.status_reason) && (
+          <span className="block text-[10px]">
+            {trouble && (
+              <span className="font-medium" style={{ color: trouble.color }}>
+                {trouble.label}
+              </span>
+            )}
+            {trouble && connection.status_reason && " · "}
+            {connection.status_reason}
+          </span>
+        )}
+      </span>
+    </>
+  );
 }
 
 // One environment row: name, counts, delete (never prod), and the per-app slot list.
@@ -398,6 +439,7 @@ function EnvironmentRow({
   deleting: boolean;
   onDelete: () => void;
 }) {
+  const isMember = useOrgs(actsAsOwner) === false;
   const locked = isProtectedEnv(env);
   // Only assigned slots render; new ones enter through "+ Assign an app".
   const visibleApps = slotApps.filter((app) => env.slots.some((s) => s.app === app) || picker === app);
@@ -433,9 +475,9 @@ function EnvironmentRow({
 
       {visibleApps.length === 0 && (
         <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          {!canManage
+          {isMember
             ? "No accounts assigned yet — a workspace owner curates this environment."
-            : slotApps.length === 0
+            : canManage && slotApps.length === 0
               ? "Nothing to assign yet — connect an app under Default first."
               : "No accounts assigned yet."}
         </p>
@@ -450,6 +492,7 @@ function EnvironmentRow({
                   env={env}
                   app={app}
                   slot={slot}
+                  pool={pool}
                   readOnly={!canManage}
                   pickerOpen={picker === app}
                   onOpenPicker={() => onOpenPicker(app)}
@@ -620,6 +663,7 @@ function SlotRow({
   env,
   app,
   slot,
+  pool,
   readOnly,
   pickerOpen,
   onOpenPicker,
@@ -628,6 +672,7 @@ function SlotRow({
   env: Environment;
   app: string;
   slot: EnvironmentSlot | null;
+  pool: Connection[];
   /** Member view: the assignment is information, not a control. */
   readOnly: boolean;
   pickerOpen: boolean;
@@ -635,10 +680,9 @@ function SlotRow({
   onEmpty: () => void;
 }) {
   const appName = appDisplayName(app);
-  const status = slot ? (SLOT_STATUS[slot.status] ?? null) : null;
   return (
     <div
-      className="flex items-center gap-2 rounded-lg py-1.5 px-2"
+      className="flex max-sm:flex-wrap items-center gap-x-2 gap-y-1 rounded-lg py-1.5 px-2"
       style={{ background: "var(--orchestr-accent-tint)" }}
       data-testid={`slot-${env.name}-${app}`}
     >
@@ -648,23 +692,7 @@ function SlotRow({
       </span>
       {slot ? (
         <>
-          <span
-            aria-hidden
-            title={status ? status.label : "Connected and active"}
-            className="w-1.5 h-1.5 rounded-full shrink-0"
-            style={{ background: status ? status.color : "var(--orchestr-success)" }}
-          />
-          <span className="text-[11px] truncate" style={{ color: "var(--orchestr-ink-muted)" }}>
-            {slot.account_label}
-            {slot.owner_label ? (
-              <span style={{ color: "var(--orchestr-ink-subtle)" }}> · {slot.owner_label}</span>
-            ) : null}
-          </span>
-          {status && (
-            <span className="text-[10px] font-medium shrink-0" style={{ color: status.color }}>
-              {status.label}
-            </span>
-          )}
+          <AccountShown connection={connectionInSlot(slot, pool)} pool={pool} owner={slot.owner_label} />
           {!readOnly && (
           <span className="ml-auto inline-flex items-center gap-0.5 shrink-0">
             <button
@@ -672,8 +700,7 @@ function SlotRow({
               onClick={onOpenPicker}
               aria-label={`Replace ${appName} in ${env.name}`}
               aria-expanded={pickerOpen}
-              className="text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded opacity-60 hover:opacity-100 transition-opacity"
-              style={{ color: "var(--orchestr-ink-muted)" }}
+              className="text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors"
             >
               Replace
             </button>
@@ -760,7 +787,7 @@ function AssignPicker({
     >
       <div className="flex items-center justify-between gap-2 mb-1.5 px-1">
         <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Pick a {appName} account from Default
+          Pick an account for {appName} from Default
         </span>
         <button
           type="button"
@@ -783,31 +810,16 @@ function AssignPicker({
           </p>
         ) : (
           <div className="space-y-0.5 mb-1.5">
-            {options.map((c) => {
-              const status = SLOT_STATUS[c.status ?? "active"] ?? null;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => onPick(c)}
-                  className="w-full flex items-center gap-2 text-left text-[12px] py-1.5 px-2 rounded cursor-pointer border-none bg-transparent hover:bg-[var(--orchestr-accent-tint)]"
-                  style={{ color: "var(--orchestr-ink)" }}
-                >
-                  <span
-                    aria-hidden
-                    title={status ? status.label : "Connected and active"}
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ background: status ? status.color : "var(--orchestr-success)" }}
-                  />
-                  <span className="truncate">{connectionLabel(c)}</span>
-                  {status && (
-                    <span className="text-[10px] font-medium shrink-0" style={{ color: status.color }}>
-                      {status.label}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            {options.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onPick(c)}
+                className="w-full flex items-center gap-2 text-left py-1.5 px-2 rounded cursor-pointer border-none bg-transparent hover:bg-[var(--orchestr-accent-tint)]"
+              >
+                <AccountShown connection={c} pool={options} unnamed={appDisplayName(c.provider)} />
+              </button>
+            ))}
           </div>
         )}
       </RetryRegion>

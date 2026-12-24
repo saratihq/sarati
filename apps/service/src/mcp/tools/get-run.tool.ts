@@ -66,6 +66,11 @@ const Output = z.object({
   workflow_name: z.string().nullable(),
   workflow_version_id: z.string().nullable(),
   environment: z.string().nullable(),
+  /** The `{{$vars.…}}` values the run was given as it started, which later changes leave alone; null for one that uses none, absent where its steps are not shown. */
+  variables: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+    .nullable()
+    .optional(),
   source: z.string().nullable(),
   /** The run fired no state-changing external call. */
   dry_run: z.boolean(),
@@ -81,6 +86,10 @@ const Output = z.object({
   warnings: z.array(z.object({ node_id: z.string(), message: z.string() })),
   steps: z.array(Step),
   outputs: z.record(z.string(), z.unknown()).optional(),
+  /** The workflow's answer, where a team workspace shows its agents that and not the steps. */
+  result: z.unknown().optional(),
+  /** What was left out of the run, and why. */
+  note: z.string().optional(),
   /** Whether payloads are present at all — so an empty log is never mistaken for an empty run. */
   step_outputs_included: z.boolean(),
 });
@@ -131,9 +140,10 @@ function toStep(row: StepRow, includeOutputs: boolean): z.infer<typeof Step> {
 export class GetRunTool implements McpTool {
   readonly name = 'orchestr_get_run';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Get a run';
   readonly description =
-    "Run status, per-step log — each answered wait names who answered it — the failing node and any warnings — and, for a waiting run, whether it resumes on its own, waits for someone to answer it, or has a decision on its way. A key reads only runs recorded as its holder's, in a workspace the key reaches — whether one of their keys or sessions started the run or a trigger fired it as them. Reach over other members' runs belongs to a signed-in session, not to a key.";
+    "Run status, per-step log — each answered wait names who answered it — the failing node and any warnings, the variables it was given — and, for a waiting run, whether it resumes on its own, waits for someone to answer it, or has a decision on its way. A key reads only runs recorded as its holder's, in a workspace the key reaches — whether one of their keys or sessions started the run or a trigger fired it as them. Reach over other members' runs belongs to a signed-in session, not to a key. In a team workspace a key reads only runs that its holder's own keys and agents started, and of a workflow it called only the answer and which step failed.";
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -160,7 +170,9 @@ export class GetRunTool implements McpTool {
         404,
       );
     }
+    const { told } = detail;
     const steps: StepRow[] = detail.steps ?? [];
+    const includeOutputs = include_step_outputs && !told;
 
     return {
       run_id: detail.runId,
@@ -169,6 +181,7 @@ export class GetRunTool implements McpTool {
       workflow_name: detail.workflow_name,
       workflow_version_id: detail.workflow_version_id,
       environment: detail.environment,
+      ...(told ? {} : { variables: detail.variables }),
       source: detail.source,
       dry_run: detail.dry_run,
       started_at: detail.started_at ?? null,
@@ -176,11 +189,13 @@ export class GetRunTool implements McpTool {
       duration_ms: detail.duration_ms,
       error: detail.error ?? null,
       waiting: detail.waiting,
-      failed_node_id: failedNodeIdOf(steps),
+      failed_node_id: told ? told.failed_node_id : failedNodeIdOf(steps),
       warnings: warningsOf(steps),
-      steps: steps.map((s) => toStep(s, include_step_outputs)),
-      ...(include_step_outputs ? { outputs: detail.outputs ?? {} } : {}),
-      step_outputs_included: include_step_outputs,
+      steps: steps.map((s) => toStep(s, includeOutputs)),
+      ...(includeOutputs ? { outputs: detail.outputs ?? {} } : {}),
+      step_outputs_included: includeOutputs,
+      ...(told?.answer === undefined ? {} : { result: told.answer }),
+      ...(told ? { note: told.note } : {}),
     };
   }
 }

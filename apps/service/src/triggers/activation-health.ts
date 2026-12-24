@@ -27,6 +27,15 @@ export interface ActivationHealth {
   updated_at: string | null;
 }
 
+/** A trigger's health as a key or agent of a team workspace is told it: how it stands, not `last_error`, which can hold what its app answered. */
+export type TeamToldHealth = Omit<ActivationHealth, 'last_error'>;
+
+export function healthToldToTeam(health: ActivationHealth): TeamToldHealth {
+  const told: TeamToldHealth & Partial<ActivationHealth> = { ...health };
+  delete told.last_error;
+  return told;
+}
+
 /** Store key: when a poll last left events for the next one; true of the activation only while it is that poll's time. */
 export const MORE_WAITING_KEY = 'poll.more_waiting';
 /** Store key: the last poll that left events out, as `ActivationHealth.left_out`. */

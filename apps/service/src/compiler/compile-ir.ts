@@ -140,7 +140,7 @@ export function mapNode(node: IRNode, translate: (value: unknown) => unknown): R
 function buildCodeNode(node: IRNode): CodeNode {
   const rawCode = node.parameters.code;
   if (typeof rawCode !== 'string' || rawCode.trim() === '') {
-    throw new Error(`Code node "${node.name}" needs a non-empty "code" snippet`);
+    throw new Error(`The Code step "${node.name}" needs a non-empty "code" snippet`);
   }
   const { onError, retry, language } = node.parameters;
   return {
@@ -196,12 +196,13 @@ export function compileIfCondition(node: IRNode, translate: (value: unknown) => 
 /**
  * Normalise param-value expressions: native `{{ref}}`s pass through untouched, the `$node`/`$json`
  * forms rewrite to `{{<id>.body.…}}` (or `{{trigger.…}}`), and a leading `=` is stripped. An
- * unknown node name is left untouched.
+ * unknown node name is left untouched. `readVars` has the last word on each text.
  */
 export function makeTranslator(
   nameToId: Map<string, string>,
   triggerIds: Set<string>,
   upstreamId: string | undefined,
+  readVars: (text: string) => string,
 ): (value: unknown) => unknown {
   const NODE_REF = /\{\{\s*\$node\["([^"]+)"\]\.json\.([\w.]+)\s*\}\}/g;
   const JSON_REF = /\{\{\s*\$json\.([\w.]+)\s*\}\}/g;
@@ -211,12 +212,14 @@ export function makeTranslator(
 
   function translateString(raw: string): string {
     const expr = raw.startsWith('=') ? raw.slice(1) : raw;
-    return expr
-      .replace(NODE_REF, (match, name: string, path: string) => {
-        const id = nameToId.get(name);
-        return id ? refFor(id, path) : match;
-      })
-      .replace(JSON_REF, (match, path: string) => (upstreamId ? refFor(upstreamId, path) : match));
+    return readVars(
+      expr
+        .replace(NODE_REF, (match, name: string, path: string) => {
+          const id = nameToId.get(name);
+          return id ? refFor(id, path) : match;
+        })
+        .replace(JSON_REF, (match, path: string) => (upstreamId ? refFor(upstreamId, path) : match)),
+    );
   }
 
   function translate(value: unknown): unknown {

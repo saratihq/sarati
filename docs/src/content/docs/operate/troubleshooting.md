@@ -339,9 +339,10 @@ on its own.
 
 The workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow,
 so the run was refused before anything was recorded: `429`, with a `Retry-After` header saying when to
-try again. Retry once one finishes, or cancel runs waiting on approvals you no longer need. A webhook
-sender that retries on `429` delivers again by itself; a schedule or polling trigger keeps its place
-and takes the event on its next poll. On an instance you run, `WORKSPACE_MAX_RUNNING_RUNS` and
+try again. Retry once one finishes, or cancel runs waiting on approvals you no longer need. A schedule
+or polling trigger keeps its place and takes the event on its next poll. An event an app sends is lost
+unless the sender tries again once there is room, and Composio stops after about 15 seconds. On an
+instance you run, `WORKSPACE_MAX_RUNNING_RUNS` and
 `WORKSPACE_MAX_UNFINISHED_RUNS` raise the limits.
 
 ## A run is refused: "…unfinished runs… hold as much data as…"
@@ -370,6 +371,28 @@ held. Give the service more memory, then run it again.
 *…what it started with is nested too deeply, or in too many pieces, to load again*: run it again with less
 data, or data that is nested less.
 
+## A step reads "The service stopped unexpectedly 3 times while this step was running…"
+
+*The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.*
+
+In a loop, a later round can say one of these instead:
+
+*The service stopped unexpectedly while this step was running, as it had in an earlier round, so it was not tried again. Another step may have been the cause.*
+
+*The service stopped unexpectedly at least 3 times in a row while this step was running, so it is not started again in this run. Another step may have been the cause.*
+
+*The service stopped unexpectedly at least 10 times while this step was running, so it is not started again in this run. Another step may have been the cause.*
+
+The service went down three times without being told to, and this step was at work each time. The service's
+log has a line at that start, `The service ended without being told to 3 times or more while these step(s) were running`,
+which names every such step. If it names one, that one is most likely the cause: have it fetch or build
+less at a time, or give the service more memory, then run the workflow again. If it names several, only
+one of them may be, so look first at the one that handles the most data.
+[A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down) says what counts.
+
+A last line from `Watchdog`, `The service has been frozen for 180 looks`, says it ended itself because it
+had stood still for about three minutes.
+
 ## A run reads "…so it can't be resumed safely — run it again."
 
 The service stopped — a restart, a crash or an upgrade — and resuming the run, which v0.2.24 or
@@ -387,13 +410,10 @@ the run ending, not a fault in the service.
 
 The run is still listed as waiting, but its workflow is no longer running, so nothing can take a
 decision: it is refused rather than recorded. That happens when the service gives up on the run as
-it recovers it:
-
-- the recovery guard could not read the run's history and gave up after 40 tries, logging
-  `Couldn't read the history of run … in 40 tries`. That covers errors such as a lock held on the
-  history's tables; while the database can't be reached at all, the read waits instead, and DBOS
-  logs `Database connection failed` as it tries again.
-- DBOS gave up recovering the run after too many attempts.
+it recovers it: the recovery guard could not read the run's history and gave up after 40 tries, logging
+`Couldn't read the history of run … in 40 tries`. That covers errors such as a lock held on the
+history's tables; while the database can't be reached at all, the read waits instead, and DBOS logs
+`Database connection failed` as it tries again.
 
 The run stays listed until its wait's window passes; then the reaper ends it in `error` with
 *Approval window expired before a decision was recorded.* Run the workflow again.
@@ -479,11 +499,13 @@ log: free some space first.
 ## The composer is not there
 
 Without an Anthropic key the composer is absent, not broken: **New workflow** opens a bare canvas and
-the editor has no Composer panel. An empty dashboard says which of the two reasons it is.
+the editor has no Composer panel. An organization's empty dashboard says which of the two reasons it
+is; in your personal workspace, look for a missing key first.
 
-**"AI composer needs an Anthropic API key — add one under Settings"** — the workspace you are in has
-no key. In an organization an owner or admin adds one under **Provider keys** on its page in Settings; in your
-personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
+**"AI composer needs an Anthropic API key — add one under Settings"**, or in an organization
+**"… for Acme — an owner or admin adds it in Settings"** — the workspace you are in has no key. An
+organization uses its own key, never yours: an owner or admin adds one under **Provider keys** on its page in
+Settings. In your personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
 other tab that was already open.
 
 **"AI composer isn't configured on this instance — see docs"** — the agent container is missing the
@@ -658,9 +680,11 @@ step runs as on the step. If it says its account no longer exists or isn't yours
 on the step was removed, or belongs to a teammate — pick one of yours. If it says its account is for
 another app, the account picked on the step connects a different app — pick one for this one. If it
 says its account isn't active, the sign-in picked on the step was never finished or has expired —
-pick another of your accounts for the app on the step. If it says the step runs only on a one-click
-(managed) account, its action runs only through one-click sign-in — connect the app that way, and
-pick that account if the step names another. See [Connections](/build/connections/#using-one-in-a-step).
+pick another of your accounts for the app on the step. A sign-in made without one-click can also end
+when the service or its database goes down in the moment after the app renewed it and before Sarati
+saved that: reconnect it. If it says the step runs only on a one-click (managed) account, its action
+runs only through one-click sign-in — connect the app that way, and pick that account if the step
+names another. See [Connections](/build/connections/#using-one-in-a-step).
 
 Under an environment the message names it instead —
 `production has no gmail account assigned, so "Email me the report" can't run there`,
@@ -966,6 +990,26 @@ log says why it wasn't sent, naming the invite by its id:
 
 `sarati-test-mail you@example.com` sends a test message from the server and prints why it failed,
 the same way ([Testing it](/operate/configuration/#testing-it)).
+
+## A workflow failed and nobody was emailed
+
+Look in this order:
+
+1. **The boot log.** `No email is sent when a workflow fails: …` says why: no email transport is configured,
+   `FAILURE_EMAILS_PER_DAY` is `0`, or `PGBOSS_ENABLED` is `false`.
+2. **How the run started.** Only one that a trigger started counts, not one from the editor or another workflow
+   ([which runs count](/run/runs/#when-a-workflow-fails-youre-emailed)).
+3. **The workflow's Runs page.** Whoever the email goes to sees **Email me when it fails** there, and whether it
+   is on. Somebody who sees no switch gets no email.
+4. **The log line about the email.** `Could not email workflow_failed <id>: …` says what the mail server answered. A full
+   mailbox is tried three times: at once, after five minutes, and an hour later, or six hours later where the server has
+   taken nothing since or Sarati was restarted. While the server takes no mail from Sarati at all, it is asked every five
+   minutes, and the emails go once it does. If it refuses one person's address alone, the workspace's owners are emailed
+   instead, within a day.
+5. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
+   `Could not email workflow_failed <id>: …` has the same reasons as an invite, just above.
+
+One email a day is the most for one workflow and environment, so a second failure on the same day emails nobody.
 
 ## A sign-up code never arrives
 

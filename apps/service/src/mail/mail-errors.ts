@@ -10,10 +10,14 @@ export function cleanProviderText(text: string): string {
   return redactSecrets(text.replace(ADDRESS, '[address]')).slice(0, MAX_PROVIDER_TEXT);
 }
 
+/** Whom a provider's answer is about: this one `message`, `everybody`'s, or `unclear` until another message has been tried. */
+export type MailTrouble = 'message' | 'everybody' | 'unclear';
+
 /** A message that was not sent; its text names status codes and cleaned provider text, never the recipient. */
 export abstract class MailError extends DomainError {
   /** Whether this try certainly sent nothing; false where the provider may have taken the message and only its answer was lost. */
   readonly surelyUnsent: boolean = true;
+  readonly concerns: MailTrouble = 'everybody';
 }
 
 /** The provider could not be reached, refused this instance's credentials or sender, failed on its side, or broke off: every message fails alike. */
@@ -21,6 +25,7 @@ export class MailUnavailable extends MailError {
   constructor(
     reason: string,
     override readonly surelyUnsent = false,
+    override readonly concerns: MailTrouble = 'everybody',
   ) {
     super(`Email could not be sent: ${reason}`, 503, { code: 'mail_unavailable' });
     this.name = 'MailUnavailable';
@@ -29,7 +34,12 @@ export class MailUnavailable extends MailError {
 
 /** The provider refused this one message or its recipient, so trying it again can't help and every other message still goes. */
 export class MailRecipientRefused extends MailError {
-  constructor(reason: string) {
+  constructor(
+    reason: string,
+    /** What was refused, as far as the provider says; only a refused `recipient` says anything about the address. */
+    readonly refused: 'recipient' | 'message' = 'message',
+    override readonly concerns: MailTrouble = 'message',
+  ) {
     super(`Email could not be sent: ${reason}`, 422, { code: 'mail_recipient_refused' });
     this.name = 'MailRecipientRefused';
   }
@@ -47,9 +57,12 @@ export class MailLimitReached extends MailError {
   }
 }
 
-/** The provider asked for this message to be tried again later. */
+/** The provider asked to be tried again later: for this one message, as a full mailbox does, or for every one, as a sending rate does. */
 export class MailThrottled extends MailError {
-  constructor(reason: string) {
+  constructor(
+    reason: string,
+    override readonly concerns: MailTrouble,
+  ) {
     super(`Email could not be sent yet: ${reason}`, 429, { code: 'mail_throttled' });
     this.name = 'MailThrottled';
   }

@@ -2,7 +2,7 @@
 // Environments are curation layers over the flat connection pool: one slot per app, filled by *assigning*
 // a pool connection. Slots are references — assignment never moves the connection.
 
-import { answerTo, ApiError } from "./client";
+import { answerTo, ApiError, type Connection, isGone } from "./client";
 
 /** One assigned slot on an environment: the account `app` resolves to at run time. */
 export interface EnvironmentSlot {
@@ -14,8 +14,11 @@ export interface EnvironmentSlot {
   owner_user_id: string;
   /** The owning member's email — "whose account fills this slot". */
   owner_label: string | null;
-  /** Connection health — same vocabulary as the pool list (active/pending/expired/failed). */
-  status: string;
+  /** Connection health — same vocabulary as the pool list. */
+  status: NonNullable<Connection["status"]>;
+  /** As the pool list's: why it isn't active, or what its last check left open. */
+  status_reason: string | null;
+  connected_at: string | null;
 }
 
 export interface Environment {
@@ -34,6 +37,8 @@ export interface Environment {
 export interface ConnectionReference {
   environment_id: string;
   environment: string;
+  /** The workspace the environment is in; `Personal` for a person's own. */
+  workspace: string;
   workflows_affected: number;
 }
 
@@ -169,10 +174,14 @@ export async function emptySlot(environmentId: string, app: string): Promise<voi
   });
 }
 
-/** Delete a pool connection; throws ConnectionInUseError when env slots reference it — pass force to override. */
+/** Delete a pool connection, one already gone counting as deleted; throws ConnectionInUseError when env slots reference it — pass force to override. */
 export async function deleteConnection(connectionId: string, force = false): Promise<void> {
   const qs = force ? "?force=true" : "";
-  await request(`/connections/${encodeURIComponent(connectionId)}${qs}`, { method: "DELETE" });
+  try {
+    await request(`/connections/${encodeURIComponent(connectionId)}${qs}`, { method: "DELETE" });
+  } catch (e) {
+    if (!isGone(e)) throw e;
+  }
 }
 
 /** Alias used by the promote/trigger surfaces. */

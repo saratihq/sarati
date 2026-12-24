@@ -150,7 +150,9 @@ describe("EditorRunButton watching a run whose call is still open", () => {
 
     expect(screen.getByText("Waiting for a decision")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "open the approvals inbox" })).toHaveAttribute("href", "/approvals");
-    expect(screen.getByRole("button", { name: "Running…" })).toBeDisabled();
+    const run = screen.getByRole("button", { name: "Running…" });
+    expect(run).toHaveAttribute("aria-disabled", "true");
+    expect(run).toHaveFocus();
     await act(() => vi.advanceTimersByTimeAsync(3100));
     expect(getRun).toHaveBeenCalledTimes(2);
   });
@@ -286,7 +288,10 @@ describe("EditorRunButton dry run", () => {
 
     expect(getRun).not.toHaveBeenCalled();
     expect(screen.getByText("Dry run in progress…")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Dry run…" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Dry run…" }));
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(runWorkflowIr).toHaveBeenCalledTimes(1);
   });
 
   it("a dry run that fails says so as a dry run", async () => {

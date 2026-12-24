@@ -246,6 +246,16 @@ describe("the search box of a list longer than its height", () => {
     expect(screen.getByText(/Open this step and Test it/)).toBeInTheDocument();
   });
 
+  it("asks for a run, not a test, where a step has no test of its own", async () => {
+    act(() => {
+      useStepSamples.getState().clearSample("shape");
+      useWorkflow.getState().updateIrNode("shape", { node_type: "orchestr:call_workflow" });
+    });
+    await openPicker();
+    expect(screen.getByText("Run the workflow once to list its fields.")).toBeInTheDocument();
+    expect(screen.queryByText(/Open this step and Test it/)).toBeNull();
+  });
+
   it("says when nothing matches, and starts empty the next time", async () => {
     await openPicker();
     await userEvent.type(search()!, "nope");

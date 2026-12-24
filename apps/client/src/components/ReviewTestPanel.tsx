@@ -4,9 +4,10 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, FlaskConical, XCircle } from "lucide-react";
 import * as api from "@/api/client";
-import type { ReviewTestReadiness, ReviewTestRun, ReviewTestSummary } from "@/api/client";
+import type { NamedVersion, ReviewTestReadiness, ReviewTestRun, ReviewTestSummary, ShownVersions } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import ChangedValue from "@/components/ChangedValue";
+import StepId from "@/components/StepId";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { readableJson } from "@/lib/changedValue";
@@ -24,12 +25,16 @@ interface ReviewTestPanelProps {
   reviewId: string;
   /** The branch under review — where its steps' accounts are picked. */
   sourceBranch: string;
-  /** The branch's head version; a new one asks again what the test would refuse. */
-  sourceHeadVersionId?: string | null;
+  /** The versions on the card, the only ones a test may run; null until it has loaded them. */
+  shown: ShownVersions | null;
   /** Named environments to scope the test to; null = list unavailable (Default only). */
   environments: EnvironmentSummary[] | null;
   /** The persisted / latest test result to render, or null if never tested. */
   result: ReviewTestSummary | null;
+  /** Called as a confirmed test starts. */
+  onStart: () => void;
+  /** Called with the refusal when a branch has changed since the card was loaded: nothing ran. */
+  onMoved: (refusal: unknown) => void;
   /** Lift a fresh result up, so every card asks the service for the gate's answer again. */
   onResult: (r: ReviewTestSummary) => void;
   /** Whether `result` tested the branches as they are now; false once either has moved on. */
@@ -56,18 +61,35 @@ function EntryCountCell({ count, added, sample }: { count: number; added: boolea
   );
 }
 
-// One node-id chip for whole outputs that appeared / disappeared head-vs-baseline.
-function NodeChip({ id, tone }: { id: string; tone: "added" | "removed" }) {
+// A step by its name, with its id where another has the name too; by its id alone once it is gone from both versions.
+function StepName({ id, steps }: { id: string; steps: ReviewTestSummary["steps"] }) {
+  const step = steps?.[id];
+  if (!step) return <span className="font-mono">{id}</span>;
+  return (
+    <>
+      <span>{step.name}</span>
+      {step.name_shared && (
+        <>
+          {" "}
+          <StepId id={id} />
+        </>
+      )}
+    </>
+  );
+}
+
+// One step's chip for whole outputs that appeared / disappeared head-vs-baseline.
+function StepChip({ id, steps, tone }: { id: string; steps: ReviewTestSummary["steps"]; tone: "added" | "removed" }) {
   const added = tone === "added";
   return (
     <span
-      className="inline-block py-0.5 px-1.5 rounded font-mono text-[10px]"
+      className="inline-block py-0.5 px-1.5 rounded text-[11px]"
       style={{
         background: added ? "var(--orchestr-success-tint)" : "var(--orchestr-danger-tint)",
         color: added ? "var(--orchestr-success)" : "var(--orchestr-danger)",
       }}
     >
-      {id}
+      <StepName id={id} steps={steps} />
     </span>
   );
 }
@@ -144,7 +166,7 @@ function TestReadiness({
           href={`/workflows/${workflowId}/edit?branch=${encodeURIComponent(sourceBranch)}`}
           className="inline-block mr-3 underline underline-offset-2 font-semibold"
         >
-          {`Open ${sourceBranch} to pick ${toPick === 1 ? "its account" : "their accounts"}`}
+          {`Open "${sourceBranch}" to pick ${toPick === 1 ? "its account" : "their accounts"}`}
         </Link>
       )}
       {toConnect && (
@@ -154,6 +176,13 @@ function TestReadiness({
       )}
     </div>
   );
+}
+
+const versionLabel = ({ branch, version_number }: NamedVersion) => `${branch ? `${branch} ` : ""}v${version_number}`;
+
+function testedLine({ source_version, target_version, tested_at }: ReviewTestSummary): string {
+  if (!source_version || !target_version) return `Tested ${timeAgo(tested_at)}`;
+  return `Tested ${versionLabel(source_version)} against ${versionLabel(target_version)} · ${timeAgo(tested_at)}`;
 }
 
 function TestResult({
@@ -174,12 +203,11 @@ function TestResult({
   const { changed, added, removed } = result.regression;
   const noChanges = changed.length === 0 && added.length === 0 && removed.length === 0;
   const Icon = green ? CheckCircle2 : inconclusive ? AlertTriangle : XCircle;
-  const tone = green ? "var(--orchestr-success)" : inconclusive ? "var(--orchestr-warning)" : "var(--orchestr-danger)";
-  const tint = green
-    ? "var(--orchestr-success-tint)"
-    : inconclusive
-      ? "var(--orchestr-warning-tint)"
-      : "var(--orchestr-danger-tint)";
+  const token = green ? "success" : inconclusive ? "warning" : "danger";
+  // In the verdict's color only beside the versions it is about.
+  const look = current
+    ? { background: `var(--orchestr-${token}-tint)`, color: `var(--orchestr-${token})` }
+    : { background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" };
   // Where this result stands for merging: the gate reads the newest conclusive test of the current versions.
   const standing = !current
     ? canRun
@@ -196,13 +224,14 @@ function TestResult({
       <div className="flex items-center gap-2 flex-wrap">
         <span
           className="inline-flex items-center gap-1.5 py-0.5 px-2 rounded-full text-[11px] font-semibold"
-          style={{ background: tint, color: tone }}
+          style={look}
+          data-testid="test-verdict"
         >
           <Icon size={13} />
           {green ? "Passed" : inconclusive ? "Inconclusive" : "Failing"}
         </span>
-        <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Tested {timeAgo(result.tested_at)}
+        <span className="text-[11px] min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          {testedLine(result)}
         </span>
       </div>
 
@@ -213,10 +242,7 @@ function TestResult({
       )}
 
       {inconclusive && (
-        <div
-          className="rounded-lg py-2 px-2.5 text-[12px]"
-          style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
-        >
+        <div className="rounded-lg py-2 px-2.5 text-[12px]" style={look}>
           <div className="font-semibold">The target failed too, so this test can&apos;t tell.</div>
           <div className="mt-0.5">
             {canRun ? "It doesn't count for merging — re-test once the cause is resolved." : "It didn't count for merging."}
@@ -225,16 +251,9 @@ function TestResult({
       )}
 
       {!green && !inconclusive && (
-        <div
-          className="rounded-lg py-2 px-2.5 text-[12px]"
-          style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
-        >
-          <div className="font-semibold">This branch introduces a new failure.</div>
-          {result.head.error && (
-            <div className="mt-0.5 break-words" style={{ color: "var(--orchestr-danger)" }}>
-              {result.head.error}
-            </div>
-          )}
+        <div className="rounded-lg py-2 px-2.5 text-[12px]" style={look}>
+          <div className="font-semibold">This branch {current ? "introduces" : "introduced"} a new failure.</div>
+          {result.head.error && <div className="mt-0.5 break-words">{result.head.error}</div>}
         </div>
       )}
 
@@ -247,8 +266,8 @@ function TestResult({
         <div className="space-y-1.5">
           {changed.map((c) => (
             <div key={`${c.node_id}:${c.path}`} className="flex items-center gap-1.5 flex-wrap text-[11px]">
-              <span className="font-mono" style={{ color: "var(--orchestr-ink-muted)" }}>
-                {c.node_id}
+              <span style={{ color: "var(--orchestr-ink-muted)" }}>
+                <StepName id={c.node_id} steps={result.steps} />
               </span>
               <span style={{ color: "var(--orchestr-ink-subtle)" }}>·</span>
               <span className="font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -273,7 +292,7 @@ function TestResult({
             <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
               <span style={{ color: "var(--orchestr-ink-subtle)" }}>Added output:</span>
               {added.map((id) => (
-                <NodeChip key={id} id={id} tone="added" />
+                <StepChip key={id} id={id} steps={result.steps} tone="added" />
               ))}
             </div>
           )}
@@ -281,7 +300,7 @@ function TestResult({
             <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
               <span style={{ color: "var(--orchestr-ink-subtle)" }}>Removed output:</span>
               {removed.map((id) => (
-                <NodeChip key={id} id={id} tone="removed" />
+                <StepChip key={id} id={id} steps={result.steps} tone="removed" />
               ))}
             </div>
           )}
@@ -300,9 +319,11 @@ export default function ReviewTestPanel({
   workflowId,
   reviewId,
   sourceBranch,
-  sourceHeadVersionId = null,
+  shown,
   environments,
   result,
+  onStart,
+  onMoved,
   onResult,
   canRun,
   current = true,
@@ -316,11 +337,12 @@ export default function ReviewTestPanel({
   const [payloadSource, setPayloadSource] = useState<"latest" | "paste">("latest");
   const [payloadText, setPayloadText] = useState("");
   const [payloadError, setPayloadError] = useState<string | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  // Kept from the press on, so a card that refreshes under the question can't change what is run.
+  const [confirming, setConfirming] = useState<ShownVersions | null>(null);
   const [running, setRunning] = useState(false);
-  // Keyed by the environment it was asked for, so a stale answer never speaks for a new pick.
+  // Keyed by what it was asked for, so a stale answer never speaks for a new pick or another version.
   const [readiness, setReadiness] = useState<
-    { envId: string; value: ReviewTestReadiness } | { envId: string; error: string } | null
+    { asked: string; value: ReviewTestReadiness } | { asked: string; error: string } | null
   >(null);
   // A slot assigned or a step picked in another tab is seen once this one has focus back.
   const [focused, setFocused] = useState(0);
@@ -332,23 +354,26 @@ export default function ReviewTestPanel({
     return () => window.removeEventListener("focus", askAgain);
   }, [canRun]);
 
+  const loaded = shown !== null;
+  const sourceHead = shown?.source;
+  const asked = `${sourceHead}:${envId}`;
   useEffect(() => {
-    if (!canRun) return;
+    if (!canRun || !loaded) return;
     let cancelled = false;
     api
-      .getReviewTestReadiness(workflowId, reviewId, envId === DEFAULT_ENV ? undefined : envId)
+      .getReviewTestReadiness(workflowId, reviewId, { source: sourceHead }, envId === DEFAULT_ENV ? undefined : envId)
       .then((value) => {
-        if (!cancelled) setReadiness({ envId, value });
+        if (!cancelled) setReadiness({ asked, value });
       })
       .catch((e: unknown) => {
-        if (!cancelled) setReadiness({ envId, error: e instanceof Error ? e.message : "unknown error" });
+        if (!cancelled) setReadiness({ asked, error: e instanceof Error ? e.message : "unknown error" });
       });
     return () => {
       cancelled = true;
     };
-  }, [workflowId, reviewId, envId, canRun, result, sourceHeadVersionId, focused]);
-  const ready = readiness?.envId === envId && "value" in readiness ? readiness.value : null;
-  const readinessError = readiness?.envId === envId && "error" in readiness ? readiness.error : null;
+  }, [workflowId, reviewId, envId, canRun, result, loaded, sourceHead, asked, focused]);
+  const ready = readiness?.asked === asked && "value" in readiness ? readiness.value : null;
+  const readinessError = readiness?.asked === asked && "error" in readiness ? readiness.error : null;
   // An environment whose slot can't run a step refuses the test outright, so it isn't offered.
   const slotRefuses = (ready?.blocked ?? []).some((step) => step.reason.endsWith("_slot"));
 
@@ -364,7 +389,7 @@ export default function ReviewTestPanel({
 
   // Paste mode needs a non-empty payload; Latest run reuses the workflow's last trigger.
   const pasteEmpty = payloadSource === "paste" && payloadText.trim() === "";
-  const runDisabled = running || pasteEmpty || slotRefuses;
+  const runDisabled = pasteEmpty || slotRefuses || !shown;
 
   const buildBody = (): { environment_id?: string; trigger_payload?: unknown } | null => {
     const body: { environment_id?: string; trigger_payload?: unknown } = {};
@@ -384,26 +409,29 @@ export default function ReviewTestPanel({
     setPayloadError(null);
     // Validate the JSON up front so the confirm never opens on a payload that would fail.
     if (buildBody() === null) return;
-    setConfirmOpen(true);
+    setConfirming(shown);
   };
 
   const runTest = async () => {
-    setConfirmOpen(false);
+    setConfirming(null);
     const body = buildBody();
-    if (body === null) return;
+    if (body === null || confirming === null) return;
     setRunning(true);
+    onStart();
     try {
-      const summary = await api.testReviewBranch(workflowId, reviewId, body);
+      const summary = await api.testReviewBranch(workflowId, reviewId, confirming, body);
+      const tested = summary.source_version ? versionLabel(summary.source_version) : "Branch";
       onResult(summary);
       if (isInconclusive(summary)) {
         toast.warning("Inconclusive", "The target failed too, so this test doesn't count for merging.");
       } else if (summary.verdict === "green") {
-        toast.success("Branch passed", "No new failure introduced.");
+        toast.success(`${tested} passed`, "No new failure introduced.");
       } else {
-        toast.error("Branch is failing", summary.head.error ?? "The change errors where the baseline passed.");
+        toast.error(`${tested} is failing`, summary.head.error ?? "The change errors where the baseline passed.");
       }
     } catch (e) {
-      toast.error("Test failed to run", e instanceof Error ? e.message : undefined);
+      if (api.isReviewMoved(e)) onMoved(e);
+      else toast.error("Test failed to run", e instanceof Error ? e.message : undefined);
     } finally {
       setRunning(false);
     }
@@ -523,7 +551,7 @@ export default function ReviewTestPanel({
           )}
 
           <div className="flex items-center gap-2.5">
-            <Button variant="ai" size="sm" onClick={handleTestClick} disabled={runDisabled}>
+            <Button variant="ai" size="sm" onClick={handleTestClick} disabled={runDisabled} focusableWhenDisabled={running} pending={running}>
               {running ? "Running test…" : "Test this branch"}
             </Button>
             {pasteEmpty && !running && (
@@ -548,14 +576,14 @@ export default function ReviewTestPanel({
       )}
 
       <ConfirmDialog
-        open={confirmOpen}
+        open={confirming !== null}
         title="Run a real test?"
         message={`This runs both branches for real on ${envLabel} — the target (baseline) and this branch (head). Live steps will execute.`}
         consequence={REAL_RUN_CONSEQUENCE}
         confirmLabel="Run test"
         cancelLabel="Cancel"
         onConfirm={() => void runTest()}
-        onCancel={() => setConfirmOpen(false)}
+        onCancel={() => setConfirming(null)}
       />
     </div>
   );

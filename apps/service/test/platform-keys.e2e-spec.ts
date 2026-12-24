@@ -17,6 +17,7 @@ import {
   PLATFORM_KEYS_AUDIENCE,
 } from '../src/platform/internal-token';
 import { PLATFORM_KEY_NAMES, PlatformKeysService } from '../src/platform/platform-keys.service';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -40,9 +41,9 @@ describe('platform keys (e2e, isolated DB)', () => {
   const personalOwner = randomUUID();
   const personalAdmin = randomUUID();
   const personalMember = randomUUID();
-  const keyOwner = 'ork_platform_owner_key_1234567890';
-  const keyAdmin = 'ork_platform_admin_key_1234567890';
-  const keyMember = 'ork_platform_member_key_123456789';
+  let ownerSession = '';
+  let adminSession = '';
+  let memberSession = '';
   const keyAdminHome = 'ork_platform_admin_home_key_12345';
   const keyMemberHome = 'ork_platform_member_home_key_1234';
 
@@ -82,9 +83,9 @@ describe('platform keys (e2e, isolated DB)', () => {
       { id: personalAdmin, userId: admin, name: 'Admin' },
       { id: personalMember, userId: member, name: 'Member' },
     );
-    await insertApiKey(db, owner, orgId, { key: keyOwner });
-    await insertApiKey(db, admin, orgId, { key: keyAdmin });
-    await insertApiKey(db, member, orgId, { key: keyMember });
+    ownerSession = await sessionFor(db, owner, SECRET);
+    adminSession = await sessionFor(db, admin, SECRET);
+    memberSession = await sessionFor(db, member, SECRET);
     await insertApiKey(db, admin, personalAdmin, { key: keyAdminHome });
     await insertApiKey(db, member, personalMember, { key: keyMemberHome });
 
@@ -125,18 +126,21 @@ describe('platform keys (e2e, isolated DB)', () => {
   const orgScope = { kind: 'org' as const, orgId };
 
   /** The agent's shape: the CALLER's bearer decides whose key, the internal token proves the process. */
-  const internalRead = (callerKey: string, internal: string, scheme = 'Bearer'): request.Test =>
+  const internalRead = (bearer: string, internal: string, scheme = 'Bearer', org = orgId): request.Test =>
     request(app.getHttpServer())
       .get('/api/internal/platform-keys/anthropic')
-      .set('Authorization', `${scheme} ${callerKey}`)
-      .set('X-Org-Id', orgId)
+      .set('Authorization', `${scheme} ${bearer}`)
+      .set('X-Org-Id', org)
       .set(INTERNAL_TOKEN_HEADER, internal);
 
-  /** What the agent mints: signed with the shared secret, for `keyOwner` and for this read unless told otherwise. */
+  /** What the agent mints: signed with the shared secret, for `ownerSession` and for this read unless told otherwise. */
   async function internalToken(
     secret = SECRET,
     issuer = INTERNAL_ISSUER,
-    bound: { bearer?: string; audience?: string } = { bearer: keyOwner, audience: PLATFORM_KEYS_AUDIENCE },
+    bound: { bearer?: string; audience?: string } = {
+      bearer: ownerSession,
+      audience: PLATFORM_KEYS_AUDIENCE,
+    },
   ): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     const jwt = new SignJWT({})
@@ -151,30 +155,30 @@ describe('platform keys (e2e, isolated DB)', () => {
 
   describe('the store is the only source', () => {
     it('ignores the environment entirely — managed connections stay off until a key is stored', async () => {
-      const before = await as(http().get('/api/connections/capabilities'), keyOwner).expect(200);
+      const before = await as(http().get('/api/connections/capabilities'), ownerSession).expect(200);
       expect(before.body).toEqual({ managed_available: false });
 
-      await as(http().put('/api/platform-keys/composio_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/composio_api_key'), ownerSession)
         .send({ value: 'ck_stored' })
         .expect(200);
 
       // No restart, no re-boot of the module: the same running app changes its answer.
-      const after = await as(http().get('/api/connections/capabilities'), keyOwner).expect(200);
+      const after = await as(http().get('/api/connections/capabilities'), ownerSession).expect(200);
       expect(after.body).toEqual({ managed_available: true });
     });
 
     it('goes back off when the key is removed', async () => {
-      await as(http().put('/api/platform-keys/composio_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/composio_api_key'), ownerSession)
         .send({ value: 'ck_stored' })
         .expect(200);
-      await as(http().delete('/api/platform-keys/composio_api_key'), keyOwner).expect(200);
+      await as(http().delete('/api/platform-keys/composio_api_key'), ownerSession).expect(200);
 
-      const res = await as(http().get('/api/connections/capabilities'), keyOwner).expect(200);
+      const res = await as(http().get('/api/connections/capabilities'), ownerSession).expect(200);
       expect(res.body).toEqual({ managed_available: false });
     });
 
     it('stores the value ENCRYPTED, never as plaintext in the row', async () => {
-      await as(http().put('/api/platform-keys/anthropic_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/anthropic_api_key'), ownerSession)
         .send({ value: 'sk-ant-plaintext-never-at-rest' })
         .expect(200);
 
@@ -194,11 +198,11 @@ describe('platform keys (e2e, isolated DB)', () => {
 
   describe('write-only over the API', () => {
     it('reports presence and never the value', async () => {
-      await as(http().put('/api/platform-keys/composio_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/composio_api_key'), ownerSession)
         .send({ value: 'ck_super_secret_value' })
         .expect(200);
 
-      const res = await as(http().get('/api/platform-keys'), keyOwner).expect(200);
+      const res = await as(http().get('/api/platform-keys'), ownerSession).expect(200);
 
       expect(res.body.keys.composio_api_key).toMatchObject({ present: true });
       expect(res.body.keys.anthropic_api_key).toMatchObject({ present: false, updated_at: null });
@@ -206,7 +210,7 @@ describe('platform keys (e2e, isolated DB)', () => {
     });
 
     it('a PUT answers presence only, never an echo of what was sent', async () => {
-      const res = await as(http().put('/api/platform-keys/anthropic_api_key'), keyOwner)
+      const res = await as(http().put('/api/platform-keys/anthropic_api_key'), ownerSession)
         .send({ value: 'sk-ant-echo-check' })
         .expect(200);
 
@@ -214,51 +218,58 @@ describe('platform keys (e2e, isolated DB)', () => {
     });
 
     it('refuses a blank value rather than storing an empty key', async () => {
-      await as(http().put('/api/platform-keys/composio_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/composio_api_key'), ownerSession)
         .send({ value: '   ' })
         .expect(400);
-      await as(http().put('/api/platform-keys/composio_api_key'), keyOwner).send({ value: '' }).expect(400);
+      await as(http().put('/api/platform-keys/composio_api_key'), ownerSession)
+        .send({ value: '' })
+        .expect(400);
     });
 
     it('is not a general secrets manager — an unknown name is a 404', async () => {
-      await as(http().put('/api/platform-keys/openai_api_key'), keyOwner).send({ value: 'x' }).expect(404);
-      await as(http().delete('/api/platform-keys/database_url'), keyOwner).expect(404);
+      await as(http().put('/api/platform-keys/openai_api_key'), ownerSession)
+        .send({ value: 'x' })
+        .expect(404);
+      await as(http().delete('/api/platform-keys/database_url'), ownerSession).expect(404);
     });
   });
 
   describe('who may write', () => {
     it('an org owner and an org admin may write the ORG key', async () => {
-      await as(http().put('/api/platform-keys/composio_api_key'), keyOwner).send({ value: 'a' }).expect(200);
-      await as(http().put('/api/platform-keys/composio_api_key'), keyAdmin).send({ value: 'b' }).expect(200);
+      await as(http().put('/api/platform-keys/composio_api_key'), ownerSession)
+        .send({ value: 'a' })
+        .expect(200);
+      await as(http().put('/api/platform-keys/composio_api_key'), adminSession)
+        .send({ value: 'b' })
+        .expect(200);
     });
 
     it('a plain member of that org may not, and is told who can', async () => {
-      const res = await as(http().put('/api/platform-keys/composio_api_key'), keyMember)
+      const res = await as(http().put('/api/platform-keys/composio_api_key'), memberSession)
         .send({ value: 'nope' })
         .expect(403);
       expect(res.body.detail ?? res.body.message).toMatch(/owner or admin of this organization/i);
 
-      await as(http().delete('/api/platform-keys/composio_api_key'), keyMember).expect(403);
+      await as(http().delete('/api/platform-keys/composio_api_key'), memberSession).expect(403);
     });
 
     it('the role is checked against THAT org, not any org the caller happens to own', async () => {
       // The member owns their own organization; that confers nothing over Acme's keys.
       const ownOrgId = (await app.get(OrgManagementService).createOrg(member, 'Member Corp')).id;
-      const keyMemberCorp = await insertApiKey(db, member, ownOrgId);
       const role = await db.query(`SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2`, [
         ownOrgId,
         member,
       ]);
       expect(role.rows[0].role).toBe('owner');
 
-      await as(http().put('/api/platform-keys/composio_api_key'), keyMember)
+      await as(http().put('/api/platform-keys/composio_api_key'), memberSession)
         .send({ value: 'nope' })
         .expect(403);
 
       // In their OWN org they are the owner, so there they may.
       await request(app.getHttpServer())
         .put('/api/platform-keys/composio_api_key')
-        .set('Authorization', `Bearer ${keyMemberCorp}`)
+        .set('Authorization', `Bearer ${memberSession}`)
         .set('X-Org-Id', ownOrgId)
         .send({ value: 'their-own-orgs-key' })
         .expect(200);
@@ -281,7 +292,7 @@ describe('platform keys (e2e, isolated DB)', () => {
     });
 
     it('reports whose keys are on screen, so the UI can say so', async () => {
-      const inOrg = await as(http().get('/api/platform-keys'), keyOwner).expect(200);
+      const inOrg = await as(http().get('/api/platform-keys'), ownerSession).expect(200);
       expect(inOrg.body).toMatchObject({ scope: 'org', can_manage: true });
     });
 
@@ -293,43 +304,55 @@ describe('platform keys (e2e, isolated DB)', () => {
 
   describe('the internal read agent-service uses', () => {
     it('hands the key to a process holding the shared secret', async () => {
-      await as(http().put('/api/platform-keys/anthropic_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/anthropic_api_key'), ownerSession)
         .send({ value: 'sk-ant-for-the-agent' })
         .expect(200);
 
-      const res = await internalRead(keyOwner, await internalToken()).expect(200);
+      const res = await internalRead(ownerSession, await internalToken()).expect(200);
 
       expect(res.body).toEqual({ api_key: 'sk-ant-for-the-agent' });
     });
 
     it('binds the token to the caller the guard authenticated, whatever case the scheme is in', async () => {
-      await as(http().put('/api/platform-keys/anthropic_api_key'), keyOwner)
+      await as(http().put('/api/platform-keys/anthropic_api_key'), ownerSession)
         .send({ value: 'sk-ant-any-scheme-case' })
         .expect(200);
 
-      const res = await internalRead(keyOwner, await internalToken(), 'bearer').expect(200);
+      const res = await internalRead(ownerSession, await internalToken(), 'bearer').expect(200);
 
       expect(res.body).toEqual({ api_key: 'sk-ant-any-scheme-case' });
     });
 
+    it("hands an API key's caller the key of its own workspace", async () => {
+      await app.get(PlatformKeysService).set(userScope(member), 'anthropic_api_key', 'sk-ant-of-the-member');
+      const token = await internalToken(SECRET, INTERNAL_ISSUER, {
+        bearer: keyMemberHome,
+        audience: PLATFORM_KEYS_AUDIENCE,
+      });
+
+      const res = await internalRead(keyMemberHome, token, 'Bearer', personalMember).expect(200);
+
+      expect(res.body).toEqual({ api_key: 'sk-ant-of-the-member' });
+    });
+
     it('answers null rather than 404 when nothing is stored', async () => {
-      const res = await internalRead(keyOwner, await internalToken()).expect(200);
+      const res = await internalRead(ownerSession, await internalToken()).expect(200);
 
       expect(res.body).toEqual({ api_key: null });
     });
 
     it('refuses a token signed with a different secret', async () => {
-      await internalRead(keyOwner, await internalToken('not-the-shared-secret')).expect(401);
+      await internalRead(ownerSession, await internalToken('not-the-shared-secret')).expect(401);
     });
 
     it('refuses a foreign issuer even when it is signed with the right secret', async () => {
       // A user session is signed with the same key: holding one must not read platform secrets.
-      await internalRead(keyOwner, await internalToken(SECRET, 'orchestr:local')).expect(401);
+      await internalRead(ownerSession, await internalToken(SECRET, 'orchestr:local')).expect(401);
     });
 
     it('refuses the raw secret as a bearer, and an absent one', async () => {
-      await internalRead(keyOwner, SECRET).expect(401);
-      await internalRead(keyOwner, '').expect(401);
+      await internalRead(ownerSession, SECRET).expect(401);
+      await internalRead(ownerSession, '').expect(401);
     });
 
     it('refuses a token minted for a different caller — a leaked one is no use beside another session', async () => {
@@ -337,21 +360,21 @@ describe('platform keys (e2e, isolated DB)', () => {
         bearer: 'ork_some_other_callers_key_0000000',
         audience: PLATFORM_KEYS_AUDIENCE,
       });
-      await internalRead(keyOwner, forSomeoneElse).expect(401);
+      await internalRead(ownerSession, forSomeoneElse).expect(401);
     });
 
     it('refuses a token minted for another purpose, and one bound to nothing', async () => {
       const otherPurpose = await internalToken(SECRET, INTERNAL_ISSUER, {
-        bearer: keyOwner,
+        bearer: ownerSession,
         audience: 'something-else',
       });
-      await internalRead(keyOwner, otherPurpose).expect(401);
-      await internalRead(keyOwner, await internalToken(SECRET, INTERNAL_ISSUER, {})).expect(401);
+      await internalRead(ownerSession, otherPurpose).expect(401);
+      await internalRead(ownerSession, await internalToken(SECRET, INTERNAL_ISSUER, {})).expect(401);
     });
 
     it('is not reachable with a normal user credential', async () => {
       // A user credential alone — no process credential — reads nothing back out.
-      await as(http().get('/api/internal/platform-keys/anthropic'), keyOwner).expect(401);
+      await as(http().get('/api/internal/platform-keys/anthropic'), ownerSession).expect(401);
       // ...and the process credential alone, with no caller, is not authenticated either.
       await http()
         .get('/api/internal/platform-keys/anthropic')
@@ -395,16 +418,16 @@ describe('platform keys (e2e, isolated DB)', () => {
     });
 
     it('a member of an org uses the org key without setting anything of their own', async () => {
-      await as(http().put('/api/platform-keys/composio_api_key'), keyAdmin)
+      await as(http().put('/api/platform-keys/composio_api_key'), adminSession)
         .send({ value: 'org-shared-key' })
         .expect(200);
 
-      const seen = await as(http().get('/api/platform-keys'), keyMember).expect(200);
+      const seen = await as(http().get('/api/platform-keys'), memberSession).expect(200);
       expect(seen.body).toMatchObject({ scope: 'org', can_manage: false });
       expect(seen.body.keys.composio_api_key.present).toBe(true);
 
       // The rail is on for them, in the org context, with no personal key stored.
-      const caps = await as(http().get('/api/connections/capabilities'), keyMember).expect(200);
+      const caps = await as(http().get('/api/connections/capabilities'), memberSession).expect(200);
       expect(caps.body).toEqual({ managed_available: true });
       await expect(app.get(PlatformKeysService).composioApiKey(userScope(member))).resolves.toBe('');
     });

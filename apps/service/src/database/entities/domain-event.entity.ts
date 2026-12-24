@@ -1,8 +1,8 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
 
 /**
- * The append-only outbox: written in the SAME transaction as the mutation it describes,
- * and never updated or deleted by code.
+ * The append-only outbox: written in the SAME transaction as the mutation it describes. Later only an account's deletion
+ * takes its addresses out of a record, and a variable's or its workspace's deletion that variable's old and new values.
  */
 @Entity('domain_events')
 export class DomainEventEntity {

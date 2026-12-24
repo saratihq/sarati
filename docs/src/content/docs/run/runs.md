@@ -26,8 +26,12 @@ workflow has moved on.
 
 ## One run
 
-Click a row for its step log: each step, its status, how long it took, and its full output. The run
+Click a row for its step log: each step, its status, how long it took, and what it returned. The run
 id is at the bottom.
+
+**From v0.2.40 on**, a step shows by its name, the one it had when the run started, and **Output** beside
+it opens all it returned. An output of more than 16,000 characters isn't kept whole: you see its start,
+and how much was cut. A run from before the upgrade still shows its steps by their ids.
 
 While a run is still going the list refreshes on its own and stops once everything has settled.
 
@@ -37,6 +41,11 @@ than the 50 listed opens above the list, and one that has been deleted says it i
 **From v0.2.38 on**, `GET /api/runs` gives each run an `id` as well as its `run_id`. Use the `id` to
 open, cancel or answer a teammate's run; a `run_id` finds only your own. `started_by=me` lists only the
 runs you started, and `run=<id or run_id>` only that one.
+
+**From v0.2.40 on**, each step in `GET /api/runs/<run-id>` carries its `name` and `has_output`. Add
+`?step_outputs=false` to leave out everything the steps returned, and read one step's with
+`GET /api/runs/<run-id>/step-output?step_key=<step_key>`. A failed step's error stays, and it can
+quote what an app answered.
 
 ## Dry runs
 
@@ -51,7 +60,8 @@ approve        Not waited for — a dry run does not pause for an event
 ```
 
 Over the API the run carries `dry_run: true`, and each such step's output carries `withheld`:
-`write`, `managed_step`, `delay` or `wait`.
+`write`, `managed_step`, `account`, `delay` or `wait`. `account` is a step that needs an account in a
+dry run whose key or agent may not use any.
 
 ## Durability
 
@@ -80,6 +90,9 @@ as the step that failed. Run the workflow again. A run that stopped before any o
 usual; [Upgrades](/operate/upgrades/#upgrade) says how to list the runs v0.2.24 or earlier started
 that would end this way.
 
+When the service stops, for a restart or an upgrade, it finishes the steps it is working on, for up to
+8 seconds, and begins no others. A step that takes longer runs again at the next start.
+
 Killing the service outright during a ten-second HTTP step:
 
 ```
@@ -90,6 +103,41 @@ Killing the service outright during a ten-second HTTP step:
 ```
 
 No intervention, no retry by hand. The run picks up and finishes.
+
+### A step that takes the service down
+
+A step can end the whole service, for example by asking for more data than the server has memory for. The
+service starts again and runs the step again. If it has gone down three times while the same step was
+running, the step isn't tried a fourth time. It fails with this message, which an error output or
+*Continue* catches, and the runs beside it go on:
+
+*The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.*
+
+A step that was running beside it all three times fails with it, since the service can't tell the two
+apart. A short step does too, if it begins each time together with one that ends the service at once.
+
+In a loop, each round runs the same step again. Once one round of it has been given up, a later round is
+given up the first time the service stops while it runs. No further round is started in that run, and each
+fails with a message that says so:
+
+- after three stops in a row that each cost the step a round, when no round of it has ended by itself in
+  between. A step that takes the service down in every round does so five times at most in one run.
+- after ten such stops in all, for a step that does it only in some rounds. That is twelve times at most.
+
+Rounds or calls that run at the same time, and are lost in the same stop, count once.
+
+A loop that runs beside such a step can lose the rounds that were running when the service went down. Its
+other rounds go on, unless three stops cost it rounds with none ending in between, or ten did in all. The
+first happens to a loop whose rounds take longer than the other step takes to stop the service. The next
+run of the workflow counts from the beginning.
+
+A step that waits, for an approval, on a **Wait** step or for its next try, is never given up this way. A
+restart, an upgrade and a start that fails, because the port is in use for example, don't count. In a
+workflow another one calls, only the step inside it counts. An **AI Agent**'s count starts again each time
+the model has answered or a tool has returned.
+
+A service that stands still for about three minutes, without answering anything, ends itself so that it is
+started again. What it was running then counts in the same way.
 
 A run stays on the version it started with. Promoting a new version does not move work already in
 flight.
@@ -234,6 +282,31 @@ whole install:
   on, does try it again, with the full time for each try.
 - A very large PNG may not fit into a PDF: one of 24 megapixels does, one of 48 does not. A JPEG of that
   size does.
+
+## When a workflow fails, you're emailed
+
+Where Sarati is [set up to send email](/operate/configuration/#email), whoever made a workflow is emailed
+when a run of it that a trigger started fails: a webhook, a schedule, an app's trigger or a public chat. The
+email names the workflow, the environment, the time and the step, and links to the run. It never holds
+the error, which can contain what the run was given.
+
+- **Not for every run.** A run you start yourself or a program starts, a dry run, and a run another workflow called email
+  nobody. A failure the workflow handles, with an error output or *Continue*, is not a failed run. A run that failed
+  before its first step counts after ten minutes, since the same event delivered again starts it anew.
+- **At most one a day** for each workflow and environment, saying how often it has failed since the first time. After
+  the third they come once a week. A workflow that hasn't failed for 7 days starts over.
+- **Nobody gets more than 5 in 24 hours**, and the instance sends 20 at most
+  ([`FAILURE_EMAILS_PER_DAY`](/operate/configuration/#emails-about-failed-workflows)). The others wait and
+  go once there is room, if the workflow failed again in the last 24 hours. A first failure goes before a repeat, and
+  whoever has had the fewest that day goes first.
+- **If its maker can't be emailed**, the workspace's owners are, three of them at a time, and the email says why: when the maker left
+  the workspace, never confirmed their address, or their mail server refuses it. **Settings → Preferences** then tells the
+  maker so. Once they change the address, or enter a code Sarati emailed to it, the emails go to them again; until then
+  they are tried once a week beside the owners, so a refusal put right at the mail server ends by itself.
+
+Turn them off for one workflow with **Email me when it fails** on its **Runs** page, which the email
+links to and only the people it goes to see. Turn them off for all of them in **Settings → Preferences**. When a maker turns
+them off, nobody else is emailed instead.
 
 ## How long runs are kept
 

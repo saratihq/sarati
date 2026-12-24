@@ -57,7 +57,12 @@ describe(`a step refused for its size across a rollback to ${BEFORE_CAP.tag} and
     await service.logged('Recovering 1 workflows');
     expect((await rollback.workflows()).refused).toBe('PENDING');
     expect(await run()).toMatchObject({ status: 'waiting' });
-    expect(await steps()).toEqual(refused);
+    // Its replay writes the lane's row again: running, then as it ended.
+    await rollback.eventually(
+      steps,
+      (now) => JSON.stringify(now) === JSON.stringify(refused),
+      'every step as it was under this build',
+    );
     await service.crash();
 
     service = await rollback.boot('this', { STEP_OUTPUT_MAX_BYTES: '65536' });

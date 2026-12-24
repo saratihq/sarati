@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional, type OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { LessThan, type DataSource, type EntityManager } from 'typeorm';
+import { LessThan, type DataSource, type EntityManager, type FindOptionsSelect } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
-import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
+import { nodeIdProblem, sizeProblem, validateAuthoredIr, wrongIdIn } from '../compose/author-validation';
+import { withoutErrorOutputs } from '../compiler/compile-ir-dag';
+import { varsUsedByAgent } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
 import type { EnvConfig } from '../config/env.config';
@@ -35,14 +37,27 @@ import {
 } from '../entitlements/run-limits';
 import { isDurableCancellation, isUnknownDurableRun } from '../dbos/dbos-durable-step';
 import { DbosRuntime, type DurableRun } from '../dbos/dbos-runtime';
+import { callInStep } from '../dbos/runs-under-way';
+import {
+  isValueMissing,
+  type PlacedValues,
+  type ValuePlace,
+  valuesAt,
+  valuesFor,
+  valuesGiven,
+  valuesSet,
+} from '../environments/run-values';
 import { computeDiff } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
+import { recordedMarkerOf } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
 import { AgentStepBus } from '../runtime/agent-step-bus';
+import type { RunOptions } from '../runtime/base-plan-interpreter';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import { HeldData, heldIn, type HeldRun } from '../runtime/held-data';
 import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
+import type { DryRun } from '../runtime/dry-run';
 import { rawQuery } from '../database/raw-query';
 import {
   descendantsInFlight,
@@ -56,11 +71,14 @@ import {
   REFUSED_RUN_ERROR_PREFIX,
   refuseUnstarted,
   RunRecorderService,
+  stepNameIn,
   type RunAdmission,
+  type RunStarter,
   type RunStartMeta,
   truncatedValueOf,
   withRunLock,
 } from '../runtime/run-recorder.service';
+import { takesVariables, withoutVariables, withVariables } from '../runtime/run-names';
 import type { RunMeter } from '../runtime/run-meter';
 import type { SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
@@ -69,17 +87,21 @@ import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
 import { planRefusal } from '../runtime/plan-size';
+import type { VariableValue } from '../runtime/variable-rules';
+import { runBegins } from '../tracing/load';
 import {
   reachesRun,
   runReachSql,
+  seesOwnRun,
   STARTED_BY_CALLER_SQL,
   VISIBLE_RUN_SQL,
   visibleRunParams,
   type RunAccess,
 } from './run-access';
-import { SAMPLE_ORDER, sampleSource } from './run-history';
+import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
+import { seesSteps, type TeamRunTold, toldErrors, toldInstead, whyLess } from './team-run-view';
 import {
   claimKey,
   claimLeads,
@@ -133,11 +155,13 @@ export interface RunDispatchOptions {
   /** The review this run tests (recorded when source='review_test'). */
   reviewId?: string | null;
   /** Dry run (preview): no state-changing external call fires; forced onto the in-process path. */
-  dryRun?: boolean;
+  dryRun?: DryRun;
   /** SCOPED `workflow:env:session` key the agent loop streams steps to; unset → no streaming. */
   chatChannelKey?: string | null;
   /** A document the caller wrote, which faces the author-time gate a commit does before it compiles. */
   authored?: boolean;
+  /** Who or what started it, null for a trigger's; every way in has to say. */
+  startedBy: RunStarter | null;
 }
 
 /** Dispatch options for the IR entry points, which additionally resolve the caller's org. */
@@ -148,8 +172,17 @@ export type PlanSource = { plan: RunPlan } | { ir: WorkflowIR };
 
 /** Read options for {@link RunsService.getRun}. */
 export interface GetRunOptions {
-  /** Default true. False withholds every step payload (`output` AND `output_preview`) from the read itself. */
+  /** Default true. False withholds every payload (the run's `outputs`, a step's `output` and `output_preview`) from the read itself. */
   includeStepOutputs?: boolean;
+}
+
+/** What one step of a run returned, as run detail carries it. */
+export interface StepOutput {
+  step_key: string;
+  output: unknown;
+  output_preview: string | null;
+  /** Too large to store whole: `output_preview` is the head, and this says what was cut. */
+  output_truncated: { size_chars: number; max_chars: number } | null;
 }
 
 /** One end of a sub-workflow call, as run detail reports it. */
@@ -157,6 +190,8 @@ export interface SubWorkflowRunLink {
   run_id: string;
   /** The calling step's key — always the CHILD's, whichever end this link is. */
   step_key: string | null;
+  /** The calling step's name; null for a run recorded before runs kept their steps' names. */
+  step_name: string | null;
   workflow_id: string | null;
   workflow_name: string | null;
   status: string;
@@ -168,6 +203,7 @@ interface SubWorkflowRunRow {
   workflow_id: string | null;
   workflow_name: string | null;
   status: string;
+  step_names: unknown;
 }
 
 interface InboxRow {
@@ -177,6 +213,7 @@ interface InboxRow {
   workflow_name: string | null;
   step_key: string;
   node_id: string;
+  step_name: string | null;
   waiting_topic: string;
   delivery_topic: string | null;
   claimed_at: Date | null;
@@ -211,6 +248,7 @@ function inboxEntries(rows: InboxRow[]): Array<Record<string, unknown>> {
         workflow_name: first.workflow_name,
         step_key: alone ? first.step_key : null,
         node_id: alone ? first.node_id : null,
+        step_name: alone ? first.step_name : null,
         waits: members.length,
         topic: first.waiting_topic,
         waiting_since: first.waiting_since?.toISOString() ?? null,
@@ -239,10 +277,14 @@ async function endedResult(run: DurableRun): Promise<DurableRun> {
   return { result: () => result };
 }
 
-function runLink(row: SubWorkflowRunRow): SubWorkflowRunLink {
+// The node a step key ends in: past the scopes it stands in, and without an agent's round and tool call.
+const nodeIdIn = (stepKey: string): string => stepKey.slice(stepKey.lastIndexOf('/') + 1).split('#')[0]!;
+
+function runLink(row: SubWorkflowRunRow, stepKey: string | null, stepNames: unknown): SubWorkflowRunLink {
   return {
     run_id: row.run_id,
-    step_key: row.parent_step_key,
+    step_key: stepKey,
+    step_name: stepKey === null ? null : stepNameIn(stepNames, nodeIdIn(stepKey)),
     workflow_id: row.workflow_id,
     workflow_name: row.workflow_name,
     status: row.status,
@@ -301,6 +343,8 @@ export type RunDetail = RunStatus & {
   /** The env the run executed under (historical name snapshot) — null = Default. */
   environment: string | null;
   environment_id: string | null;
+  /** The variables the run was given as it started, by name; null for one that uses none, absent where a team key is not shown its steps. */
+  variables?: Record<string, VariableValue> | null;
   source: string | null;
   /** Dry run (preview): this run fired no state-changing external call. */
   dry_run: boolean;
@@ -312,6 +356,8 @@ export type RunDetail = RunStatus & {
   unattributed_decision: { decided_by: Decider | null; decided_at: string | null } | null;
   /** Set while the run is `waiting`: what it waits for, and until when. */
   waiting: RunWaiting | null;
+  /** Set for a key or agent of a team workspace that is not shown the run whole: what it is told instead. */
+  told?: TeamRunTold;
 };
 
 function childLists(node: RunNode): RunNode[][] {
@@ -339,7 +385,25 @@ const SHUTDOWN_POLL_MS = 25;
 /** A run recorded and started on its rail; `outcome` settles as it ends, answered as a synchronous caller is. */
 export interface AdmittedRun {
   runId: string;
-  outcome: () => Promise<RunResult>;
+  /** Asked `forHandle` by a caller who takes a handle instead once the service stops. */
+  outcome: (forHandle?: boolean) => Promise<RunResult>;
+}
+
+function placeOf(meta: Pick<RunStartMeta, 'orgId' | 'environment' | 'environmentId'>): ValuePlace {
+  return {
+    orgId: meta.orgId ?? null,
+    environment: meta.environment ?? null,
+    environmentId: meta.environmentId ?? null,
+  };
+}
+
+/** What the row of a called run lists: those it reads out of the variables it is given; null when it reads none. */
+function variablesRead(
+  { vars, allVars }: DagPlan,
+  given: Record<string, VariableValue>,
+): Record<string, VariableValue> | null {
+  if (allVars) return given;
+  return vars ? Object.fromEntries(vars.map(({ name }) => [name, given[name]!])) : null;
 }
 
 type PlanAdmission = RunAdmission & { plan: DagPlan };
@@ -349,6 +413,18 @@ interface PreparedAdmission {
   admission: PlanAdmission;
   /** What it was counted as, once its admission recorded it. */
   held?: HeldRun;
+  /** Why it can't start, where its id already holds a run: one that began answers as ever. */
+  refusal?: DomainError;
+}
+
+/** What the caller of a run refused for its variables is told, for one recorded under `runId`. */
+function refusedRun(err: DomainError, runId: string): DomainError {
+  return new DomainError(`${REFUSED_RUN_ERROR_PREFIX}${err.message}`, err.status, {
+    ...err.details,
+    run_id: runId,
+    failed_node_id: null,
+    steps: [],
+  });
 }
 
 interface InProcessRun {
@@ -461,17 +537,18 @@ export class RunsService implements OnApplicationShutdown {
     runs: ReadonlyArray<{ plan: DagPlan; opts: RunDispatchOptions }>,
   ): Promise<Array<PromiseSettledResult<AdmittedRun>>> {
     if (runs.length === 0) return [];
-    const prepared = await this.prepareAdmissions(runs);
-    const recorded = this.recorder
-      ? await this.recordWithRoom(this.recorder, prepared)
-      : prepared.map(() => true);
+    const prepared = await this.withTheirVariables(await this.prepareAdmissions(runs));
+    const recorded =
+      this.recorder && !prepared.some(({ refusal }) => refusal)
+        ? await this.recordWithRoom(this.recorder, prepared)
+        : prepared.map(({ refusal }) => !refusal);
     return Promise.allSettled(
       prepared.map(async (run, i) => {
         try {
           return await this.startAdmitted(run, recorded[i]!);
         } catch (err) {
           run.held?.release();
-          throw err;
+          throw isValueMissing(err) ? refusedRun(err, run.admission.runId) : err;
         }
       }),
     );
@@ -525,17 +602,95 @@ export class RunsService implements OnApplicationShutdown {
         environment: opts.environment ?? null,
         environmentId: opts.environmentId ?? null,
         reviewId: opts.reviewId ?? null,
-        dryRun: opts.dryRun ?? false,
+        dryRun: Boolean(opts.dryRun),
         orgId: workspaces[i] ?? null,
+        startedBy: opts.startedBy,
       };
       const scopedRunId = this.scopedRunId(opts.externalUserId, runId);
       return { opts, admission: { scopedRunId, runId, userId: opts.externalUserId, plan, meta, limits } };
     });
   }
 
+  // Each run with the values its plan names, read once for those that start together. One with a value missing starts none of them, and alone is recorded as refused; a failure to record that fails the admission (row 23).
+  private async withTheirVariables(prepared: PreparedAdmission[]): Promise<PreparedAdmission[]> {
+    const read = new Map<string, Promise<PlacedValues>>();
+    const at = (place: ValuePlace): Promise<PlacedValues> => {
+      const key = JSON.stringify(place);
+      const values = read.get(key) ?? this.readValues(place);
+      read.set(key, values);
+      return values;
+    };
+    try {
+      return await Promise.all(
+        prepared.map(async (run) => {
+          const { plan, meta } = run.admission;
+          if (!plan.vars && !plan.allVars) return run;
+          const place = placeOf(meta);
+          const vars = valuesGiven(plan, place, await at(place));
+          return {
+            opts: { ...run.opts, initialScope: withVariables(run.opts.initialScope, vars) },
+            admission: { ...run.admission, meta: { ...meta, vars } },
+          };
+        }),
+      );
+    } catch (err) {
+      if (!isValueMissing(err) || prepared.length > 1) throw err;
+      const [run] = prepared;
+      const { scopedRunId, runId, userId, meta } = run!.admission;
+      const message = `${REFUSED_RUN_ERROR_PREFIX}${err.message}`;
+      const held =
+        (await this.recorder?.runRefused(scopedRunId, runId, userId, message, meta, false)) === false;
+      if (!held) throw refusedRun(err, runId);
+      return [{ ...run!, refusal: err }];
+    }
+  }
+
+  private readValues(place: ValuePlace): Promise<PlacedValues> {
+    if (!this.dataSource) throw new Error('no database to read the variables from');
+    return valuesAt(this.dataSource.manager, place);
+  }
+
+  // What a test of a step starts with: the sample it was sent, and Default's values for the variables `reads` says it is given.
+  private async testScope(
+    sample: Record<string, unknown>,
+    reads: Pick<DagPlan, 'vars' | 'allVars'>,
+    orgId: string | null | undefined,
+  ): Promise<Record<string, unknown>> {
+    if (!reads.vars?.length && !reads.allVars) return withoutVariables(sample);
+    const place = placeOf({ orgId });
+    return withVariables(sample, valuesGiven(reads, place, await this.readValues(place)));
+  }
+
+  // The variables a called run starts with: its caller's, and for those it reads that its caller lacks the values its run tree settled on, which are the ones of now where no run of it has read them yet.
+  private async calledRunVariables(
+    { vars = [], allVars }: DagPlan,
+    callers: Record<string, VariableValue>,
+    place: ValuePlace,
+    tree: { root: string; data: CalledRunsData },
+  ): Promise<Record<string, VariableValue>> {
+    const lacking = vars.filter(({ name }) => !Object.hasOwn(callers, name));
+    // A workflow in no workspace has none, whatever the runs beside it read.
+    if (!place.orgId) return { ...valuesFor(lacking, place, new Map()), ...callers };
+    const open = (name: string): boolean => !Object.hasOwn({ ...tree.data.vars, ...callers }, name);
+    let now: PlacedValues = new Map();
+    if (allVars || lacking.some(({ name }) => open(name))) {
+      now = await this.readValues(place);
+      const read = allVars ? [...now.keys()] : lacking.map(({ name }) => name);
+      const found = valuesSet(new Map(read.filter(open).map((name) => [name, now.get(name) ?? null])));
+      // Asked once even with nothing found: what was settled before a restart may be set no more.
+      if (!tree.data.vars || Object.keys(found).length > 0) {
+        const settled = await this.recorder?.settleVariables(tree.root, found);
+        // What is settled stays, here too, where the tree's root has no row to keep it on.
+        tree.data.vars = { ...found, ...settled, ...tree.data.vars };
+      }
+    }
+    const held = new Map([...now, ...Object.entries(tree.data.vars ?? {})]);
+    return { ...valuesGiven({ vars: lacking, allVars }, place, held), ...callers };
+  }
+
   // Starts a run its admission recorded, or, `recorded` false, one whose id already held a run.
   private async startAdmitted(
-    { opts, admission, held }: PreparedAdmission,
+    { opts, admission, held, refusal }: PreparedAdmission,
     recorded: boolean,
   ): Promise<AdmittedRun> {
     const { scopedRunId: scoped, runId, plan } = admission;
@@ -546,8 +701,9 @@ export class RunsService implements OnApplicationShutdown {
     }
     // DBOS can't inject our dry-run http client, so a dry run must take the in-process path.
     if (this.dbosEnabled && !opts.dryRun) {
-      const start = (): Promise<DurableRun> =>
-        this.dbos.startDurably(plan, {
+      const start = async (): Promise<DurableRun> => {
+        if (refusal && !(await this.dbos.holdsWorkflow(scoped))) throw refusal;
+        return this.dbos.startDurably(plan, {
           externalUserId: opts.externalUserId,
           runId: scoped,
           initialScope: opts.initialScope,
@@ -558,8 +714,9 @@ export class RunsService implements OnApplicationShutdown {
           chatChannelKey: opts.chatChannelKey,
           limits,
         });
+      };
       const durable = await this.startDurable(scoped, recorded ? null : admission, start);
-      return { runId, outcome: () => this.settle(durable.result(), scoped, runId) };
+      return { runId, outcome: (forHandle) => this.settle(durable.result(forHandle), scoped, runId) };
     }
     const running = this.inProcess.get(scoped);
     if (running) return { runId, outcome: () => running.outcome };
@@ -631,7 +788,8 @@ export class RunsService implements OnApplicationShutdown {
       await em.transaction(async (tx) => {
         await lockRunRow(tx, scoped);
         if (this.dbosEnabled && (await this.dbos.holdsWorkflow(scoped))) return;
-        await refuseUnstarted(tx, scoped, `it could not be started: ${errorMessage(cause)}`);
+        const why = isValueMissing(cause) ? cause.message : `it could not be started: ${errorMessage(cause)}`;
+        await refuseUnstarted(tx, scoped, why);
       });
     } catch (err) {
       this.logger.error(`run ${scoped} could not be started, nor recorded as refused: ${errorMessage(err)}`);
@@ -661,7 +819,7 @@ export class RunsService implements OnApplicationShutdown {
       const stopped = limitEnded(row);
       if ('error' in ended) throw isRunLimitReached(ended.error) ? ended.error : (stopped ?? ended.error);
       if (stopped) throw stopped;
-      return { ...ended.result, run_id: runId };
+      return { ...ended.result, outputs: withoutVariables(ended.result.outputs), run_id: runId };
     } catch (err) {
       throw await this.failureOf(err, scoped, runId);
     }
@@ -709,6 +867,22 @@ export class RunsService implements OnApplicationShutdown {
     return this.recorder?.isCancelled(scoped) ?? Promise.resolve(false);
   }
 
+  // Runs a plan on this process, traced when tracing is on.
+  private followed(
+    id: string,
+    workflowId: string | null | undefined,
+    durable: PassThroughDurableStep,
+  ): (plan: DagPlan, opts: RunOptions) => Promise<RunResult> {
+    return runBegins(
+      {
+        id,
+        facts: () => Promise.resolve({ workflowId: workflowId ?? null }),
+        isCancellation: (err) => durable.isCancellation(err),
+      },
+      (plan: DagPlan, opts: RunOptions) => this.interpreter.run(plan, opts),
+    );
+  }
+
   // The run's step substrate is held so POST /runs/:id/events can resume a waitForEvent pause.
   private async runInProcess(
     plan: DagPlan,
@@ -725,7 +899,11 @@ export class RunsService implements OnApplicationShutdown {
     }
     this.waiters.set(scoped, durable);
     try {
-      return await this.interpreter.run(plan, {
+      return await this.followed(
+        scoped,
+        opts.workflowId,
+        durable,
+      )(plan, {
         limits,
         externalUserId: opts.externalUserId,
         runId: scoped,
@@ -776,12 +954,14 @@ export class RunsService implements OnApplicationShutdown {
     const em = this.dataSource?.manager;
     if (!em) return { run_id: runId, failed_node_id: null, steps: [] };
     try {
-      const rows = await em.find(RuntimeRunStepEntity, {
-        where: { runId: scoped },
-        order: { startedAt: 'ASC' },
-      });
+      const rows = await stepRows(em, scoped, false);
+      const [run] = await rawQuery<{ step_names: unknown }>(
+        em,
+        `SELECT plan -> 'step_names' AS step_names FROM runtime_runs WHERE id = $1`,
+        [scoped],
+      );
       const deciders = await decidersOf(em, rows);
-      const steps = rows.map((s) => stepLog(s, false, deciders));
+      const steps = rows.map((s) => stepLog(s, stepNameIn(run?.step_names, s.nodeId), false, deciders));
       return { run_id: runId, failed_node_id: failedNodeIdOf(steps), steps };
     } catch (err) {
       // A history read must never replace the run's own failure with a server fault.
@@ -819,7 +999,7 @@ export class RunsService implements OnApplicationShutdown {
       environment?: string | null;
       environmentId?: string | null;
       orgId?: string | null;
-      dryRun?: boolean;
+      dryRun: DryRun;
       subWorkflowDepth: number;
       subWorkflowBudget: { remaining: number };
       ownErrorLanePaths: boolean;
@@ -833,9 +1013,16 @@ export class RunsService implements OnApplicationShutdown {
       meter: RunMeter | null;
       /** What the run tree's called runs hold together, which the child adds to. */
       calledRunsData: CalledRunsData;
+      /** The variables the caller holds, and the workspace of the CHILD's workflow, which has the ones it lacks. */
+      variables: { callers: Record<string, VariableValue>; orgId: string | null };
     },
   ): Promise<RunResult> {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
+    const { callers, orgId } = opts.variables;
+    const variables = await this.calledRunVariables(plan, callers, placeOf({ ...opts, orgId }), {
+      root: opts.subWorkflowRoot,
+      data: opts.calledRunsData,
+    });
     // A called run runs again whole after its caller's step is cut off: its earlier attempt's charges go first.
     if (opts.budgetCharged) await this.recorder?.forgetSubWorkflowCharges(opts.subWorkflowRoot, scoped);
     const calledAgain = await this.recorder?.begunEarlier(scoped);
@@ -845,24 +1032,31 @@ export class RunsService implements OnApplicationShutdown {
       source: 'sub_workflow',
       environment: opts.environment ?? null,
       environmentId: opts.environmentId ?? null,
-      dryRun: opts.dryRun ?? false,
+      dryRun: Boolean(opts.dryRun),
       parentRunId: opts.parentRunId,
       parentStepKey: opts.parentStepKey,
       orgId: opts.orgId ?? null,
+      vars: variablesRead(plan, variables),
     });
     const caller = this.waiters.get(opts.parentRunId);
     const run = async (durable: PassThroughDurableStep): Promise<RunResult> => {
       this.waiters.set(scoped, durable);
       try {
         if (!caller && (await this.treeEnded(opts.subWorkflowRoot))) durable.cancel();
-        return await this.interpreter.run(plan, {
+        return await this.followed(
+          scoped,
+          opts.workflowId,
+          durable,
+        )(plan, {
           externalUserId: opts.externalUserId,
           runId: scoped,
           // The child's steps land in ITS run, so a failure inside is readable instead of showing
           // only as whatever the call returned to the caller.
           recorder: this.recorder,
           durable,
-          initialScope: opts.initialScope,
+          initialScope: takesVariables(plan)
+            ? withVariables(opts.initialScope, variables)
+            : opts.initialScope,
           environment: opts.environment,
           environmentId: opts.environmentId,
           orgId: opts.orgId,
@@ -873,6 +1067,7 @@ export class RunsService implements OnApplicationShutdown {
           budgetCharged: opts.budgetCharged,
           subWorkflowRoot: opts.subWorkflowRoot,
           subWorkflowLineage: [...opts.lineage, scoped],
+          calledWorkflowId: opts.workflowId,
           limits: opts.limits,
           ...(opts.meter ? { meter: opts.meter } : {}),
           calledRunsData: opts.calledRunsData,
@@ -883,7 +1078,7 @@ export class RunsService implements OnApplicationShutdown {
       }
     };
     // Part of its caller's step: an in-process caller's cancel reaches it here, and a durable caller's as `endRun` ends it.
-    return caller ? caller.nest(run) : run(new PassThroughDurableStep());
+    return caller ? caller.nest(run) : callInStep(run);
   }
 
   // Read under the root's lock once the called run is registered: an end that commits first is seen here, and one after it reaches the run as `endRun` ends the tree.
@@ -910,7 +1105,7 @@ export class RunsService implements OnApplicationShutdown {
   /** Run a WorkflowIR with a BOUNDED wait: its result when it settles inside `awaitMs`, else a handle, at once if the service starts to stop; the run goes on. */
   async runFromIrBounded(ir: WorkflowIR, opts: IrRunOptions & { awaitMs: number }): Promise<RunOutcome> {
     const { runId, outcome } = await this.startIr(ir, opts);
-    return this.settleWithin(outcome(), runId, opts.awaitMs);
+    return this.settleWithin(outcome(true), runId, opts.awaitMs);
   }
 
   /** Guard, compile and admit a WorkflowIR; the caller decides how long to wait on the run. */
@@ -950,7 +1145,7 @@ export class RunsService implements OnApplicationShutdown {
     if (!this.catalog) throw new Error('no catalog to check the document against');
     let problem: string | null | undefined;
     if ('ir' in source) {
-      await this.assertRunnableSize(source.ir, opts);
+      await this.assertRunnable(source.ir, opts);
       const ir = source.ir as unknown as Record<string, unknown>;
       const at = opts.workflowId
         ? { workflowId: opts.workflowId }
@@ -963,11 +1158,13 @@ export class RunsService implements OnApplicationShutdown {
     if (problem) throw new Error(problem);
   }
 
-  /** The maximum size of a save, for a document a caller sends to run: over it, only what one of the workflow's branches already holds runs. */
-  private async assertRunnableSize(
+  /** What holds for every document a caller sends to run, before it is compiled: its steps have ids, and it is within the maximum size of a save or is what one of the workflow's branches already holds. */
+  private async assertRunnable(
     ir: WorkflowIR,
     at: { workflowId?: string | null; activeOrgId?: string | null; orgId?: string | null },
   ): Promise<void> {
+    const wrongId = wrongIdIn(ir);
+    if (wrongId) throw new Error(wrongId);
     const tooLarge = sizeProblem(ir);
     if (!tooLarge) return;
     const saved = at.workflowId
@@ -1021,8 +1218,9 @@ export class RunsService implements OnApplicationShutdown {
           environmentId: opts.environmentId ?? null,
           workflowVersionId: opts.workflowVersionId ?? null,
           reviewId: opts.reviewId ?? null,
-          dryRun: opts.dryRun ?? false,
+          dryRun: Boolean(opts.dryRun),
           orgId: opts.orgId ?? opts.activeOrgId ?? null,
+          startedBy: opts.startedBy,
         },
       );
       throw new DomainError(message, 400, {
@@ -1087,14 +1285,15 @@ export class RunsService implements OnApplicationShutdown {
 
     let plan: DagPlan;
     try {
-      await this.assertRunnableSize(ir, {});
+      await this.assertRunnable(ir, {});
       plan = this.compiler.compile(ir);
     } catch (err) {
       throw new DomainError(`Step can't run: ${errorMessage(err)}`, 400);
     }
 
     try {
-      return await this.runTest(plan, opts, { initialScope: sampleScope });
+      const initialScope = await this.testScope(sampleScope, plan, opts.activeOrgId);
+      return await this.runTest(plan, opts, { initialScope });
     } catch (err) {
       if (err instanceof DomainError) throw err;
       throw new DomainError(`Test step failed: ${errorMessage(err)}`, 422);
@@ -1120,8 +1319,11 @@ export class RunsService implements OnApplicationShutdown {
   ): Promise<RunResult> {
     let plan: DagPlan;
     try {
-      await this.assertRunnableSize(ir, opts);
+      await this.assertRunnable(ir, opts);
       plan = this.compiler.compile(ir);
+      // Its one step is run without the rest, so how often the others share an error path is no matter.
+      if (plan.tooLarge) plan = this.compiler.compile(withoutErrorOutputs(ir));
+      if (plan.tooLarge) throw planRefusal(plan)!;
     } catch (err) {
       this.closeAgentChannel(opts.chatChannelKey);
       throw new DomainError(`Workflow can't compile: ${errorMessage(err)}`, 400);
@@ -1140,9 +1342,11 @@ export class RunsService implements OnApplicationShutdown {
       ...bare,
       ...(input ? { input, inputLiteral: true } : {}),
     };
-    const initialScope = { ...(opts.sampleScope ?? {}) };
-    delete initialScope[nodeId]; // a prior run's own-output sample must not collide with the plan node
+    const sample = { ...(opts.sampleScope ?? {}) };
+    delete sample[nodeId]; // a prior run's own-output sample must not collide with the plan node
     try {
+      const vars = varsUsedByAgent(ir, nodeId).filter(({ node_id }) => node_id !== nodeId || !input);
+      const initialScope = await this.testScope(sample, { vars }, opts.activeOrgId);
       return await this.runTest({ id: `${plan.id}:agent-test`, nodes: [agent] }, opts, {
         initialScope,
         chatChannelKey: opts.chatChannelKey ?? null,
@@ -1167,6 +1371,7 @@ export class RunsService implements OnApplicationShutdown {
         externalUserId: opts.externalUserId,
         runId: this.scopedRunId(opts.externalUserId, randomUUID()),
         durable: new PassThroughDurableStep(),
+        orgId: opts.activeOrgId ?? null,
         limits: limits?.run,
         ...test,
       }),
@@ -1207,17 +1412,24 @@ export class RunsService implements OnApplicationShutdown {
     access: RunAccess,
     opts: GetRunOptions,
   ): Promise<RunDetail> {
+    const withOutputs = opts.includeStepOutputs !== false;
+    // What a team key is told a run answered is read out of its outputs, asked for or not.
+    const loadsOutputs = withOutputs || access.teamKey !== null;
     const { row, recorded } = em
-      ? await this.resolveActionableRun(em, runId, access)
+      ? await this.resolveActionableRun(em, runId, access, loadsOutputs ? {} : { without: 'outputs' })
       : { row: null, recorded: false };
     // Key downstream lookups off the run's REAL (owner-scoped) id so an org-wide approver reads the same run.
     const scoped = row?.id ?? this.scopedRunId(access.userId, runId);
+    const liveStatus = async (): Promise<RunStatus> => {
+      const { outputs, ...live } = await this.dbos.getRunStatus(scoped);
+      return loadsOutputs ? { ...live, outputs } : live;
+    };
 
     if (!row) {
       // No record: a durable run can still answer from DBOS. A record that was refused must not.
       const live =
-        this.dbosEnabled && !recorded
-          ? await this.dbos.getRunStatus(scoped)
+        this.dbosEnabled && !recorded && !access.teamKey
+          ? await liveStatus()
           : ({ status: 'not_found' } as const);
       return {
         ...live,
@@ -1227,6 +1439,7 @@ export class RunsService implements OnApplicationShutdown {
         workflow_version_id: null,
         environment: null,
         environment_id: null,
+        variables: null,
         source: null,
         dry_run: false,
         duration_ms: null,
@@ -1246,24 +1459,20 @@ export class RunsService implements OnApplicationShutdown {
       error: row.error ?? undefined,
     };
     if (row.status === 'running' && this.dbosEnabled) {
-      const live = await this.dbos.getRunStatus(scoped);
+      const live = await liveStatus();
       if (live.status !== 'not_found') status = { ...live, runId };
     }
+    // An earlier release saves them with the outputs of a run it ends.
+    if (status.outputs) status.outputs = withoutVariables(status.outputs);
 
     const workflow =
       row.workflowId && em ? await em.findOne(WorkflowEntity, { where: { id: row.workflowId } }) : null;
-    const steps = em
-      ? await em.find(RuntimeRunStepEntity, { where: { runId: scoped }, order: { startedAt: 'ASC' } })
-      : [];
+    const stepNames = row.plan?.step_names;
+    const shown = !access.teamKey || seesSteps(access.teamKey, row);
+    const steps = em ? await stepRows(em, scoped, shown && (withOutputs || row.dryRun)) : [];
     const deciders = em ? await decidersOf(em, steps, row.decidedBy) : new Map<string, Decider>();
     const unattributed = unattributedDecisionOf(row, steps);
-    return {
-      ...status,
-      ...decisionView(runDecisionOf(steps, unattributed), deciders),
-      unattributed_decision: unattributed ? decisionView(unattributed, deciders) : null,
-      waiting: runWaitingOf(row.status, steps, deciders),
-      steps: steps.map((s) => stepLog(s, opts.includeStepOutputs !== false, deciders)),
-      ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
+    const facts = {
       started_at: row.startedAt?.toISOString() ?? null,
       finished_at: row.finishedAt?.toISOString() ?? null,
       workflow_id: row.workflowId,
@@ -1275,6 +1484,51 @@ export class RunsService implements OnApplicationShutdown {
       dry_run: row.dryRun,
       duration_ms: durationMs(row.startedAt, row.finishedAt),
     };
+    const waiting = runWaitingOf(row.status, steps, deciders);
+    if (em && access.teamKey && !shown) {
+      const { told, error } = await toldInstead(em, access.teamKey, row, status);
+      return {
+        runId,
+        status: status.status,
+        error,
+        steps: [],
+        ...facts,
+        decided_by: null,
+        decided_at: null,
+        unattributed_decision: null,
+        waiting: waiting && { kind: waiting.kind, until: null },
+        called_by: null,
+        calls: [],
+        told,
+      };
+    }
+    return {
+      ...status,
+      outputs: withOutputs ? status.outputs : undefined,
+      ...decisionView(runDecisionOf(steps, unattributed), deciders),
+      unattributed_decision: unattributed ? decisionView(unattributed, deciders) : null,
+      waiting,
+      steps: steps.map((s) => ({
+        ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
+        withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
+      })),
+      ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
+      ...facts,
+      variables: row.vars,
+    };
+  }
+
+  /** What one step of a run returned; null when the caller can't read the run, or it holds no such step. */
+  async stepOutput(runId: string, stepKey: string, access: RunAccess): Promise<StepOutput | null> {
+    const em = this.dataSource?.manager;
+    if (!em) return null;
+    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    if (!row) return null;
+    if (access.teamKey && !seesSteps(access.teamKey, row)) {
+      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
+    }
+    const step = await em.findOne(RuntimeRunStepEntity, { where: { runId: row.id, stepKey } });
+    return step ? { step_key: step.stepKey, ...outputOf(step.output) } : null;
   }
 
   /**
@@ -1283,23 +1537,25 @@ export class RunsService implements OnApplicationShutdown {
    */
   private async subWorkflowLinks(
     em: EntityManager,
-    run: { parentRunId: string | null; parentStepKey: string | null },
+    run: { parentRunId: string | null; parentStepKey: string | null; plan: Record<string, unknown> | null },
     scoped: string,
     access: RunAccess,
   ): Promise<{ called_by: SubWorkflowRunLink | null; calls: SubWorkflowRunLink[] }> {
-    const select = `SELECT r.run_id, r.parent_step_key, r.workflow_id, r.status, w.name AS workflow_name
-                      FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id`;
+    const linkSql = (stepNames: string): string =>
+      `SELECT r.run_id, r.parent_step_key, r.workflow_id, r.status, w.name AS workflow_name, ${stepNames} AS step_names
+         FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id`;
     const reach = [access.orgIds, access.pinned];
     const [parents, children] = await Promise.all([
       run.parentRunId
-        ? rawQuery<SubWorkflowRunRow>(em, `${select} WHERE r.id = $1 AND ${runReachSql(2, 3)}`, [
-            run.parentRunId,
-            ...reach,
-          ])
+        ? rawQuery<SubWorkflowRunRow>(
+            em,
+            `${linkSql("r.plan -> 'step_names'")} WHERE r.id = $1 AND ${runReachSql(2, 3)}`,
+            [run.parentRunId, ...reach],
+          )
         : Promise.resolve([]),
       rawQuery<SubWorkflowRunRow>(
         em,
-        `${select} WHERE r.parent_run_id = $1 AND ${runReachSql(2, 3)} ORDER BY r.started_at`,
+        `${linkSql('NULL')} WHERE r.parent_run_id = $1 AND ${runReachSql(2, 3)} ORDER BY r.started_at`,
         [scoped, ...reach],
       ),
     ]);
@@ -1307,26 +1563,31 @@ export class RunsService implements OnApplicationShutdown {
     return {
       // The linking step key is recorded on the CHILD, so looking UP it comes from this run's own
       // row — the parent's would be its own caller's, or null.
-      called_by: parentRow ? { ...runLink(parentRow), step_key: run.parentStepKey } : null,
-      calls: children.map(runLink),
+      called_by: parentRow ? runLink(parentRow, run.parentStepKey, parentRow.step_names) : null,
+      calls: children.map((child) => runLink(child, child.parent_step_key, run.plan?.step_names)),
     };
   }
 
-  /** The caller's most recent COMPLETED run of a workflow, as the editor's sample data. User-scoped: one member's payloads aren't another's. */
-  async latestRunOutputs(externalUserId: string, workflowId: string): Promise<RunSample | null> {
+  /** The caller's most recent COMPLETED run of a workflow, as the editor's sample data; `skipKeys` leaves out those a key or an agent of theirs started. User-scoped: one member's payloads aren't another's. */
+  async latestRunOutputs(
+    externalUserId: string,
+    workflowId: string,
+    { skipKeys = false }: { skipKeys?: boolean } = {},
+  ): Promise<RunSample | null> {
     if (!this.dataSource) return null;
     const rows: Array<{ run_id: string; outputs: Record<string, unknown> | null; finished_at: Date | null }> =
       await this.dataSource.query(
         `SELECT run_id, outputs, finished_at
            FROM runtime_runs
           WHERE user_id = $1 AND workflow_id = $2 AND ${sampleSource('runtime_runs')}
+            ${skipKeys ? `AND ${notByAKey('runtime_runs')}` : ''}
           ORDER BY ${SAMPLE_ORDER}
           LIMIT 1`,
         [externalUserId, workflowId],
       );
     const row = rows[0];
     if (!row) return null;
-    const stored = Object.entries(row.outputs ?? {});
+    const stored = Object.entries(withoutVariables(row.outputs ?? {}));
     const whole = stored.filter(([, output]) => truncatedValueOf(output) === null);
     return {
       run_id: row.run_id,
@@ -1385,8 +1646,9 @@ export class RunsService implements OnApplicationShutdown {
       triggered_by: string;
       triggered_by_email: string | null;
       triggered_by_name: string | null;
+      started_by_id: string | null;
     }> = await this.dataSource.query(
-      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
+      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error, r.started_by_id,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
               r.workflow_version_id, v.version_number,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
@@ -1399,6 +1661,13 @@ export class RunsService implements OnApplicationShutdown {
         LIMIT $${params.length}`,
       params,
     );
+    const { teamKey } = access;
+    const told = teamKey
+      ? await toldErrors(
+          this.dataSource.manager,
+          rows.filter((r) => !seesSteps(teamKey, { dryRun: r.dry_run, startedById: r.started_by_id })),
+        )
+      : new Map<string, string | null>();
     return rows.map((r) => ({
       id: r.id,
       run_id: r.run_id,
@@ -1410,7 +1679,7 @@ export class RunsService implements OnApplicationShutdown {
       environment: r.environment,
       environment_id: r.environment_id,
       status: r.status,
-      error: r.error,
+      error: told.has(r.id) ? told.get(r.id) : r.error,
       source: r.source,
       dry_run: r.dry_run,
       started_at: r.started_at?.toISOString() ?? null,
@@ -1426,7 +1695,7 @@ export class RunsService implements OnApplicationShutdown {
     const params = [...visibleRunParams(access), TIMER_TOPIC_SQL_PREFIX];
     let where = `r.status = 'waiting'
         AND ${parkedStep('s')}
-        AND s.waiting_topic NOT LIKE $5 || '%'
+        AND s.waiting_topic NOT LIKE $${params.length} || '%'
         AND ${VISIBLE_RUN_SQL}`;
     if (workflowId) {
       params.push(workflowId);
@@ -1434,7 +1703,7 @@ export class RunsService implements OnApplicationShutdown {
     }
     const rows: InboxRow[] = await this.dataSource.query(
       `SELECT r.id, r.run_id, r.workflow_id, w.name AS workflow_name, s.step_key, s.node_id, s.waiting_topic,
-              s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
+              r.plan -> 'step_names' ->> s.node_id AS step_name, s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
          FROM runtime_run_steps s
          JOIN runtime_runs r ON r.id = s.run_id
@@ -1712,19 +1981,26 @@ export class RunsService implements OnApplicationShutdown {
     em: EntityManager,
     runRef: string,
     access: RunAccess,
+    opts: { without?: keyof RuntimeRunEntity } = {},
   ): Promise<{ row: RuntimeRunEntity | null; recorded: boolean }> {
+    const select = opts.without ? columnsBut(em, RuntimeRunEntity, opts.without) : undefined;
     // Resolve the inbox's UNIQUE row id (`<owner>:<run>`) EXACTLY — the PK allows the same
     // run_id across users, so matching on run_id could pick the wrong run.
     const exact =
-      (await em.findOne(RuntimeRunEntity, { where: { id: runRef } })) ??
+      (await em.findOne(RuntimeRunEntity, { select, where: { id: runRef } })) ??
       // Back-compat: a bare run_id, scoped to the caller so it can never resolve another user's run.
-      (await em.findOne(RuntimeRunEntity, { where: { id: this.scopedRunId(access.userId, runRef) } }));
+      (await em.findOne(RuntimeRunEntity, {
+        select,
+        where: { id: this.scopedRunId(access.userId, runRef) },
+      }));
     if (exact) {
       const orgId = exact.orgId ?? (exact.workflowId ? await this.workflowOrgOf(em, exact.workflowId) : null);
       if (!reachesRun(access, { orgId, hasWorkflow: exact.workflowId !== null })) {
         return { row: null, recorded: true };
       }
-      if (exact.userId === access.userId) return { row: exact, recorded: true };
+      if (exact.userId === access.userId) {
+        return { row: seesOwnRun(access, exact) ? exact : null, recorded: true };
+      }
       if (access.orgWide && access.activeOrgId && exact.workflowId) {
         const inOrg: unknown[] = await em.query(
           `SELECT 1 FROM workflows WHERE id = $1 AND org_id = $2 LIMIT 1`,
@@ -1782,15 +2058,60 @@ function findAgentNode(plan: DagPlan, nodeId: string): DagAgentNode | null {
   return null;
 }
 
+// Every column of `entity` but one, so a row's payload is never read only to be dropped.
+function columnsBut<T extends object>(
+  em: EntityManager,
+  entity: new () => T,
+  without: keyof T,
+): FindOptionsSelect<T> {
+  const columns = em.connection.getMetadata(entity).columns.map((column) => column.propertyName);
+  const wanted = columns.filter((column) => column !== without).map((column) => [column, true]);
+  return Object.fromEntries(wanted) as FindOptionsSelect<T>;
+}
+
+type StepRow = RuntimeRunStepEntity & { hasOutput: boolean };
+
+/** A run's steps in the order they started, their outputs left in the database unless asked for. */
+async function stepRows(em: EntityManager, scopedRunId: string, withOutputs: boolean): Promise<StepRow[]> {
+  const steps = await em.find(RuntimeRunStepEntity, {
+    ...(withOutputs ? {} : { select: columnsBut(em, RuntimeRunStepEntity, 'output') }),
+    where: { runId: scopedRunId },
+    order: { startedAt: 'ASC' },
+  });
+  if (withOutputs)
+    return steps.map((s) => ({ ...s, hasOutput: s.output !== null && s.output !== undefined }));
+  // Its size tells most outputs from a stored `null` without reading them.
+  const returned = await rawQuery<{ step_key: string }>(
+    em,
+    `SELECT step_key FROM runtime_run_steps
+      WHERE run_id = $1 AND output IS NOT NULL
+        AND CASE WHEN pg_column_size(output) > 16 THEN true ELSE output::text <> 'null' END`,
+    [scopedRunId],
+  );
+  const keys = new Set(returned.map((row) => row.step_key));
+  return steps.map((s) => ({ ...s, hasOutput: keys.has(s.stepKey) }));
+}
+
+function outputOf(output: unknown): Omit<StepOutput, 'step_key'> {
+  return {
+    output: output ?? null,
+    output_preview: previewOf(output),
+    output_truncated: truncationOf(output),
+  };
+}
+
 /** One step of the run log; payload fields are WITHHELD, never blanked, when the read asked for no outputs. */
 function stepLog(
-  s: RuntimeRunStepEntity,
+  s: StepRow,
+  name: string | null,
   includeOutputs: boolean,
   deciders: Map<string, Decider>,
 ): Record<string, unknown> {
   return {
     step_key: s.stepKey,
     node_id: s.nodeId,
+    // The name the step had in what this run ran; null for a run recorded before runs kept them.
+    name,
     kind: s.kind,
     status: s.status,
     // Replayed (pinned) steps skipped the provider — the panel says "replayed".
@@ -1799,14 +2120,8 @@ function stepLog(
     continued: s.continued,
     // How many provider calls this step took (retry-on-fail) — 1 unless retried.
     attempts: s.attempts,
-    ...(includeOutputs
-      ? {
-          output: s.output ?? null,
-          output_preview: previewOf(s.output),
-          // Too large to store whole: `output_preview` is the head, and this says what was cut.
-          output_truncated: truncationOf(s.output),
-        }
-      : {}),
+    has_output: s.hasOutput,
+    ...(includeOutputs ? outputOf(s.output) : {}),
     error: s.error,
     // Non-fatal reference warnings: full-string `{{ref}}`s that resolved to nothing on this step.
     warnings: s.warnings ?? null,

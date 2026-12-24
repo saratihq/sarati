@@ -133,7 +133,7 @@ describe('{{$account…}} in the action router', () => {
     const { router, runOurs, recordAccount } = build({
       'u1:c1': { provider: 'gmail', account: null, checkedAt: null },
     });
-    await router.runAction(send({ to: '{{$account.email}}' }, { dryRun: true }));
+    await router.runAction(send({ to: '{{$account.email}}' }, { dryRun: { readsAccounts: true } }));
     const probe = runOurs.mock.calls[0]?.[0] as RunActionInput;
     expect(probe).toMatchObject({ actionId: 'gmail.get_profile', auth: { connectionId: 'c1' } });
     expect(probe.dryRun).toBeUndefined();

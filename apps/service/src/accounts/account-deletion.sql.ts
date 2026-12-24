@@ -1,3 +1,4 @@
+import { endCredentialsIn } from '../auth/membership-credentials';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
 import { now } from '../database/ids';
@@ -35,6 +36,9 @@ export const OWN_ROWS: readonly OwnRow[] = [
   { table: 'agent_grants', column: 'user_id', held: byUser('agent_grants') },
   { table: 'idempotency_keys', column: 'user_id', held: byUser('idempotency_keys') },
   { table: 'user_settings', column: 'user_id', held: byUser('user_settings') },
+  { table: 'failure_emails', column: 'user_id', held: byUser('failure_emails') },
+  { table: 'failure_email_opt_outs', column: 'user_id', held: byUser('failure_email_opt_outs') },
+  { table: 'refused_addresses', column: 'user_id', held: byUser('refused_addresses') },
   { table: 'platform_secrets', column: 'user_id', held: byUser('platform_secrets') },
   { table: 'composio_usage', column: 'user_id', held: byUser('composio_usage') },
   { table: 'connections', column: 'user_id', held: byUser('connections') },
@@ -47,6 +51,12 @@ export const OWN_ROWS: readonly OwnRow[] = [
     held: (alias) =>
       `EXISTS (SELECT 1 FROM org_members x
                 WHERE x.user_id = ${alias}.id AND x.org_id IS DISTINCT FROM ${personalOrgIdSql(`${alias}.id`)})`,
+  },
+  {
+    table: 'workspace_vars',
+    column: 'org_id',
+    held: (alias) =>
+      `EXISTS (SELECT 1 FROM workspace_vars x WHERE x.org_id = ${personalOrgIdSql(`${alias}.id`)})`,
   },
   {
     table: 'workflow_versions',
@@ -288,6 +298,7 @@ export async function markDeletion(sql: Sql, userId: string, openSignup: boolean
   if (plan.blockers.length > 0) return plan;
   const markedAt = now();
   for (const left of plan.leaves) {
+    await endCredentialsIn(sql, left.org_id, userId);
     await sql(
       `WITH gone AS (DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 RETURNING role)
        INSERT INTO domain_events (id, org_id, actor_user_id, actor_type, type, subject_type, subject_id, payload, created_at)

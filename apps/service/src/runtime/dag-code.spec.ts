@@ -1,4 +1,5 @@
 import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import type { RunOptions } from './base-plan-interpreter';
@@ -69,6 +70,15 @@ describe('code node execution (live sandbox)', () => {
     expect(outputs.use).toEqual({ ran: 'test.use', props: { note: 'test.fetch-42' } });
   });
 
+  it('runs the snippet the catalog gives as its example, on the output of the step it names', async () => {
+    const catalog = CONTROL_NODE_SCHEMAS.find(({ type }) => type === 'orchestr:code');
+    const example = /`(return [^`]+;)`/.exec(catalog?.parameters.code?.description ?? '')?.[1];
+    const { outputs } = await run(
+      ir([code('calc', 'return { a: 2, b: 3 };'), code('sum', example ?? '')], [edge('calc', 'sum')]),
+    );
+    expect(outputs.sum).toEqual({ total: 5 });
+  });
+
   it('reads the trigger payload and awaits an async snippet', async () => {
     const { outputs } = await run(ir([code('c', 'return await Promise.resolve(trigger.amount * 2);')]), {
       initialScope: { trigger: { amount: 5 } },
@@ -105,6 +115,13 @@ describe('code node execution (live sandbox)', () => {
 
   it('a stop-policy snippet failure halts the run (default)', async () => {
     await expect(run(ir([code('boom', 'throw new Error("fatal");')]))).rejects.toThrow(/fatal/);
+  });
+
+  it('a snippet that does not take the variables out itself is never handed them', async () => {
+    const { outputs } = await run(ir([code('all', 'return steps;')]), {
+      initialScope: { trigger: 1, vars$: { channel: '#sales' } },
+    });
+    expect(outputs.all).toEqual({ trigger: 1 });
   });
 
   it('a pinned code node replays its captured output and never executes', async () => {

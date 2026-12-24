@@ -6,7 +6,9 @@ import { isOrgPinned } from '../../auth/principal';
 import type { ApiScope } from '../../auth/scopes';
 import type { EnvConfig } from '../../config/env.config';
 import { EnvironmentsService } from '../../environments/environments.service';
+import { VariablesService } from '../../environments/variables.service';
 import { OrgsService } from '../../orgs/orgs.service';
+import { VARIABLE_TYPES } from '../../runtime/variable-rules';
 import type { McpCallContext, McpTool } from '../mcp-tool';
 
 const Input = z.object({});
@@ -29,6 +31,8 @@ const Output = z.object({
       connected_apps: z.array(z.string()),
     }),
   ),
+  /** By name and type; a value is never among them. */
+  variables: z.array(z.object({ name: z.string(), type: z.enum(VARIABLE_TYPES) })),
   /** This credential's own; null when there is no limit. */
   limits: z.object({ calls_per_minute: z.number().nullable() }),
 });
@@ -37,9 +41,10 @@ const Output = z.object({
 export class ContextTool implements McpTool {
   readonly name = 'orchestr_context';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Sarati context';
   readonly description =
-    'Who this credential is, which organization it is pinned to, which tools it may call, and which environments exist. Call this first — a mis-issued key otherwise looks like an empty account.';
+    "Who this credential is, which organization it is pinned to, which tools it may call, which environments exist, and the workspace's variables by name and type: a step reads one as {{$vars.name}}, a Code step as $vars.name, and gets the value of the environment its run is in. Call this first — a mis-issued key otherwise looks like an empty account.";
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -52,6 +57,7 @@ export class ContextTool implements McpTool {
   constructor(
     private readonly orgs: OrgsService,
     private readonly environments: EnvironmentsService,
+    private readonly variables: VariablesService,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
   ) {}
 
@@ -59,6 +65,7 @@ export class ContextTool implements McpTool {
     const { principal } = ctx;
     const orgId = principal.activeOrgId;
     const environments = orgId ? await this.environments.list(orgId) : [];
+    const variables = orgId ? await this.variables.names(orgId) : [];
 
     return {
       user: {
@@ -79,6 +86,7 @@ export class ContextTool implements McpTool {
         is_prod: env.is_prod,
         connected_apps: env.slots.map((slot) => slot.app),
       })),
+      variables,
       limits: { calls_per_minute: this.config.get('env', { infer: true }).mcpCallsPerMinute || null },
     };
   }

@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import type { Principal } from '../auth/principal';
+import { endCredentialsIn } from '../auth/membership-credentials';
 import { assertRecentlyVerified, recentlyVerified } from '../auth/reverification';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -444,6 +445,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       if (!mine) return;
       if (isLastOwner(rows, userId))
         throw new Waiting(`it is the last owner of org ${orgId}, joined after its mark`);
+      await endCredentialsIn(sqlOver(tx), orgId, userId);
       await rawMutate(tx, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [orgId, userId]);
       await this.events.emit(tx, {
         orgId,
@@ -523,6 +525,9 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
               agents AS (DELETE FROM agent_grants WHERE user_id = $1),
               idem AS (DELETE FROM idempotency_keys WHERE user_id = $1),
               settings AS (DELETE FROM user_settings WHERE user_id = $1),
+              told AS (UPDATE failure_emails SET user_id = NULL WHERE user_id = $1),
+              untold AS (DELETE FROM failure_email_opt_outs WHERE user_id = $1),
+              refused AS (DELETE FROM refused_addresses WHERE user_id = $1),
               secrets AS (DELETE FROM platform_secrets WHERE user_id = $1),
               identities AS (DELETE FROM user_identities WHERE user_id = $1),
               sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
@@ -548,6 +553,8 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
 
   private async empty(tx: EntityManager, orgId: string): Promise<void> {
     await this.forgetRetiredWebhooks(tx, orgId);
+    // Before the events, as a variable's own delete takes them.
+    await rawMutate(tx, `DELETE FROM workspace_vars WHERE org_id = $1`, [orgId]);
     await rawMutate(
       tx,
       `DELETE FROM environment_connections WHERE environment_id IN (SELECT id FROM environments WHERE org_id = $1)`,

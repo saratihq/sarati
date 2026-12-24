@@ -9,7 +9,7 @@ import { Client as PgClient } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { sessionFor } from './support/accounts';
+import { addMember, sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { LIVE_RUNS_PER_HOUR } from '../src/mcp/live-run-consent.service';
 import { listenOnLoopback } from './support/listen';
@@ -119,14 +119,7 @@ describe('orchestr_test_workflow (e2e, real MCP client, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1,'tw@e2e.local','TW',now(),now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1,'TW Org',false,now(),now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(),$1,$2,'owner',now())`,
-      [orgId, userId],
-    );
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'TW Org' });
     await db.query(
       `INSERT INTO api_keys (id,user_id,org_id,name,key_hash,prefix,scopes,created_at)
        VALUES (gen_random_uuid(),$1,$2,'dry', $3,'ork_tw_dry_k',$5,now()),
@@ -352,6 +345,8 @@ describe('orchestr_test_workflow (e2e, real MCP client, isolated DB)', () => {
     const spender = randomUUID();
     const bystander = randomUUID();
     const spenderPersonal = randomUUID();
+    const bystanderPersonal = randomUUID();
+    const team = randomUUID();
     const [first, theirs] = ['ork_tw_spend_one_eeeeeeeeeeeeeeeee', 'ork_tw_bystander_gggggggggggggggg'];
     const scopes = ['workflow:read', 'run:dry', 'run:execute'];
     await db.query(
@@ -359,17 +354,29 @@ describe('orchestr_test_workflow (e2e, real MCP client, isolated DB)', () => {
        VALUES ($1,'spender@e2e.local','Spender',now(),now()), ($2,'bystander@e2e.local','Bystander',now(),now())`,
       [spender, bystander],
     );
-    await insertPersonalOrgs(db, { id: spenderPersonal, userId: spender, name: 'Spender' });
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(),$1,$2,'member',now()), (gen_random_uuid(),$1,$3,'member',now())`,
-      [orgId, spender, bystander],
+    await insertPersonalOrgs(
+      db,
+      { id: spenderPersonal, userId: spender, name: 'Spender' },
+      { id: bystanderPersonal, userId: bystander, name: 'Bystander' },
     );
     await db.query(
+      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1,'Team',false,now(),now())`,
+      [team],
+    );
+    await addMember(db, team, spender, 'member');
+    await db.query(
       `INSERT INTO api_keys (id,user_id,org_id,name,key_hash,prefix,scopes,created_at)
-       VALUES (gen_random_uuid(),$1,$3,'first',$4,'ork_tw_spend',$6,now()),
-              (gen_random_uuid(),$2,$3,'theirs',$5,'ork_tw_bysta',$6,now())`,
-      [spender, bystander, orgId, hash(first), hash(theirs), JSON.stringify(scopes)],
+       VALUES (gen_random_uuid(),$1,$2,'first',$3,'ork_tw_spend',$7,now()),
+              (gen_random_uuid(),$4,$5,'theirs',$6,'ork_tw_bysta',$7,now())`,
+      [
+        spender,
+        spenderPersonal,
+        hash(first),
+        bystander,
+        bystanderPersonal,
+        hash(theirs),
+        JSON.stringify(scopes),
+      ],
     );
     const session = await sessionFor(db, spender, secretKey);
     const issued = await request(app.getHttpServer())
@@ -386,7 +393,7 @@ describe('orchestr_test_workflow (e2e, real MCP client, isolated DB)', () => {
     const clients: Record<string, Client> = {};
     try {
       clients.first = await connect(first);
-      clients.session = await connect(session, { 'X-Org-Id': orgId });
+      clients.session = await connect(session, { 'X-Org-Id': team });
       clients.second = await connect(second);
       clients.theirs = await connect(theirs);
 

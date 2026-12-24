@@ -242,7 +242,8 @@ CREATE TABLE public.idempotency_keys (
     status_code integer,
     response_body json,
     completed boolean DEFAULT false NOT NULL,
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    made_by uuid
 );
 
 
@@ -415,7 +416,12 @@ CREATE TABLE public.runtime_run_steps (
     claimed_payload json,
     resumed_at timestamp with time zone,
     decided_by uuid,
-    decided_at timestamp with time zone
+    decided_at timestamp with time zone,
+    begun_in bigint,
+    strikes integer DEFAULT 0 NOT NULL,
+    given_up boolean DEFAULT false NOT NULL,
+    failed_tries integer DEFAULT 0 NOT NULL,
+    next_try_at timestamp with time zone
 );
 
 
@@ -453,7 +459,13 @@ CREATE TABLE public.runtime_runs (
     org_id uuid,
     limits json,
     steps_used integer DEFAULT 0 NOT NULL,
-    active_since timestamp with time zone
+    active_since timestamp with time zone,
+    failure_counted boolean DEFAULT false NOT NULL,
+    vars jsonb,
+    called_vars jsonb,
+    started_by_kind character varying(20),
+    started_by_id uuid,
+    CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 
 
@@ -1081,6 +1093,13 @@ CREATE INDEX ix_api_keys_prefix ON public.api_keys USING btree (prefix);
 
 
 --
+-- Name: ix_api_keys_membership; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_api_keys_membership ON public.api_keys USING btree (org_id, user_id);
+
+
+--
 -- Name: ix_api_keys_user_id; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1186,6 +1205,13 @@ CREATE INDEX ix_runtime_run_steps_waiting ON public.runtime_run_steps USING btre
 
 
 --
+-- Name: ix_runtime_run_steps_struck; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_run_steps_struck ON public.runtime_run_steps USING btree (run_id) WHERE (strikes > 0);
+
+
+--
 -- Name: ix_runtime_runs_parent; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1232,6 +1258,20 @@ CREATE INDEX ix_runtime_runs_ended_roots ON public.runtime_runs USING btree (fin
 --
 
 CREATE INDEX ix_runtime_runs_samples ON public.runtime_runs USING btree (workflow_id, user_id, finished_at DESC NULLS LAST, id DESC) WHERE workflow_id IS NOT NULL AND status = 'completed' AND outputs IS NOT NULL;
+
+
+--
+-- Name: ix_runtime_runs_plan_broken; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_plan_broken ON public.runtime_runs USING btree (id) WHERE plan::text LIKE '%\\u%' AND plan::text ~* '(?<!\\)((?:\\\\)*)\\u(?:0000|d[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})';
+
+
+--
+-- Name: ix_runtime_runs_failures_uncounted; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_failures_uncounted ON public.runtime_runs USING btree (finished_at, id) WHERE NOT failure_counted AND status = 'error' AND source IN ('trigger', 'webhook') AND parent_run_id IS NULL AND NOT dry_run AND workflow_id IS NOT NULL;
 
 
 --
@@ -1400,6 +1440,14 @@ CREATE TRIGGER org_members_claim_personal_org BEFORE INSERT ON public.org_member
 --
 
 CREATE CONSTRAINT TRIGGER organizations_personal_owner_check AFTER INSERT OR UPDATE OF id, is_personal, personal_owner_id ON public.organizations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.check_personal_owner();
+
+
+--
+-- Name: api_keys api_keys_membership_fkey; Type: FK CONSTRAINT; Schema: public; Owner: orchestr
+--
+
+ALTER TABLE ONLY public.api_keys
+    ADD CONSTRAINT api_keys_membership_fkey FOREIGN KEY (org_id, user_id) REFERENCES public.org_members(org_id, user_id) ON DELETE CASCADE;
 
 
 --
@@ -2213,11 +2261,122 @@ CREATE INDEX ix_agent_tokens_grant_id ON public.agent_tokens USING btree (grant_
 CREATE TABLE public.instance_state (
     id boolean DEFAULT true NOT NULL,
     unsettled_starts integer DEFAULT 0 NOT NULL,
+    starts bigint DEFAULT 0 NOT NULL,
+    told_to_stop bigint,
     CONSTRAINT instance_state_pkey PRIMARY KEY (id),
     CONSTRAINT instance_state_one_row_check CHECK (id)
 );
 
 INSERT INTO public.instance_state (id) VALUES (true);
+
+--
+-- Name: failure_alerts; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.failure_alerts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    workflow_id uuid NOT NULL,
+    environment_id uuid NOT NULL,
+    failures integer NOT NULL,
+    first_failed_at timestamp with time zone NOT NULL,
+    last_failed_at timestamp with time zone NOT NULL,
+    last_run_id character varying(200) NOT NULL,
+    emails integer DEFAULT 0 NOT NULL,
+    next_email_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT failure_alerts_pkey PRIMARY KEY (id),
+    CONSTRAINT uq_failure_alerts_workflow_environment UNIQUE (workflow_id, environment_id),
+    CONSTRAINT failure_alerts_workflow_id_fkey FOREIGN KEY (workflow_id) REFERENCES public.workflows(id) ON DELETE CASCADE,
+    CONSTRAINT failure_alerts_environment_id_fkey FOREIGN KEY (environment_id) REFERENCES public.environments(id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_failure_alerts_environment ON public.failure_alerts USING btree (environment_id);
+
+--
+-- Name: failure_emails; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.failure_emails (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    alert_id uuid NOT NULL,
+    user_id uuid,
+    number integer NOT NULL,
+    failures integer,
+    first_failed_at timestamp with time zone,
+    last_failed_at timestamp with time zone,
+    last_run_id character varying(200),
+    tries integer DEFAULT 0 NOT NULL,
+    tried_at timestamp with time zone,
+    settled_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT failure_emails_pkey PRIMARY KEY (id),
+    CONSTRAINT failure_emails_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX ix_failure_emails_alert ON public.failure_emails USING btree (alert_id);
+
+CREATE INDEX ix_failure_emails_user ON public.failure_emails USING btree (user_id);
+
+--
+-- Name: failure_email_opt_outs; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.failure_email_opt_outs (
+    user_id uuid NOT NULL,
+    workflow_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT failure_email_opt_outs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
+    CONSTRAINT failure_email_opt_outs_workflow_id_fkey FOREIGN KEY (workflow_id) REFERENCES public.workflows(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_failure_email_opt_outs_all ON public.failure_email_opt_outs USING btree (user_id) WHERE (workflow_id IS NULL);
+
+CREATE UNIQUE INDEX uq_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (user_id, workflow_id) WHERE (workflow_id IS NOT NULL);
+
+CREATE INDEX ix_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (workflow_id);
+
+--
+-- Name: refused_addresses; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.refused_addresses (
+    user_id uuid NOT NULL,
+    address_hash character varying(64) NOT NULL,
+    refused_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refused_addresses_pkey PRIMARY KEY (user_id),
+    CONSTRAINT refused_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
+);
+
+--
+-- Name: workspace_vars; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.workspace_vars (
+    org_id uuid NOT NULL,
+    name text NOT NULL,
+    type text NOT NULL,
+    default_value jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT workspace_vars_pkey PRIMARY KEY (org_id, name),
+    CONSTRAINT workspace_vars_name_check CHECK (name ~ '^[a-z][a-z0-9_]{0,49}$'),
+    CONSTRAINT workspace_vars_type_check CHECK (type IN ('text', 'number', 'boolean')),
+    CONSTRAINT workspace_vars_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE
+);
+
+--
+-- Name: workspace_var_values; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.workspace_var_values (
+    org_id uuid NOT NULL,
+    name text NOT NULL,
+    environment_id uuid NOT NULL,
+    value jsonb NOT NULL,
+    CONSTRAINT workspace_var_values_pkey PRIMARY KEY (org_id, name, environment_id),
+    CONSTRAINT workspace_var_values_name_fkey FOREIGN KEY (org_id, name) REFERENCES public.workspace_vars(org_id, name) ON DELETE CASCADE,
+    CONSTRAINT workspace_var_values_environment_id_fkey FOREIGN KEY (environment_id) REFERENCES public.environments(id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_workspace_var_values_environment_id ON public.workspace_var_values USING btree (environment_id);
 
 --
 -- PostgreSQL database dump complete

@@ -184,9 +184,9 @@ describe('webhook deliveries across a SIGTERM (e2e, real DBOS, child process)', 
     }
   }, 120_000);
 
-  it('a run acknowledged just before SIGTERM, cut off once the stop outlasts its grace, completes when the service is back', async () => {
-    const wf = await deploy(
-      webhookDoc('cut off by a stop', {
+  const gated = (name: string) =>
+    deploy(
+      webhookDoc(name, {
         node_type: 'http.send_request',
         parameters: {
           method: 'GET',
@@ -194,8 +194,34 @@ describe('webhook deliveries across a SIGTERM (e2e, real DBOS, child process)', 
         },
       }),
     );
+
+  it('a run acknowledged just before SIGTERM completes when the service is back', async () => {
+    const wf = await gated('taken just before a stop');
     const res = await post(`/api/hooks/${wf}/production`, { hello: 'grace' });
     const exited = service!.terminate();
+    expect(res.status).toBe(202);
+    const runId = ((await res.json()) as { run_id: string }).run_id;
+    await exited;
+    holding = false;
+    for (const late of held.splice(0)) late.end();
+
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+    await eventually(
+      'the run complete',
+      () => runStatus(runId),
+      (s) => s === 'completed',
+    );
+    await eventually(
+      'its workflow succeed',
+      () => workflowStatus(runId),
+      (s) => s === 'SUCCESS',
+    );
+  }, 120_000);
+
+  it('a run with a step at work, cut off once the stop outlasts its grace, completes when the service is back', async () => {
+    const wf = await gated('cut off by a stop');
+    holding = true;
+    const res = await post(`/api/hooks/${wf}/production`, { hello: 'grace' });
     expect(res.status).toBe(202);
     const runId = ((await res.json()) as { run_id: string }).run_id;
     await eventually(
@@ -203,6 +229,7 @@ describe('webhook deliveries across a SIGTERM (e2e, real DBOS, child process)', 
       () => held.length,
       (n) => n === 1,
     );
+    const exited = service!.terminate();
     await eventually(
       'the service stop serving',
       () => serving(),

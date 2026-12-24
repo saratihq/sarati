@@ -52,8 +52,8 @@ export const NODE_WIDTH = 244;
 const DIFF_STYLES: Record<Exclude<DiffStatus, "unchanged">, { border: string; bg: string }> = {
   added: { border: DIFF_COLORS.added, bg: "var(--orchestr-success-tint)" },
   removed: { border: DIFF_COLORS.removed, bg: "var(--orchestr-danger-tint)" },
-  "modified-old": { border: DIFF_COLORS.modifiedOld, bg: "rgba(209,139,139,0.08)" },
-  "modified-new": { border: DIFF_COLORS.modifiedNew, bg: "rgba(216,200,150,0.10)" },
+  "modified-old": { border: DIFF_COLORS.modifiedOld, bg: `color-mix(in srgb, ${DIFF_COLORS.modifiedOld} 8%, transparent)` },
+  "modified-new": { border: DIFF_COLORS.modifiedNew, bg: `color-mix(in srgb, ${DIFF_COLORS.modifiedNew} 10%, transparent)` },
 };
 
 function badgeFor(status: DiffStatus): { symbol: string; color: string } | null {
@@ -338,7 +338,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
             position={Position.Bottom}
             className="wf-port wf-port-tool"
             style={{ left: "32%" }}
-            title="tools — wire action nodes here to give the agent tools it can call"
+            title="tools — wire action steps here to give the agent tools it can call"
             isConnectable={connectable ?? false}
           />
         )}

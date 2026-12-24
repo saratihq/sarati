@@ -74,7 +74,7 @@ export async function addMember(
   db: Pick<Client, 'query'>,
   orgId: string,
   userId: string,
-  role: 'owner' | 'admin' | 'member',
+  role: 'owner' | 'admin' | 'member' | 'viewer',
   joinedAt?: Date,
 ): Promise<void> {
   await db.query(

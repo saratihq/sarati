@@ -92,6 +92,8 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
 
   const keyA = 'ork_agent_key_aaaaaaaaaaaaaaaaaaaaaa';
   const readOnlyKey = 'ork_read_key_bbbbbbbbbbbbbbbbbbbbbbb';
+  /** Owner A's key of their personal workspace, where a key reads its holder's runs whole. */
+  const homeKey = 'ork_home_key_ccccccccccccccccccccccc';
   const hash = (k: string): string => createHash('sha256').update(k, 'utf8').digest('hex');
 
   const connManaged = randomUUID();
@@ -106,10 +108,12 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   const runIdB = 'mcp-run-b';
   const refA = (): string => `${userA}:${runIdA}`;
   const refB = (): string => `${userB}:${runIdB}`;
+  const homeRef = `${userA}:mcp-run-home`;
 
   let sessionA = '';
   let sessionB = '';
   let workflowId = '';
+  let homeWorkflowId = '';
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const asSessionA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionA}`);
@@ -165,16 +169,20 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'agent', $3, $4, $5::json, now()),
-              (gen_random_uuid(), $1, $2, 'wf-read', $6, $7, $8::json, now())`,
+              (gen_random_uuid(), $1, $2, 'wf-read', $6, $7, $8::json, now()),
+              (gen_random_uuid(), $1, $9, 'home', $10, $11, '["workflow:read","connection:read"]', now())`,
       [
         userA,
         orgId,
         hash(keyA),
         keyA.slice(0, 12),
-        JSON.stringify(['workflow:read', 'connection:read']),
+        JSON.stringify(['workflow:view', 'connection:list']),
         hash(readOnlyKey),
         readOnlyKey.slice(0, 12),
-        JSON.stringify(['workflow:read']),
+        JSON.stringify(['workflow:view']),
+        personalA,
+        hash(homeKey),
+        homeKey.slice(0, 12),
       ],
     );
   }
@@ -194,7 +202,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
                                 created_at, status, org_id, environment)
        VALUES ($1, $6, 'slack', 'Owner A slack', 'managed', $2, NULL, now(), 'active', NULL, NULL),
               ($3, $6, 'gitlab', NULL, 'oauth2', $4, $5, now() - interval '1 minute', 'active', NULL, NULL),
-              ($7, $6, 'My Custom App', NULL, 'token', $8, NULL, now() - interval '2 minutes', 'failed', NULL, NULL)`,
+              ($7, $6, 'My Custom App', 'owner-a@mcp.local', 'token', $8, NULL, now() - interval '2 minutes', 'failed', NULL, NULL)`,
       [
         connManaged,
         enc(JSON.stringify({ connected_account_id: MANAGED_ACCOUNT_ID })),
@@ -269,6 +277,16 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
           run_id: runIdA,
         }),
     ).expect(201);
+    const atHome = (r: request.Test): request.Test => asSessionA(r.set('X-Org-Id', personalA));
+    const workflow_ir = markerIr('mcp run workflow', markerA);
+    homeWorkflowId = (
+      await atHome(http().post('/api/deploy').send({ workflow_json: workflow_ir })).expect(201)
+    ).body.workflow_id as string;
+    await atHome(
+      http()
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir, workflow_id: homeWorkflowId, run_id: 'mcp-run-home' }),
+    ).expect(201);
   }, 60_000);
 
   afterAll(async () => {
@@ -323,18 +341,19 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
 
     const session = await listed(asSessionA(ofWorkflow().set('X-Org-Id', orgId)));
     expect(session).toEqual(expect.arrayContaining([`${userA}:${runIdA}`, `${userB}:${runIdB}`]));
-    for (const list of [ofWorkflow(), http().get('/api/runs')]) {
-      const viaKey = await listed(list.set('Authorization', `Bearer ${keyA}`));
-      expect(viaKey).toContain(`${userA}:${runIdA}`);
-      expect(viaKey.filter((id) => !id.startsWith(`${userA}:`))).toEqual([]);
-    }
+    const via = (key: string, r: request.Test): Promise<string[]> =>
+      listed(r.set('Authorization', `Bearer ${key}`));
+    // The shared workspace's key: people signed in started both runs, so neither is its to see.
+    for (const list of [ofWorkflow(), http().get('/api/runs')]) expect(await via(keyA, list)).toEqual([]);
+    expect(await via(homeKey, ofWorkflow())).toEqual([]);
+    expect(await via(homeKey, http().get('/api/runs'))).toEqual([homeRef]);
   });
 
   it('an api_key reads its OWN run in full', async () => {
-    const result = await call(keyA, 'orchestr_get_run', { run_id: refA(), include_step_outputs: true });
+    const result = await call(homeKey, 'orchestr_get_run', { run_id: homeRef, include_step_outputs: true });
     expect(result.isError).toBeFalsy();
     const run = result.structuredContent as Record<string, unknown>;
-    expect(run).toMatchObject({ run_id: refA(), status: 'completed', failed_node_id: null });
+    expect(run).toMatchObject({ run_id: homeRef, status: 'completed', failed_node_id: null });
     expect((run.steps as Array<Record<string, unknown>>)[0]).toMatchObject({
       node_id: 'announce',
       status: 'completed',
@@ -342,7 +361,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     });
   });
 
-  it('the approvals inbox is org-wide for a session and own-runs-only for a key', async () => {
+  it('the approvals inbox is org-wide for a session and closed to a key of the workspace', async () => {
     const topic = 'approve';
     const parked = asSessionB(
       http()
@@ -359,10 +378,10 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     }
     expect(seenByA).toBeDefined();
 
-    // The same org, the same user, a bearer credential: B's parked run (and B's email) stay invisible.
-    const viaKey = await http().get('/api/runs/waiting').set('Authorization', `Bearer ${keyA}`).expect(200);
-    expect((viaKey.body.runs as Array<{ run_id: string }>).map((r) => r.run_id)).not.toContain('mcp-parked');
-    expect(JSON.stringify(viaKey.body)).not.toContain('member-b@mcp.local');
+    // The same org, the same user, a bearer credential: refused, so B's parked run and B's email stay invisible.
+    const viaKey = await http().get('/api/runs/waiting').set('Authorization', `Bearer ${keyA}`).expect(403);
+    expect(viaKey.body.code).toBe('closed_to_team_keys');
+    expect(JSON.stringify(viaKey.body)).not.toMatch(/mcp-parked|member-b@mcp\.local/);
 
     // A session member resumes another member's run, and the decision is attributed to the approver.
     const ref = encodeURIComponent(seenByA!.id as string);
@@ -379,7 +398,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(detail.body.decided_at).toBeTruthy();
   }, 40_000);
 
-  it('over MCP, each approval names the member who answered it', async () => {
+  it('each approval names the member who answered it: to anyone signed in, and over MCP to a key of its holder’s own workspace', async () => {
     const both = { ...approvalIr('legal'), nodes: [] as unknown[] };
     both.nodes = ['legal', 'finance'].map((topic, i) => ({
       ...(approvalIr(topic).nodes as Array<Record<string, unknown>>)[0],
@@ -387,38 +406,47 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
       name: topic,
       position: { x: 0, y: i * 120 },
     }));
-    const run = asSessionA(
-      http()
-        .post('/api/runs/from-ir')
-        .set('X-Org-Id', orgId)
-        .send({ workflow_ir: both, workflow_id: workflowId, run_id: 'mcp-two' }),
-    ).then((r) => r);
+    type As = (r: request.Test) => request.Test;
+    const answered = async (org: string, workflow_id: string, run_id: string, by: Record<string, As>) => {
+      const run = asSessionA(
+        http()
+          .post('/api/runs/from-ir')
+          .set('X-Org-Id', org)
+          .send({ workflow_ir: both, workflow_id, run_id }),
+      ).then((r) => r);
+      for (let i = 0; i < 100; i++) {
+        const res = await by.legal!(http().get('/api/runs/waiting').set('X-Org-Id', org)).expect(200);
+        if ((res.body.runs as Array<{ run_id: string }>).filter((r) => r.run_id === run_id).length === 2)
+          break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const ref = encodeURIComponent(`${userA}:${run_id}`);
+      for (const [topic, as] of Object.entries(by)) {
+        await as(
+          http().post(`/api/runs/${ref}/events`).set('X-Org-Id', org).send({ topic, payload: { topic } }),
+        ).expect(200);
+      }
+      expect((await run).status).toBe(201);
+    };
+    const deciders = (of: unknown): Record<string, unknown> =>
+      Object.fromEntries(
+        (of as { steps: Array<Record<string, unknown>> }).steps.map((step) => {
+          expect(step.decided_at).toEqual(expect.any(String));
+          return [step.step_key, step.decided_by];
+        }),
+      );
+    const ownerA = { id: userA, name: 'Owner A', email: 'owner-a@mcp.local' };
+    const memberB = { id: userB, name: 'Member B', email: 'member-b@mcp.local' };
+
+    await answered(orgId, workflowId, 'mcp-two', { legal: asSessionB, finance: asSessionA });
     const ref = encodeURIComponent(`${userA}:mcp-two`);
-    for (let i = 0; i < 100; i++) {
-      const res = await asSessionB(http().get('/api/runs/waiting').set('X-Org-Id', orgId)).expect(200);
-      if ((res.body.runs as Array<{ run_id: string }>).filter((r) => r.run_id === 'mcp-two').length === 2)
-        break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    const read = await asSessionB(http().get(`/api/runs/${ref}`).set('X-Org-Id', orgId)).expect(200);
+    expect(deciders(read.body)).toMatchObject({ legal: memberB, finance: ownerA });
 
-    const decide = (as: (r: request.Test) => request.Test, topic: string) =>
-      as(http().post(`/api/runs/${ref}/events`).set('X-Org-Id', orgId).send({ topic, payload: { topic } }));
-    await decide(asSessionB, 'legal').expect(200);
-    await decide(asSessionA, 'finance').expect(200);
-    expect((await run).status).toBe(201);
-
-    const result = await call(keyA, 'orchestr_get_run', { run_id: `${userA}:mcp-two` });
+    await answered(personalA, homeWorkflowId, 'mcp-two-home', { legal: asSessionA, finance: asSessionA });
+    const result = await call(homeKey, 'orchestr_get_run', { run_id: `${userA}:mcp-two-home` });
     expect(result.isError).toBeFalsy();
-    const steps = (result.structuredContent as { steps: Array<Record<string, unknown>> }).steps;
-    const byKey = Object.fromEntries(steps.map((s) => [s.step_key, s]));
-    expect(byKey.legal).toMatchObject({
-      decided_by: { id: userB, name: 'Member B', email: 'member-b@mcp.local' },
-      decided_at: expect.any(String),
-    });
-    expect(byKey.finance).toMatchObject({
-      decided_by: { id: userA, name: 'Owner A', email: 'owner-a@mcp.local' },
-      decided_at: expect.any(String),
-    });
+    expect(deciders(result.structuredContent)).toMatchObject({ legal: ownerA, finance: ownerA });
   }, 40_000);
 
   it('says what a waiting run waits for: a Wait step its own clock, an approval a person', async () => {
@@ -426,11 +454,11 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
       asSessionA(
         http()
           .post('/api/runs')
-          .set('X-Org-Id', orgId)
+          .set('X-Org-Id', personalA)
           .send({ plan: { id: `plan-${runId}`, nodes: [node] }, run_id: runId }),
       ).then((r) => r);
     const getRun = async (runId: string): Promise<Record<string, unknown>> => {
-      const result = await call(keyA, 'orchestr_get_run', { run_id: `${userA}:${runId}` });
+      const result = await call(homeKey, 'orchestr_get_run', { run_id: `${userA}:${runId}` });
       expect(result.isError).toBeFalsy();
       return result.structuredContent as Record<string, unknown>;
     };
@@ -465,7 +493,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
         waiting: { kind: 'event', until: await dueAt('mcp-asker') },
       }),
     ]);
-    expect((await getRun(runIdA)).waiting).toBeNull();
+    expect((await getRun('mcp-run-home')).waiting).toBeNull();
 
     const claim = (by: string | null) =>
       db.query(
@@ -487,7 +515,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     await asSessionA(
       http()
         .post(`/api/runs/${encodeURIComponent(`${userA}:mcp-asker`)}/events`)
-        .set('X-Org-Id', orgId)
+        .set('X-Org-Id', personalA)
         .send({ topic: 'go', payload: { ok: true } }),
     ).expect(200);
     expect((await asker).status).toBe(201);
@@ -500,8 +528,8 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   // ── include_step_outputs is a read option, not a post-hoc filter ──
 
   it('include_step_outputs defaults to false and the payloads are ABSENT, not blanked', async () => {
-    for (const args of [{ run_id: refA() }, { run_id: refA(), include_step_outputs: false }]) {
-      const result = await call(keyA, 'orchestr_get_run', args);
+    for (const args of [{ run_id: homeRef }, { run_id: homeRef, include_step_outputs: false }]) {
+      const result = await call(homeKey, 'orchestr_get_run', args);
       expect(result.isError).toBeFalsy();
       const run = result.structuredContent as Record<string, unknown>;
       const step = (run.steps as Array<Record<string, unknown>>)[0]!;
@@ -518,11 +546,34 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   });
 
   it('include_step_outputs: true returns the payloads', async () => {
-    const result = await call(keyA, 'orchestr_get_run', { run_id: refA(), include_step_outputs: true });
+    const result = await call(homeKey, 'orchestr_get_run', { run_id: homeRef, include_step_outputs: true });
     const run = result.structuredContent as Record<string, unknown>;
     expect(run.step_outputs_included).toBe(true);
     expect(run.outputs).toEqual({ announce: markerA });
     expect(JSON.stringify(result)).toContain(markerA);
+  });
+
+  it('gives the variables a run was given, as the REST read does, and null for one that uses none', async () => {
+    const ofA = (r: request.Test): request.Test => asSessionA(r.set('X-Org-Id', personalA));
+    await ofA(
+      http().post('/api/variables').send({ name: 'channel', type: 'text', default_value: '#before' }),
+    ).expect(201);
+    const runId = 'mcp-with-a-variable';
+    const uses = markerIr('mcp run workflow', '{{$vars.channel}}');
+    await ofA(
+      http()
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir: uses, workflow_id: homeWorkflowId, run_id: runId }),
+    ).expect(201);
+    await ofA(http().patch('/api/variables/channel').send({ default_value: '#after' })).expect(200);
+
+    const ref = `${userA}:${runId}`;
+    const rest = await ofA(http().get(`/api/runs/${encodeURIComponent(ref)}`)).expect(200);
+    expect(rest.body.variables).toEqual({ channel: '#before' });
+    const given = await call(homeKey, 'orchestr_get_run', { run_id: ref });
+    expect(given.structuredContent).toMatchObject({ variables: { channel: '#before' } });
+    const without = await call(homeKey, 'orchestr_get_run', { run_id: homeRef });
+    expect(without.structuredContent).toMatchObject({ variables: null });
   });
 
   it('the runs panel is unchanged: the REST read still carries output + output_preview', async () => {
@@ -539,7 +590,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   // ── orchestr_list_connections: ids and status, never credential material ──
 
   it('lists only the caller’s own connections as authoring references, with no credential material', async () => {
-    const result = await call(keyA, 'orchestr_list_connections', { limit: 50 });
+    const result = await call(homeKey, 'orchestr_list_connections', { limit: 50 });
     expect(result.isError).toBeFalsy();
     const connections = (result.structuredContent as { connections: Array<Record<string, unknown>> })
       .connections;
@@ -586,6 +637,22 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(serialized).not.toContain('owner-a@mcp.local');
   });
 
+  it('tells a team workspace’s key what its person named each account besides, unless that is an email address', async () => {
+    const listed = async (key: string): Promise<Record<string, unknown>[]> =>
+      (
+        (await call(key, 'orchestr_list_connections', { limit: 50 })).structuredContent as {
+          connections: Record<string, unknown>[];
+        }
+      ).connections;
+    const labels: Record<string, string> = { [connManaged]: 'Owner A slack' };
+    expect(await listed(keyA)).toEqual(
+      (await listed(homeKey)).map((c) => ({
+        ...c,
+        ...(labels[c.id as string] ? { label: labels[c.id as string] } : {}),
+      })),
+    );
+  });
+
   it('pages with limit + an opaque cursor, and refuses a cursor it did not issue', async () => {
     const first = await call(keyA, 'orchestr_list_connections', { limit: 2 });
     const page1 = first.structuredContent as { connections: Array<{ id: string }>; next_cursor: string };
@@ -612,7 +679,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(connections.map((c) => c.id)).toEqual([connManaged]);
   });
 
-  it('a key without connection:read neither sees nor may call the tool', async () => {
+  it('a key without connection:list neither sees nor may call the tool', async () => {
     const client = await connect(readOnlyKey);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toContain('orchestr_get_run');

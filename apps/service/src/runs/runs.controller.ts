@@ -21,10 +21,11 @@ import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
 import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
-import { runAccessOf, type RunAccess } from './run-access';
+import { dryRunFor, ONLY_THEIR_KEYS_RUNS, runAccessOf, starterOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
-import { RunsService, type IrRunOptions, type PlanSource } from './runs.service';
-import { Scope } from '../auth/scope.decorator';
+import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
+import type { TeamRunTold } from './team-run-view';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { DomainError } from '../common/domain-error';
 
 class CreateRunDto {
@@ -182,6 +183,13 @@ class TestAgentDto {
 /** Pseudo-env a "Test this agent" stream rendezvouses under — must stay in lockstep with the client's `testAgentStep` helper. */
 const AGENT_TEST_ENV = 'draft';
 
+/** What a run says beside its status to a key or agent of a team workspace not shown it whole: its answer goes by the name the call's does. */
+function toldFields(told: TeamRunTold | undefined): Record<string, unknown> {
+  if (!told) return {};
+  const { answer, ...rest } = told;
+  return answer === undefined ? rest : { ...rest, output: answer };
+}
+
 /** Exactly one of `plan` / `workflow_ir` — a body carrying both, or neither, is a caller bug rather than a guess. */
 function asyncRunSource(body: StartAsyncDto): PlanSource {
   if (body.plan && body.workflow_ir) {
@@ -227,6 +235,7 @@ export class RunsController {
       source,
       initialScope: body.trigger_payload ? { trigger: body.trigger_payload } : undefined,
       authored: true,
+      startedBy: starterOf(principal),
     };
   }
 
@@ -241,8 +250,9 @@ export class RunsController {
       orgId: principal.activeOrgId,
       runId: this.requestedRunId(req, body.run_id),
       source: 'api',
-      dryRun: body.dry_run,
+      dryRun: dryRunFor(principal, body.dry_run),
       authored: true,
+      startedBy: starterOf(principal),
     });
   }
 
@@ -257,7 +267,7 @@ export class RunsController {
     const opts: IrRunOptions = {
       ...this.runOptions(req, body, 'manual'),
       pins: body.pins,
-      dryRun: body.dry_run,
+      dryRun: dryRunFor(requirePrincipal(req), body.dry_run),
     };
     return body.await_ms === undefined
       ? this.runs.runFromIr(body.workflow_ir, opts)
@@ -319,6 +329,7 @@ export class RunsController {
   // The run page asks every 3 seconds, in each tab it is open in.
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get()
   async listRuns(
     @Req() req: Request,
@@ -334,13 +345,15 @@ export class RunsController {
     if (!Number.isInteger(parsed) || parsed < 1) {
       throw new HttpException({ detail: 'limit must be a positive integer' }, 400);
     }
+    const access = await this.access(req);
     return {
-      runs: await this.runs.listRuns(await this.access(req), {
+      runs: await this.runs.listRuns(access, {
         limit: parsed,
         workflowId: this.parsedWorkflowId(workflowId),
         startedByCaller: startedBy === 'me',
         run,
       }),
+      ...(access.teamKey ? { note: `${ONLY_THEIR_KEYS_RUNS}.` } : {}),
     };
   }
 
@@ -368,13 +381,23 @@ export class RunsController {
     };
   }
 
-  /** A run's status + step log (works for durable AND direct runs). */
+  /** A run's status + step log (works for durable AND direct runs); `?step_outputs=false` leaves out everything a step returned. */
   // The run page asks every 3 seconds, in each tab it is open in.
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':runId')
-  async getRun(@Req() req: Request, @Param('runId') runId: string): Promise<Record<string, unknown>> {
-    const s = await this.runs.getRun(runId, await this.access(req));
+  async getRun(
+    @Req() req: Request,
+    @Param('runId') runId: string,
+    @Query('step_outputs') stepOutputs?: string,
+  ): Promise<Record<string, unknown>> {
+    if (stepOutputs && stepOutputs !== 'true' && stepOutputs !== 'false') {
+      throw new HttpException({ detail: "step_outputs must be 'true' or 'false'" }, 400);
+    }
+    const s = await this.runs.getRun(runId, await this.access(req), {
+      includeStepOutputs: stepOutputs !== 'false',
+    });
     return {
       run_id: s.runId,
       workflow_id: s.workflow_id,
@@ -384,6 +407,7 @@ export class RunsController {
       workflow_version_id: s.workflow_version_id,
       environment: s.environment,
       environment_id: s.environment_id,
+      variables: s.variables,
       status: s.status,
       source: s.source,
       dry_run: s.dry_run,
@@ -401,7 +425,25 @@ export class RunsController {
       // that ran it, so these are the only path between the two.
       called_by: s.called_by,
       calls: s.calls,
+      ...toldFields(s.told),
     };
+  }
+
+  /** What one step of a run returned; `?step_key=` is the step's own in the run. */
+  @Scope('workflow:read')
+  @OpenToTeamKeys()
+  @Get(':runId/step-output')
+  async stepOutput(
+    @Req() req: Request,
+    @Param('runId') runId: string,
+    @Query('step_key') stepKey?: string,
+  ): Promise<StepOutput> {
+    if (typeof stepKey !== 'string' || !stepKey) {
+      throw new HttpException({ detail: 'step_key is required' }, 400);
+    }
+    const returned = await this.runs.stepOutput(runId, stepKey, await this.access(req));
+    if (!returned) throw new HttpException({ detail: 'This run, or this step of it, is gone.' }, 404);
+    return returned;
   }
 
   /** Resume a run parked on a `waitForEvent` node (deliver an approval decision). */

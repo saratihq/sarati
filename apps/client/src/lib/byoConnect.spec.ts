@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthScheme, NodeTypeEntry } from "@/api/client";
-import { loadByoApps, shapeDirectCredential } from "@/lib/byoConnect";
+import { connectByoOAuth, loadByoApps, shapeDirectCredential } from "@/lib/byoConnect";
 
-const { listNodeTypes } = vi.hoisted(() => ({ listNodeTypes: vi.fn() }));
-vi.mock("@/api/client", () => ({ listNodeTypes }));
+const { listNodeTypes, startIntegrationOAuth } = vi.hoisted(() => ({ listNodeTypes: vi.fn(), startIntegrationOAuth: vi.fn() }));
+vi.mock("@/api/client", () => ({ listNodeTypes, startIntegrationOAuth }));
 
 const apiKey: AuthScheme = { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer" };
 
@@ -83,5 +83,53 @@ describe("loadByoApps", () => {
     listNodeTypes.mockResolvedValue({ node_types: [] });
     await loadByoApps();
     expect(listNodeTypes).toHaveBeenCalledWith("orchestr");
+  });
+});
+
+describe("connectByoOAuth", () => {
+  const post = (data: unknown, origin = window.location.origin) =>
+    window.dispatchEvent(new MessageEvent("message", { data, origin }));
+
+  const start = async (state: string) => {
+    const popup = { closed: false, close: vi.fn(), focus: vi.fn(), location: { href: "" } };
+    vi.spyOn(window, "open").mockReturnValue(popup as never);
+    startIntegrationOAuth.mockResolvedValue({ authorize_url: "https://asana.example.com/authorize", state });
+    const outcome = connectByoOAuth("asana");
+    await vi.waitFor(() => expect(popup.focus).toHaveBeenCalled());
+    return { popup, outcome };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("answers with the connection its popup made, and hears no other page and no other sign-in", async () => {
+    const { popup, outcome } = await start("s");
+    post({ type: "orchestr-oauth", state: "s", ok: true, connection: { id: "theirs" } }, "https://elsewhere.example.com");
+    post({ type: "something-else", state: "s", ok: true, connection: { id: "other" } });
+    post({ type: "orchestr-oauth", state: "earlier", ok: true, connection: { id: "earlier" } });
+    post({ type: "orchestr-oauth", ok: true, connection: { id: "unnamed" } });
+    post({ type: "orchestr-oauth", state: "s", ok: true, connection: { id: "new" } });
+    await expect(outcome).resolves.toEqual({ ok: true, connection: { id: "new" } });
+    expect(popup.close).toHaveBeenCalledOnce();
+  });
+
+  it("ends once a later sign-in has the window, and never closes it on that one", async () => {
+    vi.useFakeTimers();
+    const first = await start("1");
+    const waiting = vi.getTimerCount();
+    const second = await start("2");
+    await expect(first.outcome).resolves.toEqual({ ok: false, reason: "superseded" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.getTimerCount()).toBe(waiting);
+    await vi.advanceTimersByTimeAsync(170_000);
+    expect(first.popup.close).not.toHaveBeenCalled();
+    post({ type: "orchestr-oauth", state: "2", ok: true, connection: { id: "new" } });
+    await expect(second.outcome).resolves.toEqual({ ok: true, connection: { id: "new" } });
+  });
+
+  it("goes on where the browser blocks the later one's window", async () => {
+    const { outcome } = await start("1");
+    vi.spyOn(window, "open").mockReturnValue(null);
+    await expect(connectByoOAuth("hubspot")).resolves.toEqual({ ok: false, reason: "blocked" });
+    post({ type: "orchestr-oauth", state: "1", ok: true, connection: { id: "new" } });
+    await expect(outcome).resolves.toEqual({ ok: true, connection: { id: "new" } });
   });
 });

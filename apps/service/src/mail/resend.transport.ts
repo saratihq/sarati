@@ -19,8 +19,10 @@ const QUOTA_PERIODS: ReadonlyMap<string, 'daily' | 'monthly'> = new Map([
   ['daily_quota_exceeded', 'daily'],
   ['monthly_quota_exceeded', 'monthly'],
 ]);
-// Resend's documented answers about one request — a field it failed, its idempotency key reused — which leave every other message sendable.
+// Resend's documented answers about one request: a field it failed, its idempotency key reused.
 const MESSAGE_REFUSALS: ReadonlySet<number> = new Set([400, 409, 422]);
+// Its answers about the key, the account or the address of its API, which every message gets.
+const ACCOUNT_REFUSALS: ReadonlySet<number> = new Set([401, 403, 404, 405]);
 
 // Resend's error `message` can quote the recipient, so only its machine-readable `name` is kept.
 function errorNameOf(json: unknown): string | null {
@@ -63,7 +65,11 @@ export class ResendTransport implements MailTransport {
       });
     } catch (err) {
       if (err instanceof BoundedRequestError) {
-        throw new MailUnavailable(cleanProviderText(err.message), err.neverSent);
+        throw new MailUnavailable(
+          cleanProviderText(err.message),
+          err.neverSent,
+          err.neverSent ? 'everybody' : 'unclear',
+        );
       }
       throw err;
     }
@@ -88,10 +94,15 @@ function failureOf(status: number, name: string | null): MailError {
       until,
     );
   }
-  if (status === 429 || (status === 409 && name === 'concurrent_idempotent_requests')) {
-    return new MailThrottled(answered);
-  }
-  if (MESSAGE_REFUSALS.has(status)) return new MailRecipientRefused(answered);
+  if (status === 429) return new MailThrottled(answered, 'everybody');
+  if (status === 409 && name === 'concurrent_idempotent_requests')
+    return new MailThrottled(answered, 'message');
+  // The field it failed can be the sender, which every message shares; only a reused key is surely this one's.
+  if (MESSAGE_REFUSALS.has(status))
+    return new MailRecipientRefused(answered, 'message', status === 409 ? 'message' : 'unclear');
   // A 4xx refused it; a 5xx, a gateway's among them, or an acceptance naming no message leaves that open.
-  return new MailUnavailable(answered, status >= 400 && status < 500);
+  const refused = status >= 400 && status < 500;
+  // Its `validation_error` under 403 is a sender's domain nobody verified, or an account that may write to its own address alone.
+  const everybodys = ACCOUNT_REFUSALS.has(status) && name !== 'validation_error';
+  return new MailUnavailable(answered, refused, everybodys ? 'everybody' : 'unclear');
 }

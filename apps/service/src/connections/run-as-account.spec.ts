@@ -119,6 +119,27 @@ describe('which account a step runs as', () => {
     expect(decision).toMatchObject({ kind: 'account', connectionId: 'z1', via: 'only' });
   });
 
+  it('a dry run that may use no account is given none, chosen, only or a slot’s, and none is looked up', async () => {
+    const accounts = store({
+      accounts: [{ id: 'g1', provider: 'gmail' }],
+      slots: { 'env-1:gmail': 'slot-1' },
+    });
+    const dryRun = { readsAccounts: false };
+    for (const [step, where] of [
+      [gmailStep(), {}],
+      [{ ...gmailStep(), connectionId: 'g1' }, {}],
+      [gmailStep(), { environmentId: 'env-1' }],
+    ] as const) {
+      await expect(
+        decideRunAs(step, { externalUserId: RUNNER, ...where, dryRun }, accounts),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+    expect(accounts.calls).toEqual([]);
+    expect(
+      await decideRunAs(gmailStep(), { externalUserId: RUNNER, dryRun: { readsAccounts: true } }, accounts),
+    ).toMatchObject({ kind: 'account', connectionId: 'g1' });
+  });
+
   it('no account fails naming the step and the app', async () => {
     const decision = await decideRunAs(gmailStep(), { externalUserId: RUNNER }, store());
     expect(decision).toMatchObject({

@@ -2,13 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { whole } from '../common/whole-json';
 import { DomainEventEntity } from '../database/entities/domain-event.entity';
 import { newId, now } from '../database/ids';
 
 export interface DomainEventInput {
   orgId?: string | null;
   actorUserId?: string | null;
-  actorType?: 'user' | 'system' | 'api_key';
+  /** A key's or an agent's event names it too, as `credential_id` in the payload; `actorUserId` is its person. */
+  actorType?: 'user' | 'system' | 'api_key' | 'agent';
   type: string;
   subjectType?: string | null;
   subjectId?: string | null;
@@ -32,7 +34,7 @@ export class EventsService {
       type: event.type,
       subjectType: event.subjectType ?? null,
       subjectId: event.subjectId ?? null,
-      payload: event.payload ?? null,
+      payload: whole(event.payload ?? null),
       createdAt: now(),
     });
     await em.save(DomainEventEntity, row);

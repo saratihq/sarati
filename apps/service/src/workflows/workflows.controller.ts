@@ -14,7 +14,7 @@ import { DiffService } from './diff.service';
 import { EnvReadinessService } from './env-readiness.service';
 import { VersionsReadService, type VersionRef } from './versions-read.service';
 import { WorkflowsReadService } from './workflows-read.service';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from './workflow-access.service';
 
 /** The workflow read surface; EVERY workflow-scoped route passes the policy check. */
@@ -33,19 +33,14 @@ export class WorkflowsController {
   ) {}
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get()
   async list(
     @Req() req: Request,
     @Query('limit') limit = '50',
     @Query('offset') offset = '0',
   ): Promise<Record<string, unknown>> {
-    const principal = requirePrincipal(req);
-    return this.reads.listWorkflows(
-      principal.user.id,
-      principal.activeOrgId,
-      parseIntOr(limit, 50),
-      parseIntOr(offset, 0),
-    );
+    return this.reads.listWorkflows(requirePrincipal(req), parseIntOr(limit, 50), parseIntOr(offset, 0));
   }
 
   /** What a step may call, judged in each environment. Declared BEFORE `:workflowId`, as `callable` is. */
@@ -66,6 +61,7 @@ export class WorkflowsController {
 
   /** Declared BEFORE `:workflowId`, which would otherwise capture "callable" as an id. */
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('callable')
   async callable(@Req() req: Request): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
@@ -83,6 +79,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId')
   async get(@Req() req: Request, @Param('workflowId') workflowId: string): Promise<Record<string, unknown>> {
     await this.authorizeRead(req, workflowId);
@@ -90,6 +87,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/config')
   async config(
     @Req() req: Request,
@@ -100,6 +98,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/versions')
   async listVersions(
     @Req() req: Request,
@@ -111,6 +110,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/versions/:versionNumber')
   async getVersion(
     @Req() req: Request,
@@ -123,6 +123,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/diff')
   async diff(
     @Req() req: Request,

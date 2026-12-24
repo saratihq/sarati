@@ -3,7 +3,6 @@ import {
   type AuthScheme,
   createAuth,
   createDirectAuth,
-  type DirectCredential,
   type FetchLike,
   type Transport,
 } from '@sarati/actions-sdk';
@@ -11,13 +10,14 @@ import {
 import { DomainError } from '../common/domain-error';
 import type { ConnectionsService } from '../connections/connections.service';
 import {
+  AccountInactiveError,
   connectionIdOf,
-  type CredentialGap,
   type LostAccount,
   lostAccountMessage,
   type RunAsStep,
   type RunAsWhere,
 } from '../connections/run-as-account';
+import { credentialGap, toDirectCredential } from './direct-credential';
 
 /** Opens the managed (Composio) transport for a connected account, each request charged to `personId`; null when no Composio key serves the run. */
 export type ManagedTransportOpener = (
@@ -101,7 +101,11 @@ export async function resolveSdkAuthHandle(
     }
 
     // BYO/direct connection: decrypt and shape into an SDK DirectCredential.
-    const credential = await ctx.connections.getCredential(ctx.externalUserId, connectionId);
+    const credential = await ctx.connections
+      .getCredential(ctx.externalUserId, connectionId)
+      .catch(async (err: unknown) => {
+        throw err instanceof AccountInactiveError ? await lostAccount(ctx, 'inactive') : err;
+      });
     const direct = toDirectCredential(scheme, credential);
     if (!direct) throw await lostAccount(ctx, credential === null ? 'removed' : credentialGap(scheme));
     return createDirectAuth(scheme, direct, fetchOptions);
@@ -111,51 +115,4 @@ export async function resolveSdkAuthHandle(
   const inline = toDirectCredential(scheme, ctx.auth);
   if (!inline) throw new DomainError(needsConnectionMessage, 422);
   return createDirectAuth(scheme, inline, fetchOptions);
-}
-
-/** Shape a credential into a {@link DirectCredential} for the declared scheme, or `null` → the caller's 422. */
-export function toDirectCredential(scheme: AuthScheme, credential: unknown): DirectCredential | null {
-  if (scheme.type === 'basic') {
-    const c = asRecord(credential);
-    const username = typeof c?.username === 'string' ? c.username : '';
-    const password = typeof c?.password === 'string' ? c.password : '';
-    if (!username && !password) return null;
-    return { type: 'basic', username, password };
-  }
-  const token = extractToken(credential);
-  if (!token) return null;
-  return scheme.type === 'apiKey' ? { type: 'apiKey', value: token } : { type: 'bearer', token };
-}
-
-/** What a connected credential lacks to sign in on this scheme, and what to reconnect it with. */
-export function credentialGap(scheme: AuthScheme): CredentialGap {
-  return scheme.type === 'basic'
-    ? {
-        lacks: 'has no username and password',
-        fix: 'reconnect it with an email or username plus an API token or password',
-      }
-    : { lacks: 'has no API key or token', fix: 'reconnect it with one' };
-}
-
-/** {@link credentialGap} as one clause. */
-export function unusableCredential(scheme: AuthScheme): string {
-  const gap = credentialGap(scheme);
-  return `${gap.lacks} — ${gap.fix}`;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
-}
-
-/** Pull a token out of a stored/inline credential across the common shapes. */
-export function extractToken(credential: unknown): string | null {
-  if (typeof credential === 'string') return credential || null;
-  const c = asRecord(credential);
-  if (c) {
-    for (const key of ['access_token', 'token', 'api_key', 'apiKey', 'secret_text', 'value']) {
-      const value = c[key];
-      if (typeof value === 'string' && value) return value;
-    }
-  }
-  return null;
 }

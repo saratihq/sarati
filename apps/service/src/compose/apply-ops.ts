@@ -6,14 +6,20 @@ import { sameEdgeEndpoints, type EdgeEndpoints } from '../ir/diff';
 import {
   admitsTrigger,
   type AuthoringFacts,
+  type EditVerdict,
+  hasTools,
   isToolEligibleTarget,
   MAX_WORKFLOW_STEPS,
   NODE_ID_RE,
   outputsOf,
   outputsText,
   sizeProblem,
+  triggerTypesOf,
   uncheckedTriggerMessage,
   unknownTriggerTypeHint,
+  verdictSince,
+  type WarnedOf,
+  warnedOf,
 } from './author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { namesFilledInBy, TRIGGER_NAME } from '../runtime/run-names';
@@ -369,6 +375,11 @@ function applyConnect(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'connect' }>)
     }
     port = 0;
   }
+  if (portType === 'tool' && !hasTools(source)) {
+    throw new ApplyOpsError(
+      `connect: only an agent has tools — "${op.source_node_id}" (${source.node_type}) is not an orchestr:agent; start the tool edge from one, or leave port_type out to run "${op.target_node_id}" after it`,
+    );
+  }
   // Reject an ineligible tool edge at author time rather than letting it 422 at compile.
   if (portType === 'tool' && !isToolEligibleTarget(target)) {
     throw new ApplyOpsError(
@@ -645,8 +656,13 @@ function isCoordinate(value: unknown): boolean {
   return typeof value === 'number' && Math.abs(value) <= MAX_COORDINATE;
 }
 
-/** The node types a batch sets — what it asks the trigger list about. */
-export function opNodeTypes(ops: readonly ComposeOp[]): string[] {
+/** What judging `ops` on `input` asks the trigger list about: the types they set, and the trigger's own. */
+export function triggerTypesIn(input: WorkflowIR | null, ops: readonly ComposeOp[]): string[] {
+  const own = input ? triggerTypesOf(input as unknown as Record<string, unknown>) : [];
+  return [...own, ...opNodeTypes(ops)];
+}
+
+function opNodeTypes(ops: readonly ComposeOp[]): string[] {
   return ops.flatMap((op) => {
     if (op.op === 'add_node') return [op.node.node_type];
     return op.op === 'update_node' && op.node_type !== undefined ? [op.node_type] : [];
@@ -691,6 +707,23 @@ export function applyOpsDetailed(
   if (tooLarge && !(input && sizeProblem(input))) throw new ApplyOpsError(tooLarge.message);
   layoutNewNodes(ir, ctx.unplaced);
   return { ir, applied };
+}
+
+/** A batch's result, what a save of it says, and what the document it is judged against was warned of. */
+export type JudgedEdit = { ir: WorkflowIR; applied: string[]; known: WarnedOf } & EditVerdict;
+
+/** {@link applyOpsDetailed}, plus what a save of the result says beyond what was `known` of an earlier state of the document, `input` when none is given. */
+export function applyOpsJudged(
+  input: WorkflowIR | null,
+  ops: ComposeOp[],
+  allowedTypes: ReadonlySet<string>,
+  facts: AuthoringFacts,
+  { known, workflowId }: { known?: WarnedOf; workflowId?: string } = {},
+): JudgedEdit {
+  const edited = applyOpsDetailed(input, ops, allowedTypes, facts.offersTrigger);
+  const document = (ir: WorkflowIR): Record<string, unknown> => ir as unknown as Record<string, unknown>;
+  const since = known ?? warnedOf(document(input ?? emptyIr()), facts, workflowId);
+  return { ...edited, known: since, ...verdictSince(since, document(edited.ir), facts, workflowId) };
 }
 
 /**

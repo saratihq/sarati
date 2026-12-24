@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 
+import type { DataSource } from 'typeorm';
+
 import { validateAuthoredIr } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { isRecord } from '../common/json-util';
@@ -15,6 +17,8 @@ import { SdkWebhookProvider } from '../providers/sdk-webhook.provider';
 import { TriggerCatalogService } from '../triggers/trigger-catalog.service';
 import { readTemplates, type LoadedTemplate } from './template-files';
 import { templateNeeds } from './template-requirements';
+
+const NO_VARIABLES = { manager: { query: () => Promise.resolve([]) } } as unknown as DataSource;
 
 const SOURCES: Array<[string, string | null]> = [
   ['shipped', dataFile(__dirname, 'templates')],
@@ -52,7 +56,7 @@ function catalogFor(byInstance: boolean): ComposeCatalogService {
     composio,
     keys,
   );
-  return new ComposeCatalogService(new VectorStore(), triggers, keys);
+  return new ComposeCatalogService(new VectorStore(), triggers, keys, NO_VARIABLES);
 }
 
 function stringsIn(value: unknown): string[] {

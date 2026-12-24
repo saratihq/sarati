@@ -26,9 +26,10 @@ import type { ReviewTestSummary } from '../reviews/review-test.types';
 import { changesAskedFor, liveReviewsOf, staleness, type StaleApproval } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
+import { withSharedNames } from './conflict-names';
 import { withStepsLeftAlone } from './steps-left-alone';
 import { lockWorkflowForWrite } from './workflow-row-lock';
-/** The branch heads a merge was asked for, as whoever asked was shown them; one left out is not checked. */
+/** The branch heads a merge or a test was asked for, as whoever asked was shown them; one left out is not checked. */
 export interface ShownHeads {
   source?: string | null;
   target?: string | null;
@@ -95,8 +96,8 @@ function assertPicksNameHeads({ resolutions, shown, byApiKey }: MergeDecision): 
   });
 }
 
-/** A branch's inherited starting point, carrying the version's number in ITS OWN branch's numbering. */
-export interface ForkPoint {
+/** A version by its own branch and its number there; the branch is null once deleted. */
+export interface NamedVersion {
   version_id: string;
   version_number: number;
   branch: string | null;
@@ -178,7 +179,10 @@ export class BranchService {
     const result = threeWayMerge(ancestorIr, sourceIr, targetIr, resolutions);
     const sides = { ancestor: ancestorIr, source: sourceIr, target: targetIr };
     return {
-      result: { ...result, conflicts: withStepsLeftAlone(result.conflicts, sides, resolutions) },
+      result: {
+        ...result,
+        conflicts: withSharedNames(withStepsLeftAlone(result.conflicts, sides, resolutions), sides),
+      },
       targetIr,
     };
   }
@@ -269,8 +273,8 @@ export class BranchService {
     return branch;
   }
 
-  /** Where a branch starts: the version it INHERITS and that version's own branch (invariant #1 — a fork point is never renumbered). */
-  async forkPointOf(workflowId: string, versionId: string): Promise<ForkPoint | null> {
+  /** What a version is called: its number on ITS OWN branch (invariant #1), also where another branch starts from it. */
+  async namedVersion(workflowId: string, versionId: string): Promise<NamedVersion | null> {
     const rows = await rawQuery<{ version_number: number; branch: string | null }>(
       this.dataSource.manager,
       `SELECT v.version_number::int AS version_number, b.name AS branch
@@ -561,6 +565,17 @@ export class BranchService {
       [headId, versionId],
     );
     return rows.length > 0;
+  }
+
+  /** Whether `target` already holds every change on `source`, so a merge would bring nothing. */
+  async hasAllOf(
+    em: EntityManager,
+    target: WorkflowBranchEntity,
+    source: WorkflowBranchEntity,
+  ): Promise<boolean> {
+    if (!source.headVersionId) return true;
+    if (!target.headVersionId) return false;
+    return this.historyContains(em, target.headVersionId, source.headVersionId);
   }
 
   /** Whether `versionId` was once this branch's own head: on its first-parent line, not merely merged into it. */

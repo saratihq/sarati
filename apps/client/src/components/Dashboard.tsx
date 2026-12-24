@@ -16,6 +16,7 @@ import { InlineError } from "@/components/ui/inline-error";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { composerDisabledHint, useComposerAvailable } from "@/lib/useComposerAvailable";
+import { useOpenExample } from "@/lib/useOpenExample";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 type Filter = "all" | "active" | "paused";
@@ -120,6 +121,39 @@ function FlowMotif() {
         </g>
       ))}
     </svg>
+  );
+}
+
+/** What an empty personal workspace shows: the example first, a workflow of your own second. */
+function ExampleInvitation({ onNew }: { onNew: () => void }) {
+  const example = useOpenExample();
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="flex flex-col items-center pt-14 pb-20 text-center"
+    >
+      <FlowMotif />
+      <h3 className="text-[18px] font-semibold mt-6 mb-1.5" style={{ color: "var(--orchestr-ink)" }}>
+        See a change before it ships
+      </h3>
+      <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+        Run a small example, then review the change waiting for you.
+      </p>
+      <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+        <Button variant="ai" onClick={example.open} pending={example.opening}>
+          {example.opening && (
+            <span aria-hidden className="inline-flex">
+              <SaratiLoader size={14} />
+            </span>
+          )}
+          {example.opening ? "Opening…" : "Open the example"}
+        </Button>
+        <Button variant="secondary" onClick={onNew}>
+          New workflow
+        </Button>
+      </div>
+    </motion.div>
   );
 }
 
@@ -263,7 +297,10 @@ export default function Dashboard() {
         )}
 
         {/* Empty state */}
-        {loaded && !failed && workflows.length === 0 && (
+        {loaded && !failed && workflows.length === 0 && workspace.kind === "personal" && (
+          <ExampleInvitation onNew={() => router.push("/workflows/compose")} />
+        )}
+        {loaded && !failed && workflows.length === 0 && workspace.kind !== "personal" && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -330,7 +367,7 @@ export default function Dashboard() {
                     <>
                       Add steps from the catalog, wire them together, and test the
                       workflow as you go.
-                      {composer ? ` ${composerDisabledHint(composer)}.` : ""}
+                      {composer ? ` ${composerDisabledHint(composer, workspace)}.` : ""}
                     </>
                   )}
                 </p>
@@ -363,7 +400,7 @@ export default function Dashboard() {
                 icon={<Zap size={15} />}
               />
               <StatTile
-                label="Nodes orchestrated"
+                label="Steps"
                 value={approx(stats.nodes)}
                 icon={<Boxes size={15} />}
               />

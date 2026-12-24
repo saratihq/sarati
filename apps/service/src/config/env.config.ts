@@ -281,6 +281,11 @@ export class EnvConfig {
   @Min(1)
   throttleTtlMs = 60_000;
 
+  /** FAILURE_EMAILS_PER_DAY: the most emails about failed workflows this instance sends in any 24 hours; 0 sends none and counts nothing. */
+  @IsInt()
+  @Min(0)
+  failureEmailsPerDay = 20;
+
   /** Requests a minute each person, key or connected agent may send `/mcp`, a person's keys and agents together twice it; 0 is no limit. */
   @IsInt()
   @Min(0)
@@ -951,6 +956,14 @@ export function secretKeyOf(raw: Record<string, string | undefined>): string {
   return raw.SECRET_KEY || INSECURE_SECRET_KEY;
 }
 
+/** Why this instance sends no email about failed workflows and counts none of their runs: it sends no mail at all, or FAILURE_EMAILS_PER_DAY is 0 or its jobs are off; null while it does. */
+export function failureEmailsOff(
+  env: Pick<EnvConfig, 'mailTransport' | 'failureEmailsPerDay' | 'pgBossEnabled'>,
+): 'no_mail' | 'turned_off' | null {
+  if (env.mailTransport.kind === 'none') return 'no_mail';
+  return env.failureEmailsPerDay > 0 && env.pgBossEnabled ? null : 'turned_off';
+}
+
 /** OPEN_SIGNUP as the service reads it, so an operator CLI judges an address as the instance does. */
 export function openSignupOf(raw: Record<string, string | undefined>): boolean {
   return asBool(raw.OPEN_SIGNUP, false);
@@ -1009,6 +1022,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
       frontendUrl: raw.FRONTEND_URL || DEFAULT_CLIENT_ORIGIN,
       throttleLimit: asInt('THROTTLE_LIMIT', raw.THROTTLE_LIMIT, 60),
       throttleTtlMs: asInt('THROTTLE_TTL_MS', raw.THROTTLE_TTL_MS, 60_000),
+      failureEmailsPerDay: asInt('FAILURE_EMAILS_PER_DAY', raw.FAILURE_EMAILS_PER_DAY?.trim(), 20),
       mcpCallsPerMinute: asInt('MCP_CALLS_PER_MINUTE', raw.MCP_CALLS_PER_MINUTE, 240),
     }).filter(([, v]) => v !== undefined),
   );

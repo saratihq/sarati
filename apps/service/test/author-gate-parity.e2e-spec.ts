@@ -200,7 +200,7 @@ describe('author-gate ↔ compiler parity (e2e, isolated DB, mock auth)', () => 
     detail: `Node "start" is this workflow's trigger, but "${type}" is not a known trigger type — pick one from the trigger picker, or search the catalog for kind "trigger" and copy its exact "type"; the built-in ones are orchestr:trigger, orchestr:webhook, orchestr:schedule, orchestr:chat, orchestr:tool_trigger. As it is, the trigger never fires.`,
   });
   const languageRefusal = (language: unknown): string =>
-    `Code node "calc" has "language": ${JSON.stringify(language)}, which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`;
+    `The Code step "calc" has "language": ${JSON.stringify(language)}, which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`;
   const withCode = (parameters: Record<string, unknown>): Record<string, unknown> =>
     doc(
       'code languages',

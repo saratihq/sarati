@@ -38,6 +38,19 @@ export function rememberOpener(): (to?: HTMLElement | null) => void {
   };
 }
 
+let leaving = false;
+
+/** For a press whose page gives way to another: {@link takeFocusOver} there puts the focus on what stands in its place. */
+export function leaveFocusTo(): void {
+  leaving = document.activeElement !== document.body;
+}
+
+/** Focuses `at` once, on the page a press called {@link leaveFocusTo} for, unless something there has the focus. */
+export function takeFocusOver(at: HTMLElement | null): void {
+  if (leaving && document.activeElement === document.body) at?.focus();
+  leaving = false;
+}
+
 /** As a `ref`: focus inside `at` goes to what is around it as `at` is taken off the page, which would have it otherwise. */
 export function leaveFocusAround(at: HTMLElement | null): () => void {
   const around = at?.parentElement;

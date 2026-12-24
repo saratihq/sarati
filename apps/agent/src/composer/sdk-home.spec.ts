@@ -17,6 +17,7 @@ import { exitedPid, markHome, plantTranscript } from '../testing/transcripts';
 import {
   AGENT_INSTALL,
   INSTALL_MARKER,
+  isolatedSdk,
   sdkHomeIn,
   sdkHomesIn,
   threadStoreOf,
@@ -60,6 +61,23 @@ describe("the composer's SDK home", () => {
     expect(homeIn('/home/someone', null)).not.toBe(homeIn('/home/someone', 'postgres://app:p@db/sarati'));
     expect(sdkHomeIn('/home/someone', 'memory')).not.toBe(sdkHomeIn('/home/someone', 'memory', '/srv/other'));
     expect(homeIn('/home/someone', null).startsWith(`${sdkHomesIn('/home/someone')}/`)).toBe(true);
+  });
+
+  it("hands on the address the agent's environment names for Claude, and none for an empty one", () => {
+    const before = process.env.ANTHROPIC_BASE_URL;
+    const handedOn = (address: string): string | undefined => {
+      process.env.ANTHROPIC_BASE_URL = address;
+      return isolatedSdk('/home', 'sk-test').env?.ANTHROPIC_BASE_URL;
+    };
+    try {
+      expect(['https://gateway.example.com', ''].map(handedOn)).toEqual([
+        'https://gateway.example.com',
+        undefined,
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
+      else process.env.ANTHROPIC_BASE_URL = before;
+    }
   });
 
   it("as a real agent boots: sweeps its own idle transcripts and deletes another home only when its agent no longer runs and has not marked it for 30 days, never a running agent's or one it cannot signal, a recently marked one's, an unreadable or malformed one's, an unmarked one's or the Claude Code history beside them", async () => {

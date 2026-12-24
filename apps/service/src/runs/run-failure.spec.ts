@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import { withoutStepLog } from './run-failure';
+import { toldFailure, toldRunError, withoutStepLog } from './run-failure';
 
 describe('withoutStepLog', () => {
   it('keeps a failed run’s message, status, handle and limit, and drops everything else it carries', () => {
@@ -29,5 +29,71 @@ describe('withoutStepLog', () => {
     const fault = new Error('connection lost');
     expect(withoutStepLog(full)).toBe(full);
     expect(withoutStepLog(fault)).toBe(fault);
+  });
+});
+
+const APP_TEXT = 'invoice 4711 of ada@example.com was refused';
+const LIMIT =
+  'Run limit reached: this run took 5 steps, the most one run may take in this workspace. An operator can raise RUN_MAX_STEPS.';
+
+describe('toldRunError', () => {
+  it.each([
+    ['no error', null, { failed: null }, null],
+    [
+      'the step that failed',
+      APP_TEXT,
+      { failed: { id: 'n1', name: 'Send invoice' } },
+      'Step "Send invoice" failed',
+    ],
+    ['a run limit, whichever step it ended', LIMIT, { failed: { id: 'n1', name: 'Send invoice' } }, LIMIT],
+    ['a refusal before any step', "Workflow can't run: a loop", undefined, "Workflow can't run: a loop"],
+  ])('says %s', (_what, error, took, told) => {
+    expect(toldRunError(error, took)).toBe(told);
+  });
+
+  it.each([
+    ['no step failed', APP_TEXT, { failed: null }],
+    ['no step was taken', APP_TEXT, undefined],
+    [
+      'a step was taken and its words start like a refusal',
+      `Workflow can't run: ${APP_TEXT}`,
+      { failed: null },
+    ],
+    ['its words start like a limit and name none', `Run limit reached: ${APP_TEXT}`, { failed: null }],
+  ])('says only that it did not finish when %s', (_what, error, took) => {
+    expect(toldRunError(error, took)).toBe('The run did not finish. Someone signed in can see why.');
+  });
+});
+
+describe('toldFailure', () => {
+  const nameOf = (id: string): string => (id === 'n1' ? 'Send invoice' : id);
+  const ended = (details: Record<string, unknown>, message = APP_TEXT): DomainError =>
+    toldFailure(new DomainError(message, 422, { run_id: 'r1', ...details }), nameOf) as DomainError;
+
+  it('names the step that failed and drops the rest, its own code too', () => {
+    const told = ended({ failed_node_id: 'n1', steps: [{ error: APP_TEXT }], code: 'vendor_code' });
+    expect([told.message, told.status, told.details]).toEqual([
+      'Step "Send invoice" failed',
+      422,
+      { code: 'run_failed', run_id: 'r1', failed_node_id: 'n1' },
+    ]);
+  });
+
+  it('names no step where none ended it', () => {
+    expect(ended({}).details).toEqual({ code: 'run_failed', run_id: 'r1', failed_node_id: null });
+    expect(ended({}).message).not.toContain(APP_TEXT);
+  });
+
+  it.each(['run_limit_reached', 'run_cancelled', 'run_exists', 'compile_failed', 'variables_not_set'])(
+    'keeps the words of %s, without the steps',
+    (code) => {
+      const told = ended({ code, steps: [{ error: APP_TEXT }] }, 'Ours');
+      expect([told.message, told.details]).toEqual(['Ours', { run_id: 'r1', code }]);
+    },
+  );
+
+  it('leaves an error of no run, and one that is no refusal, as they were', () => {
+    for (const other of [new DomainError('Not found', 404), new Error('connection lost')])
+      expect(toldFailure(other, nameOf)).toBe(other);
   });
 });

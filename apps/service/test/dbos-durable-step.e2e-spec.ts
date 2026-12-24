@@ -174,7 +174,7 @@ describe('DBOS durable execution (Phase 1b)', () => {
     const runId = `scoped-${randomBytes(4).toString('hex')}`;
 
     const before = requestCount;
-    await runs.run(plan(), { externalUserId: 'alice', runId });
+    await runs.run(plan(), { externalUserId: 'alice', runId, startedBy: null });
     expect(requestCount).toBe(before + 1);
 
     // Alice can poll her run; the same id under Bob resolves NOTHING (no IDOR).
@@ -184,12 +184,13 @@ describe('DBOS durable execution (Phase 1b)', () => {
       orgWide: true,
       orgIds: [],
       pinned: false,
+      teamKey: null,
     });
     expect((await runs.getRun(runId, access('alice'))).status).toBe('completed');
     expect((await runs.getRun(runId, access('bob'))).status).toBe('not_found');
 
     // Bob reusing Alice's run_id executes FRESH — no cross-user idempotency collision.
-    await runs.run(plan(), { externalUserId: 'bob', runId });
+    await runs.run(plan(), { externalUserId: 'bob', runId, startedBy: null });
     expect(requestCount).toBe(before + 2);
   }, 30_000);
 
@@ -209,7 +210,14 @@ describe('DBOS durable execution (Phase 1b)', () => {
     const sleepPlan: RunPlan = { id: 'sleep-plan', nodes: [{ kind: 'delay', id: 'pause', ms: 61_000 }] };
     await runtime.startDurably(runPlanToDag(sleepPlan), { externalUserId: 'alice', runId: scoped });
 
-    const alice: RunAccess = { userId: 'alice', activeOrgId: null, orgWide: true, orgIds: [], pinned: false };
+    const alice: RunAccess = {
+      userId: 'alice',
+      activeOrgId: null,
+      orgWide: true,
+      orgIds: [],
+      pinned: false,
+      teamKey: null,
+    };
     await expect(runs.sendEvent(runId, 'orchestr:timer:pause', {}, alice)).rejects.toMatchObject({
       status: 409,
       details: { code: 'timer_wait' },

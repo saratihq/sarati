@@ -82,7 +82,8 @@ const trace = debuglog('code-sandbox');
 // Left unfinished for the next boot, as a crash leaves it.
 const unfinished = (): Promise<never> => new Promise<never>(() => undefined);
 
-function workerExecArgv(): string[] {
+/** What a thread needs to load its file: a TypeScript loader where this build runs from source. */
+export function workerExecArgv(): string[] {
   return extname(__filename) === '.ts' ? ['-r', require.resolve('ts-node/register/transpile-only')] : [];
 }
 
@@ -91,12 +92,12 @@ function serializeInput(input: CodeInput): string {
   try {
     json = JSON.stringify({ steps: input.steps, trigger: input.trigger });
   } catch (err) {
-    throw new DomainError(`Code node input is not serializable: ${errorMessage(err)}`);
+    throw new DomainError(`The Code step's input is not serializable: ${errorMessage(err)}`);
   }
   const bytes = Buffer.byteLength(json, 'utf8');
   if (bytes > CODE_INPUT_LIMIT_BYTES) {
     throw new DomainError(
-      `Code node input is too large — ${Math.ceil(bytes / 1024)}KB exceeds the ${
+      `The Code step's input is too large — ${Math.ceil(bytes / 1024)}KB exceeds the ${
         CODE_INPUT_LIMIT_BYTES / 1024
       }KB a Code step can take in. Have earlier steps return less data.`,
     );
@@ -149,14 +150,14 @@ class Sandbox {
     let markExited!: () => void;
     this.exited = new Promise((resolve) => (markExited = resolve));
     this.worker.on('message', (message: SandboxMessage) => this.onMessage(message));
-    this.worker.on('messageerror', (err) => this.fail(`Code node failed: ${errorMessage(err)}`));
-    this.worker.on('error', (err) => this.fail(`Code node failed: ${errorMessage(err)}`));
+    this.worker.on('messageerror', (err) => this.fail(`The Code step failed: ${errorMessage(err)}`));
+    this.worker.on('error', (err) => this.fail(`The Code step failed: ${errorMessage(err)}`));
     this.worker.on('exit', (code) => {
       markExited();
-      this.fail(`Code node failed: the sandbox stopped (exit code ${code})`);
+      this.fail(`The Code step failed: the sandbox stopped (exit code ${code})`);
     });
     this.startTimer = setTimeout(
-      () => this.fail(`Code node failed: the sandbox did not start within ${startLimitMs / 1000}s`),
+      () => this.fail(`The Code step failed: the sandbox did not start within ${startLimitMs / 1000}s`),
       startLimitMs,
     ).unref();
   }
@@ -197,7 +198,7 @@ class Sandbox {
     const pending = this.pending;
     if (!pending) return;
     pending.timer = setTimeout(
-      () => this.fail(`Code node timed out after ${pending.timeoutMs}ms`),
+      () => this.fail(`The Code step timed out after ${pending.timeoutMs}ms`),
       pending.timeoutMs,
     ).unref();
     this.worker.postMessage(pending.job);
@@ -269,7 +270,7 @@ export class CodeRunner implements OnModuleInit {
     try {
       return JSON.parse(outcome.json) as unknown;
     } catch (err) {
-      throw new DomainError(`Code node failed: ${errorMessage(err)}`);
+      throw new DomainError(`The Code step failed: ${errorMessage(err)}`);
     }
   }
 
@@ -291,7 +292,7 @@ export class CodeRunner implements OnModuleInit {
       sandbox = this.sandboxFor();
     } catch (err) {
       this.slots.give();
-      return { error: `Code node failed: ${errorMessage(err)}` };
+      return { error: `The Code step failed: ${errorMessage(err)}` };
     }
     try {
       return await sandbox.run(job, timeoutMs);

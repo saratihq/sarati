@@ -6,7 +6,7 @@ import {
   applyOpsDetailed,
   emptyIr,
   LAYOUT,
-  opNodeTypes,
+  triggerTypesIn,
   parseOp,
   type ComposeOp,
 } from './apply-ops';
@@ -280,9 +280,22 @@ describe('applyOps', () => {
       expect(added(UNREAD('listing_unavailable'))).toEqual({});
     });
 
-    it('asks the trigger list about every type a batch sets, and nothing else', () => {
+    it('asks the trigger list about every type a batch sets and the trigger there is, and nothing else', () => {
+      const draft = applyOps(
+        null,
+        ops({ op: 'add_node', node: { id: 'post', node_type: 'slack.send_channel_message' } }),
+        ALLOWED,
+      );
+      draft.nodes.push({
+        ...draft.nodes[0]!,
+        id: 'inbox',
+        node_type: 'gmail.new_label',
+        metadata: { trigger: true },
+      });
+      expect(triggerTypesIn(draft, [])).toEqual(['gmail.new_label']);
       expect(
-        opNodeTypes(
+        triggerTypesIn(
+          null,
           ops(
             { op: 'add_node', node: { id: 'post', node_type: 'slack.send_channel_message' } },
             { op: 'update_node', node_id: 'trigger', node_type: 'gmail.new_email' },
@@ -695,6 +708,26 @@ describe('applyOps', () => {
         ),
       ).toThrow(/tool edge's target must be an action/);
     });
+
+    it.each(['orchestr:trigger', 'http.send_request'])(
+      'REJECTS a tool edge from %s, which is no agent, and still takes a saved one away',
+      (type) => {
+        const pair = applyOps(
+          null,
+          ops(
+            { op: 'add_node', node: { id: 'from', node_type: type } },
+            { op: 'add_node', node: { id: 'notify', node_type: 'slack.send_channel_message' } },
+          ),
+          new Set([...AGENT_ALLOWED, type]),
+        );
+        const wire = { source_node_id: 'from', target_node_id: 'notify', port_type: 'tool' as const };
+        expect(() => applyOps(pair, ops({ op: 'connect', ...wire }), AGENT_ALLOWED)).toThrow(
+          `connect: only an agent has tools — "from" (${type}) is not an orchestr:agent; start the tool edge from one, or leave port_type out to run "notify" after it`,
+        );
+        const saved = { ...pair, edges: [{ id: 'e', source_port: 0, target_port: 0, ...wire }] };
+        expect(applyOps(saved, ops({ op: 'disconnect', ...wire }), AGENT_ALLOWED).edges).toEqual([]);
+      },
+    );
 
     // Tool-eligibility keys off the EXACT orchestr:* control type, never a substring: an app
     // action merely CONTAINING "if"/"set"/"merge"/"code" is still an action the agent can call.

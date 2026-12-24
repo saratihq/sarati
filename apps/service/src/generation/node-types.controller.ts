@@ -20,7 +20,7 @@ import { SdkWebhookProvider } from '../providers/sdk-webhook.provider';
 
 import { CONTROL_NODE_SCHEMAS } from './control-node-types';
 import { ENGINE_COLLECTIONS, VectorStore } from './vector-store';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 
 /** Request for an SDK action's live option picker (the inspector dropdown). */
 class NodeTypeOptionsDto {
@@ -55,6 +55,7 @@ export class NodeTypesController {
   ) {}
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('node-types')
   list(): { node_types: CatalogEntry[] } {
     return {
@@ -63,6 +64,7 @@ export class NodeTypesController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('node-types/:nodeType')
   detail(@Param('nodeType') nodeType: string): DetailedCatalogEntry {
     const entry = this.entriesFor().find(({ row }) => row.type === nodeType);

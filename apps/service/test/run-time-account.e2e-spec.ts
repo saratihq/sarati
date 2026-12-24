@@ -137,11 +137,11 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     app
       .get(ConnectionsService)
       .createOAuth2(owner, 'gmail', { access_token: token, token_type: 'Bearer', raw: {} });
-  const readiness = async (environmentId?: string) =>
+  const readiness = async (environmentId?: string, shown?: string) =>
     (
       await http()
         .get(`/api/workflows/${wf}/reviews/${review}/test/readiness`)
-        .query(environmentId ? { environment_id: environmentId } : {})
+        .query({ environment_id: environmentId, source_version_id: shown })
         .expect(200)
     ).body as { environment: { name: string } | null; blocked: Array<Record<string, unknown>> };
   const testBranch = (body: Record<string, unknown> = {}) =>
@@ -293,6 +293,51 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     expect(refused.body.code).toBe('environment_slots_empty');
     expect(await reviewRuns()).toBe(before);
     expect(sent).toEqual([]);
+  });
+
+  it('before it runs, only the steps of the version on the card are named, never one a colleague added since', async () => {
+    const commit = async (doc: Record<string, unknown>): Promise<string> =>
+      (
+        await http()
+          .post(`/api/workflows/${wf}/commit`)
+          .send({ workflow_json: doc, branch: 'add-email' })
+          .expect(201)
+      ).body.id as string;
+    const shown = await commit(withEmailStep());
+    const theirs = withEmailStep();
+    const second = node(
+      'copy_ops',
+      'Copy to ops',
+      'gmail.send_email',
+      { to: 'ops@e2e.local', subject: 's', body: 'b' },
+      900,
+    );
+    const newest = await commit({
+      ...theirs,
+      nodes: [...(theirs.nodes as unknown[]), second],
+      edges: [...(theirs.edges as unknown[]), edge('e3', 'send_report', 'copy_ops')],
+    });
+    const named = async (version?: string) =>
+      (await readiness(production, version)).blocked.map((step) => step.node_id);
+
+    try {
+      expect(await named(shown)).toEqual(['send_report']);
+      expect(await named(newest)).toEqual(['send_report', 'copy_ops']);
+      expect(await named()).toEqual(['send_report', 'copy_ops']);
+
+      const other = await http().post('/api/deploy').send({ workflow_json: mainDoc() }).expect(201);
+      const elsewhere = await http()
+        .get(`/api/workflows/${other.body.workflow_id as string}/branches/main/head`)
+        .expect(200);
+      for (const id of [elsewhere.body.head.version_id as string, randomUUID(), 'nope']) {
+        await http()
+          .get(`/api/workflows/${wf}/reviews/${review}/test/readiness`)
+          .query({ source_version_id: id })
+          .expect(404);
+      }
+    } finally {
+      await commit(withEmailStep());
+    }
   });
 
   it('with production’s Gmail slot filled it goes green and runs as the slot’s owner', async () => {
@@ -550,7 +595,9 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
       ],
     });
     const dispatch = (plan: DagPlan) =>
-      app.get(RunsService).runExecutable(plan, { externalUserId: me, initialScope: { trigger: {} } });
+      app
+        .get(RunsService)
+        .runExecutable(plan, { externalUserId: me, startedBy: null, initialScope: { trigger: {} } });
 
     modelKeys.length = 0;
     await dispatch(think());
@@ -580,6 +627,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     const dispatch = (plan: DagPlan) =>
       app.get(RunsService).runExecutable(plan, {
         externalUserId: me,
+        startedBy: null,
         environment: 'production',
         environmentId: production,
         initialScope: { trigger: {} },

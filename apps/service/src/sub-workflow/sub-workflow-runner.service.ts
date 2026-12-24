@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { getHeapStatistics } from 'node:v8';
 
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import { LRUCache } from 'lru-cache';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
@@ -9,12 +11,14 @@ import { errorMessage } from '../common/error-message';
 import { isIdShape } from '../database/ids';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
+import { isValueMissing } from '../environments/run-values';
 import type { WorkflowIR } from '../ir/models';
 import { OrgsService } from '../orgs/orgs.service';
 import { RunsService } from '../runs/runs.service';
 import { MAX_SUB_WORKFLOW_DEPTH } from '../runtime/base-plan-interpreter';
 import { pausesForEvent } from '../runtime/event-wait';
 import { stepOutputSize } from '../runtime/step-output-cap';
+import { heldBytes, startHeldBytes } from '../runtime/stored-data';
 import {
   calledLoopTooLarge,
   type SubWorkflowCall,
@@ -27,6 +31,15 @@ import { answersWithRounds, extractChatReply } from '../runtime/terminal-output'
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { WorkflowToolContractService } from '../workflows/workflow-tool-contract.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
+
+/** The part of the service's heap that called versions may take between their calls. */
+const KEPT_HEAP_SHARE = 1 / 16;
+
+/** A version as its calls run it. */
+interface CalledVersion {
+  ir: WorkflowIR;
+  plan: DagPlan;
+}
 
 /**
  * The ONE way a workflow runs inside another — an AI agent picking it as a
@@ -44,6 +57,14 @@ import { EnvPointersService } from '../workflows/env-pointers.service';
 @Injectable()
 export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit {
   private readonly logger = new Logger(SubWorkflowRunnerService.name);
+  // By version id: what a version says never changes once it is saved, but for where its steps are drawn.
+  private readonly versions = new LRUCache<string, CalledVersion, WorkflowEntity>({
+    maxSize: Math.floor(getHeapStatistics().heap_size_limit * KEPT_HEAP_SHARE),
+    sizeCalculation: ({ ir, plan }) => startHeldBytes({ plan }, false) + (heldBytes(ir) ?? 0),
+    fetchMethod: (versionId, _stale, { context }) => this.loadVersion(versionId, context),
+    // One dropped for others while it loads still answers those who wait for it.
+    ignoreFetchAbort: true,
+  });
 
   constructor(
     private readonly runs: RunsService,
@@ -80,36 +101,9 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
         `Sub-workflow "${wf.name}" has no live version in the "${ctx.environment ?? 'production'}" environment — promote it there first.`,
       );
     }
-    const version = await em.findOne(WorkflowVersionEntity, { where: { id: versionId } });
-    const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
-    if (!ir) throw new DomainError(`Sub-workflow "${wf.name}" has no runnable version document.`);
-
-    // Being callable is OPT-IN, and asserted against the document about to run rather than a
-    // separately-resolved one — the same requirement MCP `invoke` makes of an external caller
-    // . A workflow nobody declared callable is not one to call by accident.
-    if (!contractOfDocument(ir, wf.name)) {
-      throw new DomainError(
-        `Sub-workflow "${wf.name}" doesn't declare itself callable, so it can't be called from another workflow. ` +
-          'Open it, set its trigger to "Called by another workflow", and give it a name and description.',
-      );
-    }
-
-    // Compile with the self-ref guard armed on the SUB-workflow's own id — the run-time
-    // backstop for a self-reference already stored in a version document.
-    let plan: DagPlan;
-    try {
-      plan = this.compiler.compile(ir, wf.id);
-    } catch (err) {
-      throw new DomainError(`Sub-workflow "${wf.name}" can't run: ${errorMessage(err)}`);
-    }
-
-    // The call runs synchronously inside ONE durable step of the caller, so it can't park for a
-    // human: a `wait_for_event` has no waiter to resume and would hang to timeout. Reject up front.
-    if (pausesForEvent(plan)) {
-      throw new DomainError(
-        `Sub-workflow "${wf.name}" can't be called from another workflow — it pauses for human input (a "wait for event" step), which the calling step can't resume. Remove the wait, or call it another way.`,
-      );
-    }
+    const { ir, plan } = await this.versions.forceFetch(versionId, { context: wf });
+    // Asked of a kept one again, as the workflow's name may be a part of what it declares.
+    assertCallable(wf, ir);
 
     // Audit trail for a side-effecting shared-slot feature: what ran, which version, and as whom.
     this.logger.log(
@@ -117,7 +111,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
         `as user=${ctx.externalUserId} env=${ctx.environment ?? 'default'}` +
         (ctx.budgetCharged ? '' : ` budget_left=${ctx.budget.remaining}`),
     );
-    const result = await this.runs.runSubWorkflowNested(plan, {
+    const started = this.runs.runSubWorkflowNested(plan, {
       externalUserId: ctx.externalUserId,
       runId: childRunId(ctx.parentRunId, ctx.callKey),
       workflowId: wf.id,
@@ -140,6 +134,10 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       limits: ctx.limits,
       meter: ctx.meter,
       calledRunsData: ctx.calledRunsData,
+      variables: { callers: ctx.variables, orgId: wf.orgId },
+    });
+    const result = await started.catch((err: unknown) => {
+      throw isValueMissing(err) ? cannotRun(wf, err) : err;
     });
 
     // The tool result is the terminal-node output, by the SAME rule the chat intake uses —
@@ -149,6 +147,33 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       throw calledLoopTooLarge();
     }
     return answer;
+  }
+
+  private async loadVersion(versionId: string, wf: WorkflowEntity): Promise<CalledVersion> {
+    const version = await this.dataSource.manager.findOne(WorkflowVersionEntity, {
+      where: { id: versionId },
+    });
+    const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
+    if (!ir) throw new DomainError(`Sub-workflow "${wf.name}" has no runnable version document.`);
+    assertCallable(wf, ir);
+
+    // Compile with the self-ref guard armed on the SUB-workflow's own id — the run-time
+    // backstop for a self-reference already stored in a version document.
+    let plan: DagPlan;
+    try {
+      plan = this.compiler.compileCalled(ir, wf.id);
+    } catch (err) {
+      throw cannotRun(wf, err);
+    }
+
+    // The call runs synchronously inside ONE durable step of the caller, so it can't park for a
+    // human: a `wait_for_event` has no waiter to resume and would hang to timeout. Reject up front.
+    if (pausesForEvent(plan)) {
+      throw new DomainError(
+        `Sub-workflow "${wf.name}" can't be called from another workflow — it pauses for human input (a "wait for event" step), which the calling step can't resume. Remove the wait, or call it another way.`,
+      );
+    }
+    return { ir, plan };
   }
 
   /**
@@ -178,6 +203,20 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
   private async personalOrgOf(em: EntityManager, userId: string): Promise<string | null> {
     return isIdShape(userId) ? ((await this.orgs.personalOrgOf(em, userId))?.id ?? null) : null;
   }
+}
+
+// Being callable is OPT-IN, and asserted against the document about to run rather than a separately-resolved one —
+// the same requirement MCP `invoke` makes of an external caller.
+function assertCallable(wf: WorkflowEntity, ir: WorkflowIR): void {
+  if (contractOfDocument(ir, wf.name)) return;
+  throw new DomainError(
+    `Sub-workflow "${wf.name}" doesn't declare itself callable, so it can't be called from another workflow. ` +
+      'Open it, set its trigger to "Called by another workflow", and give it a name and description.',
+  );
+}
+
+function cannotRun(wf: WorkflowEntity, err: unknown): DomainError {
+  return new DomainError(`Sub-workflow "${wf.name}" can't run: ${errorMessage(err)}`);
 }
 
 /**

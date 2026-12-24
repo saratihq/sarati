@@ -54,7 +54,7 @@ function outputOf(json: unknown, limitBytes: number): SandboxOutcome {
   const bytes = Buffer.byteLength(json, 'utf8');
   if (bytes > limitBytes) {
     return {
-      error: `Code node returned too much data — ${Math.ceil(bytes / 1024)}KB exceeds the ${Math.round(
+      error: `The Code step returned too much data — ${Math.ceil(bytes / 1024)}KB exceeds the ${Math.round(
         limitBytes / 1024,
       )}KB output limit. Return a summary or a reference instead of the full payload.`,
     };
@@ -108,7 +108,7 @@ class Sandbox {
       ({ outcome, fault } = await this.evaluate(context, runtime, job));
     } catch (err) {
       fault = this.capped(errorMessage(err));
-      outcome = { error: `Code node failed: ${fault}` };
+      outcome = { error: `The Code step failed: ${fault}` };
     } finally {
       try {
         context.dispose();
@@ -138,7 +138,7 @@ class Sandbox {
     if (evalResult.error) {
       const message = this.messageOf(context, evalResult.error);
       evalResult.error.dispose();
-      return { outcome: { error: `Code node failed to compile: ${message}` } };
+      return { outcome: { error: `The Code step failed to compile: ${message}` } };
     }
     const promise = evalResult.value;
     try {
@@ -146,7 +146,7 @@ class Sandbox {
       if (drained.error) {
         const message = this.messageOf(context, drained.error);
         drained.error.dispose();
-        return { outcome: { error: `Code node threw: ${message}` }, fault: message };
+        return { outcome: { error: `The code stopped with an error: ${message}` }, fault: message };
       }
       const state = context.getPromiseState(promise);
       if (state.type === 'fulfilled') {
@@ -157,7 +157,7 @@ class Sandbox {
       if (state.type === 'rejected') {
         const message = this.messageOf(context, state.error);
         state.error.dispose();
-        return { outcome: { error: `Code node threw: ${message}` } };
+        return { outcome: { error: `The code stopped with an error: ${message}` } };
       }
       return {};
     } finally {

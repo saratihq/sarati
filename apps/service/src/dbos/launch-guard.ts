@@ -7,12 +7,13 @@ import type { DataSource } from 'typeorm';
 
 import { errorMessage } from '../common/error-message';
 import type { EnvConfig } from '../config/env.config';
-import { rawMutateReturning } from '../database/raw-query';
+import { rawQuery } from '../database/raw-query';
 import { UNFINISHED_RUNS_MAX_BYTES } from '../entitlements/run-limits';
 import { HeldData } from '../runtime/held-data';
 import { descendantsInFlight } from '../runtime/run-recorder.service';
 import { sizeText } from '../runtime/size-text';
 import { HELD_PER_RUN, heldSql, StoredStartCost } from '../runtime/stored-data';
+import { UncleanEnds } from '../runtime/unclean-ends';
 import { endNotResumable, LOCK_TIMEOUT_MS, noneBeforeFirstLaunch } from './recovery-guard';
 import { recoveryIdentityOf, type RecoveryIdentity } from './recovery-identity';
 import { RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
@@ -41,7 +42,9 @@ function fromLoadingARun(err: unknown): boolean {
   return fromLoadingARun(err.cause);
 }
 
-const OWN_PENDING = `w.status = 'PENDING' AND w.executor_id = $1 AND w.application_version = $2 AND w.name = ANY($3)`;
+const OWN = `w.executor_id = $1 AND w.application_version = $2 AND w.name = ANY($3)`;
+// One taken up again waits in DBOS's own queue until the launch.
+const OWN_PENDING = `w.status IN ('PENDING', 'ENQUEUED') AND ${OWN}`;
 
 interface PendingRun {
   id: string;
@@ -65,6 +68,7 @@ export class LaunchGuard {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly held: HeldData,
+    private readonly ends: UncleanEnds,
     config: ConfigService<{ env: EnvConfig }, true>,
   ) {
     const env = config.get('env', { infer: true });
@@ -75,7 +79,8 @@ export class LaunchGuard {
 
   /** Marks this start as one that has not lasted yet, then ends the runs there is no room for. */
   async beforeLaunch(): Promise<void> {
-    const failed = await this.startsThatFailed();
+    const failed = await this.ends.begin(LOCK_TIMEOUT_MS);
+    this.marked = true;
     const pool = new Pool({
       connectionString: this.systemUrl,
       max: 1,
@@ -87,6 +92,7 @@ export class LaunchGuard {
     pool.on('error', (err) => this.logger.warn(`The launch guard lost a connection: ${errorMessage(err)}`));
     const client = await DBOSClient.create({ systemDatabaseUrl: this.systemUrl, systemDatabasePool: pool });
     try {
+      await this.takeUpAgain(pool, client);
       for (const run of await this.pending(pool)) {
         if (!(await this.tooDeep(pool, run))) continue;
         const why = `its start (${sizeText(run.start)} stored) is too deep, or in too many pieces, to load again`;
@@ -106,7 +112,13 @@ export class LaunchGuard {
     this.lasting.unref();
   }
 
-  /** This start lasted, or is being stopped: the next one finds none that failed. */
+  /** This start is told to stop: whatever ends it now, the next one counts neither it nor what was running. */
+  async toldToStop(): Promise<void> {
+    await this.ends.toldToStop();
+    await this.lasted();
+  }
+
+  /** This start lasted: the next one finds none that failed. */
   async lasted(): Promise<void> {
     clearTimeout(this.lasting);
     if (!this.marked) return;
@@ -120,27 +132,44 @@ export class LaunchGuard {
     }
   }
 
-  /** This start failed for `err`: the next one counts it only when loading a run can have been why. */
+  /** This start failed for `err`: the next one counts it, and what was running, only when loading a run can have been why. */
   async failed(err: unknown): Promise<void> {
     if (fromLoadingARun(err)) return;
     let late: NodeJS.Timeout | undefined;
     const enough = new Promise<void>((resolve) => (late = setTimeout(resolve, SAY_FAILED_MS)));
-    await Promise.race([this.lasted(), enough]);
+    await Promise.race([this.toldToStop(), enough]);
     clearTimeout(late);
-  }
-
-  // How many starts before this one, in a row, ended before they lasted.
-  private async startsThatFailed(): Promise<number> {
-    const [row] = await rawMutateReturning<{ failed: number }>(
-      this.dataSource.manager,
-      `UPDATE instance_state SET unsettled_starts = unsettled_starts + 1 RETURNING unsettled_starts - 1 AS failed`,
-    );
-    this.marked = true;
-    return row?.failed ?? 0;
   }
 
   private get own(): unknown[] {
     return [this.identity.executorId, this.identity.applicationVersion, [...RUN_PLAN_WORKFLOWS]];
+  }
+
+  // The runs an earlier version let DBOS give up after 101 starts, but for one whose row has ended: that is retention's to delete, and nothing may take it up in between.
+  private async takeUpAgain(pool: Pool, client: DBOSClient): Promise<void> {
+    const givenUp = await pool
+      .query<{ id: string }>(
+        `SELECT w.workflow_uuid AS id FROM dbos.workflow_status w
+          WHERE w.status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' AND ${OWN}`,
+        this.own,
+      )
+      .then(({ rows }) => rows.map(({ id }) => id), noneBeforeFirstLaunch);
+    if (givenUp.length === 0) return;
+    const unfinished = await rawQuery<{ id: string }>(
+      this.dataSource.manager,
+      `SELECT id FROM runtime_runs WHERE id = ANY($1) AND status IN ('running', 'waiting')`,
+      [givenUp],
+    );
+    for (const { id } of unfinished) {
+      try {
+        await client.resumeWorkflow(id);
+        this.logger.log(`Run ${id} goes on: an earlier version had given it up after 101 starts`);
+      } catch (err) {
+        this.logger.warn(
+          `Couldn't take up run ${id}, which an earlier version had given up: ${errorMessage(err)}`,
+        );
+      }
+    }
   }
 
   private pending(pool: Pool): Promise<PendingRun[]> {

@@ -141,6 +141,7 @@ export class ComposerService implements BeforeApplicationShutdown {
 
     session.busy = true;
     session.turnBaseIr = canvas;
+    session.turnKnown = null;
     try {
       // Freshest caller credentials win — tool calls run AS the user.
       refreshCaller(session, caller);

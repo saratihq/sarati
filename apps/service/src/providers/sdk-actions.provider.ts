@@ -20,6 +20,7 @@ import { IdempotencyHttpClient } from './idempotency-http-client';
 import { DryRunHttpClient } from './dry-run-http-client';
 import { withheldWrite } from './dry-run-marker';
 import { PlatformKeysService } from '../platform/platform-keys.service';
+import { causedBy } from '../tracing/load';
 import { resolveSdkAuthHandle, type SdkAuthContext } from './sdk-auth';
 import type { RunActionInput, RunActionResult } from './managed-integration-provider';
 
@@ -133,7 +134,7 @@ export class SdkActionsProvider {
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
     const limit = monthlyLimitOf(err);
     const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? undefined;
-    return new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details);
+    return causedBy(new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details), err);
   }
 }
 

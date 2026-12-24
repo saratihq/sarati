@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { ILike, In, type DataSource } from 'typeorm';
 
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import { connectionRequirements } from '../compose/author-validation';
@@ -13,7 +14,7 @@ import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entit
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { WorkflowVersionTagEntity } from '../database/entities/workflow-version-tag.entity';
-import type { ActivationHealth } from '../triggers/activation-health';
+import { type ActivationHealth, healthToldToTeam, type TeamToldHealth } from '../triggers/activation-health';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import { BranchService } from './branch.service';
 import { EnvPointersService, type EnvPointerView } from './env-pointers.service';
@@ -29,7 +30,7 @@ export type WorkflowSummary = {
   version_count: number;
   environments: string[];
   /** How its triggers stand, one entry for each environment that has one. */
-  triggers: ActivationHealth[];
+  triggers: (ActivationHealth | TeamToldHealth)[];
   created_at: string | null;
   updated_at: string | null;
 };
@@ -214,9 +215,9 @@ export class WorkflowsReadService {
     };
   }
 
+  /** One page of the workspace's workflows, as `viewer` sees it. */
   async listWorkflows(
-    userId: string,
-    activeOrgId: string | null,
+    viewer: Principal,
     limitRaw: number,
     offsetRaw: number,
     nameQuery: string | null = null,
@@ -226,7 +227,7 @@ export class WorkflowsReadService {
     const em = this.dataSource.manager;
 
     // A caller with no workspace lists the workflows it made in none.
-    const scope = activeOrgId ? { orgId: activeOrgId } : { userId };
+    const scope = viewer.activeOrgId ? { orgId: viewer.activeOrgId } : { userId: viewer.user.id };
     const where = nameQuery ? { ...scope, name: ILike(likePattern(nameQuery)) } : scope;
     const total = await em.count(WorkflowEntity, { where });
     const workflows = await em.find(WorkflowEntity, {
@@ -292,9 +293,11 @@ export class WorkflowsReadService {
     }
 
     const triggers = await this.triggerSignals.healthOf(ids);
+    const teamKey = isTeamKey(viewer);
 
     const summaries = workflows.map((wf) => {
       const display = displayVersions.get(wf.id);
+      const health = triggers.get(wf.id) ?? [];
       const nodes = Array.isArray(display?.workflowJson?.nodes)
         ? (display.workflowJson.nodes as Array<Record<string, unknown>>)
         : [];
@@ -310,7 +313,7 @@ export class WorkflowsReadService {
         node_types: nodeTypes,
         version_count: versionCounts.get(wf.id) ?? 0,
         environments: envsByWf.get(wf.id) ?? [],
-        triggers: triggers.get(wf.id) ?? [],
+        triggers: teamKey ? health.map(healthToldToTeam) : health,
         created_at: wf.createdAt?.toISOString() ?? null,
         updated_at: wf.updatedAt?.toISOString() ?? null,
       };
@@ -341,6 +344,7 @@ export class WorkflowsReadService {
       id: wf.id,
       name: wf.name,
       org_id: wf.orgId,
+      source: wf.source,
       active: isWorkflowLive(wf),
       nodes: docList(doc?.nodes),
       edges: edgeList(doc?.edges),

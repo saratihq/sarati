@@ -2,7 +2,15 @@ import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import { DagInterpreter } from './dag-interpreter';
-import { clashMessage, nameClashes, namesFilledInBy, neverFinishes } from './run-names';
+import {
+  clashMessage,
+  heldVariables,
+  nameClashes,
+  namesFilledInBy,
+  neverFinishes,
+  takesVariables,
+  withVariables,
+} from './run-names';
 
 /** What is said about a clash is held against what the compiler and the interpreter do with the same document. */
 
@@ -38,18 +46,18 @@ const again = (id: string) =>
     max_iterations: 3,
   });
 
-/** `a>b` is a connection, `a>b:1` one from output 1, `a>b:error` one on the error output. */
+/** `a>b` is a connection, `a>b:1` one from output 1, `a>b:error` one on the error output, `a>b:tool` binds a tool. */
 function wire(text: string): IREdge {
   const [source = '', rest = ''] = text.split('>');
   const [target = '', port = '0'] = rest.split(':');
-  const error = port === 'error';
+  const named = port === 'error' || port === 'tool';
   return {
     id: text,
     source_node_id: source,
-    source_port: error ? 0 : Number(port),
+    source_port: named ? 0 : Number(port),
     target_node_id: target,
     target_port: 0,
-    port_type: error ? 'error' : 'main',
+    port_type: named ? port : 'main',
   };
 }
 
@@ -249,4 +257,33 @@ it('a clash is told by name, with the way out', () => {
   expect(clashMessage({ id: 'item', by: 'each', effect: 'hidden' }, nameOf)).toBe(
     `Inside the loop "Each order", {{item}} is what the loop fills in, not the output of "Fetch it", because that step's id is "item" too. ${wayOut}`,
   );
+});
+
+describe("whether a called run is given its caller's variables", () => {
+  const call = (id: string) => node(id, 'orchestr:call_workflow', { workflow_id: 'other', input: {} });
+  const agent = node('ask', 'orchestr:agent', { model: { provider: 'claude', model: 'm' }, max_steps: 2 });
+
+  it.each<[string, IRNode[], string, boolean]>([
+    ['calls no workflow', [start, step('a'), items('each'), step('b')], 'start>a a>each each>b', false],
+    ['has an agent with an app for a tool', [start, agent, step('a')], 'start>ask ask>a:tool', false],
+    ['calls one', [start, call('a')], 'start>a', true],
+    ['calls one in a loop', [start, items('each'), call('a')], 'start>each each>a', true],
+    ['calls one in an error output', [start, step('a'), call('b')], 'start>a a>b:error', true],
+    ['has an agent with one for a tool', [start, agent, call('a')], 'start>ask ask>a:tool', true],
+  ])('%s', (_, nodes, wires, given) => {
+    expect(takesVariables(planOf(nodes, wires))).toBe(given);
+  });
+
+  it('reads one itself', () => {
+    const plan = planOf([start, step('a')], 'start>a');
+    const uses = [{ name: 'channel', node_id: 'a', node_name: 'a' }];
+    expect(takesVariables({ ...plan, vars: uses })).toBe(true);
+  });
+
+  it('what a run holds is what it was given, and nothing where it was given none', () => {
+    expect(heldVariables(withVariables({ trigger: 1 }, { channel: '#sales' }))).toEqual({
+      channel: '#sales',
+    });
+    expect(heldVariables({ trigger: { channel: '#sales' } })).toEqual({});
+  });
 });

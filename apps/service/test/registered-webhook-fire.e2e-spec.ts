@@ -9,7 +9,6 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { insertApiKey } from './support/api-keys';
@@ -90,10 +89,9 @@ describe('SDK registered-webhook fire path (e2e, stubbed provider fetch)', () =>
   let db: Client;
 
   const userA = randomUUID();
-  const personalA = randomUUID();
+  const orgId = randomUUID();
   const keyA = 'ork_e2e_regwebhook_aaaaaaaaaaaaaaaaaaa';
 
-  let orgId = '';
   let wfId = '';
 
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
@@ -119,7 +117,7 @@ describe('SDK registered-webhook fire path (e2e, stubbed provider fetch)', () =>
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'regwh@e2e.local', 'RegWH', now(), now())`,
       [userA],
     );
-    await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'RegWH' });
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'RegWH' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -136,8 +134,6 @@ describe('SDK registered-webhook fire path (e2e, stubbed provider fetch)', () =>
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
-
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
   }, 30_000);
 

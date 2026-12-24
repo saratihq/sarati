@@ -22,14 +22,14 @@ export interface Refusal {
   message: string;
 }
 
-/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, the recipients whose message it keeps and then hangs up on unanswered, the queue id its acceptance names. */
+/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, everybody's or one recipient's, the recipients whose message it keeps and then hangs up on unanswered, the queue id its acceptance names. */
 export interface MailCatcherOptions {
   port?: number;
   tls?: { key: string | Buffer; cert: string | Buffer; implicit: boolean };
   login?: { username: string; password: string };
   refuseSender?: Refusal;
   refuseRecipient?: (address: string) => Refusal | null;
-  refuseMessage?: Refusal;
+  refuseMessage?: Refusal | ((address: string) => Refusal | null);
   losesAnswer?: (address: string) => boolean;
   queuedAs?: string;
 }
@@ -122,6 +122,20 @@ function refusal(found: Refusal): Error {
   return Object.assign(new Error(found.message), { responseCode: found.code });
 }
 
+// SMTPServer greets a client only after 100 ms, to catch one that talks first.
+class PromptServer extends SMTPServer {
+  override connect(...args: Parameters<SMTPServer['connect']>): void {
+    const before = new Set(this.connections);
+    super.connect(...args);
+    for (const connection of this.connections) {
+      if (before.has(connection)) continue;
+      const greet = connection.connectionReady.bind(connection);
+      connection.connectionReady = () => undefined;
+      greet();
+    }
+  }
+}
+
 /** Start a catcher on 127.0.0.1; STARTTLS is offered only with `tls`, so a client never upgrades onto an untrusted certificate. */
 export async function startMailCatcher(options: MailCatcherOptions = {}): Promise<MailCatcher> {
   const messages: CaughtMail[] = [];
@@ -129,7 +143,7 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
   const handed = new Set<CaughtMail>();
   let taken = 0;
   const { tls, login, refuseSender, refuseRecipient, refuseMessage, losesAnswer, queuedAs } = options;
-  const server = new SMTPServer({
+  const server = new (tls ? SMTPServer : PromptServer)({
     secure: tls?.implicit ?? false,
     ...(tls ? { key: tls.key, cert: tls.cert } : {}),
     disabledCommands: tls ? [] : ['STARTTLS'],
@@ -156,8 +170,11 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
       const chunks: Buffer[] = [];
       stream.on('data', (chunk: Buffer) => chunks.push(chunk));
       stream.on('end', () => {
-        if (refuseMessage) {
-          callback(refusal(refuseMessage));
+        const [recipient] = session.envelope.rcptTo;
+        const refused =
+          typeof refuseMessage === 'function' ? refuseMessage(recipient?.address ?? '') : refuseMessage;
+        if (refused) {
+          callback(refusal(refused));
           return;
         }
         const raw = Buffer.concat(chunks).toString('utf8');

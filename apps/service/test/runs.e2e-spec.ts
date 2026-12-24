@@ -266,7 +266,9 @@ describe('runs endpoint (e2e, isolated DB, mock auth)', () => {
       .post('/api/runs/from-ir')
       .send({ workflow_ir, run_id: 'hist-run-compile-fail' })
       .expect(400);
-    expect(String(res.body.detail)).toContain('Code node "Mystery Step" needs a non-empty "code" snippet');
+    expect(String(res.body.detail)).toContain(
+      'The Code step "Mystery Step" needs a non-empty "code" snippet',
+    );
 
     // The attempt survives in run history with the humanized error.
     const list = await request(app.getHttpServer()).get('/api/runs').expect(200);
@@ -274,7 +276,7 @@ describe('runs endpoint (e2e, isolated DB, mock auth)', () => {
       (r) => r.run_id === 'hist-run-compile-fail',
     );
     expect(mine?.status).toBe('error');
-    expect(String(mine?.error)).toContain('Code node "Mystery Step" needs a non-empty "code" snippet');
+    expect(String(mine?.error)).toContain('The Code step "Mystery Step" needs a non-empty "code" snippet');
     expect(mine?.source).toBe('manual');
 
     const detail = await request(app.getHttpServer()).get('/api/runs/hist-run-compile-fail').expect(200);

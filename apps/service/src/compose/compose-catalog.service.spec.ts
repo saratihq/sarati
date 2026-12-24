@@ -1,3 +1,5 @@
+import type { DataSource } from 'typeorm';
+
 import type { VectorStore } from '../generation/vector-store';
 import type { PlatformKeysService, PlatformKeyScope } from '../platform/platform-keys.service';
 import type { TriggerCatalogService, UnreadListing } from '../triggers/trigger-catalog.service';
@@ -34,7 +36,10 @@ function catalogListing(live: ReadonlySet<string> | UnreadListing): {
     scopeFor: (userId: string) => Promise.resolve(userId === 'the-caller' ? CALLER_SCOPE : null),
   } as unknown as PlatformKeysService;
   const vectors = { entries: () => [], search: () => [] } as unknown as VectorStore;
-  return { catalog: new ComposeCatalogService(vectors, triggers, keys), asked };
+  const dataSource = {
+    manager: { query: () => Promise.resolve([{ name: 'channel' }]) },
+  } as unknown as DataSource;
+  return { catalog: new ComposeCatalogService(vectors, triggers, keys, dataSource), asked };
 }
 
 /** The author gate's facts ask Composio only for what nothing in-process decides, so a save that needs no listing never waits on one. */
@@ -63,6 +68,7 @@ describe('ComposeCatalogService.authoringFacts', () => {
     expect(facts.offersTrigger('gmail.new_emial')).toBe(false);
     expect(facts.offersTrigger('gmail.new_email')).toBe(true);
     expect(facts.offersTrigger('orchestr:webhook')).toBe(true);
+    expect(facts.variables).toEqual(new Set(['channel']));
   });
 
   it("asks the caller's workspace for a document not made yet, and for a list of types only when one of them needs it", async () => {

@@ -6,7 +6,8 @@ description: See exactly which fields changed, on which steps.
 **Compare** puts two versions side by side and lists what differs.
 
 Pick a **BASE** and a **HEAD**. They can be two versions of one branch, or the heads of two
-different branches.
+different branches. A branch's list ends with the version it was started from. **From v0.2.40 on**
+that one is named with its own branch, as in `main v3`.
 
 ## What a diff is
 
@@ -17,6 +18,9 @@ A diff is a list of field changes, not a text comparison.
 | Fetch Top Stories | `parameters.limit` | `10` | `25` |
 
 The header counts them — `1 MODIFIED` — and the changed steps are highlighted on both canvases.
+
+**From v0.2.40 on**, on a touch screen one finger scrolls the page and two fingers move and zoom the
+canvases, both at once. On a phone both open on the first change.
 
 Click a highlighted step and a drawer opens with its accounting and the values themselves:
 

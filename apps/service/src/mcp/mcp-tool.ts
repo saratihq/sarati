@@ -17,6 +17,8 @@ export interface McpTool {
   readonly name: string;
   /** The API-key scope a caller must hold; also what filters `tools/list` per token. */
   readonly scope: ApiScope;
+  /** Whether the keys and agents of a team workspace are offered it. */
+  readonly openToTeamKeys: boolean;
   readonly title: string;
   readonly description: string;
   readonly inputSchema: ZodType;

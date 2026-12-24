@@ -2,6 +2,8 @@ import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/
 import { referencesIn } from '../runtime/reference-scan';
 import { itemRound, itemVarOf, TRIGGER_NAME, whileRound } from '../runtime/run-names';
 import { isTriggerNode } from './compile-ir';
+import { VARS_ROOT } from './vars-ref';
+import { varsLeftAsText } from './vars-used';
 
 /**
  * Save-time lint for native `{{ref}}` data references — a ref whose root doesn't exist, or points
@@ -62,11 +64,13 @@ export function lintDataRefs(
   const nodes = lintableNodes(irDoc);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const loopBindings = collectLoopBindings(nodes);
+  const leftAsText = varsLeftAsText(irDoc);
   const warnings: string[] = [];
   const seen = new Set<string>();
 
   for (const node of nodes) {
     if (!accountRefsWarnedElsewhere(node)) warnings.push(...lintAccountRefs(node));
+    warnings.push(...lintVarsLeft(node, leftAsText.get(node.id)));
     // Trigger parameters configure the trigger; they are never resolved against the run scope.
     if (isTriggerNode(node)) continue;
 
@@ -99,7 +103,10 @@ export function lintDataRefs(
     }
 
     const isKnown = (root: string): boolean =>
-      root === TRIGGER_NAME || loopBindings.has(root) || (byId.has(root) && root !== node.id);
+      root === TRIGGER_NAME ||
+      root === VARS_ROOT ||
+      loopBindings.has(root) ||
+      (byId.has(root) && root !== node.id);
     warnings.push(...lintInstructions(node.name, instructions, isKnown));
   }
   return warnings;
@@ -114,6 +121,13 @@ function lintInstructions(name: string, instructions: unknown, isKnown: (root: s
     ];
   }
   return [];
+}
+
+/** `{{$vars…}}` where a step fills nothing in; an AI step's instructions have a warning of their own. */
+function lintVarsLeft(node: LintNode, ref: string | undefined): string[] {
+  if (ref === undefined || node.node_type === 'orchestr:agent') return [];
+  const where = isTriggerNode(node) ? "a trigger's settings are" : 'the field it is in is';
+  return [`"${node.name}" uses ${ref}, but ${where} never filled in — write the value itself there`];
 }
 
 const rootOf = (ref: string): string => ref.split('.')[0]?.trim() ?? '';

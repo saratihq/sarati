@@ -43,8 +43,9 @@ times out.
 <img class="shot shot-dark" src="/shots/approvals-dark.webp" alt="The approvals inbox with one waiting run, its topic and step, a countdown, and approve or reject." />
 <img class="shot shot-light" src="/shots/approvals-light.webp" alt="The approvals inbox with one waiting run, its topic and step, a countdown, and approve or reject." />
 
-Each entry shows the workflow, the topic it is waiting on, the step it waits at, who started it, how
-long it has waited and **how long is left** before the timeout. **Custom payload…** sends an event other than approve or
+Each entry shows the workflow, the topic it is waiting on, the step it waits at, with its place where that is
+inside a loop or on an error path, who started it, how long it has waited and **how long is left** before the
+timeout. **Custom payload…** sends an event other than approve or
 reject. A wait leaves the inbox two seconds before it times out, since a decision could no longer
 reach the run in time.
 

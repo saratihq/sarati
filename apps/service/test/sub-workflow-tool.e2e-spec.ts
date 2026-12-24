@@ -11,7 +11,6 @@ import { configureApp } from '../src/bootstrap';
 import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
 import { ConnectionsService } from '../src/connections/connections.service';
 import type { WorkflowIR } from '../src/ir/models';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import {
   AGENT_MODEL_CALL,
@@ -22,12 +21,18 @@ import {
   type ModelTurn,
 } from '../src/runtime/agent';
 import { MAX_SUB_WORKFLOW_DEPTH, MAX_SUB_WORKFLOW_INVOCATIONS } from '../src/runtime/base-plan-interpreter';
+import { OrgManagementService } from '../src/orgs/org-management.service';
 import { RunsService } from '../src/runs/runs.service';
 import { DagInterpreter } from '../src/runtime/dag-interpreter';
+import { frozen } from '../src/runtime/frozen.testkit';
+import { RuntimeCompiler } from '../src/runtime/runtime-compiler';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
+const SECRET_KEY = 'an-e2e-secret-key-for-called-workflow-sessions';
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const STRIPE_OWNER_KEY = 'sk_test_slot_owner_key'; // the CALLER env slot's key → what a run-AS-caller resolves
 const STRIPE_SUBOWNER_KEY = 'sk_test_subworkflow_owner_personal'; // the sub-workflow OWNER's personal key → must NOT appear
@@ -273,7 +278,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
 
-  let orgId = '';
+  const orgId = randomUUID();
   let prodEnvId = '';
   let echoWfId = '';
   let stripeWfId = '';
@@ -302,12 +307,14 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'caller-subwf@e2e.local', 'Caller', now(), now())`,
       [callerId],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId: callerId, name: 'Caller' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.DBOS_ENABLED = 'false'; // direct path so the nested run resolves synchronously
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.FERNET_KEY = TEST_FERNET_KEY;
 
@@ -323,7 +330,6 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     await listenOnLoopback(app);
 
     // Org (caller = owner) → deploy the sub-workflows (each promoted to production).
-    orgId = (await app.get(OrgManagementService).createOrg(callerId, 'Acme')).id;
     await insertApiKey(db, callerId, orgId, { key: keyA });
     echoWfId = await deploy(echoDoc());
     stripeWfId = await deploy(stripeDoc());
@@ -511,25 +517,33 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     }
   });
 
-  it('(f) a sub-workflow whose version uses {{$vars…}} is an honest tool error, and nothing in it runs', async () => {
+  it("(f) a sub-workflow that reads a variable the workspace doesn't have is an honest tool error, and nothing in it runs", async () => {
+    const live = async (versionId: string): Promise<void> => {
+      await db.query(`UPDATE workflow_env_pointers SET version_id = $2 WHERE workflow_id = $1`, [
+        echoWfId,
+        versionId,
+      ]);
+    };
     const saved = (
-      await db.query<{ id: string; doc: object }>(
-        `SELECT id, workflow_ir AS doc FROM workflow_versions WHERE workflow_id = $1`,
-        [echoWfId],
-      )
+      await db.query<{ id: string }>(`SELECT id FROM workflow_versions WHERE workflow_id = $1`, [echoWfId])
     ).rows[0]!;
-    const save = (doc: string) =>
-      db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [saved.id, doc]);
-    const kept = JSON.stringify(saved.doc);
-    await save(kept.replaceAll('{{trigger.q}}', '{{$vars.q}}'));
+    const reading = randomUUID();
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, workflow_ir)
+       SELECT $1, workflow_id, 2, d.doc, d.doc
+         FROM workflow_versions, LATERAL (SELECT replace(workflow_ir::text, '{{trigger.q}}', '{{$vars.q}}')::json AS doc) d
+        WHERE id = $2`,
+      [reading, saved.id],
+    );
+    await live(reading);
     try {
       expect(toolStep(await runParent(echoWfId))?.output).toMatchObject({
         error: {
-          message: expect.stringMatching(/can't run: .* uses \{\{\$vars\.q\}\}, which needs a newer/),
+          message: expect.stringMatching(/can't run: this workspace has no variable "q"/),
         },
       });
     } finally {
-      await save(kept);
+      await live(saved.id);
     }
     expect(toolStep(await runParent(echoWfId))?.output).toBe('SUB_RESULT:hello');
   });
@@ -613,12 +627,34 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     expect(result.outputs.after).toBe('GOT:SUB_RESULT:from-the-parent');
   });
 
+  it('(S1a) testing a step or an agent in a shared workspace calls a workflow of that workspace, and none of another', async () => {
+    const session = await sessionFor(db, callerId, SECRET_KEY);
+    const team = (await app.get(OrgManagementService).createOrg(callerId, 'Team')).id;
+    const inTeam = (r: request.Test): request.Test =>
+      r.set('Authorization', `Bearer ${session}`).set('X-Org-Id', team);
+    const teamWfId = (await inTeam(http().post('/api/deploy')).send({ workflow_json: echoDoc() }).expect(201))
+      .body.workflow_id as string;
+    const testStep = (workflowId: string): request.Test =>
+      inTeam(http().post('/api/runs/test-step')).send({
+        node: wfNode('callwf', 'orchestr:call_workflow', { workflow_id: workflowId, input: { q: 'hi' } }),
+      });
+
+    expect((await testStep(teamWfId).expect(201)).body.outputs.callwf).toBe('SUB_RESULT:hi');
+    expect((await testStep(echoWfId).expect(400)).body.detail).toMatch(/not found or not accessible/);
+
+    const agent = await inTeam(http().post('/api/runs/test-agent'))
+      .send({ workflow_ir: parentDoc(teamWfId), node_id: 'agent', input: 'hi' })
+      .expect(201);
+    expect(toolStep(agent.body as { outputs: Record<string, unknown> })?.output).toMatch(/^SUB_RESULT:/);
+  });
+
+  const twice = {
+    mode: 'while',
+    condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+    max_iterations: 5,
+  };
+
   it('(S1b) a child that ends in a loop hands on the list of its rounds', async () => {
-    const twice = {
-      mode: 'while',
-      condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
-      max_iterations: 5,
-    };
     const looping = {
       ...echoDoc(),
       name: 'sub echo twice',
@@ -633,6 +669,67 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     expect(result.outputs.callwf).toEqual([{ echo: 'hi 0' }, { echo: 'hi 1' }]);
   });
 
+  it('(S1c) a workflow called again and again is compiled once, no call changes it for the next, and a version published since is what is called then', async () => {
+    const compiler = app.get(RuntimeCompiler);
+    const compile = compiler.compileCalled.bind(compiler);
+    const compiled = jest
+      .spyOn(compiler, 'compileCalled')
+      .mockImplementation((ir, workflowId) => frozen(compile(ir, workflowId)));
+    try {
+      const doc = echoDoc();
+      const looping = {
+        ...doc,
+        nodes: [
+          ...(doc.nodes as object[]),
+          wfNode('sorry', 'text.concat', { texts: ['sorry'], separator: '' }),
+          wfNode('each', 'orchestr:loop', twice),
+          wfNode('round', 'text.concat', { texts: ['{{trigger.q}}', '{{loopRound}}'], separator: ' ' }),
+        ],
+        edges: [
+          ...(doc.edges as object[]),
+          wfEdge('error', 'concat', 'sorry', 'error'),
+          wfEdge('next', 'concat', 'each', 'main'),
+          wfEdge('body', 'each', 'round', 'main'),
+        ],
+      };
+      const calledId = await deploy(looping);
+      const names = ['a', 'b', 'c', 'd'];
+      const calls = {
+        ...stepParentDoc(calledId),
+        nodes: names.map((id) =>
+          wfNode(id, 'orchestr:call_workflow', { workflow_id: calledId, input: { q: id } }),
+        ),
+        edges: [],
+      };
+      const answers = (text = '') =>
+        Object.fromEntries(
+          names.map((id) => [id, [{ round: `${text}${id} 0` }, { round: `${text}${id} 1` }]]),
+        );
+      expect((await runStep(calls)).outputs).toMatchObject(answers());
+      expect((await runStep(calls)).outputs).toMatchObject(answers());
+      expect(compiled).toHaveBeenCalledTimes(1);
+
+      const second = JSON.parse(
+        JSON.stringify(looping).replace('{{trigger.q}}","{{loopRound}}', 'v2 {{trigger.q}}","{{loopRound}}'),
+      ) as object;
+      const asOwner = (path: string, body: object) =>
+        asA(http().post(`/api/workflows/${calledId}/${path}`).set('X-Org-Id', orgId))
+          .send(body)
+          .expect(201);
+      const first = await db.query<{ id: string }>(
+        `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+        [calledId],
+      );
+      await asOwner('commit', { workflow_ir: second, branch: 'main', base_version_id: first.rows[0]!.id });
+      expect((await runStep(calls)).outputs).toMatchObject(answers());
+      await asOwner('publish', { version_number: 2 });
+      expect((await runStep(calls)).outputs).toMatchObject(answers('v2 '));
+      expect(compiled).toHaveBeenCalledTimes(2);
+    } finally {
+      compiled.mockRestore();
+    }
+  });
+
   it('(S2) the child is recorded as a run of its OWN workflow, pointing back at the calling step', async () => {
     const { run_id: parentRunId } = await app
       .get(RunsService)
@@ -642,6 +739,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
         environmentId: prodEnvId,
         orgId,
         source: 'manual',
+        startedBy: null,
         initialScope: { trigger: {} },
       });
 

@@ -5,11 +5,14 @@ import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { WorkflowBranchEntity } from '../src/database/entities/workflow-branch.entity';
 import { ReviewTestService } from '../src/reviews/review-test.service';
 import { listenOnLoopback } from './support/listen';
+import { deferred, reached } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -125,6 +128,27 @@ describe('pre-merge test results (e2e, isolated DB, mock auth)', () => {
         .send({ workflow_ir: doc(marker), branch: 'lane' })
         .expect(201)
     ).body.id as string;
+
+  const protectMain = (wf: string, isProtected: boolean) =>
+    http()
+      .patch(`/api/workflows/${wf}/branches/main/protection`)
+      .send({ is_protected: isProtected })
+      .expect(200);
+
+  const commitMain = async (wf: string, marker: string): Promise<string> => {
+    await protectMain(wf, false);
+    const committed = await http()
+      .post(`/api/workflows/${wf}/commit`)
+      .send({ workflow_ir: doc(marker), branch: 'main' })
+      .expect(201);
+    await protectMain(wf, true);
+    return committed.body.id as string;
+  };
+
+  const testBranch = (wf: string, review: string, shown: { source?: string; target?: string } = {}) =>
+    http()
+      .post(`/api/workflows/${wf}/reviews/${review}/test`)
+      .send({ trigger_payload: {}, source_version_id: shown.source, target_version_id: shown.target });
 
   const approve = (wf: string, review: string, shown?: string) =>
     http()
@@ -263,30 +287,98 @@ describe('pre-merge test results (e2e, isolated DB, mock auth)', () => {
       expect(d.last_test_current).toBe(current);
       expect(d.merge_blocked_by_test !== null).toBe(current);
     };
-    const commitMain = async (marker: string): Promise<void> => {
-      await http()
-        .patch(`/api/workflows/${wf}/branches/main/protection`)
-        .send({ is_protected: false })
-        .expect(200);
-      await http()
-        .post(`/api/workflows/${wf}/commit`)
-        .send({ workflow_ir: doc(marker), branch: 'main' })
-        .expect(201);
-      await http()
-        .patch(`/api/workflows/${wf}/branches/main/protection`)
-        .send({ is_protected: true })
-        .expect(200);
-    };
     await agrees(true);
 
     await commitLane(wf, 'lane-2');
     await agrees(false);
     await commitLane(wf, 'lane');
     await agrees(true);
-    await commitMain('hotfix');
+    await commitMain(wf, 'hotfix');
     await agrees(false);
-    await commitMain('v1');
+    await commitMain(wf, 'v1');
     await agrees(true);
+  });
+
+  it.each([
+    ['lane', commitLane],
+    ['main', commitMain],
+  ] as const)(
+    "refuses to test what the person was not shown once '%s' has moved, and runs nothing",
+    async (branch, commit) => {
+      const { wf, review, lane, main } = await setUp();
+      const moved = await commit(wf, 'theirs');
+
+      const refused = await testBranch(wf, review, { source: lane, target: main }).expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'review_moved',
+        detail: `'${branch}' has changed since you loaded this review — look over the new changes, then test again`,
+      });
+      const ran = await db.query(`SELECT 1 FROM runtime_runs WHERE review_id = $1`, [review]);
+      expect(ran.rowCount).toBe(0);
+      expect((await detail(wf, review)).last_test).toBeNull();
+
+      const shown = branch === 'lane' ? { source: moved, target: main } : { source: lane, target: moved };
+      const tested = await testBranch(wf, review, shown).expect(201);
+      expect(tested.body).toMatchObject({ source_version_id: shown.source, target_version_id: shown.target });
+    },
+  );
+
+  it('runs exactly the versions it checked, though both branches move before they are read', async () => {
+    const { wf, review, lane, main } = await setUp();
+    const { manager } = app.get(DataSource);
+    const findOne = manager.findOne.bind(manager);
+    const checked = deferred();
+    const moved = deferred();
+    let branchesRead = 0;
+    const spy = jest.spyOn(manager, 'findOne').mockImplementation(async (entity, options) => {
+      const found = await findOne(entity, options);
+      if (entity === WorkflowBranchEntity && ++branchesRead === 2) {
+        checked.resolve();
+        await moved.promise;
+      }
+      return found;
+    });
+    try {
+      const testing = testBranch(wf, review, { source: lane, target: main }).then((res) => res);
+      await reached(checked.promise, 'the test');
+      await commitLane(wf, 'theirs');
+      await commitMain(wf, 'also theirs');
+      moved.resolve();
+
+      const tested = await testing;
+      expect(tested.status).toBe(201);
+      expect(tested.body).toMatchObject({ source_version_id: lane, target_version_id: main });
+      expect(tested.body.regression.changed).toEqual([
+        expect.objectContaining({ node_id: 'announce', before: 'v1', after: 'lane' }),
+      ]);
+    } finally {
+      moved.resolve();
+      spy.mockRestore();
+    }
+    expect(await detail(wf, review)).toMatchObject({ last_test_current: false });
+  });
+
+  it('tests what the branches hold at that moment when no version is named, as a merge does', async () => {
+    const { wf, review } = await setUp();
+    const source = await commitLane(wf, 'lane-2');
+    const target = await commitMain(wf, 'main-2');
+
+    const tested = await testBranch(wf, review).expect(201);
+    expect(tested.body).toMatchObject({ source_version_id: source, target_version_id: target });
+  });
+
+  it("names the versions a test ran by their own branch and number, on its answer and on the review's", async () => {
+    const { wf, review } = await setUp();
+    await commitLane(wf, 'lane-2');
+    const named = {
+      source_version: { version_number: 2, branch: 'lane' },
+      target_version: { version_number: 1, branch: 'main' },
+    };
+
+    expect((await testBranch(wf, review).expect(201)).body).toMatchObject(named);
+    await commitLane(wf, 'lane-3');
+    await commitMain(wf, 'main-2');
+    expect((await detail(wf, review)).last_test).toMatchObject(named);
   });
 
   it('refuses an approval of a version the reviewer was not shown, and says when one is from before the latest changes', async () => {

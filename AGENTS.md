@@ -85,9 +85,18 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `user.confirm_paused` (the same two, `signed_in_at` and `issuer`), with the `count` and `last_at` of a row a
   day shares; and `agent.connected`, `agent.disconnected`, `api_key.created` and
   `api_key.revoked`, their `name`, `user_id`, `scopes` and `client_id`, their `reason` (`holder`,
-  `agent`, `code_reused`, `token_reused`, `expired`, `operator`; `admin` and `membership_ended` are
-  kept for team workspaces) and the `actor_type` `agent` — in `domain_events`. The trim and the daily
-  count find the first four by name.
+  `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`; `admin` is
+  kept for team workspaces), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
+  did — in `domain_events`. The trim and the daily count find the first four by name.
+- The scope names of a team workspace's keys and agents (`workflow:view`, `workflow:propose`,
+  `workflow:call`, `run:preview`, `connection:list`, `connection:use`) — in `api_keys.scopes` and
+  `agent_grants.scopes` of each. A release before them must know none of the names, so that such a key can do
+  nothing there.
+- The `runtime_runs.started_by_kind` values `person`, `api_key` and `agent` — in every run one of them started
+  since migration 080, and in its check constraint: which runs a team workspace's agent sees and what a branch
+  test takes as its input both read them.
+- What `idempotency_keys.made_by` holds: the id of the person, the key or the agent's connection that sent the
+  request, so a key gets back only its own answers.
 - The `sarati_refresh` cookie, its value format `<session id>.<secret>` and its path
   `/api/auth/session`, and the `sid` claim of an access token — renaming any signs everyone out.
 - The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in
@@ -119,6 +128,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `waitsRoutedByStep` answers for a plan that carries it — the field is absent on every run started
   before it existed, which keeps those runs receiving on each wait's authored topic, and changing the
   answer for a given plan moves in-flight receives, so it needs a new field.
+- The `traceparent` field of the durable workflow's checkpointed args and its W3C form
+  (`00-<trace id>-<span id>-0<0|1>`) — in every run a request started while tracing was on; a change
+  takes an in-flight run out of its request's trace.
 - The claim key `<scoped run id>|<step key>|<waiting_since ISO>` — in `dbos.notifications.message_uuid`
   of every claimed decision, and sent again until its run takes it; a different key lands a second copy.
 - The sub-workflow charge key `<scoped run id>|<step key>` — in `runtime_sub_workflow_charges.call_key` of every call an
@@ -136,6 +148,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.
+- The `workflows.source` value `example` and the `example: true` mark in `domain_events.payload` — the
+  first is how a person's example is found again, so renaming it makes everyone a second one; the
+  second keeps examples out of our counts.
 
 The user-visible product name is Sarati and is free to change. None of the above is user-visible except
 the reserved topic prefixes `orchestr:timer:` and `orchestr:wait:`, which the docs name as reserved and

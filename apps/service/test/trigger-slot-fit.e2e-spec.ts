@@ -18,7 +18,7 @@ import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
 import { ComposioProvider } from '../src/connections/composio.provider';
-import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionsService, KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import { ACTIVATION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { RuntimeTriggerActivationEntity } from '../src/database/entities/runtime-trigger-activation.entity';
 import { WorkflowVersionEntity } from '../src/database/entities/workflow-version.entity';
@@ -350,6 +350,8 @@ async function boot(pgBoss: boolean): Promise<void> {
 // Starts the service on the suite's database, its providers faked before it boots, once every reconcile its boot queued has settled.
 async function start(): Promise<void> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(KEY_CHECK_FETCH)
+    .useValue(() => Promise.resolve(json(200, {})))
     .overrideProvider(SDK_POLLING_FETCH)
     .useValue(pollingFetch)
     .overrideProvider(SDK_WEBHOOK_FETCH)
@@ -1191,6 +1193,45 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       }
     },
   );
+
+  it('a poll that finds its account ended says so in its own words, and the trigger is then held', async () => {
+    const tokens = await tokenEndpoint(400);
+    try {
+      const { app: appSlug, name, nodeType, props } = TRIGGERS.polling;
+      const { org, production } = await workspace('ends at a poll');
+      const account = await oauthConnection(appSlug, tokens.url);
+      await assignSlot(org, production, appSlug, account);
+      const { wf } = await deploy(org, triggerDoc(nodeType, name, props));
+      expect(await activation(wf, production)).toMatchObject({ connection_id: account, last_error: null });
+      const lapsed = app.get(EncryptionService).encryptToken(JSON.stringify(oauthToken(-60_000)));
+      await db.query(`UPDATE connections SET credential = $2 WHERE id = $1`, [account, lapsed]);
+
+      const written: Array<string | null | undefined> = [];
+      const update = jest.spyOn(app.get(DataSource).manager, 'update');
+      try {
+        await poll();
+        for (const [entity, , values] of update.mock.calls) {
+          if (entity === RuntimeTriggerActivationEntity) {
+            written.push((values as { lastError?: string | null }).lastError);
+          }
+        }
+      } finally {
+        update.mockRestore();
+      }
+      expect(tokens.grants()).toBe(1);
+      expect(written).toContain(
+        `This ${appSlug} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
+      );
+      await eventually(async () =>
+        expect(await activation(wf, production)).toMatchObject({
+          held: true,
+          last_error: HELD('production', 'polling'),
+        }),
+      );
+    } finally {
+      await tokens.close();
+    }
+  });
 
   it('a held ClickUp webhook, whose trigger reads the task each delivery names, still starts a run for each, reading with no credential while its account is not active', async () => {
     const name = 'On a new task';

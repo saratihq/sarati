@@ -1,11 +1,12 @@
 "use client";
 
-import { memo, useEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore,
   useStoreApi,
   Controls,
   MarkerType,
@@ -22,7 +23,7 @@ import "@xyflow/react/dist/style.css";
 import WorkflowNodeComponent from "./WorkflowNode";
 import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordances";
 import { failureSettingsOf, getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
-import { addedStepView, FRAME } from "@/lib/addedStepView";
+import { addedStepView, FRAME, isNarrowScreen, openingView, type Placed } from "@/lib/addedStepView";
 import { NODE_WIDTH, type ErrorOutput } from "./WorkflowNode";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import type { NodePositions } from "@/store/useWorkflow";
@@ -41,6 +42,9 @@ const isAffordance = (node: Node) => node.type === "addStepGhost" || node.type =
 const STEP_KEYS = {
   "node.a11yDescription.keyboardDisabled":
     "Press Enter or Space to open this step's settings, the arrow keys to move it, Delete to remove it.",
+};
+const CHANGED_STEP_KEYS = {
+  "node.a11yDescription.keyboardDisabled": "On a changed step, press Enter or Space to see what changed.",
 };
 
 // Tool-binding eligibility (invariant #14) — must stay in lockstep with the compiler's
@@ -86,8 +90,6 @@ interface FlowCanvasProps {
   onAppendAfter?: (nodeName: string | null) => void;
   /** Clicking empty canvas — used to close the inspector. */
   onCanvasClick?: () => void;
-  /** Bump when the space around the canvas changes, so an editable canvas refits to its new footprint. */
-  refitKey?: number;
   /** Pre-parsed diff mode — unified nodes/edges with ghosts. */
   preparsedNodes?: UnifiedNode[];
   preparsedEdges?: UnifiedEdge[];
@@ -107,6 +109,8 @@ interface FlowCanvasProps {
   onNodeKeyOpen?: (nodeId: string) => void;
   /** How many px of the canvas's right a panel floating over it covers now. */
   coveredWidth?: () => number;
+  /** The step a phone's canvas opens on, where it can't show all of them; the first one when left out. */
+  opensOn?: Placed;
   /** Skip node entrance springs, for a settled canvas that would otherwise replay them on mount. */
   staticEntrance?: boolean;
 }
@@ -135,10 +139,22 @@ function NodeInternalsSync({ signature }: { signature: string }) {
 
 const BEADS_FLOW = "0.1 11.9";
 
+/** Which of a step's wires one is, as the workflow has it; the port only where the step has several outputs. */
+interface Lane {
+  port?: number;
+  portType: "main" | "error" | "tool";
+}
+
+const laneOf = ({ data }: Edge): Lane => (data?.lane as Lane | undefined) ?? { portType: "main" };
+
+/** The step a wire leaves from, as far as its outputs go. */
+type WireSource = Pick<UnifiedNode, "type" | "parameters"> & { isGhost?: boolean };
+type OutgoingWire = Pick<UnifiedEdge, "port" | "portType">;
+
 /** Stable edge id — identical for pending and confirmed so confirmation restyles in place. */
 const edgeId = (source: string, target: string) => `e:${source}->${target}`;
 
-/** `p{n}` → port n; undefined for the plain or error handle. THE parser for connect/delete/reconnect. */
+/** `p{n}` → port n; undefined for the plain or error handle. */
 function portFromHandle(sourceHandle?: string | null): number | undefined {
   const m = sourceHandle ? /^p(\d+)$/.exec(sourceHandle) : null;
   return m ? Number(m[1]) : undefined;
@@ -207,15 +223,8 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     };
   });
 
-  // Multi-port control nodes wire through named `p{n}` handles. The count must come from the SAME
-  // outputPortCount the renderer draws to, or edges land on handles the node never shows.
-  const multiPortIds = new Set(
-    rawNodes
-      .filter(
-        (n) =>
-          outputPortCount(String(n.node_type ?? ""), n.parameters as Record<string, unknown> | undefined) > 1,
-      )
-      .map((n) => String(n.id ?? "")),
+  const cards = new Map<string, WireSource>(
+    rawNodes.map((n) => [String(n.id ?? ""), { type: String(n.node_type ?? ""), parameters: (n.parameters as Record<string, unknown>) ?? {} }]),
   );
   const edges: Edge[] = [];
   const seenKeys = new Set<string>();
@@ -226,7 +235,8 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     // main edge between the same pair of nodes.
     const isError = e.port_type === "error";
     const isTool = e.port_type === "tool";
-    const fromMultiPort = multiPortIds.has(source);
+    const from = cards.get(source);
+    const fromMultiPort = from !== undefined && outputPortCount(from.type, from.parameters) > 1;
     const port = fromMultiPort && typeof e.source_port === "number" ? e.source_port : 0;
     const key = isError
       ? `${source}#err->${target}`
@@ -236,18 +246,21 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     const edge = beadEdge(source, target, "confirmed");
+    const lane: Lane = { portType: isError ? "error" : isTool ? "tool" : "main" };
+    if (fromMultiPort && lane.portType === "main") lane.port = port;
+    edge.data = { lane };
     if (isError) {
       edge.id = `${edge.id}#err`;
-      edge.sourceHandle = "err";
       edge.style = { ...edge.style, stroke: "rgba(239, 112, 112, 0.75)", strokeDasharray: "5 4" };
     } else if (isTool) {
       edge.id = `${edge.id}#tool`;
-      edge.sourceHandle = "tool";
       edge.style = { ...edge.style, stroke: "rgba(122, 162, 247, 0.8)", strokeDasharray: "2 4" };
     } else if (fromMultiPort) {
       edge.id = `${edge.id}#p${port}`;
-      edge.sourceHandle = `p${port}`;
     }
+    const wire = { port, portType: lane.portType };
+    edge.sourceHandle = handleDrawn(wire, from);
+    if (leadsNowhere(wire, from)) edge.style = { ...edge.style, ...NOT_FOLLOWED, stroke: DIFF_FAINT_STROKE.unchanged };
     edges.push(edge);
   }
 
@@ -264,6 +277,8 @@ const DIFF_FAINT_STROKE = {
   unchanged: "rgba(133, 133, 138, 0.4)",
 } as const;
 
+const NOT_FOLLOWED = { strokeWidth: 1.5, strokeDasharray: "4 4" };
+
 // Diff mode: solid strokes, arrows, status colors; faint and dashed for a wire no run of this version follows.
 function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
   stroke: string;
@@ -272,7 +287,7 @@ function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
   arrow: boolean;
 } {
   if (e.isGhost || leadsNowhere(e, from)) {
-    return { stroke: DIFF_FAINT_STROKE[e.status], strokeWidth: 1.5, strokeDasharray: "4 4", arrow: false };
+    return { stroke: DIFF_FAINT_STROKE[e.status], ...NOT_FOLLOWED, arrow: false };
   }
   if (e.status === "added") return { stroke: DIFF_COLORS.added, strokeWidth: 2, arrow: true };
   if (e.status === "removed") {
@@ -282,22 +297,24 @@ function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
 }
 
 /** Whether a wire leaves an output its step doesn't have. Only an If or a Switch goes by the number of a normal one: a run follows every normal wire of any other step. */
-function leadsNowhere({ port, portType }: UnifiedEdge, from: UnifiedNode | undefined): boolean {
+function leadsNowhere({ port, portType }: OutgoingWire, from: WireSource | undefined): boolean {
   if (!from) return false;
   if (portType === "error") return getNodeCategory(from.type) === "trigger";
   if (portType === "tool") return from.type !== "orchestr:agent";
   const routes = from.type === "orchestr:if" || from.type === "orchestr:switch";
-  return routes && port >= outputPortCount(from.type, from.parameters);
+  return routes && !isOutput(port, outputPortCount(from.type, from.parameters));
 }
 
+const isOutput = (port: number, outputs: number) => Number.isInteger(port) && port >= 0 && port < outputs;
+
 /** The handle a wire leaves its card from. React Flow leaves out a wire whose handle the card lacks, so one of an output this version doesn't have leaves from the last there is. */
-function handleDrawn({ port, portType }: UnifiedEdge, from: UnifiedNode | undefined): string | undefined {
+function handleDrawn({ port, portType }: OutgoingWire, from: WireSource | undefined): string | undefined {
   // A placeholder has a single handle, without a name.
   if (!from || from.isGhost) return undefined;
   if (portType === "error" && getNodeCategory(from.type) !== "trigger") return "err";
   if (portType === "tool" && from.type === "orchestr:agent") return "tool";
   const outputs = outputPortCount(from.type, from.parameters);
-  return outputs > 1 ? `p${Math.min(port, outputs - 1)}` : undefined;
+  return outputs > 1 ? `p${isOutput(port, outputs) ? port : outputs - 1}` : undefined;
 }
 
 function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge[]): { nodes: Node[]; edges: Edge[] } {
@@ -366,7 +383,6 @@ function FlowCanvasInner({
   onInsertBetween,
   onAppendAfter,
   onCanvasClick,
-  refitKey,
   preparsedNodes,
   preparsedEdges,
   highlightedNodeId,
@@ -377,6 +393,7 @@ function FlowCanvasInner({
   onNodeClick,
   onNodeKeyOpen,
   coveredWidth,
+  opensOn,
   staticEntrance = false,
 }: FlowCanvasProps) {
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
@@ -475,23 +492,6 @@ function FlowCanvasInner({
     staticEntrance,
   ]);
 
-  // THE framing every editor re-fit uses.
-  const refit = useCallback(
-    (duration = 300) => fitView({ ...FRAME, duration }),
-    [fitView],
-  );
-
-  // Refit when the workspace resizes, or the graph sits half-clipped under the new panel edge.
-  const refitKeyRef = useRef(refitKey);
-  useEffect(() => {
-    if (refitKey === undefined || refitKey === refitKeyRef.current) return;
-    refitKeyRef.current = refitKey;
-    if (!editable || usePreparsed) return;
-    // Delayed past the flex reflow, so React Flow has measured the new width.
-    const t = window.setTimeout(() => refit(), 80);
-    return () => window.clearTimeout(t);
-  }, [refitKey, editable, usePreparsed, refit]);
-
   // Keep editor adds on camera: a new step lands right of the widest node, often off-viewport or under
   // the catalog. `fitView` can't bring it in: React Flow doesn't hold the step yet.
   const knownIdsRef = useRef<Set<string> | null>(null);
@@ -504,9 +504,22 @@ function FlowCanvasInner({
     const fresh = parsed.nodes.filter((n) => !prev.has(n.id));
     if (fresh.length === 0) return;
     const { width, height } = rfStoreApi.getState();
-    const view = addedStepView(parsed.nodes, fresh, { width, height, covered: coveredWidth?.() ?? 0 }, getViewport());
+    const canvas = { width, height, covered: coveredWidth?.() ?? 0, narrow: isNarrowScreen() };
+    const view = addedStepView(parsed.nodes, fresh, canvas, getViewport());
     if (view) setViewport(view, { duration: 300 });
   }, [parsed, editable, usePreparsed, getViewport, setViewport, rfStoreApi, coveredWidth]);
+
+  // React Flow opens a canvas on the whole workflow. On a phone that can be too small to read, so the view is chosen here.
+  const [opensOnPhone] = useState(() => !syncedViewport && isNarrowScreen());
+  const hasOpenedRef = useRef(false);
+  const hasSize = useStore((s) => s.panZoom !== null && s.width > 0 && s.height > 0);
+  useLayoutEffect(() => {
+    if (!opensOnPhone || !hasSize || hasOpenedRef.current) return;
+    hasOpenedRef.current = true;
+    const view = openingView(parsed.nodes, rfStoreApi.getState(), opensOn);
+    if (view) setViewport(view);
+    else fitView(FRAME);
+  }, [opensOnPhone, hasSize, parsed, opensOn, fitView, setViewport, rfStoreApi]);
 
   // The "add step" affordances layer on top of `parsed`, leaving the node cache above untouched.
   const handleInsert = useCallback(
@@ -812,16 +825,6 @@ function FlowCanvasInner({
     draggingRef.current = false;
   }, []);
 
-  // THE lane (port + port_type) reader, shared by connect, delete, and reconnect.
-  const laneOf = (sourceHandle?: string | null) => ({
-    port: portFromHandle(sourceHandle),
-    portType:
-      sourceHandle === "err"
-        ? ("error" as const)
-        : sourceHandle === "tool"
-          ? ("tool" as const)
-          : ("main" as const),
-  });
   const connectLane = useCallback(
     (source: string, target: string, sourceHandle?: string | null) => {
       if (sourceHandle === "err") {
@@ -868,8 +871,7 @@ function FlowCanvasInner({
     (oldEdge: Edge, conn: Connection) => {
       reconnectOk.current = true;
       if (!conn.source || !conn.target || conn.source === conn.target) return;
-      const old = laneOf(oldEdge.sourceHandle);
-      onDeleteEdges?.([{ source: oldEdge.source, target: oldEdge.target, port: old.port, portType: old.portType }]);
+      onDeleteEdges?.([{ source: oldEdge.source, target: oldEdge.target, ...laneOf(oldEdge) }]);
       connectLane(conn.source, conn.target, conn.sourceHandle);
     },
     [connectLane, onDeleteEdges],
@@ -877,8 +879,7 @@ function FlowCanvasInner({
   const handleReconnectEnd = useCallback(
     (_evt: unknown, edge: Edge) => {
       if (reconnectOk.current) return;
-      const lane = laneOf(edge.sourceHandle);
-      onDeleteEdges?.([{ source: edge.source, target: edge.target, port: lane.port, portType: lane.portType }]);
+      onDeleteEdges?.([{ source: edge.source, target: edge.target, ...laneOf(edge) }]);
     },
     [onDeleteEdges],
   );
@@ -914,19 +915,8 @@ function FlowCanvasInner({
 
   const handleEdgesDelete = useCallback(
     (deleted: Edge[]) => {
-      const pairs = deleted.map((e) => ({
-        source: e.source,
-        target: e.target,
-        // Scoped to the wire's own port so deleting one Switch case can't take its siblings.
-        port: portFromHandle(e.sourceHandle),
-        // Scoped to its own lane so a main-edge delete can't remove a co-located error/tool edge.
-        portType:
-          e.sourceHandle === "err"
-            ? ("error" as const)
-            : e.sourceHandle === "tool"
-              ? ("tool" as const)
-              : ("main" as const),
-      }));
+      // Scoped to the wire's own output and lane, so deleting one can't take another between the same two steps.
+      const pairs = deleted.map((e) => ({ source: e.source, target: e.target, ...laneOf(e) }));
       if (pairs.length > 0) onDeleteEdges?.(pairs);
     },
     [onDeleteEdges],
@@ -956,13 +946,13 @@ function FlowCanvasInner({
         onNodesChange={canDrag ? onNodesChange : undefined}
         onEdgesChange={editable ? onEdgesChange : undefined}
         deleteKeyCode={editable ? ["Backspace", "Delete"] : null}
-        fitView={!syncedViewport}
+        fitView={!syncedViewport && !opensOnPhone}
         fitViewOptions={FRAME}
         minZoom={FRAME.minZoom}
         maxZoom={2}
         onMove={handleMove}
         onNodeClick={handleNodeClick}
-        ariaLabelConfig={onNodeKeyOpen ? STEP_KEYS : undefined}
+        ariaLabelConfig={onNodeKeyOpen && (editable ? STEP_KEYS : CHANGED_STEP_KEYS)}
         onNodeDragStart={canDrag ? handleNodeDragStart : undefined}
         onNodeDragStop={canDrag ? handleNodeDragStop : undefined}
         onConnect={editable ? handleConnect : undefined}

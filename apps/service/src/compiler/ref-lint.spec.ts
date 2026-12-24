@@ -250,4 +250,33 @@ describe('lintDataRefs', () => {
       ]);
     });
   });
+
+  it.each([
+    [
+      node('hook', 'New order', 'orchestr:webhook', { path: '{{$vars.path}}' }),
+      `"New order" uses {{$vars.path}}, but a trigger's settings are never filled in — write the value itself there`,
+    ],
+    [
+      node('wait', 'Ask Ben', 'orchestr:wait_for_event', { topic: '{{ $vars.topic }}' }),
+      `"Ask Ben" uses {{$vars.topic}}, but the field it is in is never filled in — write the value itself there`,
+    ],
+    [
+      node('post', 'Post', 'slack.send_message', { text: '{{$vars.a}}', connectionId: '{{$vars.a}}' }),
+      `"Post" uses {{$vars.a}}, but the field it is in is never filled in — write the value itself there`,
+    ],
+    [
+      node('ai', 'Answer', 'orchestr:agent', { system_prompt: 'Be {{$vars.tone}}', input: '{{$vars.task}}' }),
+      `"Answer" has {{$vars.tone}} in its system prompt, where references are not filled in — put it in "Task / user message" instead`,
+    ],
+  ])('warns of a variable where nothing is filled in: %#', (n, warning) => {
+    expect(lintDataRefs(doc([n]))).toEqual([warning]);
+  });
+
+  it('leaves a variable alone where it is filled in, and in the text of a Code step', () => {
+    const ir = doc([
+      node('post', 'Post', 'slack.send_message', { text: 'To {{$vars.channel}}' }),
+      node('code', 'Count', 'orchestr:code', { language: 'js', code: 'return "{{$vars.channel}}"' }),
+    ]);
+    expect(lintDataRefs(ir)).toEqual([]);
+  });
 });

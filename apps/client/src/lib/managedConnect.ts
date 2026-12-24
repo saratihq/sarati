@@ -2,6 +2,7 @@
 
 import * as api from "@/api/client";
 import { describeAccount } from "@/lib/connections";
+import { openSignInWindow } from "@/lib/signInWindow";
 
 // The hosted-OAuth connect dance behind every Connect button: open the popup synchronously (blockers
 // only trust the click's own task), start the link, then poll the connection's status to a verdict.
@@ -10,7 +11,7 @@ export type ConnectOutcome =
   | { ok: true; connectionId: string }
   | {
       ok: false;
-      reason: "blocked" | "busy" | "start-failed" | "failed" | "cancelled" | "timeout" | "lost";
+      reason: "blocked" | "start-failed" | "failed" | "cancelled" | "superseded" | "timeout" | "lost";
       message?: string;
     };
 
@@ -23,40 +24,30 @@ const MAX_CONSECUTIVE_POLL_ERRORS = 5;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// One connect at a time: all flows share the named popup, so a second click would hijack the first
-// sign-in and strand its poll loop.
-let connectInFlight = false;
-
-/** Hosted-OAuth connect; resolves (never rejects) with an outcome. Must be called inside a click gesture. */
-async function connectManagedApp(appSlug: string): Promise<ConnectOutcome> {
-  if (connectInFlight) {
-    return { ok: false, reason: "busy" };
-  }
-  connectInFlight = true;
-  try {
-    return await runConnect(appSlug);
-  } finally {
-    connectInFlight = false;
-  }
-}
-
 // An unfinished link leaves a pending row the connections list can't tell from a live one, so
-// auto-attach could grab a dead account. Re-check status first — a last-moment sign-in must survive.
-async function cleanupDeadLink(connectionId: string): Promise<void> {
+// auto-attach could grab a dead account. Re-check status first — a last-moment sign-in counts.
+async function endLink(
+  connectionId: string,
+  reason: "failed" | "cancelled" | "superseded" | "timeout",
+): Promise<ConnectOutcome> {
   try {
     const { status } = await api.getConnectionStatus(connectionId);
-    if (status !== "active") await api.deleteConnection(connectionId);
+    if (status === "active") return { ok: true, connectionId };
+    await api.deleteConnection(connectionId);
   } catch {
     // Best-effort — worst case an inert row stays listed.
   }
+  return { ok: false, reason };
 }
 
-async function runConnect(appSlug: string): Promise<ConnectOutcome> {
+/** Hosted-OAuth connect; resolves (never rejects) with an outcome. Must be called inside a click gesture. */
+async function connectManagedApp(appSlug: string): Promise<ConnectOutcome> {
   // Open first, navigate later — window.open after an await gets blocked.
-  const popup = window.open("about:blank", "orchestr-connect", "popup,width=500,height=700");
+  const popup = openSignInWindow();
   if (!popup) {
     return { ok: false, reason: "blocked" };
   }
+  const taken = new Promise((resolve) => popup.taken.addEventListener("abort", resolve, { once: true }));
 
   let link: { connection_id: string; redirect_url: string };
   try {
@@ -66,14 +57,13 @@ async function runConnect(appSlug: string): Promise<ConnectOutcome> {
     return { ok: false, reason: "start-failed", message: e instanceof Error ? e.message : undefined };
   }
 
-  popup.location.href = link.redirect_url;
-  popup.focus();
+  popup.go(link.redirect_url);
 
   const deadline = Date.now() + TIMEOUT_MS;
   let pollErrors = 0;
   let closedPolls = 0;
   for (;;) {
-    await sleep(POLL_MS);
+    await Promise.race([sleep(POLL_MS), taken]);
     let status: api.ConnectionLinkStatus | null = null;
     try {
       status = (await api.getConnectionStatus(link.connection_id)).status;
@@ -90,20 +80,20 @@ async function runConnect(appSlug: string): Promise<ConnectOutcome> {
     }
     if (status === "failed") {
       popup.close();
-      await cleanupDeadLink(link.connection_id);
-      return { ok: false, reason: "failed" };
+      return await endLink(link.connection_id, "failed");
+    }
+    if (popup.taken.aborted) {
+      return await endLink(link.connection_id, "superseded");
     }
     if (popup.closed) {
       closedPolls += 1;
       if (closedPolls > CLOSED_GRACE_POLLS) {
-        await cleanupDeadLink(link.connection_id);
-        return { ok: false, reason: "cancelled" };
+        return await endLink(link.connection_id, "cancelled");
       }
     }
     if (Date.now() > deadline) {
       popup.close();
-      await cleanupDeadLink(link.connection_id);
-      return { ok: false, reason: "timeout" };
+      return await endLink(link.connection_id, "timeout");
     }
   }
 }
@@ -111,6 +101,7 @@ async function runConnect(appSlug: string): Promise<ConnectOutcome> {
 /** connectManagedApp + the ONE set of outcome toasts; returns the connection id, or null (already toasted). */
 export async function connectAppWithFeedback(app: string, appName: string): Promise<string | null> {
   const { toast } = await import("@/lib/toast");
+  toast.settled(app);
   const outcome = await connectManagedApp(app);
   if (outcome.ok) {
     // Say WHICH account was just linked: a connection authorized against the wrong workspace is
@@ -125,25 +116,25 @@ export async function connectAppWithFeedback(app: string, appName: string): Prom
   }
   switch (outcome.reason) {
     case "blocked":
-      toast.error("Sign-in popup was blocked", "Allow popups for this site, then try Connect again.");
-      break;
-    case "busy":
-      toast.info("Another sign-in is in progress", "Finish (or close) that window first.");
+      toast.about(app, "error", "Sign-in popup was blocked", "Allow popups for this site, then try Connect again.");
       break;
     case "start-failed":
-      toast.error(`Couldn't start connecting ${appName}`, outcome.message);
+      toast.about(app, "error", `Couldn't start connecting ${appName}`, outcome.message);
       break;
     case "failed":
-      toast.error(`${appName} didn't connect`, "The sign-in didn't complete. Try again.");
+      toast.about(app, "error", `${appName} didn't connect`, "The sign-in didn't complete. Try again.");
       break;
     case "cancelled":
       toast.info("Sign-in window closed", `No ${appName} connection was added.`);
       break;
+    case "superseded":
+      toast.info(`${appName} sign-in stopped`, `Another sign-in took over its window. No ${appName} connection was added.`);
+      break;
     case "timeout":
-      toast.error(`${appName} sign-in timed out`, "The sign-in window sat open for over 3 minutes. Try again.");
+      toast.about(app, "error", `${appName} sign-in timed out`, "The sign-in window sat open for over 3 minutes. Try again.");
       break;
     case "lost":
-      toast.error(`Lost track of the ${appName} sign-in`, outcome.message ?? "Check your connection and try again.");
+      toast.about(app, "error", `Lost track of the ${appName} sign-in`, outcome.message ?? "Check your connection and try again.");
       break;
   }
   return null;

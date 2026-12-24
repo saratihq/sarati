@@ -154,6 +154,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("the trigger's sample", () => {
+  it.each([
+    [{}, false],
+    [{ plan: "pro" }, true],
+    ["ping", true],
+  ])("a run that carried %j counts as one: %s", async (trigger, counts) => {
+    await openTrigger("orchestr:webhook");
+    act(() => useStepSamples.getState().setSample("paste", "trigger", trigger));
+
+    expect(screen.queryByTestId("trigger-sample-chip") !== null).toBe(counts);
+  });
+});
+
 describe("pasting a sample event on a webhook trigger", () => {
   it("stores the trigger the service says a webhook run of the paste would see", async () => {
     const service = sampleService();

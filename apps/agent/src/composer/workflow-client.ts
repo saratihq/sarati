@@ -32,8 +32,31 @@ export interface TriggerCatalogEntry {
   parameters: Record<string, unknown>;
 }
 
+/** What a draft was warned of, as the service handed it out: kept only to be sent back. */
+export type KnownWarnings = object;
+
+/** What a batch is judged against: the workflow it belongs to, and what the draft was warned of earlier in the turn. */
+export interface JudgedAgainst {
+  workflowId: string | null;
+  known: KnownWarnings | null;
+}
+
 /** `applied`: what each op did, in op order. */
-export type ApplyOpsResult = { ok: true; ir: WorkflowIr; applied: string[] } | { ok: false; detail: string };
+export type ApplyOpsResult =
+  | {
+      ok: true;
+      ir: WorkflowIr;
+      applied: string[];
+      /** What a save would now warn of beyond what the batch was judged against. */
+      warnings: string[];
+      /** The draft it was judged against couldn't be checked, so some of `warnings` may be older. */
+      mayBeOlder: boolean;
+      /** Why a save would refuse the draft as it is now. */
+      refusals: string[];
+      /** What the batch was judged against, for the turn's next one. */
+      known: KnownWarnings | null;
+    }
+  | { ok: false; detail: string };
 
 /** A run/test outcome: `ok:false` is a RUN failure (a product signal), not a transport error. */
 export type RunOutcome = { ok: true; outputs: Record<string, unknown> } | { ok: false; detail: string };
@@ -111,14 +134,41 @@ export class WorkflowServiceClient {
    * `ok: false` with the agent-facing detail — the agent self-corrects on
    * them, they are not transport failures.
    */
-  async applyOps(ir: WorkflowIr | null, ops: ComposeOp[], caller: CallerContext): Promise<ApplyOpsResult> {
-    const { status, body } = await this.request('POST', '/api/compose/apply-ops', caller, { ir, ops });
+  async applyOps(
+    ir: WorkflowIr | null,
+    ops: ComposeOp[],
+    { workflowId, known }: JudgedAgainst,
+    caller: CallerContext,
+  ): Promise<ApplyOpsResult> {
+    const { status, body } = await this.request('POST', '/api/compose/apply-ops', caller, {
+      ir,
+      ops,
+      ...(workflowId ? { workflow_id: workflowId } : {}),
+      ...(known ? { known } : {}),
+    });
     if (status === 201 || status === 200) {
-      const { ir: doc, applied } = body as { ir?: unknown; applied?: string[] };
+      const answer = body as {
+        ir?: unknown;
+        applied?: string[];
+        warnings?: { message: string }[];
+        ref_warnings?: string[];
+        may_be_older?: boolean;
+        errors?: { message: string }[];
+        known?: KnownWarnings;
+      };
+      const { ir: doc, applied = [], warnings = [], ref_warnings: refs = [], errors = [] } = answer;
       if (!doc || typeof doc !== 'object') {
         throw new WorkflowServiceError('apply-ops returned no ir document', status);
       }
-      return { ok: true, ir: doc as WorkflowIr, applied: applied ?? [] };
+      return {
+        ok: true,
+        ir: doc as WorkflowIr,
+        applied,
+        warnings: [...warnings.map(({ message }) => message), ...refs],
+        mayBeOlder: answer.may_be_older ?? false,
+        refusals: errors.map(({ message }) => message),
+        known: answer.known ?? null,
+      };
     }
     if (status === 422 || status === 400) {
       return { ok: false, detail: detailOf(body) ?? `apply-ops rejected the batch (${status})` };

@@ -839,6 +839,34 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect((await activation(wfId)).last_error).toBeNull();
   });
 
+  it.each([
+    ['half an emoji', 'cut \ud83d'],
+    ['a NUL', 'a\0b'],
+  ])(
+    'registered webhook: %s in a setting of one trigger stops no other from being changed or deleted',
+    async (_what, text) => {
+      const cut = await deploy(
+        triggerDoc('github.new_push', { owner: 'acme', repo: 'cut', branch: text }, 'cut github'),
+      );
+      const wfId = await deploy(triggerDoc('github.new_push', { owner: 'acme', repo: 'beside' }, 'beside'));
+      const oldHook = `/repos/acme/beside/hooks/${await endpointOf((await activation(wfId)).id)}`;
+
+      await commitAndPublish(
+        wfId,
+        triggerDoc('github.new_push', { owner: 'globex', repo: 'beside' }, 'beside'),
+      );
+
+      const changed = await activation(wfId);
+      expect(changed.last_error).toBeNull();
+      expect(githubHooks.has(oldHook)).toBe(false);
+      const newHook = `/repos/globex/beside/hooks/${await endpointOf(changed.id)}`;
+      expect(githubHooks.has(newHook)).toBe(true);
+      for (const id of [wfId, cut])
+        await asA(http().delete(`/api/workflows/${id}`).set('X-Org-Id', orgId)).expect(200);
+      expect(githubHooks.has(newHook)).toBe(false);
+    },
+  );
+
   it("a slot swap deletes the endpoint with the OLD connection's key and registers anew with the new one", async () => {
     const { org, production } = await workspace('Slot swap');
     const first = await tokenConnection('stripe', 'sk_test_first', org);

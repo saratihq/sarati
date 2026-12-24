@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import { nameSaid } from '../common/said';
 import {
   applyDiff,
   computeDiff,
@@ -30,6 +31,8 @@ export type ConflictKind = 'field' | 'edit_delete';
 export interface ConflictEntry {
   node_id: string;
   node_name: string;
+  /** Whether another step of either side has this name too; set where a person is asked. */
+  name_shared?: boolean;
   /** `field` = same node+field changed both sides; `edit_delete` = edited one side, removed the other. */
   kind: ConflictKind;
   /** null for `edit_delete` (the whole node is in play, not one field). */
@@ -50,6 +53,7 @@ export interface ConflictEntry {
 export interface LedStep {
   node_id: string;
   node_name: string;
+  name_shared?: boolean;
   /** The others that lead to it: it keeps something before it while one of them stays. */
   also_from: string[];
   /** Picks that keep something before it, each on its own: the version of `node_id`, a step both branches added, that this side gave it, or one written by hand. */
@@ -362,7 +366,7 @@ function editDeleteConflict(
   const editedDump = editingNode ? nodeDump(editingNode) : null;
   return {
     node_id: nodeId,
-    node_name: editingNode?.name ?? ancestorNode?.name ?? '',
+    node_name: nameSaid(editingNode?.name ?? ancestorNode?.name ?? ''),
     kind: 'edit_delete',
     field_path: null,
     keys: null,
@@ -388,11 +392,22 @@ function entryTouchesNode(e: IRDiffEntry, nodeIds: Set<string>): boolean {
   return false;
 }
 
+/** A refusal of the choice made for one conflict; `details.conflict` says which. */
+function choiceRefused(
+  { node_id, field_path }: ConflictEntry,
+  message: string,
+  status = 400,
+  code?: string,
+): DomainError {
+  return new DomainError(message, status, { ...(code ? { code } : {}), conflict: { node_id, field_path } });
+}
+
 function assertLegalChoice(conflict: ConflictEntry, resolution: MergeResolution): void {
   const legal = conflict.kind === 'field' ? FIELD_CHOICES : EDIT_DELETE_CHOICES;
   if (!legal.has(resolution.choice)) {
     const allowed = [...legal].join(' | ');
-    throw new DomainError(
+    throw choiceRefused(
+      conflict,
       `Illegal resolution choice '${resolution.choice}' for ${conflict.kind} conflict on node ` +
         `'${conflict.node_id}'${conflict.field_path ? ` (${conflict.field_path})` : ''} — expected one of: ${allowed}`,
     );
@@ -407,12 +422,14 @@ function assertCustomValue(conflict: ConflictEntry, { choice, value }: MergeReso
   if (choice !== 'custom' || conflict.keys === null) return;
   const at = `'${conflict.node_name || conflict.node_id}' (${conflict.field_path})`;
   if (value === undefined) {
-    throw new DomainError(
+    throw choiceRefused(
+      conflict,
       `The custom choice for ${at} has no value, so nothing was merged. Send one in 'value'; null counts.`,
     );
   }
   if (NAMING.has(conflict.keys[0]!) && !isText(value)) {
-    throw new DomainError(
+    throw choiceRefused(
+      conflict,
       `The custom choice for ${at} has to be a text that isn't empty, so nothing was merged.`,
     );
   }
@@ -427,10 +444,11 @@ function applyFieldResolution(base: WorkflowIR, conflict: ConflictEntry, resolut
         : resolution.value;
   const holder = holderOf(base, conflict.node_id, conflict.keys ?? []);
   if (!holder || !conflict.keys || !setAt(holder, conflict.keys, value)) {
-    throw new DomainError(
+    throw choiceRefused(
+      conflict,
       `The choice for '${conflict.node_name || conflict.node_id}' (${conflict.field_path}) can't be applied, so nothing was merged`,
       422,
-      { code: 'change_not_applicable' },
+      'change_not_applicable',
     );
   }
 }
@@ -476,7 +494,8 @@ function resolvedNode(
   if (resolution.choice === 'delete') return null;
   if (resolution.choice === 'custom') {
     if (!isWholeNode(resolution.value)) {
-      throw new DomainError(
+      throw choiceRefused(
+        conflict,
         `A custom resolution of node '${conflict.node_id}' must be the whole node, with its name and node_type`,
       );
     }

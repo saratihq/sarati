@@ -114,7 +114,7 @@ export async function pendingLegacyRuns(
 ): Promise<Array<{ runId: string; run: CheckpointedRun }>> {
   const pending = await client.listWorkflows({
     workflowName: RUN_PLAN_WORKFLOW,
-    status: 'PENDING',
+    status: ['PENDING', 'ENQUEUED'],
     applicationVersion: identity.applicationVersion,
     executorId: identity.executorId,
     loadInput: true,

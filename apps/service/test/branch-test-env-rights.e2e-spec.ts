@@ -240,32 +240,49 @@ describe('a branch test under an environment takes the right to promote there (e
     ]);
   }, 30_000);
 
-  it("a member's key is refused under production for the role, and runs on Default", async () => {
+  it.each([
+    ['member', (): string => keys.member],
+    ["owner's without workflow:deploy", (): string => keys.ownerNoDeploy],
+    ["owner's with it", (): string => keys.owner],
+    ["admin's with it", (): string => keys.admin],
+  ])(
+    'a key of the workspace, the %s, is refused a branch test, a promote, a publish and a restore as closed to it, under an environment or on Default — nothing runs or moves',
+    async (_, key) => {
+      const ran = (await reviewRuns()).length;
+      const pointers = (): Promise<unknown[]> =>
+        db
+          .query(
+            `SELECT environment, version_id FROM workflow_env_pointers WHERE workflow_id = $1 ORDER BY 1`,
+            [wf],
+          )
+          .then(({ rows }) => rows as unknown[]);
+      const live = await pointers();
+      const mainHead = await inOrg(http().get(`/api/workflows/${wf}/branches/main/head`), asOwner).expect(
+        200,
+      );
+
+      for (const asked of [
+        testBranch(key(), production),
+        testBranch(key()),
+        inOrg(http().post(`/api/workflows/${wf}/promote`), key()).send({
+          environment: 'staging',
+          version_id: mainHead.body.head.version_id as string,
+        }),
+        inOrg(http().post(`/api/workflows/${wf}/publish`), key()).send({}),
+        inOrg(http().post(`/api/workflows/${wf}/restore`), key()).send({ version_number: 1 }),
+      ]) {
+        expect((await asked.expect(403)).body.code).toBe('closed_to_team_keys');
+      }
+      expect(await reviewRuns()).toHaveLength(ran);
+      expect(await pointers()).toEqual(live);
+    },
+    30_000,
+  );
+
+  it('an admin, who may promote there, tests under production', async () => {
     const ran = (await reviewRuns()).length;
 
-    const refused = await testBranch(keys.member, production).expect(403);
-    expect(refused.body).toMatchObject({ detail: ROLE_REFUSAL('production'), code: 'promote_not_permitted' });
-    expect(await reviewRuns()).toHaveLength(ran);
-
-    const res = await testBranch(keys.member).expect(201);
-    expect(res.body).toMatchObject({ verdict: 'green', environment_id: null });
-  }, 30_000);
-
-  it('an owner\'s key without "workflow:deploy" is refused under production naming the scope, and runs on Default', async () => {
-    const ran = (await reviewRuns()).length;
-
-    const refused = await testBranch(keys.ownerNoDeploy, production).expect(403);
-    expect(refused.body).toMatchObject({ detail: SCOPE_REFUSAL, code: 'promote_not_permitted' });
-    expect(await reviewRuns()).toHaveLength(ran);
-
-    const res = await testBranch(keys.ownerNoDeploy).expect(201);
-    expect(res.body).toMatchObject({ verdict: 'green', environment_id: null });
-  }, 30_000);
-
-  it('an owner\'s key holding "workflow:deploy" tests under production', async () => {
-    const ran = (await reviewRuns()).length;
-
-    const res = await testBranch(keys.owner, production).expect(201);
+    const res = await testBranch(asAdmin, production).expect(201);
 
     expect(res.body).toMatchObject({ verdict: 'green', environment_id: production });
     expect((await reviewRuns()).slice(ran)).toEqual([
@@ -273,25 +290,6 @@ describe('a branch test under an environment takes the right to promote there (e
       { environment_id: production },
     ]);
   }, 30_000);
-
-  it.each([
-    ['session', (): string => asAdmin],
-    ['key holding "workflow:deploy"', (): string => keys.admin],
-  ])(
-    "an admin's %s, which may promote there, tests under production",
-    async (_, bearer) => {
-      const ran = (await reviewRuns()).length;
-
-      const res = await testBranch(bearer(), production).expect(201);
-
-      expect(res.body).toMatchObject({ verdict: 'green', environment_id: production });
-      expect((await reviewRuns()).slice(ran)).toEqual([
-        { environment_id: production },
-        { environment_id: production },
-      ]);
-    },
-    30_000,
-  );
 
   describe("where the environment's slots would refuse the content too", () => {
     let slotWf = '';
@@ -304,9 +302,10 @@ describe('a branch test under an environment takes the right to promote there (e
         inOrg(http().post(`/api/workflows/${slotWf}/publish`), bearer).send({}),
       restore: (bearer: string): request.Test =>
         inOrg(http().post(`/api/workflows/${slotWf}/restore`), bearer).send({ version_number: 1 }),
-      test: (bearer: string, environmentId: string): request.Test =>
+      test: (bearer: string, environmentId: string, shown?: string): request.Test =>
         inOrg(http().post(`/api/workflows/${slotWf}/reviews/${slotReview}/test`), bearer).send({
           environment_id: environmentId,
+          source_version_id: shown,
         }),
     };
     const pointers = async (): Promise<Array<{ environment: string; version_id: string }>> =>
@@ -351,46 +350,42 @@ describe('a branch test under an environment takes the right to promote there (e
       expect((await door.test(asOwner, staging).expect(428)).body).toMatchObject(slotRefusal('staging'));
     }, 30_000);
 
-    it.each([
-      ['session', (): string => asMember],
-      ['key holding "workflow:deploy"', (): string => keys.member],
-    ])(
-      "a member's %s is refused 403 before any slot refusal on every door — nothing moves or runs",
-      async (_, bearer) => {
-        const live = await pointers();
+    it('a member is refused 403 before any slot refusal on every door — nothing moves or runs', async () => {
+      const live = await pointers();
 
-        for (const env of ['production', 'staging']) {
-          expect((await door.promote(bearer(), env).expect(403)).body).toMatchObject({
-            detail: MOVE_REFUSAL(env),
-            code: 'promote_not_permitted',
-          });
-        }
-        for (const move of [door.publish, door.restore]) {
-          expect((await move(bearer()).expect(403)).body).toMatchObject({
-            detail: MOVE_REFUSAL('production'),
-            code: 'promote_not_permitted',
-          });
-        }
-        for (const [id, name] of [
-          [production, 'production'],
-          [staging, 'staging'],
-        ] as const) {
-          expect((await door.test(bearer(), id).expect(403)).body).toMatchObject({
-            detail: ROLE_REFUSAL(name),
-            code: 'promote_not_permitted',
-          });
-        }
+      for (const env of ['production', 'staging']) {
+        expect((await door.promote(asMember, env).expect(403)).body).toMatchObject({
+          detail: MOVE_REFUSAL(env),
+          code: 'promote_not_permitted',
+        });
+      }
+      for (const move of [door.publish, door.restore]) {
+        expect((await move(asMember).expect(403)).body).toMatchObject({
+          detail: MOVE_REFUSAL('production'),
+          code: 'promote_not_permitted',
+        });
+      }
+      for (const [id, name] of [
+        [production, 'production'],
+        [staging, 'staging'],
+      ] as const) {
+        expect((await door.test(asMember, id).expect(403)).body).toMatchObject({
+          detail: ROLE_REFUSAL(name),
+          code: 'promote_not_permitted',
+        });
+      }
 
-        expect(await pointers()).toEqual(live);
-        expect(await reviewRuns(slotReview)).toEqual([]);
-      },
-      30_000,
-    );
+      expect(await pointers()).toEqual(live);
+      expect(await reviewRuns(slotReview)).toEqual([]);
+    }, 30_000);
 
-    it('an owner\'s key without "workflow:deploy" is refused a branch test under production naming the scope, before any slot refusal', async () => {
-      const refused = await door.test(keys.ownerNoDeploy, production).expect(403);
-
-      expect(refused.body).toMatchObject({ detail: SCOPE_REFUSAL, code: 'promote_not_permitted' });
+    it('a branch that moved is refused after the right to promote is asked and before the slots speak of steps nobody was shown', async () => {
+      const shown = randomUUID();
+      const code = async (bearer: string, status: number): Promise<unknown> =>
+        (await door.test(bearer, production, shown).expect(status)).body.code;
+      expect(await code(asOwner, 409)).toBe('review_moved');
+      expect(await code(asMember, 403)).toBe('promote_not_permitted');
+      for (const key of [keys.owner, keys.member]) expect(await code(key, 403)).toBe('closed_to_team_keys');
       expect(await reviewRuns(slotReview)).toEqual([]);
     }, 30_000);
   });
@@ -439,6 +434,40 @@ describe('a branch test under an environment takes the right to promote there (e
       expect(res.body).toMatchObject({ verdict: 'green', environment_id: null });
     }, 30_000);
 
+    it('its owner\'s key without "workflow:deploy" is refused naming the scope before any slot refusal, which the owner meets', async () => {
+      const slotWf = (
+        await mine(http().post('/api/deploy'))
+          .send({ workflow_json: codeDoc('base') })
+          .expect(201)
+      ).body.workflow_id as string;
+      await mine(http().post(`/api/workflows/${slotWf}/branches`))
+        .send({ name: 'change' })
+        .expect(201);
+      await mine(http().post(`/api/workflows/${slotWf}/commit`))
+        .send({ workflow_json: gmailDoc('Profile'), branch: 'change' })
+        .expect(201);
+      const slotReview = (
+        await mine(http().post(`/api/workflows/${slotWf}/reviews`))
+          .send({ source_branch: 'change', title: 'Read the profile' })
+          .expect(201)
+      ).body.id as string;
+      const test = (bearer: string, shown?: string): request.Test =>
+        mine(http().post(`/api/workflows/${slotWf}/reviews/${slotReview}/test`), bearer).send({
+          environment_id: mineProduction,
+          source_version_id: shown,
+        });
+
+      expect((await test(asOwner).expect(428)).body.code).toBe('environment_slots_empty');
+      expect((await test(keys.personalNoDeploy).expect(403)).body).toMatchObject({
+        detail: SCOPE_REFUSAL,
+        code: 'promote_not_permitted',
+      });
+      const moved = randomUUID();
+      expect((await test(keys.personal, moved).expect(409)).body.code).toBe('review_moved');
+      expect((await test(keys.personalNoDeploy, moved).expect(403)).body.code).toBe('promote_not_permitted');
+      expect(await reviewRuns(slotReview)).toEqual([]);
+    }, 30_000);
+
     it('its owner\'s key holding "workflow:deploy" tests under its production', async () => {
       const ran = (await reviewRuns(mineReview)).length;
 
@@ -449,6 +478,38 @@ describe('a branch test under an environment takes the right to promote there (e
         { environment_id: mineProduction },
         { environment_id: mineProduction },
       ]);
+    }, 30_000);
+
+    it('its owner\'s key without "workflow:deploy" is refused a promote, a publish and a restore naming the scope, and nothing moves; one holding it does each', async () => {
+      const pointers = (): Promise<unknown[]> =>
+        db
+          .query(
+            `SELECT environment, version_id FROM workflow_env_pointers WHERE workflow_id = $1 ORDER BY 1`,
+            [mineWf],
+          )
+          .then(({ rows }) => rows as unknown[]);
+      const live = await pointers();
+      const { head } = (await mine(http().get(`/api/workflows/${mineWf}/branches/main/head`)).expect(200))
+        .body;
+      const doors = [
+        ['promote', { environment: 'staging', version_id: head.version_id }],
+        ['publish', {}],
+        ['restore', { version_number: 1 }],
+      ] as const;
+      for (const [door, body] of doors) {
+        const refused = await mine(http().post(`/api/workflows/${mineWf}/${door}`), keys.personalNoDeploy)
+          .send(body)
+          .expect(403);
+        expect(refused.body.detail).toBe('This API key is missing the "workflow:deploy" scope.');
+      }
+      expect(await pointers()).toEqual(live);
+
+      for (const [door, body] of doors) {
+        await mine(http().post(`/api/workflows/${mineWf}/${door}`), keys.personal)
+          .send(body)
+          .expect(201);
+      }
+      expect(await pointers()).toEqual([...live, { environment: 'staging', version_id: head.version_id }]);
     }, 30_000);
 
     it('anyone else in it — slipped in past the database — is asked the role there: refused under its production on a branch test and a promote, and runs on Default', async () => {

@@ -22,7 +22,6 @@ import type { ReviewTestSummary } from '../src/reviews/review-test.types';
 import { BranchService } from '../src/workflows/branch.service';
 import { VersionsWriteService } from '../src/workflows/versions-write.service';
 import { WorkflowLifecycleService } from '../src/workflows/workflow-lifecycle.service';
-import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { deferred, lockProbes, orAfter, pause } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -104,21 +103,17 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
 
   const user = randomUUID();
   const personal = randomUUID();
-  const keysIn = new Map<string, string>();
+  let session = '';
   const orgless = randomUUID();
   let orglessSession = '';
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const as = (r: request.Test, org: string): request.Test =>
-    r.set('Authorization', `Bearer ${keysIn.get(org)!}`).set('X-Org-Id', org);
-  // No key reaches an org-less workflow, so its owner works on it signed in.
+    r.set('Authorization', `Bearer ${session}`).set('X-Org-Id', org);
   const asOrgless = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${orglessSession}`);
 
-  const workspace = async (name: string): Promise<string> => {
-    const org = (await app.get(OrgManagementService).createOrg(user, name)).id;
-    keysIn.set(org, await insertApiKey(db, user, org));
-    return org;
-  };
+  const workspace = async (name: string): Promise<string> =>
+    (await app.get(OrgManagementService).createOrg(user, name)).id;
 
   const createEnv = async (org: string, name: string): Promise<string> => {
     const res = await as(http().post('/api/environments'), org).send({ name }).expect(201);
@@ -239,6 +234,7 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'org-less@e2e.local', 'No Org', now(), now())`,
       [orgless],
     );
+    session = await sessionFor(db, user, SECRET_KEY);
     orglessSession = await sessionFor(db, orgless, SECRET_KEY);
 
     process.env.DATABASE_URL = e2eUrl;

@@ -92,6 +92,28 @@ describe("ApprovalsInboxPage", () => {
     expect(rows[0]!.textContent).not.toBe(rows[1]!.textContent);
   });
 
+  it("shows the step's name, and its place too in a loop or where one step waits twice", async () => {
+    const step_name = "Ask the manager";
+    listWaitingRuns.mockResolvedValue({
+      runs: [
+        wait({ step_key: "node_4", node_id: "node_4", step_name }),
+        wait({ step_key: "each#1/node_4", node_id: "node_4", step_name }),
+        wait({ step_key: "charge#error/node_4", node_id: "node_4", step_name }),
+        wait({ step_key: "notify#error/node_4", node_id: "node_4", step_name }),
+      ],
+    });
+    render(<ApprovalsInboxPage />);
+
+    const rows = await screen.findAllByRole("listitem");
+    for (const row of rows) expect(within(row).getByText(step_name)).toBeInTheDocument();
+    expect(rows.map((row) => within(row).queryByText(/node_4$/)?.textContent)).toEqual([
+      undefined,
+      "each#1/node_4",
+      "charge#error/node_4",
+      "notify#error/node_4",
+    ]);
+  });
+
   it.each([
     ["a workflow", "wf-1"],
     ["a run of no workflow", null],

@@ -52,6 +52,8 @@ async function eventually<T>(what: string, read: () => Promise<T>, done: (value:
   throw new Error(`never saw ${what}`);
 }
 
+const sandboxStarts = (log: string): number => log.match(new RegExp(SANDBOX_STARTED, 'gm'))?.length ?? 0;
+
 async function untilSandboxStarts(service: ServiceProcess, logFrom: number): Promise<void> {
   await eventually(
     'a Code step start on a sandbox thread',
@@ -195,7 +197,7 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
 
       expect(await h.ended(loop.key)).toMatchObject({ status: 'error' });
       expect((await h.steps(loop.key)).find((s) => s.node_id === 'code')?.error).toBe(
-        'Code node timed out after 5000ms',
+        'The Code step timed out after 5000ms',
       );
     }, 40_000);
 
@@ -219,7 +221,7 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
       await sampler;
 
       expect((await h.steps(bomb.key)).find((s) => s.node_id === 'code')?.error).toBe(
-        'Code node threw: out of memory',
+        'The code stopped with an error: out of memory',
       );
       expect(peak - baseline).toBeLessThan(600 * MiB);
     }, 40_000);
@@ -281,7 +283,7 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
 
       afterAll(() => stopping?.crash(), 30_000);
 
-      it("a stop waits for a durable run's Code steps past the 8 s deadline, which complete, and then exits", async () => {
+      it("a stop waits for a durable run's Code step at work, which completes, and the next start runs those after it", async () => {
         const wf = await h.deploy(
           stopping!,
           chain('three long steps', code('a', BUSY_4S), code('b', BUSY_4S), code('c', BUSY_4S)),
@@ -289,14 +291,25 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
         const logFrom = stopping!.log().length;
         const fired = await h.fire(stopping!, wf);
         await untilSandboxStarts(stopping!, logFrom);
-        await stopsWithin(stopping!, 15_000);
-        expect(await h.run(fired.key)).toMatchObject({ status: 'completed' });
+        await stopsWithin(stopping!, 10_000);
+        const first = (await h.steps(fired.key)).find((s) => s.node_id === 'a');
+        expect(first?.status).toBe('completed');
+        expect(await h.run(fired.key)).toMatchObject({ status: 'running' });
+        expect(sandboxStarts(stopping!.log().slice(logFrom))).toBe(1);
+
+        stopping = await bootService({
+          service: THIS_SERVICE,
+          databaseUrl: h.databaseUrl,
+          env: SANDBOX_TRACE,
+        });
+        expect(await h.ended(fired.key)).toMatchObject({ status: 'completed' });
+        expect(sandboxStarts(stopping.log())).toBe(2);
         expect((await h.steps(fired.key)).map((s) => [s.node_id, s.status])).toEqual([
           ['a', 'completed'],
           ['b', 'completed'],
           ['c', 'completed'],
         ]);
-      }, 40_000);
+      }, 90_000);
     });
   });
 
@@ -335,7 +348,9 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
           status: 'error',
           error: expect.stringContaining('The service restarted while this run was going'),
         });
-        expect((await h.steps(fired.key)).filter((s) => s.error?.startsWith('Code node'))).toEqual([]);
+        expect(
+          (await h.steps(fired.key)).filter((s) => /^(The Code step|The code) /.test(s.error ?? '')),
+        ).toEqual([]);
       } finally {
         await again?.crash();
       }

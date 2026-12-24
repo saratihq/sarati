@@ -59,6 +59,11 @@ export function getTemplate(slug: string): Promise<TemplateDetail> {
   return request(`/templates/${encodeURIComponent(slug)}`);
 }
 
+/** The caller's own example workflow, in their personal workspace: made on the first ask, the same one after that. */
+export function openExample(): Promise<{ workflow_id: string }> {
+  return request("/templates/example", { method: "POST" });
+}
+
 /** What a blocker asks of whoever runs this instance, in a sentence. */
 export const BLOCKER_COPY: Record<TemplateBlocker, string> = {
   trigger_not_offered: "This instance doesn't offer its trigger.",

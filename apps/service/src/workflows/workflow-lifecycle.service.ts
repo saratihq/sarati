@@ -19,6 +19,7 @@ import {
   type ValidationError,
 } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
+import { isValueMissing, VARIABLES_NOT_SET } from '../environments/run-values';
 import { EnvPointersService } from './env-pointers.service';
 import { eventPayloadOf, type WorkflowSource } from './example-workflow';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
@@ -147,6 +148,7 @@ export class WorkflowLifecycleService {
         author: user.name,
         actorId: user.id,
         principal: input.principal,
+        creates: true,
       },
       facts,
     );
@@ -155,7 +157,8 @@ export class WorkflowLifecycleService {
 
   /**
    * Create a workflow from an IR document. v1 goes live on create (the one exception to Save ≠ Live) — for
-   * someone who may change what runs and did not ask for a draft; anyone else's is saved, and published later.
+   * someone who may change what runs and did not ask for a draft; anyone else's is saved, and published later, as is
+   * one that reads a variable not set in production, with a warning that names it.
    */
   async deployCreateOnSarati(
     principal: Principal,
@@ -168,11 +171,18 @@ export class WorkflowLifecycleService {
       userId: principal.user.id,
       orgId: principal.activeOrgId,
     });
-    const live = opts.live
-      ? await this.dataSource.transaction(async (em) => {
+    const notLive: ValidationError[] = [];
+    let live: CreateResult | null = null;
+    if (opts.live) {
+      try {
+        live = await this.dataSource.transaction(async (em) => {
           return this.deployLiveIn(em, { principal, irDoc }, facts);
-        })
-      : null;
+        });
+      } catch (err) {
+        if (!isValueMissing(err)) throw err;
+        notLive.push({ code: VARIABLES_NOT_SET, message: `Saved as a draft, not live: ${err.message}` });
+      }
+    }
     const created =
       live ??
       (await this.createDraft(
@@ -193,14 +203,14 @@ export class WorkflowLifecycleService {
       activation_error: activation.error,
       // Broken data refs and the gate's warnings surface at save, not at run time.
       ref_warnings: created.refWarnings,
-      warnings: created.warnings,
+      warnings: [...notLive, ...created.warnings],
     };
   }
 
   /**
-   * Create a workflow with its v1 live, inside the CALLER's transaction; null, with nothing written, for someone
-   * who may not change what runs. `facts` are the author gate's, read before it opened, and once it has committed
-   * the caller owes {@link startTriggersOf}.
+   * Create a workflow with its v1 live, inside the CALLER's transaction; with nothing written, null for someone who
+   * may not change what runs and a refusal (`isValueMissing`) where production lacks a variable it reads. `facts` are
+   * the author gate's, read before it opened, and once it has committed the caller owes {@link startTriggersOf}.
    */
   async deployLiveIn(
     em: EntityManager,
@@ -218,6 +228,7 @@ export class WorkflowLifecycleService {
 
     if (orgId) await lockOrgForWrite(em, orgId);
     const production = await this.envPointers.productionFor(em, orgId);
+    await this.envPointers.holdVariables(em, production, irDoc);
     const { id: userId, name: author } = principal.user;
     const wf = em.create(WorkflowEntity, {
       id: newId(),

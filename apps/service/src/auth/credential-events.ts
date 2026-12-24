@@ -1,3 +1,4 @@
+import { wholeJson } from '../common/whole-json';
 import type { Sql } from '../database/sql-port';
 import { orLost } from './or-lost';
 
@@ -18,8 +19,9 @@ export interface Credential {
   client_id?: string;
 }
 
-/** Why a credential ended (persisted): its holder ended it, the agent signed itself out, a code or token of its came back spent, its last token expired, or whoever runs the instance ended it. */
-export type CredentialEnd = 'holder' | 'agent' | 'code_reused' | 'token_reused' | 'expired' | 'operator';
+/** Why a credential ended (persisted): its holder ended it, the agent signed itself out, a code or token of its came back spent, its last token expired, whoever runs the instance ended it, or its holder's membership of the workspace did. */
+export type CredentialEnd =
+  'holder' | 'agent' | 'code_reused' | 'token_reused' | 'expired' | 'operator' | 'membership_ended';
 
 const ACTOR_OF: Partial<Record<CredentialEnd, 'user' | 'agent'>> = { holder: 'user', agent: 'agent' };
 
@@ -70,6 +72,6 @@ async function write(
          FROM json_array_elements($4::json) c
        RETURNING id)
      SELECT id FROM emitted`,
-    [actorType, type, kind, JSON.stringify(rows)],
+    [actorType, type, kind, wholeJson(rows)],
   );
 }

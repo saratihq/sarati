@@ -2,6 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DBOS, Error as DbosErrors, StatusString, type WorkflowStatus } from '@dbos-inc/dbos-sdk';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 import type { RunLimits } from '../entitlements/run-limits';
 import type { DurableStep } from '../providers/durable-step';
@@ -13,9 +14,11 @@ import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
 import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
+import { runBegins, traceLink } from '../tracing/load';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
 import { RecoveryGuard } from './recovery-guard';
 import { RUN_PLAN_V2_WORKFLOW, RUN_PLAN_WORKFLOW, RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
+import { RunsUnderWay } from './runs-under-way';
 import { SequencedDurableStep, dbosOps } from './sequenced-durable-step';
 
 /**
@@ -26,6 +29,7 @@ let activeInterpreter: DagInterpreter | null = null;
 let activeRecorder: RunRecorderService | null = null;
 let activeGuard: RecoveryGuard | null = null;
 let activeHeld: HeldData | null = null;
+let activeRuns = new RunsUnderWay();
 const durableStep = new DbosDurableStep();
 
 /** The plain-data args the durable workflow checkpoints. */
@@ -43,13 +47,30 @@ interface PlanWorkflowArgs {
   sharedTopicsByStep?: boolean;
   /** The per-run limits it was admitted under, so a replay never asks again; absent on a run admitted before limits existed. */
   limits?: RunLimits;
+  /** The request that started it, in the form of the W3C header of that name; absent without one, or with tracing off as it started. */
+  traceparent?: string;
+}
+
+type Engine = Pick<
+  RunOptions,
+  'sharedTopicsByStep' | 'everyWaitByStep' | 'budgetCharged' | 'ownErrorLanePaths'
+>;
+
+function runPlan(
+  args: PlanWorkflowArgs,
+  substrate: DurableStep,
+  engine: Engine,
+  guard: RecoveryGuard | null,
+): Promise<RunResult> {
+  const ids = { runId: args.runId ?? DBOS.workflowID ?? '', planId: args.plan.id };
+  return activeRuns.run(ids, substrate, (durable) => runPlanOn(args, durable, engine, guard));
 }
 
 // One run on either engine: the row gate first, before the run writes anything, then the legacy engine's recovery guard, then the plan.
-async function runPlan(
+async function runPlanOn(
   args: PlanWorkflowArgs,
   substrate: DurableStep,
-  engine: Pick<RunOptions, 'sharedTopicsByStep' | 'everyWaitByStep' | 'budgetCharged' | 'ownErrorLanePaths'>,
+  engine: Engine,
   guard: RecoveryGuard | null,
 ): Promise<RunResult> {
   if (!activeInterpreter) throw new Error('DbosRuntime is not initialized (no interpreter bound)');
@@ -59,6 +80,15 @@ async function runPlan(
   const held = activeHeld?.of(runId);
   const gated =
     runId && recorder ? new RowGatedDurableStep(substrate, () => recorder.runStatus(runId)) : null;
+  const run = runBegins(
+    {
+      id: runId ?? args.plan.id,
+      durable: { link: args.traceparent },
+      facts: async () => (runId && recorder ? recorder.runFacts(runId) : null),
+      isCancellation: (err) => (gated ?? substrate).isCancellation(err),
+    },
+    (plan: DagPlan, opts: RunOptions) => interpreter.run(plan, opts),
+  );
   const enter = async (): Promise<void> => {
     await gated?.admit();
     if (gated && guard) {
@@ -78,7 +108,7 @@ async function runPlan(
     }
     throw err;
   }
-  return interpreter.run(args.plan, {
+  return run(args.plan, {
     externalUserId: args.externalUserId,
     durable: gated ?? substrate,
     runId: args.runId,
@@ -97,6 +127,9 @@ async function runPlan(
   });
 }
 
+// DBOS gives a workflow up after its 101st start, a run that only waits included; here a step that takes the service down is given up instead ({@link UncleanEnds}).
+const ANY_NUMBER_OF_STARTS = Number.MAX_SAFE_INTEGER;
+
 // Registered for recovery only: a run it started resumes on it, and no new run starts on it.
 DBOS.registerWorkflow(
   (args: PlanWorkflowArgs) =>
@@ -109,13 +142,13 @@ DBOS.registerWorkflow(
       },
       activeGuard,
     ),
-  { name: RUN_PLAN_WORKFLOW },
+  { name: RUN_PLAN_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
 );
 
 const runPlanV2Workflow = DBOS.registerWorkflow(
   (args: PlanWorkflowArgs) =>
     runPlan(args, new SequencedDurableStep(dbosOps()), { everyWaitByStep: true, budgetCharged: true }, null),
-  { name: RUN_PLAN_V2_WORKFLOW },
+  { name: RUN_PLAN_V2_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
 );
 
 // A workflow in one of these has ended, on whichever build ran it.
@@ -131,10 +164,13 @@ function owned(status: WorkflowStatus): boolean {
   return RUN_PLAN_WORKFLOWS.has(status.workflowName);
 }
 
+// One a start took up again waits a moment in DBOS's own queue, at that start and at each after it.
+const LIVE: ReadonlySet<string> = new Set([StatusString.PENDING, StatusString.ENQUEUED]);
+
 // What `canResume` answers, for a workflow that exists.
 function resumable(status: WorkflowStatus): boolean {
   return (
-    status.status === StatusString.PENDING &&
+    LIVE.has(status.status) &&
     owned(status) &&
     status.executorId === DBOS.executorID &&
     status.applicationVersion === DBOS.applicationVersion
@@ -149,9 +185,9 @@ function outsideWorkflow(): void {
 /** Whether DBOS holds a run's workflow ended, or still live: pending, enqueued, or anything else not ended. */
 export type WorkflowState = 'ended' | 'live';
 
-/** A durable run once its workflow is persisted; `result` settles as the run ends. */
+/** A durable run once its workflow is persisted; `result` settles as the run ends, and is asked `forHandle` by a caller who takes a handle instead once the service stops. */
 export interface DurableRun {
-  result: () => Promise<RunResult>;
+  result: (forHandle?: boolean) => Promise<RunResult>;
 }
 
 // A workflow already holds the run id: one the legacy engine started, or one out of recovery attempts.
@@ -165,6 +201,8 @@ function alreadyHeld(err: unknown): boolean {
 /** Every call waits for DBOS to launch, whatever made it and whenever it booted, and fails if it never will. */
 @Injectable()
 export class DbosRuntime {
+  /** The durable runs of this process, as its stop meets them. */
+  readonly underWay: RunsUnderWay;
   private readonly launch: Promise<void>;
   private settleLaunch!: { launched: () => void; refused: (reason: Error) => void };
   // Bare, outside the app, no byte limit is set.
@@ -176,12 +214,14 @@ export class DbosRuntime {
     @Optional() guard?: RecoveryGuard,
     @Optional() config?: ConfigService<{ env: EnvConfig }, true>,
     @Optional() held?: HeldData,
+    @Optional() deadline?: ShutdownDeadline,
   ) {
     this.maxBytes = config?.get('env', { infer: true }).maxRequestBodyBytes ?? 0;
     activeInterpreter = interpreter;
     activeRecorder = recorder ?? null;
     activeGuard = guard ?? null;
     activeHeld = held ?? null;
+    this.underWay = activeRuns = new RunsUnderWay(deadline?.signal);
     this.launch = new Promise<void>((launched, refused) => (this.settleLaunch = { launched, refused }));
     this.launch.catch(() => undefined);
   }
@@ -236,11 +276,13 @@ export class DbosRuntime {
       const handle = await DBOS.startWorkflow(runPlanV2Workflow, { workflowID: opts.runId })({
         plan,
         ...opts,
+        ...traceLink(),
       });
-      return { result: () => handle.getResult() };
+      return { result: (forHandle) => this.underWay.answered(opts.runId, handle.getResult(), forHandle) };
     } catch (err) {
       if (!alreadyHeld(err)) throw err;
-      return { result: () => DBOS.retrieveWorkflow<RunResult>(opts.runId).getResult() };
+      const held = DBOS.retrieveWorkflow<RunResult>(opts.runId);
+      return { result: (forHandle) => this.underWay.answered(opts.runId, held.getResult(), forHandle) };
     }
   }
 
@@ -269,7 +311,7 @@ export class DbosRuntime {
     await DBOS.deleteWorkflows([runId], false);
   }
 
-  /** Whether this instance can still take a durable run on to its end: pending, a workflow it knows, and its own to recover. */
+  /** Whether this instance can still take a durable run on to its end: pending or queued, a workflow it knows, and its own to recover. */
   async canResume(runId: string): Promise<boolean> {
     await this.outsideWorkflowOnceLaunched();
     const status = await DBOS.getWorkflowStatus(runId);

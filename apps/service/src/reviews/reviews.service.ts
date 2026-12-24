@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { In, Not, type DataSource, type EntityManager } from 'typeorm';
 
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { isIdShape, newId, now } from '../database/ids';
 import {
@@ -16,15 +17,20 @@ import { UserEntity } from '../database/entities/user.entity';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { EventsService } from '../events/events.service';
+import { stepsSharingAName } from '../ir/diff';
+import { nodeById, type WorkflowIR } from '../ir/models';
 import {
   assertHeadShown,
   BranchService,
   type MergeDecision,
   type MergePair,
+  type NamedVersion,
 } from '../workflows/branch.service';
 import { eventPayloadOf } from '../workflows/example-workflow';
 import { conflictsBody } from '../workflows/merge-conflicts-body';
+import { VersionsReadService } from '../workflows/versions-read.service';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
+import type { ReviewTestSummary } from './review-test.types';
 import {
   REVIEWER_ROLES,
   changesAskedFor,
@@ -37,6 +43,7 @@ import {
   type StaleApproval,
   type StandingDecision,
 } from './standing-decisions';
+import { blockToldToTeam, type MergeBlockedByTest, type NamedReviewTest, testToldToTeam } from './told-test';
 
 const PG_LOCK_NOT_AVAILABLE = '55P03';
 
@@ -78,6 +85,7 @@ export class ReviewsService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly branches: BranchService,
     private readonly events: EventsService,
+    private readonly versionsRead: VersionsReadService,
   ) {}
 
   async createReview(
@@ -132,7 +140,7 @@ export class ReviewsService {
       });
     }
 
-    if (await this.targetHasSource(em, source, target)) {
+    if (await this.branches.hasAllOf(em, target, source)) {
       throw new DomainError(
         `'${sourceBranchName}' has no changes that '${targetBranchName}' doesn't already have — there is nothing to review.`,
         409,
@@ -199,11 +207,11 @@ export class ReviewsService {
     return review;
   }
 
-  /** One review in full, as `viewerId` sees it. */
+  /** One review in full, as `viewer` sees it: a key or agent of a team workspace is told a test's verdict, not its data. */
   async getReviewDetail(
     workflowId: string,
     reviewId: string,
-    viewerId: string,
+    viewer: Principal,
   ): Promise<Record<string, unknown>> {
     const review = await this.getReviewScoped(workflowId, reviewId);
     const em = this.dataSource.manager;
@@ -227,22 +235,26 @@ export class ReviewsService {
     ]);
 
     const mustCover = target?.isProtected && !isEnded(review) ? source : null;
+    const teamKey = isTeamKey(viewer);
+    const blocked = await this.mergeBlockedByTest(em, review);
+    const lastTest = review.lastTest ? await this.namingVersions(workflowId, review.lastTest) : null;
 
     return {
       ...summary,
       source_head_version_id: source?.headVersionId ?? null,
       target_head_version_id: target?.headVersionId ?? null,
-      up_to_date: source && target ? await this.targetHasSource(em, source, target) : false,
+      merged_version_id: review.mergedVersionId,
+      up_to_date: source && target ? await this.branches.hasAllOf(em, target, source) : false,
       changes_requested_by: decisions
         .filter((d) => d.decision === 'rejected')
         .map((d) => ({
           reviewer_name: d.reviewerName,
           is_author: d.byAuthor,
-          is_you: d.reviewerId === viewerId,
+          is_you: d.reviewerId === viewer.user.id,
         })),
-      merge_blocked_by_test: await this.mergeBlockedByTest(em, review),
+      merge_blocked_by_test: blocked && teamKey ? blockToldToTeam(blocked) : blocked,
       description: review.description,
-      last_test: review.lastTest ?? null,
+      last_test: lastTest && teamKey ? testToldToTeam(lastTest) : lastTest,
       last_test_current: await this.lastTestCurrent(em, review, source, target),
       comments: comments.map((c) => ({
         id: c.id,
@@ -462,6 +474,39 @@ export class ReviewsService {
     return (await standingDecisions(em, [review.id])).get(review.id) ?? [];
   }
 
+  /** A test with the versions it ran named, for whoever reads its verdict. */
+  async namingVersions(workflowId: string, test: ReviewTestSummary): Promise<NamedReviewTest> {
+    const name = (versionId: string | null): Promise<NamedVersion | null> =>
+      versionId ? this.branches.namedVersion(workflowId, versionId) : Promise.resolve(null);
+    const [source_version, target_version, steps] = await Promise.all([
+      name(test.source_version_id),
+      name(test.target_version_id),
+      this.stepsNamed(workflowId, test),
+    ]);
+    return { ...test, source_version, target_version, steps };
+  }
+
+  private async stepsNamed(
+    workflowId: string,
+    { regression, changed_steps = [], source_version_id, target_version_id }: ReviewTestSummary,
+  ): Promise<NamedReviewTest['steps']> {
+    const { changed, added, removed } = regression;
+    const ids = [...new Set([...changed.map((c) => c.node_id), ...changed_steps, ...added, ...removed])];
+    if (ids.length === 0) return {};
+    const irOf = async (versionId: string | null): Promise<WorkflowIR> => {
+      const version = versionId ? await this.versionsRead.findVersionById(workflowId, versionId) : null;
+      return (version?.workflowJson ?? { nodes: [], edges: [] }) as unknown as WorkflowIR;
+    };
+    const [source, target] = await Promise.all([irOf(source_version_id), irOf(target_version_id)]);
+    const shared = stepsSharingAName(target, source);
+    return Object.fromEntries(
+      ids.flatMap((id) => {
+        const step = (nodeById(source, id) ?? nodeById(target, id))?.name;
+        return step ? [[id, { name: step, name_shared: shared.has(id) }]] : [];
+      }),
+    );
+  }
+
   /** Whether the review's last test ran on what the branches hold now; null when it was never tested. */
   private async lastTestCurrent(
     em: EntityManager,
@@ -527,16 +572,6 @@ export class ReviewsService {
     };
   }
 
-  private async targetHasSource(
-    em: EntityManager,
-    source: WorkflowBranchEntity,
-    target: WorkflowBranchEntity,
-  ): Promise<boolean> {
-    if (!source.headVersionId) return true;
-    if (!target.headVersionId) return false;
-    return this.branches.historyContains(em, target.headVersionId, source.headVersionId);
-  }
-
   private async toSummary(
     review: WorkflowReviewEntity,
     decisions: StandingDecision[],
@@ -562,14 +597,4 @@ export class ReviewsService {
       approval_count: decisions.filter((d) => d.decision === 'approved').length,
     };
   }
-}
-
-/** Why a protected merge is refused right now; the review fields are null once that review's branch is gone. */
-interface MergeBlockedByTest {
-  review_id: string | null;
-  title: string | null;
-  source_branch: string | null;
-  target_branch: string | null;
-  error: string | null;
-  tested_at: string;
 }

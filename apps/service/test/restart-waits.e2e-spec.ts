@@ -986,7 +986,9 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
 
   it('ends a run holding a decision its workflow can no longer resume, keeping who decided, and leaves one it can resume', async () => {
     const approval = { kind: 'waitForEvent', id: 'approve', topic: 'approval', timeoutMs: 4_000 };
-    for (const runId of ['stranded', 'resumable']) {
+    const runIds = ['stranded', 'failed', 'resumable'];
+    const scoped = runIds.map((runId) => `${MOCK_USER_ID}:${runId}`);
+    for (const runId of runIds) {
       expect(
         (await post('/api/runs/async', { run_id: runId, plan: { id: `plan-${runId}`, nodes: [approval] } }))
           .status,
@@ -995,21 +997,27 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
     await eventually(
       () =>
         db.query(`SELECT 1 FROM runtime_run_steps WHERE run_id = ANY($1) AND waiting_topic IS NOT NULL`, [
-          [`${MOCK_USER_ID}:stranded`, `${MOCK_USER_ID}:resumable`],
+          scoped,
         ]),
-      (res) => res.rows.length === 2,
-      'both parked',
+      (res) => res.rows.length === 3,
+      'all three parked',
     );
     await db.query(
       `UPDATE runtime_run_steps SET claimed_at = now(), claimed_by = $2, claimed_payload = '{"d":"never taken"}'
         WHERE run_id = ANY($1)`,
-      [[`${MOCK_USER_ID}:stranded`, `${MOCK_USER_ID}:resumable`], MOCK_USER_ID],
+      [scoped, MOCK_USER_ID],
     );
     await crash();
-    await dbos.query(`UPDATE dbos.workflow_status SET recovery_attempts = 101 WHERE workflow_uuid = $1`, [
-      `${MOCK_USER_ID}:stranded`,
+    // Another application version's, as after DBOS_APP_VERSION changed: this one never recovers it.
+    await dbos.query(
+      `UPDATE dbos.workflow_status SET application_version = 'another' WHERE workflow_uuid = $1`,
+      [`${MOCK_USER_ID}:stranded`],
+    );
+    // As one whose workflow failed and whose row the crash kept from saying so.
+    await dbos.query(`UPDATE dbos.workflow_status SET status = 'ERROR' WHERE workflow_uuid = $1`, [
+      `${MOCK_USER_ID}:failed`,
     ]);
-    // Past both waits' windows by the max the reboot runs with.
+    // Past all waits' windows by the max the reboot runs with.
     await new Promise((r) => setTimeout(r, 4_000 + 6_000));
 
     // Holding the recorded outputs keeps the resumable run parked while the boot reaper looks at it.
@@ -1017,21 +1025,23 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
     await dbos.query('LOCK TABLE dbos.operation_outputs IN ACCESS EXCLUSIVE MODE');
     try {
       await boot({ RUN_MAX_DURATION_SECONDS: '5' });
-      const stranded = await eventually(
-        () =>
-          db.query(
-            `SELECT r.status, r.error, r.decided_by AS slot,
-                    (SELECT string_agg(s.decided_by::text, ',') FROM runtime_run_steps s WHERE s.run_id = r.id) AS decided_by
-               FROM runtime_runs r WHERE r.run_id = 'stranded'`,
-          ),
-        (res) => res.rows[0]?.status === 'error',
-        'the stranded run reaped',
-      );
-      expect(stranded.rows[0].decided_by).toBe(MOCK_USER_ID);
-      expect(stranded.rows[0].slot).toBe(MOCK_USER_ID);
-      expect(stranded.rows[0].error).toBe(
-        'Decided, but the run could not resume to take the decision — run it again',
-      );
+      for (const runId of ['stranded', 'failed']) {
+        const reaped = await eventually(
+          () =>
+            db.query(
+              `SELECT r.status, r.error, r.decided_by AS slot,
+                      (SELECT string_agg(s.decided_by::text, ',') FROM runtime_run_steps s WHERE s.run_id = r.id) AS decided_by
+                 FROM runtime_runs r WHERE r.run_id = $1`,
+              [runId],
+            ),
+          (res) => res.rows[0]?.status === 'error',
+          `the ${runId} run reaped`,
+        );
+        expect(reaped.rows[0]).toMatchObject({ decided_by: MOCK_USER_ID, slot: MOCK_USER_ID });
+        expect(reaped.rows[0].error).toBe(
+          'Decided, but the run could not resume to take the decision — run it again',
+        );
+      }
       const resumable = await db.query(`SELECT status FROM runtime_runs WHERE run_id = 'resumable'`);
       expect(resumable.rows[0].status).toBe('waiting');
     } finally {

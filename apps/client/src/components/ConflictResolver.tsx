@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react";
-import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/client";
+import type { ConflictInfo, MergeResolution, MergeResultResponse, RefusedChoice } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
 import { rememberOpener } from "@/lib/focusReturn";
 import { keysOfPath } from "@/lib/keysOfPath";
+import { fieldInWords, typeInWords } from "@/lib/stepType";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 import StepId from "./StepId";
 
@@ -37,8 +38,10 @@ interface Decision {
 }
 
 // "parameters.messages.0.text" → "messages › 0 › text"; the prefix is on every field, so it's noise.
-function fieldLabel(path: string | null): string {
+function fieldLabel({ field_path: path, ancestor_value, source_value, target_value }: ConflictInfo): string {
   if (!path) return "value";
+  const named = fieldInWords(path, ancestor_value, source_value, target_value);
+  if (named !== path) return named;
   const parts = keysOfPath(path) ?? [path];
   if (parts[0] === "parameters") parts.shift();
   return parts.length ? parts.join(" › ") : path;
@@ -59,17 +62,14 @@ function jsonError(text: string): string | null {
   }
 }
 
-/** The steps, by id, whose name another step named here has too. */
-function sharingAName(conflicts: ConflictInfo[]): Set<string> {
-  const idsOf = new Map<string, Set<string>>();
-  for (const { node_id, node_name } of conflicts.flatMap((c) => [c, ...(c.leads_to ?? [])])) {
-    idsOf.set(node_name, (idsOf.get(node_name) ?? new Set()).add(node_id));
-  }
-  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
+/** The place in `conflicts` of the one a refusal is about, or -1 when it is about the whole merge. */
+function refusedConflict(e: unknown, conflicts: ConflictInfo[]): number {
+  const about = e instanceof ApiError ? (e.body as RefusedChoice | undefined)?.conflict : undefined;
+  return about ? conflicts.findIndex((c) => c.node_id === about.node_id && c.field_path === about.field_path) : -1;
 }
 
 /** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
-function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[], shared: Set<string>): string[] {
+function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[]): string[] {
   // A step's own choice, not one on a field of it.
   const choiceOn = new Map(conflicts.flatMap((c, i) => (c.field_path === null ? [[c.node_id, decisions[i].choice]] : [])));
   const isDeleted = (id: string) => choiceOn.get(id) === "delete";
@@ -79,7 +79,7 @@ function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decision
   };
   return (deletion.leads_to ?? [])
     .filter((step) => !isDeleted(step.node_id) && step.also_from.every(isDeleted) && step.unless_picked.every(isOtherPicked))
-    .map((step) => `"${step.node_name}"${shared.has(step.node_id) ? ` (${step.node_id})` : ""}`);
+    .map((step) => `"${step.node_name}"${step.name_shared ? ` (${step.node_id})` : ""}`);
 }
 
 function ValueBlock({
@@ -166,9 +166,21 @@ function OptionRow({
   );
 }
 
+/** Why the merge refused a card's choice, brought into view when it appears. */
+function WhyRefused({ reason }: { reason: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.scrollIntoView({ block: "center" });
+  }, []);
+  return (
+    <div ref={ref} role="alert" className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
+      <AlertTriangle size={12} className="shrink-0" /> <span className="min-w-0 break-words">{reason}</span>
+    </div>
+  );
+}
+
 function ConflictCard({
   conflict,
-  nameShared,
   index,
   sourceBranch,
   targetBranch,
@@ -177,7 +189,6 @@ function ConflictCard({
   onChange,
 }: {
   conflict: ConflictInfo;
-  nameShared: boolean;
   index: number;
   sourceBranch: string;
   targetBranch: string;
@@ -187,7 +198,7 @@ function ConflictCard({
   onChange: (next: Decision) => void;
 }) {
   const set = (choice: MergeResolution["choice"]) => onChange({ ...decision, choice, error: null });
-  const spokenName = nameShared ? `${conflict.node_name} (${conflict.node_id})` : conflict.node_name;
+  const spokenName = conflict.name_shared ? `${conflict.node_name} (${conflict.node_id})` : conflict.node_name;
 
   const cardStyle = {
     background: "var(--orchestr-surface-card)",
@@ -212,12 +223,12 @@ function ConflictCard({
           <span className="text-[13px] font-semibold truncate" style={{ color: "var(--orchestr-ink)" }}>
             {conflict.node_name}
           </span>
-          {nameShared && <StepId id={conflict.node_id} />}
+          {conflict.name_shared && <StepId id={conflict.node_id} />}
         </div>
         {conflict.kind === "field" ? (
           <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-            <span style={{ color: "var(--orchestr-ink)" }}>{fieldLabel(conflict.field_path)}</span>
-            {conflict.field_path && conflict.field_path !== fieldLabel(conflict.field_path) && (
+            <span style={{ color: "var(--orchestr-ink)" }}>{fieldLabel(conflict)}</span>
+            {conflict.field_path?.includes(".") && conflict.field_path !== fieldLabel(conflict) && (
               <span className="ml-1.5 font-mono text-[10px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 {conflict.field_path}
               </span>
@@ -245,13 +256,13 @@ function ConflictCard({
           </span>{" "}
           was edited or connected to something on{" "}
           <span style={{ color: "var(--orchestr-ink)" }}>{editedOn}</span> and deleted on{" "}
-          <span style={{ color: "var(--orchestr-ink)" }}>{deletedOn}</span>. Keep the edited node, or accept the
+          <span style={{ color: "var(--orchestr-ink)" }}>{deletedOn}</span>. Keep the edited step, or accept the
           deletion?
         </p>
         <div role="radiogroup" aria-label={`Resolve ${spokenName}`} className="space-y-1.5">
-          <OptionRow selected={decision.choice === "keep"} onSelect={() => set("keep")} label="Keep the edited node">
+          <OptionRow selected={decision.choice === "keep"} onSelect={() => set("keep")} label="Keep the edited step">
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              <Pencil size={11} className="shrink-0" /> The node stays, with its edits and connections.
+              <Pencil size={11} className="shrink-0" /> The step stays, with its edits and connections.
             </span>
           </OptionRow>
           <OptionRow
@@ -262,18 +273,14 @@ function ConflictCard({
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               <Trash2 size={11} className="shrink-0" />
               <span className="min-w-0 break-words">
-                The node goes, with its connections.
+                The step goes, with its connections.
                 {leftAlone.length > 0 &&
                   ` ${new Intl.ListFormat("en").format(leftAlone)} then ${leftAlone.length === 1 ? "has nothing before it and runs" : "have nothing before them and run"} on every start.`}
               </span>
             </span>
           </OptionRow>
         </div>
-        {decision.error && (
-          <div className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
-            <AlertTriangle size={12} /> {decision.error}
-          </div>
-        )}
+        {decision.error && <WhyRefused reason={decision.error} />}
       </div>
     );
   }
@@ -288,16 +295,16 @@ function ConflictCard({
       {header}
       <div className="mt-2.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Originally
-        <ValueBlock val={conflict.ancestor_value} tone="neutral" kind={kind} />
+        <ValueBlock val={typeInWords(conflict.field_path, conflict.ancestor_value)} tone="neutral" kind={kind} />
       </div>
-      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict.field_path)}`} className="space-y-1.5 mt-2.5">
+      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict)}`} className="space-y-1.5 mt-2.5">
         <OptionRow
           selected={decision.choice === "source"}
           onSelect={() => set("source")}
           label="Use theirs"
           hint={sourceBranch}
         >
-          <ValueBlock val={conflict.source_value} tone="source" kind={kind} absent={absent} />
+          <ValueBlock val={typeInWords(conflict.field_path, conflict.source_value)} tone="source" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow
           selected={decision.choice === "target"}
@@ -305,7 +312,7 @@ function ConflictCard({
           label="Use current"
           hint={targetBranch}
         >
-          <ValueBlock val={conflict.target_value} tone="target" kind={kind} absent={absent} />
+          <ValueBlock val={typeInWords(conflict.field_path, conflict.target_value)} tone="target" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow selected={editing} onSelect={() => set("custom")} label="Edit" hint="write a custom value">
           {editing && (
@@ -339,11 +346,7 @@ function ConflictCard({
           )}
         </OptionRow>
       </div>
-      {decision.error && (
-        <div className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
-          <AlertTriangle size={12} /> {decision.error}
-        </div>
-      )}
+      {decision.error && <WhyRefused reason={decision.error} />}
     </div>
   );
 }
@@ -364,7 +367,6 @@ export default function ConflictResolver({
       error: null,
     })),
   );
-  const shared = useMemo(() => sharingAName(conflicts), [conflicts]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -410,6 +412,7 @@ export default function ConflictResolver({
     }
 
     setSubmitting(true);
+    setDecisions((all) => all.map((d) => ({ ...d, error: null })));
     try {
       const result = await onResolve(resolutions);
       if (result.status === "merged") {
@@ -419,11 +422,9 @@ export default function ConflictResolver({
       }
     } catch (e) {
       const msg = e instanceof ApiError || e instanceof Error ? e.message : "Couldn't complete the merge.";
-      // A failing-test refusal is about the whole merge; otherwise attribute an illegal choice to the card it names.
-      const wholeMerge = e instanceof ApiError && e.code === "merge_test_failing";
-      const offending = wholeMerge ? -1 : conflicts.findIndex((c) => c.node_name && msg.includes(c.node_name));
+      const offending = refusedConflict(e, conflicts);
       if (offending >= 0) {
-        setDecision(offending, { ...decisions[offending], error: msg });
+        setDecisions((all) => all.map((d, i) => (i === offending ? { ...d, error: msg } : d)));
       } else {
         setFormError(msg);
       }
@@ -491,12 +492,11 @@ export default function ConflictResolver({
             <ConflictCard
               key={`${c.node_id}:${c.field_path ?? "deleted"}`}
               conflict={c}
-              nameShared={shared.has(c.node_id)}
               index={i}
               sourceBranch={sourceBranch}
               targetBranch={targetBranch}
               decision={decisions[i]}
-              leftAlone={leftAloneBy(c, conflicts, decisions, shared)}
+              leftAlone={leftAloneBy(c, conflicts, decisions)}
               onChange={(next) => setDecision(i, next)}
             />
           ))}
@@ -506,6 +506,7 @@ export default function ConflictResolver({
         <div className="p-4 px-5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
           {formError && (
             <div
+              role="alert"
               className="text-[12px] mb-3 py-2 px-3 rounded-lg flex items-center gap-2"
               style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
             >

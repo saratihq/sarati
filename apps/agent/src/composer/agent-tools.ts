@@ -9,6 +9,7 @@ import type { PendingAnswers } from './pending-answers';
 import type { BriefData, ComposerEvent, ComposeOp } from './protocol';
 import { type ComposerSession, sessionCaller } from './sessions';
 import type {
+  ApplyOpsResult,
   CatalogEntry,
   ComposerAccount,
   RunRecord,
@@ -119,6 +120,8 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
       'starts: "orchestr:webhook" (something sends a request), "orchestr:schedule" (parameters: exactly one of ' +
       '{interval_minutes:N} or {cron:"0 9 * * 1-5"}, plus optional {timezone:"Europe/Zurich"}), ' +
       "or an app trigger type from find_trigger. Re-typing replaces the trigger's parameters. Actions keep their type.\n" +
+      'The answer ends with what saving would warn of and did not when the turn began, if anything, and then with ' +
+      "why the draft can't be saved yet, for as long as it can't.\n" +
       'The batch is atomic — on rejection nothing changed; fix the reported op and retry.',
     {
       ops: z
@@ -309,7 +312,8 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
   const fillParamsTool = tool(
     'fill_params',
     "Fill ONE draft step's parameters from its full schema: say what the step should do (with the " +
-      'concrete values you know) and the parameters are generated, checked against the schema, and ' +
+      'concrete values you know: only what you write here reaches the step) and the parameters are ' +
+      'generated, checked against the schema, and ' +
       'applied to the canvas. Use it for every catalog action instead of writing parameters by hand. ' +
       'Control steps (orchestr:*) you still set directly via apply_ops.',
     {
@@ -356,6 +360,19 @@ interface ToolResult {
   isError?: boolean;
 }
 
+type LandedBatch = Extract<ApplyOpsResult, { ok: true }>;
+
+/** What saving would say of the draft now, as the end of an apply_ops answer: its new warnings, then why it is refused; nothing when it says neither. */
+function saidBySaving({ warnings, mayBeOlder, refusals }: LandedBatch): string[] {
+  const lead = mayBeOlder
+    ? "Saving would warn of this. The draft couldn't be checked when their message came in, so some of it may be older than your changes:"
+    : "Saving would now warn of this, and didn't when their message came in:";
+  return [...listed(lead, warnings), ...listed("It can't be saved yet:", refusals)];
+}
+
+const listed = (lead: string, lines: string[]): string[] =>
+  lines.length === 0 ? [] : [lead, ...lines.map((line) => `- ${line}`)];
+
 /**
  * The apply_ops handler, exported for direct unit testing: a landed batch
  * updates the session draft AND emits op_applied to the canvas; a rejected
@@ -364,13 +381,17 @@ interface ToolResult {
 export async function runApplyOps(ctx: ToolContext, ops: ComposeOp[]): Promise<ToolResult> {
   try {
     const { ops: settled, notes } = await settleDropdownValues(ctx, ops);
-    const result = await ctx.client.applyOps(ctx.session.draftIr, settled, sessionCaller(ctx.session));
+    const { draftIr, workflowId, turnKnown: known } = ctx.session;
+    const against = { workflowId, known };
+    const result = await ctx.client.applyOps(draftIr, settled, against, sessionCaller(ctx.session));
     if (!result.ok) {
       return { content: [{ type: 'text', text: `Batch rejected: ${result.detail}` }], isError: true };
     }
     ctx.session.draftIr = result.ir;
+    ctx.session.turnKnown = result.known;
     ctx.emit({ event: 'op_applied', data: { ops: settled, ir: result.ir } });
-    const text = [summarizeDraft(result.ir), ...result.applied, ...notes].join('\n');
+    const said = saidBySaving(result);
+    const text = [summarizeDraft(result.ir), ...result.applied, ...notes, ...said].join('\n');
     return { content: [{ type: 'text', text }] };
   } catch (err) {
     return toolError(err);

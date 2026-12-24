@@ -175,6 +175,21 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
       [broken, JSON.stringify([edge('two', 'one')])],
     );
 
+    const { rows: prod } = await db.query<{ id: string }>(
+      `SELECT id FROM environments WHERE org_id = $1 AND is_prod`,
+      [eve.personalOrg],
+    );
+    await as(eve.session, http().post('/api/variables'))
+      .send({
+        name: 'channel',
+        type: 'text',
+        default_value: '#test',
+        values: { [prod[0]!.id]: '#sales' },
+      })
+      .expect(201);
+    const toChannel = node('hi', 'text.concat', { texts: ['{{$vars.channel}}'], separator: '' });
+    await publish('i_uses_a_variable', [toChannel], [edge('trigger', 'hi')]);
+
     const versionOf = async (workflow: string): Promise<string> =>
       (
         await db.query<{ id: string }>(
@@ -247,6 +262,7 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
           ['f_asks_in_staging', null, 'waits_for_event'],
           ['g_callable_in_staging', 'not_callable', null],
           ['h_waits_in_production', 'waits_for_event', null],
+          ['i_uses_a_variable', null, 'not_live'],
         ] as const
       ).map(([name, production, staging]) => [name, `production: ${production}`, `staging: ${staging}`]),
     );
@@ -273,7 +289,7 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
       const under = { orgId: eve.personalOrg, environment, environmentId };
       return app
         .get(RunsService)
-        .runFromIr(caller, { externalUserId: eve.id, ...under })
+        .runFromIr(caller, { externalUserId: eve.id, startedBy: null, ...under })
         .then(
           () => null,
           (err: Error) => err.message,

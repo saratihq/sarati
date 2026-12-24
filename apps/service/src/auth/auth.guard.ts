@@ -21,6 +21,7 @@ import { InvalidTokenError, TokenExpiredError } from './auth.errors';
 import { readBearer } from './bearer';
 import { SCOPE_METADATA } from './scope.decorator';
 import { ScopeEnforcer } from './scope-enforcer';
+import { teamScopesOf } from './scopes';
 import { attachPrincipal, reachesOrg, scopedToOtherOrg, type Principal } from './principal';
 import { RequestLimits } from './request-limits';
 import { SessionStore } from './sessions/session-store';
@@ -103,6 +104,7 @@ export class AuthGuard implements CanActivate {
         });
         const principal = await this.attach(req, resolved, identity.authenticatedAt ?? null);
         // Here, not a global guard: Nest runs those before any principal exists.
+        this.scopes.refuseClosed(principal, context);
         this.enforceScopes(principal, context, served, res);
         return true;
       }
@@ -172,11 +174,13 @@ export class AuthGuard implements CanActivate {
     const principal: Principal = apiKey
       ? {
           kind: 'api_key',
+          id: apiKey.id,
           user,
           activeOrgId: active.orgId,
           activeOrgRole: active.role,
-          scopes: apiKey.scopes,
+          scopes: active.isPersonal ? apiKey.scopes : teamScopesOf(apiKey.scopes),
           keyOrgId: apiKey.orgId,
+          personal: active.isPersonal,
           holder: apiKey.holder,
         }
       : {

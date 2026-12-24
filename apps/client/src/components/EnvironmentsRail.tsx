@@ -165,7 +165,7 @@ export default function EnvironmentsRail({
                 className="text-[11px]"
                 style={{ color: "var(--orchestr-ink-subtle)" }}
               >
-                latest: v{draft}
+                latest on main: v{draft}
               </span>
               {onRequestPublish &&
                 (canPublish ? (

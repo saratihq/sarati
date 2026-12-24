@@ -13,11 +13,11 @@ import {
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
-import { requirePrincipal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { isAppSlug } from '../runtime/app-slug';
 import { EnvironmentsService, type EnvironmentView } from './environments.service';
 import { Scope } from '../auth/scope.decorator';
+import { workspaceManager, workspaceMember } from './workspace-caller';
 
 class CreateEnvironmentDto {
   @IsString()
@@ -66,14 +66,14 @@ export class EnvironmentsController {
   @Scope('workflow:read')
   @Get()
   async list(@Req() req: Request): Promise<{ environments: EnvironmentView[] }> {
-    const { orgId } = this.member(req);
+    const { orgId } = workspaceMember(req, 'environments');
     return { environments: await this.environments.list(orgId) };
   }
 
   @Scope('workflow:deploy')
   @Post()
   create(@Req() req: Request, @Body() body: CreateEnvironmentDto): Promise<{ id: string; name: string }> {
-    const { orgId, userId } = this.manager(req);
+    const { orgId, userId } = workspaceManager(req, 'environments');
     return this.environments.create(orgId, body.name, userId);
   }
 
@@ -84,7 +84,7 @@ export class EnvironmentsController {
     @Param('id') id: string,
     @Body() body: RenameEnvironmentDto,
   ): Promise<{ id: string; name: string }> {
-    const { orgId, userId } = this.manager(req);
+    const { orgId, userId } = workspaceManager(req, 'environments');
     return this.environments.rename(orgId, id, body.name, userId, body.confirm_url_changes ?? null);
   }
 
@@ -94,7 +94,7 @@ export class EnvironmentsController {
     @Req() req: Request,
     @Param('id') id: string,
   ): Promise<{ removed_pointers: number; unbound_triggers: number }> {
-    const { orgId, userId } = this.manager(req);
+    const { orgId, userId } = workspaceManager(req, 'environments');
     return this.environments.remove(orgId, id, userId);
   }
 
@@ -107,7 +107,7 @@ export class EnvironmentsController {
     @Param('app') app: string,
     @Body() body: AssignSlotDto,
   ): Promise<{ replaced_connection_id: string | null; also_in_environments: string[] }> {
-    const { orgId, userId } = this.manager(req);
+    const { orgId, userId } = workspaceManager(req, 'environments');
     return this.environments.assignSlot(orgId, id, this.validApp(app), body.connection_id, userId);
   }
 
@@ -118,28 +118,9 @@ export class EnvironmentsController {
     @Param('id') id: string,
     @Param('app') app: string,
   ): Promise<{ removed: true }> {
-    const { orgId } = this.manager(req);
+    const { orgId } = workspaceManager(req, 'environments');
     await this.environments.emptySlot(orgId, id, this.validApp(app));
     return { removed: true };
-  }
-
-  /** Membership is already guard-validated (X-Org-Id 403s non-members). */
-  private member(req: Request): { orgId: string; userId: string } {
-    const principal = requirePrincipal(req);
-    if (!principal.activeOrgId) {
-      throw new DomainError('Environments need a workspace — no active organization resolved', 400);
-    }
-    return { orgId: principal.activeOrgId, userId: principal.user.id };
-  }
-
-  /** Curation writes are owner/admin-gated (a personal org's owner is the user). */
-  private manager(req: Request): { orgId: string; userId: string } {
-    const scope = this.member(req);
-    const role = requirePrincipal(req).activeOrgRole;
-    if (role !== 'owner' && role !== 'admin') {
-      throw new DomainError('Only owners and admins can manage environments', 403);
-    }
-    return scope;
   }
 
   private validApp(app: string): string {

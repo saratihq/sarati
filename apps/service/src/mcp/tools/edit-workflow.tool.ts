@@ -4,18 +4,19 @@ import { z } from 'zod';
 import type { ApiScope } from '../../auth/scopes';
 import { DomainError } from '../../common/domain-error';
 import {
-  applyOpsDetailed,
+  applyOpsJudged,
   ApplyOpsError,
   emptyIr,
   MAX_OPS_PER_BATCH,
-  opNodeTypes,
   parseOp,
+  triggerTypesIn,
 } from '../../compose/apply-ops';
 import { ComposeCatalogService } from '../../compose/compose-catalog.service';
 import type { WorkflowIR } from '../../ir/models';
 import { WorkflowAccessService } from '../../workflows/workflow-access.service';
 import { judgedIn } from '../judged-in';
 import type { McpCallContext, McpTool } from '../mcp-tool';
+import { ValidationIssue } from './validate.tool';
 
 /**
  * The vocabulary lives in the description, not in the input schema: the MCP runtime rejects a
@@ -27,7 +28,7 @@ const OPS_DOC = [
   '- add_node {node:{id, node_type, name?, parameters?}} — `id` is a stable identifier YOU choose (letters, digits, _ or -) and never change; `node_type` must be an exact "type" from orchestr_search_actions.',
   "- update_node {node_id, name?, node_type?, parameters?, metadata?} — `parameters` shallow-MERGES, so send only the keys you are setting. Renaming keeps the node id. Only the trigger node may change node_type (which replaces its parameters). A switch's default is always its last output, so when its number of cases changes, the answer names the wires to put right.",
   '- unset_parameters {node_id, keys:[…]} — remove those parameter keys; the only way to clear a field.',
-  '- connect {source_node_id, target_node_id, source_port?, port_type?} — port_type "main" (default, the flow), "tool" (bind the target as an agent tool), or "error" (runs when the source throws). source_port picks the output a "main" edge leaves by: an if 0 (then) or 1 (else), a loop 0 (body) or 1 (after), a switch 0 to cases.length (its cases in order, then the default).',
+  '- connect {source_node_id, target_node_id, source_port?, port_type?} — port_type "main" (default, the flow), "tool" (from an agent only: bind the target as its tool), or "error" (runs when the source throws). source_port picks the output a "main" edge leaves by: an if 0 (then) or 1 (else), a loop 0 (body) or 1 (after), a switch 0 to cases.length (its cases in order, then the default).',
   '- disconnect {source_node_id, target_node_id, source_port?, target_port?, port_type?} — remove ONE edge. An edge is identified by BOTH endpoints AND its lane and ports, so a "main" and an "error" edge between the same two nodes are different edges: name the port_type of the one you mean.',
   '- remove_node {node_id} — drops the node and every edge touching it. To REWIRE, use disconnect + connect: removing and re-adding a node destroys its identity, so the change reviews as an unrelated add and delete instead of a rewire.',
   "- set_meta {name?, description?} — names the DOCUMENT. It does NOT rename the workflow: committing this leaves the title in the user's workflow list unchanged.",
@@ -45,7 +46,7 @@ const Input = z.object({
     .string()
     .optional()
     .describe(
-      "The workflow this document belongs to. Pass it whenever you have it — with it, a change to the trigger is judged in that workflow's workspace, as its commit judges it.",
+      "The workflow this document belongs to. Pass it whenever you have it — with it, the document is judged as that workflow's commit judges it: its trigger in that workspace, and a step that calls the workflow itself refused.",
     ),
 });
 
@@ -56,7 +57,32 @@ const Output = z.object({
       'The edited document. NOTHING was saved — pass this to orchestr_validate to check it, then to orchestr_commit to write it to a branch.',
     ),
   applied: z.array(z.string()).describe('What each op did, in the order the ops were given.'),
+  warnings: z
+    .array(ValidationIssue)
+    .describe(
+      "What a commit would now warn of and would not have before these ops; orchestr_validate gives the older ones too. Put right what the ops got wrong; anything else is the person's to decide, so tell them and leave it.",
+    ),
+  ref_warnings: z
+    .array(z.string())
+    .describe('Data references that will not resolve at run time and are new with these ops.'),
+  may_be_older: z
+    .boolean()
+    .describe(
+      'True when the document did not compile before these ops: `warnings` may then hold some it already had.',
+    ),
+  older_warnings: z
+    .string()
+    .optional()
+    .describe('How many warnings a commit would give besides these; left out when there are none.'),
+  errors: z
+    .array(ValidationIssue)
+    .describe(
+      'Why a commit would refuse the document as it is now, whichever edit brought it; empty when none would. Expected halfway through a change, and to be gone before you commit. While there is one, warnings may be missing.',
+    ),
 });
+
+const olderRemain = (count: number): string =>
+  `${count} older ${count === 1 ? 'warning remains' : 'warnings remain'}; orchestr_validate lists ${count === 1 ? 'it' : 'them'}.`;
 
 /** An agent assembles a document from a read projection; fill only what it could not know. */
 function toDocument(raw: Record<string, unknown>): WorkflowIR {
@@ -73,9 +99,10 @@ function toDocument(raw: Record<string, unknown>): WorkflowIR {
 export class EditWorkflowTool implements McpTool {
   readonly name = 'orchestr_edit_workflow';
   readonly scope: ApiScope = 'workflow:write';
+  readonly openToTeamKeys = true;
   readonly title = 'Edit a workflow document';
   readonly description =
-    'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document plus a line per op saying what it did. Positions are computed for you. Validate the result with orchestr_validate before committing it.';
+    'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document, a line per op saying what it did, the warnings the ops brought, and why a commit would still refuse it, if it would. Positions are computed for you. Validate the result with orchestr_validate before committing it.';
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -103,12 +130,21 @@ export class EditWorkflowTool implements McpTool {
     const document = toDocument(raw);
     try {
       const ops = rawOps.map((op, index) => parseOp(op, index));
-      const { offersTrigger } = await this.catalog.authoringFactsFor(
-        opNodeTypes(ops),
+      const facts = await this.catalog.authoringFactsFor(
+        triggerTypesIn(document, ops),
         await judgedIn(this.access, ctx, workflowId),
       );
-      const { ir, applied } = applyOpsDetailed(document, ops, this.catalog.allowedTypes(), offersTrigger);
-      return { workflow_ir: ir as unknown as Record<string, unknown>, applied };
+      const judged = applyOpsJudged(document, ops, this.catalog.allowedTypes(), facts, { workflowId });
+      const { ir, applied, warnings, ref_warnings, may_be_older, older_warnings: older, errors } = judged;
+      return {
+        workflow_ir: ir as unknown as Record<string, unknown>,
+        applied,
+        warnings,
+        ref_warnings,
+        may_be_older,
+        ...(older > 0 ? { older_warnings: olderRemain(older) } : {}),
+        errors,
+      };
     } catch (err) {
       // The op-indexed message is the point: it tells the agent WHICH op to fix.
       if (err instanceof ApplyOpsError) throw new DomainError(err.message, 422);

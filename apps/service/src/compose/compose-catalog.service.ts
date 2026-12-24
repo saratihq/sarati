@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { type AuthoringFacts, type CatalogFacts, triggerTypesOf } from './author-validation';
+import { variableNames } from '../environments/run-values';
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import { VectorStore } from '../generation/vector-store';
 import { CODE_LANGUAGE_CHOICES, DEFAULT_CODE_LANGUAGE } from '../runtime/run-plan';
@@ -43,7 +46,7 @@ const COMPOSER_NODE_DESCRIPTIONS: Record<string, string> = {
   'orchestr:switch':
     'Route by condition, N ways — If generalized. Wire each case output in order: source_port 0 for case 0, source_port 1 for case 1, …, and source_port cases.length for the default/fallback (taken when no case matches). Cases are evaluated in order and the FIRST match wins. Parameters: cases — an ordered array of conditions, each {left, op (eq|ne|gt|gte|lt|lte|contains|truthy|falsy), right}.',
   'orchestr:code':
-    "Run a code snippet in a secure sandbox to transform the run data — for logic the catalog actions can't express (reshaping, math, string work, filtering). The snippet is an (async) function body that receives the run so far as `steps` (prior nodes keyed by id, e.g. `steps.<nodeId>.body.<field>`) plus a `trigger` alias, may `await`, and returns a value that becomes this node's output. No network/filesystem/host access; 5s + 128MB bounds. " +
+    "Run a code snippet in a secure sandbox to transform the run data — for logic the catalog actions can't express (reshaping, math, string work, filtering). The snippet is an (async) function body that receives the run so far as `steps` (what each prior node returned, keyed by its id: `steps.<nodeId>.<field>`, the path a {{<nodeId>.<field>}} reference takes; only an output that has a `body`, as an HTTP request's does, is read through `.body`) plus a `trigger` alias, may `await`, and returns a value that becomes this node's output. No network/filesystem/host access; 5s + 128MB bounds. " +
     `Parameters: language (${CODE_LANGUAGE_CHOICES}, default "${DEFAULT_CODE_LANGUAGE}"), code (the snippet).`,
   'orchestr:loop':
     'Repeat a body sub-flow. Wire the body from source_port 0 (runs each round) and any after-loop steps from source_port 1 (runs once, after the loop); steps after the loop read the per-round results as {{<loop node id>}}. Two modes via the "mode" param: "items" (default) runs the body once per element of a collection — the body reads {{item}}/{{itemIndex}} (params: items = an expression resolving to an array, or the list itself as JSON text, e.g. ["ana", "{{trigger.name}}"] (text a step returns is never read as a list, even if it looks like one: turn it into an array in a Code step first); item_var default "item"); "while" repeats the body do-while a condition holds (it always runs at least once) bounded by a required max_iterations cap — the body reads the round index as {{loopRound}} and the previous round\'s outputs as {{loopPrev}} (params: condition = a {left, op, right} shape like IF, max_iterations = a positive integer).',
@@ -91,6 +94,7 @@ export class ComposeCatalogService {
     private readonly vectorStore: VectorStore,
     private readonly triggerCatalog: TriggerCatalogService,
     private readonly platformKeys: PlatformKeysService,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   /**
@@ -121,9 +125,13 @@ export class ComposeCatalogService {
   async authoringFactsFor(triggerTypes: readonly string[], at: AuthoringScope): Promise<AuthoringFacts> {
     const decided = (type: string): boolean | null => this.triggerCatalog.offeredWithoutComposio(type);
     const asksComposio = triggerTypes.some((type) => decided(type) === null && isAppTriggerType(type));
-    const live = asksComposio ? await this.liveTriggerTypes(at) : 'listing_unavailable';
+    const [live, variables] = await Promise.all([
+      asksComposio ? this.liveTriggerTypes(at) : ('listing_unavailable' as const),
+      variableNames(this.dataSource.manager, at),
+    ]);
     return {
       ...this.facts(),
+      variables,
       offersTrigger: (type) => decided(type) ?? (typeof live === 'string' ? live : live.has(type)),
     };
   }

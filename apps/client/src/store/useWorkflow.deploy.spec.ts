@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { useToasts } from "@/lib/toast";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -179,16 +180,37 @@ describe("what a save said that lasts until it is closed", () => {
   });
 });
 
-describe("deploy: a member's new workflow is saved, not live", () => {
-  it("says it is saved for an owner or admin to turn on, and does not warn about the trigger", async () => {
+describe("deploy: a new workflow that is saved, not live", () => {
+  const acme = (role: string) => ({ activeOrgId: "acme", orgs: [{ id: "acme", name: "Acme", role, is_personal: false }] as api.OrgSummary[] });
+  afterEach(() => useOrgs.setState({ activeOrgId: null, orgs: [] }));
+
+  it.each([
+    ["a member", acme("member"), "an owner or admin turns it on"],
+    ["an owner", acme("owner"), "publish it to turn it on"],
+    ["an admin", acme("admin"), "publish it to turn it on"],
+    ["the only one in a personal workspace", { activeOrgId: null, orgs: [] }, "publish it to turn it on"],
+    ["someone whose role isn't known", { activeOrgId: "acme", orgs: [] }, "it isn't on yet"],
+  ])("tells %s who turns it on, and does not warn about the trigger", async (_, orgs, whoTurnsItOn) => {
+    useOrgs.setState(orgs);
     deployWorkflow.mockResolvedValue(result({ is_live: false, activated: false, activation_error: null }));
     await useWorkflow.getState().deploy();
 
     const toasts = useToasts.getState().toasts;
     expect(toasts).toMatchObject([
-      { kind: "success", title: "Saved on Sarati", description: '"Blog watcher" v1 is saved on main — an owner or admin turns it on' },
+      { kind: "success", title: "Saved on Sarati", description: `"Blog watcher" v1 is saved on main — ${whoTurnsItOn}` },
     ]);
     expect(useWorkflow.getState().createdLive).toBe(false);
+  });
+
+  it("says beside it which variable production lacks", async () => {
+    const message = 'Saved as a draft, not live: production has no value for the variable "channel", which "Post" uses';
+    deployWorkflow.mockResolvedValue(result({ is_live: false, warnings: [{ code: "variables_not_set", message }] as api.DeployResult["warnings"] }));
+    await useWorkflow.getState().deploy();
+
+    expect(useToasts.getState().toasts).toMatchObject([
+      { kind: "warning", description: message },
+      { kind: "success", description: '"Blog watcher" v1 is saved on main — publish it to turn it on' },
+    ]);
   });
 
   it("records a live create as live", async () => {
@@ -196,7 +218,10 @@ describe("deploy: a member's new workflow is saved, not live", () => {
     await useWorkflow.getState().deploy();
 
     expect(useWorkflow.getState().createdLive).toBe(true);
-    expect(useToasts.getState().toasts[0]).toMatchObject({ title: "Created on Sarati" });
+    expect(useToasts.getState().toasts[0]).toMatchObject({
+      title: "Created on Sarati",
+      description: '"Blog watcher" v1 is on main and live — later saves wait until you publish them',
+    });
   });
 });
 

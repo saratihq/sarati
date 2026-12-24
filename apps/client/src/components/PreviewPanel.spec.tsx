@@ -64,6 +64,7 @@ function stubService(): void {
       const method = init?.method ?? "GET";
       if (method === "GET" && pathname === "/api/node-types") return json(200, { node_types: CATALOG });
       if (method === "GET" && pathname === "/api/connections") return json(200, []);
+      if (method === "GET" && pathname === "/api/triggers/catalog") return json(200, { triggers: [] });
       if (method === "POST" && pathname === "/api/connections/run-as") return json(200, { steps: [] });
       return json(404, { detail: "Not Found" });
     }),
@@ -96,6 +97,24 @@ beforeEach(() => {
   useWorkflow.getState().reset();
   stubService();
   openDoc();
+});
+
+describe("PreviewPanel by keyboard", () => {
+  it("keeps the focus in the step's settings once a trigger is picked", async () => {
+    const start = { id: "start", name: "Start", node_type: "orchestr:schedule", type_version: 1, parameters: {}, position: { x: 0, y: 0 }, metadata: {} };
+    const doc = { version: "1", name: "Picked", nodes: [start], edges: [] };
+    useWorkflow.setState({ workflowId: null, workflowJson: doc, workflowIr: structuredClone(doc) });
+    render(<PreviewPanel bare />);
+    await userEvent.click(screen.getByRole("button", { name: "Card start" }));
+    act(() => screen.getByRole("button", { name: /Change/ }).focus());
+    await userEvent.keyboard("{Enter}");
+    const manual = await screen.findByRole("button", { name: /Run on demand/ });
+    act(() => manual.focus());
+
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(manual).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("region", { name: "Step settings" })).toHaveFocus());
+  });
 });
 
 describe("PreviewPanel side panel", () => {

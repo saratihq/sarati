@@ -43,6 +43,7 @@ function summarize(wf: WorkflowSummary): z.infer<typeof Output>['workflows'][num
 export class ListWorkflowsTool implements McpTool {
   readonly name = 'orchestr_list_workflows';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'List workflows';
   readonly description =
     'The workflows in this organization, most recently created first. Says which environments each one is live in; call orchestr_get_workflow for the graph of one.';
@@ -60,13 +61,7 @@ export class ListWorkflowsTool implements McpTool {
   async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const { query, limit, cursor } = Input.parse(input);
     const offset = decodeOffsetCursor(cursor);
-    const page = await this.reads.listWorkflows(
-      ctx.principal.user.id,
-      ctx.principal.activeOrgId,
-      limit,
-      offset,
-      query ?? null,
-    );
+    const page = await this.reads.listWorkflows(ctx.principal, limit, offset, query ?? null);
 
     return {
       workflows: page.workflows.map(summarize),

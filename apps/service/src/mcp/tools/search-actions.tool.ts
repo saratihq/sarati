@@ -37,6 +37,7 @@ const Output = z.object({
 export class SearchActionsTool implements McpTool {
   readonly name = 'orchestr_search_actions';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Search actions and triggers';
   readonly description =
     'Intent to candidate action or trigger types. Returns the exact `type` strings a node must carry. Pass kind:"trigger" to find what starts a workflow — an app trigger type looks like an action type, so it can only be found this way.';

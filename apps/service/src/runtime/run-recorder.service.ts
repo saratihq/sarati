@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 
 import { errorMessage } from '../common/error-message';
+import { wholeJson } from '../common/whole-json';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -16,10 +17,18 @@ import {
   type RunLimits,
   type WorkspaceRunLimits,
 } from '../entitlements/run-limits';
-import { MAX_PLAN_BYTES } from './plan-size';
-import { jsonBytesExceed } from './stored-data';
+import type { DagPlan } from './dag-plan';
+import { childPlans } from './event-wait';
+import { planRefusal } from './plan-size';
+import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
-import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
+import { type StepAt, UncleanEnds } from './unclean-ends';
+import type {
+  RunSource,
+  RunStarterKind,
+  RuntimeRunStatus,
+  RuntimeStepKind,
+} from '../database/entities/runtime-run.entity';
 
 /** Per-VALUE storage cap: a value whose JSON is longer is stored as a {@link TruncatedValue}. */
 const MAX_STORED_JSON_CHARS = 16_000;
@@ -88,6 +97,12 @@ function workspaceSql(workflowParam: string, orgParam: string): string {
   return `COALESCE((SELECT org_id FROM workflows WHERE id = ${workflowParam}), ${orgParam})`;
 }
 
+// SQL for who started a run: a called run's caller's, read in the insert, so a call made again after a crash records the same.
+function starterSql(column: 'started_by_kind' | 'started_by_id', param: string): string {
+  return `CASE WHEN $13::varchar IS NULL THEN ${param}
+                    ELSE (SELECT caller.${column} FROM runtime_runs caller WHERE caller.id = $13) END`;
+}
+
 /** SQL test that `alias` (a runtime_run_steps row) holds an open wait — parked, and the step not finished. */
 export function parkedStep(alias: string): string {
   return `${alias}.waiting_topic IS NOT NULL AND ${alias}.finished_at IS NULL`;
@@ -131,6 +146,12 @@ export function truncatedValueOf(stored: unknown): TruncatedValue | null {
   return shaped ? (marker as TruncatedValue) : null;
 }
 
+/** Who or what started a run: a person signed in, or the key or agent's connection that acted for them. */
+export interface RunStarter {
+  kind: RunStarterKind;
+  id: string;
+}
+
 /** Provenance a run record carries beyond the plan itself. */
 export interface RunStartMeta {
   /** The workflow this run executes (manual from-ir / workflow-bound trigger fires). */
@@ -153,6 +174,20 @@ export interface RunStartMeta {
   parentStepKey?: string | null;
   /** The caller's org, recorded when the run has no workflow of its own to take it from. */
   orgId?: string | null;
+  /** The variables the run was given, by name; none for one that uses none. */
+  vars?: Record<string, VariableValue> | null;
+  /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
+  startedBy?: RunStarter | null;
+}
+
+/** What follows a failed try of a step. */
+export type AfterFailedTry = { againInMs: number } | { error: string };
+
+/** The tries of a step that failed so far: how many, how long its next one still waits, and the error if it was the last. */
+export interface FailedTries {
+  tries: number;
+  waitMs: number;
+  error: string | null;
 }
 
 /** The interpreter's run-history seam, free of Nest/TypeORM; `stepWaiting`/`stepResumed` bracket each parked wait. */
@@ -176,6 +211,16 @@ export interface RunRecorder {
   stepContinued(scopedRunId: string, stepKey: string): Promise<void>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
+  /** Record a failed try of a step: how long until its next one, or its error where it has none left. */
+  stepTryFailed(scopedRunId: string, stepKey: string, tries: number, then: AfterFailedTry): Promise<void>;
+  /** The tries of a step that failed before the service last ended in the middle of it, or null: its attempts begin anew. */
+  failedTries(scopedRunId: string, stepKey: string): Promise<FailedTries | null>;
+  /** The step's next try begins: it no longer waits for it. */
+  stepTryBegins(scopedRunId: string, stepKey: string): Promise<void>;
+  /** Why the step isn't run, the service having ended too often without being told to while it was running, or null. */
+  stepRefusal(at: StepAt): Promise<string | null>;
+  /** A part of the step ended, an agent's model turn or tool call: its strikes are counted anew. */
+  stepMovedOn(scopedRunId: string, stepKey: string): Promise<void>;
   /** Record a step's non-fatal honesty warnings (e.g. a `{{ref}}` that resolved to nothing); never fails it. */
   stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void>;
   /** Park a step on `topic` until `due`, else keeping the deadline a park on `topic` already has, else for `durationMs` from its start; resolves to its deadline. */
@@ -238,9 +283,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   private readonly logger = new Logger(RunRecorderService.name);
   private floor: Promise<Date> | null = null;
 
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly ends: UncleanEnds,
+  ) {}
 
-  /** Record a run as started; it takes over an id only a refusal holds, and leaves any run already on it as it was. */
+  /** Record a run as started; it takes over an id only a refusal holds, and leaves any run already on it as it was, but for the variables it is given now. */
   async runStarted(
     scopedRunId: string,
     runId: string,
@@ -248,7 +296,15 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     plan: unknown,
     meta?: RunStartMeta,
   ): Promise<void> {
-    await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null);
+    // One given variables has to be recorded: they are the only sign of what it read.
+    const vars = meta?.vars;
+    const isNew = await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null, !vars);
+    if (isNew || !vars) return;
+    await rawMutate(
+      this.dataSource.manager,
+      `UPDATE runtime_runs SET vars = COALESCE(vars, '{}') || CAST($2 AS jsonb) WHERE id = $1`,
+      [scopedRunId, JSON.stringify(vars)],
+    );
   }
 
   /** Whether an earlier process began this run. Fails open: a run that waited through a restart must never end for a read that failed. */
@@ -264,6 +320,20 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       this.logger.warn(`reading when run ${scopedRunId} began failed: ${errorMessage(err)}`);
       return true;
     }
+  }
+
+  /** Settles the variables the runs under `root` read that their callers lack: one settled before keeps its value, in this one statement. All that are settled now, or null when `root` is not recorded. */
+  async settleVariables(
+    root: string,
+    values: Record<string, VariableValue>,
+  ): Promise<Record<string, VariableValue> | null> {
+    const [row] = await rawMutateReturning<{ called_vars: Record<string, VariableValue> }>(
+      this.dataSource.manager,
+      `UPDATE runtime_runs SET called_vars = CAST($2 AS jsonb) || COALESCE(called_vars, '{}')
+        WHERE id = $1 RETURNING called_vars`,
+      [root, JSON.stringify(values)],
+    );
+    return row?.called_vars ?? null;
   }
 
   /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room or `assertRoom`, told which it recorded, throws. */
@@ -319,15 +389,16 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.org_id ?? null;
   }
 
-  /** Record a run refused before any step ran, as already failed; it replaces an earlier refusal on the id, and leaves any run on it as it was. */
-  async runRefused(
+  /** Record a run refused before any step ran, as already failed; it replaces an earlier refusal on the id, and leaves any run on it as it was, which answers false. */
+  runRefused(
     scopedRunId: string,
     runId: string,
     userId: string,
     error: string,
     meta?: RunStartMeta,
-  ): Promise<void> {
-    await this.insertRun('runRefused', scopedRunId, runId, userId, null, meta, error);
+    failOpen = true,
+  ): Promise<boolean> {
+    return this.insertRun('runRefused', scopedRunId, runId, userId, null, meta, error, failOpen);
   }
 
   private async insertRun(
@@ -346,12 +417,13 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               ${workspaceSql('$6', '$15')}, CAST($18 AS json))
+               ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
+               ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')})
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -360,7 +432,9 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               environment_id = EXCLUDED.environment_id, workflow_version_id = EXCLUDED.workflow_version_id,
               review_id = EXCLUDED.review_id, dry_run = EXCLUDED.dry_run,
               parent_run_id = EXCLUDED.parent_run_id, parent_step_key = EXCLUDED.parent_step_key,
-              org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL
+              org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL, failure_counted = false,
+              vars = EXCLUDED.vars,
+              started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -370,7 +444,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           runId,
           userId,
           planIdOf(plan),
-          planJson(plan),
+          planJson(plan, meta?.source === 'sub_workflow'),
           meta?.workflowId ?? null,
           meta?.source ?? null,
           meta?.environment ?? null,
@@ -384,6 +458,9 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           error,
           REFUSED_RUN_ERROR_PREFIX,
           limits ? JSON.stringify(limits) : null,
+          meta?.vars ? JSON.stringify(meta.vars) : null,
+          meta?.startedBy?.kind ?? null,
+          meta?.startedBy?.id ?? null,
         ],
       ],
       failOpen,
@@ -401,13 +478,26 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   ): Promise<void> {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
+    // A row still running was cut off: its failed tries count on, an error on it is its last try's, and it waits on for its next, but for an agent, whose turn begins anew.
+    // One given up keeps the start it was cut off in, which says what was lost at the same time.
     await this.write('stepStarted', scopedRunId, [
-      `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, pinned)
-       VALUES ($1, $2, $3, $4, $5, 'running', now(), $6)
+      `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
+       VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
-       DO UPDATE SET status = 'running', error = NULL, pinned = $6, continued = false, attempts = 1`,
-      [newId(), scopedRunId, stepKey, nodeId, kind, pinned],
+       DO UPDATE SET status = 'running', pinned = $6, continued = false, begun_in = CASE WHEN s.given_up THEN s.begun_in ELSE $7 END,
+                     error = CASE WHEN s.status = 'running' THEN s.error END,
+                     failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END,
+                     next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END`,
+      [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart],
     ]);
+  }
+
+  stepRefusal(at: StepAt): Promise<string | null> {
+    return this.ends.refusal(at);
+  }
+
+  stepMovedOn(scopedRunId: string, stepKey: string): Promise<void> {
+    return this.ends.movedOn(scopedRunId, stepKey);
   }
 
   async stepFinished(
@@ -448,6 +538,42 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_run_steps SET attempts = $3 WHERE run_id = $1 AND step_key = $2`,
       [scopedRunId, stepKey, attempts],
     ]);
+  }
+
+  async stepTryFailed(
+    scopedRunId: string,
+    stepKey: string,
+    tries: number,
+    then: AfterFailedTry,
+  ): Promise<void> {
+    const [againInMs, error] = 'error' in then ? [null, then.error] : [then.againInMs, null];
+    await this.write('stepTryFailed', scopedRunId, [
+      `UPDATE runtime_run_steps
+          SET attempts = $3, failed_tries = $3, next_try_at = now() + $4 * interval '1 millisecond', error = $5
+        WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey, tries, againInMs, error],
+    ]);
+  }
+
+  async stepTryBegins(scopedRunId: string, stepKey: string): Promise<void> {
+    await this.write('stepTryBegins', scopedRunId, [
+      `UPDATE runtime_run_steps SET next_try_at = NULL WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey],
+    ]);
+  }
+
+  async failedTries(scopedRunId: string, stepKey: string): Promise<FailedTries | null> {
+    const rows = await this.write<Array<FailedTries & { attempts: number }>>('failedTries', scopedRunId, [
+      `SELECT failed_tries AS tries, error, attempts,
+              GREATEST(0, COALESCE(EXTRACT(epoch FROM next_try_at - now()) * 1000, 0))::int AS "waitMs"
+         FROM runtime_run_steps WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey],
+    ]);
+    const row = rows?.[0];
+    if (row && row.tries > 0) return row;
+    // Run again though it had ended, as when the workflow it is in starts over; a replay doesn't come here.
+    if (row && row.attempts > 1) await this.stepAttempts(scopedRunId, stepKey, 1);
+    return null;
   }
 
   async stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void> {
@@ -679,6 +805,21 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
+  /** When a run started and the workflow it is of; null when that can't be read. */
+  async runFacts(scopedRunId: string): Promise<{ startedAt: Date; workflowId: string | null } | null> {
+    try {
+      const [row] = await rawQuery<{ startedAt: Date; workflowId: string | null }>(
+        this.dataSource.manager,
+        `SELECT started_at AS "startedAt", workflow_id AS "workflowId" FROM runtime_runs WHERE id = $1`,
+        [scopedRunId],
+      );
+      return row ?? null;
+    } catch (err) {
+      this.logger.warn(`reading when run ${scopedRunId} started failed: ${errorMessage(err)}`);
+      return null;
+    }
+  }
+
   /** The outputs a run's row holds; throws when they can't be read. */
   async runOutputs(scopedRunId: string): Promise<Record<string, unknown>> {
     const [row] = await rawQuery<{ outputs: Record<string, unknown> | null }>(
@@ -784,7 +925,7 @@ async function deriveRunWait(
   );
 }
 
-/** Under {@link lockRunRow}: whether a run that took no step, ended in error or left running with no workflow, runs again from now with `plan` and `limits`; a dry run, or one of another workflow or environment, does not. */
+/** Under {@link lockRunRow}: whether a run that took no step, ended in error or left running with no workflow, runs again from now with `plan`, `limits` and the variables in `meta`; a dry run, or one of another workflow or environment, does not. */
 export async function rearmUnstarted(
   em: EntityManager,
   scopedRunId: string,
@@ -798,7 +939,10 @@ export async function rearmUnstarted(
     `UPDATE runtime_runs
         SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(),
             plan_id = $2, plan = CAST($3 AS json), source = $4, environment = $5, workflow_version_id = $6,
-            review_id = $7, limits = CAST($10 AS json), active_since = NULL, ${CLEAR_SLOT}
+            review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL,
+            failure_counted = false, ${CLEAR_SLOT},
+            started_by_kind = CASE WHEN parent_run_id IS NULL THEN $12::varchar ELSE started_by_kind END,
+            started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END
       WHERE id = $1 AND status IN ('error', 'running') AND NOT dry_run AND ${NO_STEP}
         AND workflow_id IS NOT DISTINCT FROM $8 AND environment_id IS NOT DISTINCT FROM $9`,
     [
@@ -812,6 +956,9 @@ export async function rearmUnstarted(
       meta.workflowId ?? null,
       meta.environmentId ?? null,
       limits ? JSON.stringify(limits) : null,
+      meta.vars ? JSON.stringify(meta.vars) : null,
+      meta.startedBy?.kind ?? null,
+      meta.startedBy?.id ?? null,
     ],
   );
   return rearmed === 1;
@@ -935,9 +1082,42 @@ function cappedJson(value: unknown): string {
   return JSON.stringify(cappedValue(value)) ?? 'null';
 }
 
-// A plan no run may start on isn't kept.
-function planJson(plan: unknown): string {
-  return cappedJson(jsonBytesExceed(plan, MAX_PLAN_BYTES) ? { truncated: true } : plan);
+// What each called plan is stored as: each call of a workflow in a loop is recorded with the one plan they share.
+const calledTexts = new WeakMap<DagPlan, string>();
+
+function planJson(plan: unknown, called = false): string {
+  if (!isPlan(plan)) return cappedJson(plan);
+  if (!called) return planText(plan, false);
+  let text = calledTexts.get(plan);
+  if (text === undefined) calledTexts.set(plan, (text = planText(plan, true)));
+  return text;
+}
+
+const isPlan = (plan: unknown): plan is DagPlan => Array.isArray((plan as Partial<DagPlan> | null)?.nodes);
+
+// A plan no run may start on isn't kept; one too large to keep whole still names its steps.
+function planText(plan: DagPlan, called: boolean): string {
+  if (!called && planRefusal(plan)) return JSON.stringify({ truncated: true });
+  return wholeJson({ ...(cappedValue(plan) as object), step_names: stepNamesIn(plan) });
+}
+
+function stepNamesIn(plan: DagPlan): Record<string, string> {
+  const names = new Map<string, string>();
+  const open = [plan];
+  for (let next = open.pop(); next; next = open.pop()) {
+    for (const node of next.nodes) {
+      if (node.name) names.set(node.id, node.name);
+      open.push(...childPlans(node));
+    }
+  }
+  return Object.fromEntries(names);
+}
+
+/** The name of the step a node is, as the plan its run was recorded with has it; null where that names none. */
+export function stepNameIn(stepNames: unknown, nodeId: string): string | null {
+  if (stepNames === null || typeof stepNames !== 'object' || !Object.hasOwn(stepNames, nodeId)) return null;
+  const name = (stepNames as Record<string, unknown>)[nodeId];
+  return typeof name === 'string' ? name : null;
 }
 
 /** The run's outputs map, capped PER STEP — one oversized value must never take the whole map down. */

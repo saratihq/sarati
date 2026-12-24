@@ -63,7 +63,7 @@ export default function WorkflowDetail({ children }: { children: React.ReactNode
   }, [id, router]);
 
   return (
-    <main className="flex-1 overflow-y-auto py-6 px-8">
+    <div className="py-6 px-8">
       <div className="max-w-[1100px] mx-auto">
         <div className="flex items-center gap-2 mb-5 min-w-0">
           <Button variant="ghost" size="sm" asChild>
@@ -93,6 +93,6 @@ export default function WorkflowDetail({ children }: { children: React.ReactNode
           {children}
         </WorkflowContext.Provider>
       </div>
-    </main>
+    </div>
   );
 }

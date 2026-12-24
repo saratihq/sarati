@@ -108,6 +108,7 @@ function branchOut(branch: BranchView): z.infer<typeof Branch> {
 export class GetWorkflowTool implements McpTool {
   readonly name = 'orchestr_get_workflow';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Get a workflow';
   readonly description =
     'The editable head of a branch plus everything needed to reason about it: nodes, edges, branches and which versions are live. Node credentials are never returned.';

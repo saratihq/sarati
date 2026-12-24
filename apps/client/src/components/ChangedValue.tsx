@@ -12,7 +12,7 @@ function Part({ part, breakLines }: { part: TextPart; breakLines: boolean }) {
   if (typeof part === "string") return part;
   return (
     <>
-      <span role="img" aria-label={part.name} title={part.name} className="opacity-60">
+      <span role="img" aria-label={part.name} title={part.name} className="opacity-75">
         {part.mark}
       </span>
       {breakLines && part.name === "line break" && "\n"}

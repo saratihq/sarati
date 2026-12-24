@@ -36,7 +36,8 @@ over, close the first review. It stays in the activity feed as closed.
 - Comments are per review.
 
 Pick the environment to run against, and whether the trigger payload comes from the **latest run**
-or JSON you paste. Trigger data of more than 16,000 characters isn't kept whole with its run: the test
+or JSON you paste. The latest run is your own newest one that finished, and never one an API key or a
+connected agent started: its data is what they chose, so paste it if you want to test with it. Trigger data of more than 16,000 characters isn't kept whole with its run: the test
 is then refused before anything runs, and asks you to paste an example. On **Default (your connections)** each step runs as the account picked on it, or
 your only active one for its app; under an environment, as that environment's.
 
@@ -49,10 +50,10 @@ panel offers only Default and says why; asked anyway, the test is refused before
 > Only owners and admins can test a branch under 'production' in an organization, the same as
 > promoting to it — test it on Default (your connections)
 
-Before you run it, the panel names every step on your branch that a run would refuse for want of
-an account, in the words the run would use, and links to where it is fixed. It checks again when
-the branch moves on and when you come back to the tab, so a fix made elsewhere frees the run. It
-checks the workflow's own steps: a step inside a workflow it calls is decided when the run reaches it. Asked
+Before you run it, the panel names every step of the version on the card that a run would refuse for
+want of an account, in the words the run would use, and links to where it is fixed. It checks again
+when you come back to the tab, so an account assigned elsewhere frees the run. If the fix was a change
+to the branch, press **Show the changes** on the card first. It checks the workflow's own steps: a step inside a workflow it calls is decided when the run reaches it. Asked
 with an API key, this check takes `connection:read` as well as `workflow:read`, since it reads your
 accounts. A refused AI Agent tool is handed back to its agent as the tool's result, so the agent may
 carry on without it. An environment with no account for one of those apps, whose account can't run
@@ -65,11 +66,15 @@ the step, or whose account for it isn't active, is refused outright rather than 
 > tests it under Integrations once it works again, or an owner reassigns the slot under Integrations →
 > Environments, or test on Default (your connections)
 
+**From v0.2.40 on**, only the versions on the card are run. If either branch has changed since you
+opened the review, nothing runs, and the card reloads with the new changes.
+
 The result is **Passed**, **Failing** or **Inconclusive** — the target failed too, so it can't tell —
-plus every output field that moved:
+plus every output field that moved. It names the two versions it tested, and turns gray once either
+branch has moved on:
 
 ```
-✓ Passed                          Tested just now
+✓ Passed     Tested your-branch v1 against main v2 · just now
 fetch_top_stories · count         45 → 7
 fetch_top_stories · stories[7]    {…} → not set
 fetch_top_stories · stories[8]    {…} → not set
@@ -83,6 +88,11 @@ fetch_top_stories · stories[8]    {…} → not set
 
 Point it at a non-production environment unless you mean it.
 :::
+
+Over the API, `POST /api/workflows/<id>/reviews/<review>/test` takes the versions you looked at as
+`source_version_id` and `target_version_id`, as [a merge does](#merge), and answers `409` with the code
+`review_moved` if either branch has moved on. Without them, whatever the branches hold at that moment
+is run. The answer names what it ran in `source_version` and `target_version`.
 
 This test has no dry form. The editor's [Dry run](/build/testing/#the-whole-workflow) does, and an
 agent testing over [MCP](/agents/mcp/#testing-is-dry-unless-you-confirm) is dry unless the run is
@@ -111,6 +121,14 @@ An approval covers the version it was given on. Into a protected branch, a commi
 after approval needs approving again — the card says *Approved before the latest changes*, and
 Merge waits until then. If the branch changes while you have the review open, your decision is
 refused and the card reloads, so you never approve changes you were not shown.
+
+**From v0.2.40 on**, a card never swaps the changes you are reading. When you come back to its tab, or
+something else on the page refreshes it, and either branch has moved on, the card says so above them:
+
+> 'add-email' has changed since you loaded this review.
+
+**Show the changes** loads the newer ones. Until then the card keeps the ones you read, and what you
+approve, merge or test there is never anything newer.
 
 Approvals given before Sarati 0.2.20 recorded no version. After upgrading, an approved review into a
 protected branch needs approving once more — the card says *Approved before approvals covered one
@@ -159,7 +177,8 @@ written, and `orchestr_open_review` reads the review as `mergeable: false`. Fix 
 whose head holds it, save, and merge again.
 
 After a successful merge the target branch has a new version — the merge commit — and the review is
-marked merged in the feed.
+marked merged in the feed. **From v0.2.40 on**, its **Details** keep showing what the merge changed on the
+target, whatever happens to either branch later.
 
 **The merge does not deploy.** Production still points where it pointed. Promote the new version
 when you want it live — see [Save, version, publish](/version-control/save-version-publish/).
