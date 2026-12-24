@@ -76,6 +76,26 @@ describe('control-node schema parity — palette (node-types controller) vs comp
     expect(schemaOf(composer ?? {})).toEqual(schemaOf(palette ?? {}));
   });
 
+  it.each(SHARED_CONTROL_TYPES)(
+    '%s speaks to people in the editor and to agents in words of their own',
+    async (type) => {
+      const palette = CONTROL_NODE_SCHEMAS.find((s) => s.type === type)?.description ?? '';
+      const composer = await catalog.byType(SCOPE, type);
+      expect(composer?.description).not.toBe(palette);
+      expect(palette.split(/(?<=\.) /)).toHaveLength(2);
+      expect(palette).not.toMatch(
+        /[{}<>_|`]|\b(node|port|output|handle|payload|parameters?|topic|sub-flow)\b/i,
+      );
+    },
+  );
+
+  it('the two waits still tell agents what only their own words say', async () => {
+    const wait = await catalog.byType(SCOPE, 'orchestr:wait_for_duration');
+    expect(wait?.description).toContain('not cut short by the maximum run duration');
+    const event = await catalog.byType(SCOPE, 'orchestr:wait_for_event');
+    expect(event?.description).toContain('until an event arrives on the topic');
+  });
+
   it('the agent carries an OPTIONAL connectionId on both surfaces', async () => {
     const agent = await catalog.byType(SCOPE, 'orchestr:agent');
     const params = agent?.parameters as Record<string, { type: string; required: boolean }>;
@@ -86,9 +106,8 @@ describe('control-node schema parity — palette (node-types controller) vs comp
 
   it("the agent's copy says a promoted run always runs as its environment's account, and a person's pick pins only a Default run", async () => {
     const composer = await catalog.byType(SCOPE, 'orchestr:agent');
-    const palette = CONTROL_NODE_SCHEMAS.find((s) => s.type === 'orchestr:agent');
     const param = (composer?.parameters as Record<string, { description: string }>).connectionId?.description;
-    for (const copy of [composer?.description, palette?.description, param]) {
+    for (const copy of [composer?.description, param]) {
       expect(copy).toContain("the runner's only active account for the provider");
       expect(copy).toMatch(/a promoted run always runs as that environment's account/i);
       expect(copy).toContain('only to pin a Default run to an account the person picked');

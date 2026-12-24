@@ -18,14 +18,14 @@ Each entry names its app, or **Control** for the steps below. Hover one to see w
 
 | Step | What it does |
 |---|---|
-| If | Branches the flow. The first output runs when the condition holds. |
-| Switch | Routes by condition. N outputs, first match wins. |
-| Loop | Repeats a body sub-flow. |
+| If | Branches the run: one way when a condition holds, another when it doesn't. |
+| Switch | Branches the run more than two ways and takes the first whose condition holds. |
+| Loop | Repeats steps, once for each item of a list or as long as a condition holds. |
 | Code | Runs a JavaScript or TypeScript snippet in a sandbox to transform data — up to 5 seconds and 128 MB, the run data it is given included. |
 | Wait | Pauses the run for minutes, hours or days, then carries on. |
-| Wait for event | Pauses the run until an event arrives — including a human decision. |
-| AI Agent | A durable tool-calling agent. |
-| Call workflow | Calls another workflow, and can be bound as an agent's tool. That workflow can't have a **Wait for event** step. |
+| Wait for event | Pauses the run until a person decides or another system answers, or the time is up. See [Approvals](/run/approvals/). |
+| AI Agent | Gives a task to an AI model, which calls the steps you connect as tools until it has an answer. |
+| Call workflow | Runs another workflow and hands on its result, also as an agent's tool. That workflow can't have a **Wait for event** step. |
 
 Each step may return at most 4 MB of data, and a Code step at most 1 MB. Files a step makes are
 stored separately, up to 25 MB each, and do not count; they are deleted with their run, see

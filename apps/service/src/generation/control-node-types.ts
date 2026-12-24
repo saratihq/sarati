@@ -30,7 +30,7 @@ export type ControlNodeSchema = {
   name: string;
   type: string;
   category: 'control';
-  /** Client-palette (UX) description. The compose catalog projects its own agent-facing copy. */
+  /** What the editor tells people; agents read the compose catalog's own words. */
   description: string;
   auth: 'none';
   parameters: Record<string, ControlNodeParam>;
@@ -42,7 +42,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:if',
     category: 'control',
     description:
-      'Branch the flow: the first output runs when the condition holds, the second when it does not.',
+      "Branches the run: one way when a condition holds, another when it doesn't. Use it when a step should run only sometimes.",
     auth: 'none',
     parameters: {
       left: {
@@ -65,7 +65,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:switch',
     category: 'control',
     description:
-      'Route by condition: N outputs, first match wins. Each case is a condition ({left, op, right}); the flow leaves on the first output whose case holds — output 0 for case 0, output 1 for case 1, and so on. If no case matches, the flow leaves on the last output (the default/fallback). A generalization of If (which is a 2-way switch: match / default).',
+      "Branches the run more than two ways and takes the first whose condition holds. Use it when the two ways of If aren't enough.",
     auth: 'none',
     parameters: {
       cases: {
@@ -81,7 +81,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:wait_for_duration',
     category: 'control',
     description:
-      'Pause the run for a set time, then carry on — minutes, hours or days. The run parks rather than staying in flight, so a wait of days costs nothing while it sleeps and is not cut short by the maximum run duration. Use it for a follow-up ("chase this in 3 days"), a drip sequence, or a cooling-off period. To wait for a PERSON instead, use the wait-for-event step.',
+      'Pauses the run for minutes, hours or days, then carries on. Use it for a reminder, or a follow-up three days later.',
     auth: 'none',
     parameters: {
       amount: { type: 'number', description: 'How long to wait, e.g. 3', required: true },
@@ -97,7 +97,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:wait_for_event',
     category: 'control',
     description:
-      'Pause the run until an event arrives on the topic (human approval, external callback) or the timeout passes.',
+      'Pauses the run until a person decides or another system answers, or the time is up. Use it for an approval before something goes out.',
     auth: 'none',
     parameters: {
       topic: {
@@ -113,7 +113,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:code',
     category: 'control',
     description:
-      "Run a code snippet in a secure sandbox to transform the run data. The snippet is an (async) function body: it receives the run so far as `steps` (what each prior node returned, keyed by its id — read a field as `steps.<nodeId>.<field>`, the path a {{<nodeId>.<field>}} reference takes; only an output that has a `body`, as an HTTP request's does, is read through `.body`) plus a `trigger` alias for the firing event and the workspace's variables as `$vars` (`$vars.<name>`, which throws for one that isn't set), may `await`, and returns a value — that return becomes this node's output (downstream refs read it as {{<this node id>.path}}). No network, filesystem, `require`, `process`, or host access. Bounded: 5s wall-clock and 128MB memory; a throw, timeout, or overrun fails the node like any step.",
+      'Runs your code on what the steps before it gave, and hands on what you return. Use it to transform data in a way no other step does.',
     auth: 'none',
     parameters: {
       language: {
@@ -136,7 +136,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:loop',
     category: 'control',
     description:
-      'Repeat a body sub-flow. Connect the body to output 0 (runs each round) and any after-loop steps to output 1 (runs once). Two modes: "items" (default) runs the body once per element of a collection — the body reads {{item}}/{{itemIndex}}; "while" repeats the body do-while a condition holds (the body always runs at least once), bounded by a required max_iterations cap — the body reads the round index as {{loopRound}} and the previous round\'s outputs as {{loopPrev}}. In both modes, steps after the loop read the per-round results as {{<loop step>}}.',
+      'Repeats steps, once for each item of a list or as long as a condition holds. Use it when many things need the same steps.',
     auth: 'none',
     parameters: {
       mode: {
@@ -176,7 +176,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:agent',
     category: 'control',
     description:
-      'A durable tool-calling agent: it runs a model in a loop, calling the tools wired to its "tools" handle (port_type "tool") until it produces a final answer — that answer becomes this node\'s output. Give it tools by wiring action nodes (or an orchestr:call_workflow node) to its tools port. Parameters: system_prompt (how it should behave), input (the task/user message it works on — defaults to the whole trigger payload if empty), model ({ provider, model }, provider one of openai|claude|gemini|mistral), connectionId (OPTIONAL — with none chosen the model runs as the runner\'s only active account for the provider on a Default run, and a promoted run always runs as that environment\'s account for it; set it only to pin a Default run to an account the person picked), max_steps (the hard cap on model + tool rounds before it must answer).',
+      "Gives a task to an AI model, which calls the steps you connect as tools until it has an answer. Use it when you can't lay out the way to the answer beforehand.",
     auth: 'none',
     parameters: {
       system_prompt: {
@@ -217,7 +217,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:call_workflow',
     category: 'control',
     description:
-      'Run another workflow and use its result — later steps read it as {{<node id>}}. Wire it to an agent\'s tools handle instead, and the agent decides when to call it. The target must declare itself callable with a "Called by another workflow" trigger; it runs its live version for the current environment, on your accounts.',
+      'Runs another workflow and hands on its result. Use it for work that several workflows share.',
     auth: 'none',
     parameters: {
       workflow_id: {

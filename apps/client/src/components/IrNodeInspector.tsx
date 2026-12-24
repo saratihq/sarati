@@ -3484,8 +3484,6 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   );
 }
 
-/** What a Code step does, for people; the catalog's own description is written for agents. */
-const CODE_SUMMARY = "Runs your code on what the steps before it gave, and hands on what you return.";
 const DOCS_CODE = `${DOCS_URL}/build/steps/#writing-code`;
 
 function CodeNodeEditor({
@@ -5192,7 +5190,7 @@ export default function IrNodeInspector({
             className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
           >
-            {isCode ? CODE_SUMMARY : schema.description}
+            {schema.description}
           </p>
         )}
         {nodeIsTrigger(node) && (
