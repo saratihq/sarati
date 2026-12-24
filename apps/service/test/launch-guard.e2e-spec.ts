@@ -50,6 +50,8 @@ describe('a start with more unfinished runs than fit in memory (e2e)', () => {
       databaseUrl,
       env: { UNFINISHED_RUNS_MAX_BYTES: String(max) },
     });
+    // The last line of a start: every test below reads what came before it.
+    await service.logged('Nest application successfully started');
   };
 
   const failedStarts = async (): Promise<number> =>
