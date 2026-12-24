@@ -133,6 +133,12 @@ function temperatureMaxFor(providerSlug: string | undefined): number {
   return providerSlug === "claude" || providerSlug === "anthropic" ? 1 : 2;
 }
 
+/** Whether a field's description says more than its label does. */
+function saysMore(spec: NodeParamSchema | undefined, key: string): boolean {
+  const plain = (text: string) => text.trim().replace(/\.$/, "").toLowerCase();
+  return Boolean(spec?.description) && plain(spec!.description!) !== plain(spec!.label ?? humanizeKey(key));
+}
+
 /** Bounds for a NUMBER param: the catalog's own min/max/step first, else a per-field default. */
 function numericBounds(
   key: string,
@@ -3113,9 +3119,9 @@ function AppTriggerConfig({
                 Required
               </p>
             )}
-            {spec?.description && (
+            {saysMore(spec, key) && (
               <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {spec.description}
+                {spec?.description}
               </p>
             )}
           </div>
@@ -5141,9 +5147,9 @@ export default function IrNodeInspector({
             Required
           </p>
         )}
-        {spec?.description && (
+        {saysMore(spec, key) && (
           <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {spec.description}
+            {spec?.description}
           </p>
         )}
       </div>

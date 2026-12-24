@@ -81,6 +81,21 @@ describe("IrNodeInspector long-text props", () => {
   });
 });
 
+describe("a field's help text", () => {
+  it.each([
+    ["URL", "URL", false],
+    ["Method", "method.", false],
+    ["Body", "A JSON request body.", true],
+  ])("under %s: %s", async (label, description, shown) => {
+    catalogEntry.mockResolvedValue(entry({ text: { type: "LONG_TEXT", label, description } }));
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await fieldOnceTyped("text", "TEXTAREA");
+
+    expect(screen.getByText(label, { exact: true, selector: "label" })).toBeInTheDocument();
+    expect(screen.queryByText(description, { exact: true, selector: "p" }) !== null).toBe(shown);
+  });
+});
+
 describe("IrNodeInspector: a field that is emptied", () => {
   /** The step's parameters as a save sends them. */
   const sent = () => JSON.parse(JSON.stringify(storedParams())) as Record<string, unknown>;
