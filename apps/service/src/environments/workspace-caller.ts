@@ -6,8 +6,7 @@ import { DomainError } from '../common/domain-error';
 /** Who asks, and in which workspace. */
 export interface WorkspaceCaller {
   orgId: string;
-  userId: string;
-  kind: Principal['kind'];
+  principal: Principal;
 }
 
 /** The caller in their active workspace, whose membership the guard has checked (X-Org-Id 403s non-members); `what` names what they ask for. */
@@ -17,7 +16,7 @@ export function workspaceMember(req: Request, what: 'environments' | 'variables'
     const subject = what === 'environments' ? 'Environments' : 'Variables';
     throw new DomainError(`${subject} need a workspace — no active organization resolved`, 400);
   }
-  return { orgId: principal.activeOrgId, userId: principal.user.id, kind: principal.kind };
+  return { orgId: principal.activeOrgId, principal };
 }
 
 /** {@link workspaceMember}, refused unless they are its owner or an admin (a personal org's owner is the user). */

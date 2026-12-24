@@ -8,7 +8,6 @@ import { DataSource, EntityManager } from 'typeorm';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { recordPaused, trimSignInEvents } from '../src/auth/account-events';
-import { SIGN_IN_EVENT_LOCK_WAIT_MS } from '../src/auth/limits';
 import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
 import { revokeSessions } from '../src/auth/sessions/session-rows';
 import { ACCOUNT_EVENT_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
@@ -475,18 +474,26 @@ describe('security events (e2e, isolated DB)', () => {
     });
   });
 
-  /** A record waits for a lock as long as it takes, so a race held open on a busy machine is judged by its outcome, not by the quarter of a second a record gives a lock. */
-  const patientRecords = (): jest.SpyInstance => {
+  /** What a record allows Postgres, per lock and in all, before each of its statements; `allow` may give it other limits. */
+  const recordLimits = (allow: (asked: string[]) => string[] | Promise<string[]>) => {
+    const asked: string[][] = [];
     const query = DataSource.prototype.query;
     // Below the entity manager, whose `query` the probes spy on: a second spy there would take the first one's place.
-    return jest.spyOn(DataSource.prototype, 'query').mockImplementation(function (
+    const spy = jest.spyOn(DataSource.prototype, 'query').mockImplementation(async function (
       this: DataSource,
       ...[text, params, runner]: Parameters<DataSource['query']>
     ) {
-      const waits = Array.isArray(params) && params[0] === `${SIGN_IN_EVENT_LOCK_WAIT_MS}ms`;
-      return query.call(this, text, waits ? ['30s', '30s'] : params, runner);
+      const limits = params as string[];
+      // Once a record is written, the transaction gets back its own limits, which are none here.
+      if (!text.includes("set_config('lock_timeout'") || !limits.every((limit) => limit.endsWith('ms')))
+        return query.call(this, text, params, runner);
+      asked.push(limits);
+      return query.call(this, text, await allow(limits), runner);
     });
+    return { asked, restore: () => spy.mockRestore() };
   };
+  /** A record waits for a lock as long as it takes, so a race held open on a busy machine is judged by its outcome, not by the quarter of a second a record gives a lock. */
+  const patientRecords = () => recordLimits(() => ['30s', '30s']);
 
   describe('twenty rows a day', () => {
     it('holds for two sign-ins at the same moment: one is the twentieth, the other starts the shared row', async () => {
@@ -504,7 +511,7 @@ describe('security events (e2e, isolated DB)', () => {
         await Promise.all([first, second]);
       } finally {
         counted.restore();
-        patient.mockRestore();
+        patient.restore();
       }
       const rows = await payloads(hal.id, 'user.signed_in');
       expect(rows.filter((row) => row.count === undefined)).toHaveLength(20);
@@ -582,34 +589,27 @@ describe('security events (e2e, isolated DB)', () => {
       ]);
     });
 
-    const signInTook = async (who: Account): Promise<number> => {
-      const began = Date.now();
-      await signIn(who);
-      return Date.now() - began;
-    };
-
     it('is given up after a quarter of a second behind a lock, the table’s or the account’s', async () => {
       const kim = await person('kim');
       const side = new Client({ connectionString: databaseUrl });
       await side.connect();
-      const behind = async (lock: string, params: unknown[] = []): Promise<number> => {
-        await side.query('BEGIN');
-        await side.query(lock, params);
-        const took = await signInTook(kim);
-        await side.query('ROLLBACK');
-        return took;
-      };
+      // Only the lock's limit can end it, however slowly the machine gets there.
+      const { asked, restore } = recordLimits(([lockWait]) => [lockWait!, '30s']);
       try {
-        for (const took of [
-          await behind('LOCK TABLE domain_events IN SHARE MODE'),
-          await behind('SELECT pg_advisory_xact_lock($1, hashtext($2))', [ACCOUNT_EVENT_LOCK_SPACE, kim.id]),
-        ]) {
-          expect(took).toBeGreaterThanOrEqual(250);
-          expect(took).toBeLessThan(1_000);
+        for (const [lock, params] of [
+          ['LOCK TABLE domain_events IN SHARE MODE', []],
+          ['SELECT pg_advisory_xact_lock($1, hashtext($2))', [ACCOUNT_EVENT_LOCK_SPACE, kim.id]],
+        ] as const) {
+          await side.query('BEGIN');
+          await side.query(lock, [...params]);
+          await signIn(kim);
+          await side.query('ROLLBACK');
         }
       } finally {
+        restore();
         await side.end();
       }
+      expect(new Set(asked.map(([lockWait]) => lockWait))).toEqual(new Set(['250ms']));
       expect(await recorded(kim.id, 'user.signed_in')).toEqual([]);
       const lost = `Lost the record user.signed_in of account ${kim.id} (55P03)`;
       expect(errors).toEqual([lost, lost]);
@@ -619,20 +619,30 @@ describe('security events (e2e, isolated DB)', () => {
       const lou = await person('lou');
       await db.query(
         `CREATE FUNCTION slow_events() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$`,
+         BEGIN PERFORM pg_sleep(60); RETURN NEW; END $$`,
       );
       await db.query(
         `CREATE TRIGGER slow_events BEFORE INSERT ON domain_events FOR EACH ROW
          WHEN (NEW.type = 'user.signed_in') EXECUTE FUNCTION slow_events()`,
       );
+      const began = Date.now();
+      const { asked, restore } = recordLimits(async (limits) => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return limits;
+      });
       try {
-        const took = await signInTook(lou);
-        expect(took).toBeGreaterThanOrEqual(900);
-        expect(took).toBeLessThan(3_000);
+        await signIn(lou);
       } finally {
+        restore();
         await db.query('DROP TRIGGER slow_events ON domain_events');
         await db.query('DROP FUNCTION slow_events()');
       }
+      expect(Date.now() - began).toBeGreaterThanOrEqual(900);
+      const left = asked.map(([, inAll]) => parseInt(inAll!, 10));
+      expect(left[0]).toBeLessThanOrEqual(1_000);
+      // Each statement gets what is left of the second, never a second of its own.
+      expect(left.length).toBeGreaterThan(1);
+      left.slice(1).forEach((ms, i) => expect(ms).toBeLessThan(left[i]!));
       expect(errors).toEqual([`Lost the record user.signed_in of account ${lou.id} (57014)`]);
 
       await db.query('BEGIN');

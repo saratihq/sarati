@@ -499,6 +499,32 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
     });
   });
 
+  it('takes a fallback as its own description shows it, and says what is wrong with one without spaces', async () => {
+    const { tools } = await client.listTools();
+    const described = JSON.stringify(
+      tools.find(({ name }) => name === 'orchestr_edit_workflow')!.inputSchema,
+    );
+    const [escaped = ''] = described.match(/\{\{[^}]*\?\?[^}]*\}\}/) ?? [];
+    const shown = (JSON.parse(`"${escaped}"`) as string).replace('get_price', 'notify');
+    const write = async (text: string) => {
+      const ops = [{ op: 'update_node', node_id: 'fallback', parameters: { text } }];
+      const { structuredContent } = await call('orchestr_edit_workflow', { workflow_ir: irJson(), ops });
+      const { workflow_ir, warnings, ref_warnings } = structuredContent as unknown as EditResult & {
+        warnings: unknown[];
+        ref_warnings: string[];
+      };
+      expect(workflow_ir.nodes.find(({ id }) => id === 'fallback')!.parameters.text).toBe(text);
+      return [...warnings, ...ref_warnings];
+    };
+    for (const last of ['"none"', '0', 'notify.old', 'notify.old ?? 0']) {
+      expect(await write(shown.replace('"none"', last))).toEqual([]);
+    }
+    const tight = shown.replace(' ?? ', '??');
+    expect(await write(tight)).toEqual([
+      `"fallback" uses ${tight}. Put a space on each side of ??: ${shown}`,
+    ]);
+  });
+
   it('answers with what a save would newly warn of, how much it warned of before, and why it is refused for as long as it is', async () => {
     const start = node('trigger', 'orchestr:trigger', {}, 0);
     const wait = node('wait', 'orchestr:wait_for_duration', { amount: 2, unit: 'hours' }, 300);

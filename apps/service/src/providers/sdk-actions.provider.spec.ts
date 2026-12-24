@@ -3,6 +3,7 @@ import type { FetchLike, FetchLikeResponse } from '@sarati/actions-sdk';
 import type { DataSource } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import { appName } from '../connections/app-name';
 import type { ConnectionsService, ManagedConnectionRef } from '../connections/connections.service';
 import type { EnvConfig } from '../config/env.config';
 import { SdkActionsProvider } from './sdk-actions.provider';
@@ -194,7 +195,7 @@ describe('SdkActionsProvider', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).status).toBe(422);
-    expect((err as DomainError).message).toBe('Step "Post it" has no slack account to run as — connect one');
+    expect((err as DomainError).message).toBe('Step "Post it" has no Slack account to run as — connect one');
   });
 
   it.each([
@@ -235,7 +236,7 @@ describe('SdkActionsProvider', () => {
     const err = await run('Do the thing');
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).status).toBe(422);
-    const app = actionId.split('.')[0]!;
+    const app = appName(actionId.split('.')[0]!);
     expect((err as DomainError).message).toBe(
       `Step "Do the thing" runs as a ${app} account that ${reason}, or pick another of your ${app} accounts on the step`,
     );

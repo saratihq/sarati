@@ -46,7 +46,7 @@ export function Toaster() {
               >
                 <Icon size={15} style={{ color }} />
               </span>
-              <div className="flex-1 min-w-0 pt-0.5">
+              <div className="flex-1 min-w-0 pt-0.5 break-words">
                 <p className="text-[13px] font-medium leading-snug" style={{ color: "var(--orchestr-ink)" }}>
                   {title}
                 </p>

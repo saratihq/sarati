@@ -5,7 +5,8 @@ import * as api from "@/api/client";
 import { dropDraftsOf, type DraftBase } from "@/lib/drafts";
 import { draftOnScreen, type OwnDraft } from "@/lib/useDraftAutosave";
 import { localSessionUserId, readLocalSession } from "@/lib/localSession";
-import { warnSaved } from "@/lib/save-warnings";
+import { firstAndMore, warnSaved } from "@/lib/save-warnings";
+import { nameForNewStep } from "@/lib/stepName";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irCanvasKey, irContentKey } from "@/lib/irCompare";
@@ -254,11 +255,7 @@ function saidOfSaving(workflowId: string, branch: string) {
 /** W2: the save succeeded — but say which data refs would break the run. */
 function warnBrokenRefs(warnings: string[] | undefined): number | undefined {
   if (!warnings || warnings.length === 0) return undefined;
-  const [first, ...rest] = warnings;
-  return toast.warning(
-    "Saved, but a data reference looks broken",
-    rest.length > 0 ? `${first} (+${rest.length} more)` : first,
-  );
+  return toast.warning("Saved, but a data reference looks broken", firstAndMore(warnings));
 }
 
 /** The workflow was created — but its trigger never came up, so nothing will fire it yet. */
@@ -857,7 +854,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
                   defaultParamsFromSchema(entry.parameters);
     const node = {
       id,
-      name: entry.name,
+      name: nameForNewStep(entry.name),
       node_type: entry.type,
       type_version: 1,
       parameters: defaults,
@@ -1032,6 +1029,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       const pos = (n.position as { x?: number; y?: number }) ?? {};
       return {
         ...n,
+        ...(typeof n.name === "string" ? { name: nameForNewStep(n.name) } : {}),
         id,
         position: { x: (pos.x ?? 0) + PASTE_OFFSET, y: (pos.y ?? 0) + PASTE_OFFSET },
       };

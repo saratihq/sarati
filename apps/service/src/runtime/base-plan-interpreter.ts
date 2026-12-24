@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 
 import { errorMessage } from '../common/error-message';
+import { cutText } from '../common/whole-json';
 import {
   callersRefusal,
   forEachLimitReached,
@@ -38,7 +39,9 @@ import {
 import type { BlobStore } from './blob-store';
 import { defaultCodeRunner, type CodeInput, type CodeRunner } from './code-runner';
 import { ConditionBudget, isTooLargeToRead, RunConditions } from './condition-budget';
-import { evaluateCondition, type Condition } from './conditions';
+import type { FailureReader } from './failed-reads';
+import type { Condition } from './condition';
+import { evaluateCondition } from './conditions';
 import { holdsAccountsBack, type DryRun } from './dry-run';
 import {
   resolveReference,
@@ -130,6 +133,8 @@ export interface RunContext {
   planId: string;
   /** Why the run holds data under a step's id before the step has run; null where it is not a name the run fills in. */
   whyTaken: (id: string) => string | null;
+  /** What a step may read of one whose failure is handled; `within` is the agent it is a tool of. */
+  failures: (step: { id: string; name?: string }, within?: string) => FailureReader | undefined;
   /** Scope key for this run's file blobs (the scoped run id, else the plan id). */
   runId: string;
   trace: TraceEntry[];
@@ -303,6 +308,12 @@ export interface ExecutableWhile {
   maxIterations: number;
 }
 
+/** Where a run goes on when a step fails: `take` runs what the failure leads to, or says that it is a path of the step's own scope. */
+export interface FailureRoute {
+  endsRun: boolean;
+  take: () => void | Promise<void>;
+}
+
 /** Control sentinel: thrown after a node's error lane runs to unwind the plan walk —
  *  `runProgram()` catches it and finishes the run `completed`. Not a real error. */
 export class ErrorLaneHalt extends Error {
@@ -368,6 +379,7 @@ export abstract class BasePlanInterpreter {
     schedule: (nodes: N[], scope: Record<string, unknown>, path: string, ctx: RunContext) => Promise<void>,
     routedWaits: ReadonlySet<object>,
     whyTaken: RunContext['whyTaken'],
+    failures: RunContext['failures'],
   ): Promise<RunResult> {
     const record = opts.runId && opts.recorder ? { runId: opts.runId, recorder: opts.recorder } : null;
     const subWorkflowRoot = opts.subWorkflowRoot ?? opts.runId ?? plan.id;
@@ -394,6 +406,7 @@ export abstract class BasePlanInterpreter {
       orgId: opts.orgId ?? null,
       planId: plan.id,
       whyTaken,
+      failures,
       runId,
       trace: [],
       stepWarnings: new StepWarnings(),
@@ -478,9 +491,9 @@ export abstract class BasePlanInterpreter {
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
-    runErrorLane: (() => Promise<void>) | null,
+    onFailure: FailureRoute | null,
   ): Promise<void> {
-    return this.executeLeaf(node, scope, path, ctx, 'action', runErrorLane, (stepKey) =>
+    return this.executeLeaf(node, scope, path, ctx, 'action', onFailure, (stepKey) =>
       this.runAction(node, scope, stepKey, ctx),
     );
   }
@@ -491,9 +504,9 @@ export abstract class BasePlanInterpreter {
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
-    runErrorLane: (() => Promise<void>) | null,
+    onFailure: FailureRoute | null,
   ): Promise<void> {
-    return this.executeLeaf(node, scope, path, ctx, 'code', runErrorLane, (stepKey) =>
+    return this.executeLeaf(node, scope, path, ctx, 'code', onFailure, (stepKey) =>
       this.runCode(node, scope, stepKey, ctx),
     );
   }
@@ -504,11 +517,11 @@ export abstract class BasePlanInterpreter {
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
-    runErrorLane: (() => Promise<void>) | null,
+    onFailure: FailureRoute | null,
   ): Promise<void> {
     // A truncated result hands off to the error lane if there is one, else returns as a truncated success.
-    const hasErrorLane = runErrorLane !== null;
-    return this.executeLeaf(node, scope, path, ctx, 'agent', runErrorLane, async (stepKey) =>
+    const hasErrorLane = onFailure !== null;
+    return this.executeLeaf(node, scope, path, ctx, 'agent', onFailure, async (stepKey) =>
       // Its model is called with somebody's key, so a dry run that may use none leaves the whole step out.
       holdsAccountsBack(ctx.dryRun)
         ? withheldAccount()
@@ -525,9 +538,9 @@ export abstract class BasePlanInterpreter {
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
-    runErrorLane: (() => Promise<void>) | null,
+    onFailure: FailureRoute | null,
   ): Promise<void> {
-    return this.executeLeaf(node, scope, path, ctx, 'callWorkflow', runErrorLane, (stepKey) =>
+    return this.executeLeaf(node, scope, path, ctx, 'callWorkflow', onFailure, (stepKey) =>
       this.runSubWorkflow(node, scope, stepKey, ctx),
     );
   }
@@ -542,7 +555,7 @@ export abstract class BasePlanInterpreter {
     const runner = this.subWorkflowRunner;
     if (!runner) throw new Error('Sub-workflow steps are not available in this runtime');
     const unresolved = new Set<string>();
-    const input = this.filled(node.input, scope, unresolved);
+    const input = this.filled(node.input, scope, unresolved, ctx.failures(node));
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     try {
       return leafScopeValue(
@@ -624,7 +637,7 @@ export abstract class BasePlanInterpreter {
     path: string,
     ctx: RunContext,
     kind: 'action' | 'code' | 'agent' | 'callWorkflow',
-    runErrorLane: (() => Promise<void>) | null,
+    onFailure: FailureRoute | null,
     run: (stepKey: string) => Promise<unknown>,
   ): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(scope, node.id)) {
@@ -651,25 +664,19 @@ export abstract class BasePlanInterpreter {
       ctx.durable.throwIfCancelled();
       await this.stopIfRowEnded(ctx);
       // With neither an error lane nor continue-on-fail the throw halts the run.
-      if (!runErrorLane && node.onError !== 'continue') throw err;
+      if (!onFailure && node.onError !== 'continue') throw err;
       // Capture the error into scope so `{{node.error.message}}` resolves. An agent that
       // exhausted `max_steps` carries its partial result — merge it so the lane can still
       // read `{{node.text}}` (the partial answer is never discarded).
       const partial = err instanceof AgentStepsExhausted ? err.result : undefined;
       const failure = { error: { message: errorMessage(err) }, __errored: true };
       const captured = { ...(partial ?? {}), ...ctx.held.hold(stepKey, failure) };
-      // An error lane WINS over `onError` — it replaces the node's main
-      // successors and then ends the run. Never both lanes.
-      if (runErrorLane) {
-        scope[node.id] = captured;
-        this.traced(ctx, stepKey, node.id, captured);
-        if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
-        await runErrorLane();
-        throw new ErrorLaneHalt();
-      }
       scope[node.id] = captured;
       this.traced(ctx, stepKey, node.id, captured);
       if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
+      // The error output WINS over `onError`: never both ways.
+      await onFailure?.take();
+      if (onFailure?.endsRun) throw new ErrorLaneHalt();
     }
   }
 
@@ -784,7 +791,14 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
     runBody: (childScope: Record<string, unknown>, childPath: string) => Promise<void>,
   ): Promise<void> {
-    const resolved = resolveReference(node.items, scope, undefined, this.inputBudget(`forEach "${node.id}"`));
+    const resolved = resolveReference(
+      node.items,
+      scope,
+      undefined,
+      this.inputBudget(`forEach "${node.id}"`),
+      undefined,
+      ctx.failures(node),
+    );
     if (!Array.isArray(resolved)) throw noListToGoThrough(node.name ?? node.id, resolved);
     const items: unknown[] = resolved;
     const max = ctx.limits?.[RUN_LOOP_ROUNDS] ?? null;
@@ -834,6 +848,7 @@ export abstract class BasePlanInterpreter {
         childScope,
         (ref) => unresolved.add(ref),
         this.conditionBudget(ctx, `while "${node.id}"`),
+        ctx.failures(node),
       );
       await this.recordUndecidableRouting(
         ctx,
@@ -934,12 +949,13 @@ export abstract class BasePlanInterpreter {
     fields: Record<string, unknown>,
     scope: Record<string, unknown>,
     unresolved: Set<string>,
+    failures: FailureReader | undefined,
     given?: Record<string, unknown>,
   ): () => FilledInput {
     const own = given ? without(fields, given) : fields;
     const fill = (onUnresolved?: UnresolvedRefSink, readAccount?: AccountReader): Record<string, unknown> => {
       const budget = this.inputBudget();
-      const props = resolveReferences(own, scope, onUnresolved, budget, readAccount);
+      const props = resolveReferences(own, scope, onUnresolved, budget, readAccount, failures);
       return given ? budget.whole({ ...props, ...given }) : props;
     };
     try {
@@ -971,7 +987,7 @@ export abstract class BasePlanInterpreter {
     // Honesty: collect full-string `{{ref}}`s that resolved to nothing. Never changes
     // the resolved props or fails the step.
     const unresolved = new Set<string>();
-    const input = this.filled(node.props, scope, unresolved);
+    const input = this.filled(node.props, scope, unresolved, ctx.failures(node));
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await this.inStep(ctx, stepKey, async () => {
@@ -1047,7 +1063,14 @@ export abstract class BasePlanInterpreter {
       node.input !== undefined
         ? node.inputLiteral
           ? node.input
-          : resolveReference(node.input, scope, (ref) => unresolvedInput.add(ref), this.inputBudget())
+          : resolveReference(
+              node.input,
+              scope,
+              (ref) => unresolvedInput.add(ref),
+              this.inputBudget(),
+              undefined,
+              ctx.failures(node),
+            )
         : scope.trigger;
     const authored = [node.input, node.systemPrompt, node.tools.map((tool) => tool.description)];
     await this.warn(ctx, stepKey, [
@@ -1127,8 +1150,8 @@ export abstract class BasePlanInterpreter {
           // §7: a tool error is fed back as its result — the model may recover within the budget.
           const message = isCalledLoopTooLarge(err) ? TOOL_RESULT_LEFT_OUT : errorMessage(err);
           output = { error: { message } };
-          // Its own words, for the call may never have been made; copied, as a slice keeps the whole text in memory.
-          leftOut = Buffer.from(message.slice(0, 500)).toString();
+          // Its own words, for the call may never have been made.
+          leftOut = cutText(message, 500);
         }
         let content = renderAgentContent(output);
         const bytes = Buffer.byteLength(content);
@@ -1248,7 +1271,8 @@ export abstract class BasePlanInterpreter {
         ? (call.input as Record<string, unknown>)
         : {};
     const unresolved = new Set<string>();
-    const input = this.filled(tool.props, scope, unresolved, modelInput);
+    const reader = ctx.failures({ id: tool.name, name: tool.stepName }, node.id);
+    const input = this.filled(tool.props, scope, unresolved, reader, modelInput);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     const { output } = await this.inStep(
       ctx,

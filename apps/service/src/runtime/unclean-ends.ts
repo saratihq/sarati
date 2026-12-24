@@ -29,6 +29,9 @@ export const notStartedText = (ends: number): string =>
 // The most steps one line of the log names.
 const NAMED_MAX = 20;
 
+// The most one statement before the launch may take: a step's count is worth less than the start.
+const STATEMENT_MAX_MS = 10_000;
+
 const UNFINISHED = `status IN ('running', 'waiting')`;
 
 const BEGIN = `
@@ -39,43 +42,56 @@ const BEGIN = `
   SELECT starts, before, failed, unclean FROM this`;
 
 // Gives a strike to each step at work when the start $1 ended: only of a kind that is refused for it, not one that waits,
-// be it for its next try, and of a called workflow its own step, not the step that called it.
+// be it for its next try, and of a called workflow its own step, not the step that called it, whose count then begins again.
+// One that calls begins before what it calls does: cut off in between, it gets none while a step inside was at work in the start before,
+// so only a service that goes down each time as it takes the called run up again gives it up.
+// Each run is looked up by its index (OFFSET 0) and each step meets only its run's calls (the window), however few rows the planner expects.
 const STRIKE = `
   WITH RECURSIVE unfinished AS (
     SELECT id, parent_run_id, parent_step_key FROM runtime_runs WHERE parent_run_id IS NULL AND ${UNFINISHED}
     UNION ALL
-    SELECT r.id, r.parent_run_id, r.parent_step_key FROM runtime_runs r JOIN unfinished u ON r.parent_run_id = u.id
-     WHERE r.${UNFINISHED}
+    SELECT called.* FROM unfinished u CROSS JOIN LATERAL (
+      SELECT id, parent_run_id, parent_step_key FROM runtime_runs
+       WHERE parent_run_id = u.id AND ${UNFINISHED} OFFSET 0) called
   ), open AS (
-    SELECT s.id, s.run_id, s.step_key, s.kind, s.next_try_at
-      FROM unfinished u JOIN runtime_run_steps s ON s.run_id = u.id
-     WHERE s.status = 'running' AND s.begun_in = $1
-  ), struck AS (
-    UPDATE runtime_run_steps s SET strikes = s.strikes + 1 FROM open o
-     WHERE s.id = o.id AND o.kind IN ('action', 'code', 'agent', 'callWorkflow') AND o.next_try_at IS NULL
-       AND NOT EXISTS (
-         SELECT 1 FROM unfinished called JOIN open within ON within.run_id = called.id
-          WHERE called.parent_run_id = o.run_id
-            AND (called.parent_step_key = o.step_key
-                 OR (o.kind = 'agent' AND starts_with(called.parent_step_key, o.step_key || '#'))))
-    RETURNING 1
+    SELECT s.*, u.parent_run_id, u.parent_step_key FROM unfinished u CROSS JOIN LATERAL (
+      SELECT id, run_id, step_key, kind, begun_in, next_try_at FROM runtime_run_steps
+       WHERE run_id = u.id AND status = 'running' AND begun_in >= $1::bigint - 1 OFFSET 0) s
+  ), by_run AS (
+    SELECT id, step_key, kind,
+           array_agg(called_by) FILTER (WHERE called_by IS NOT NULL) OVER (PARTITION BY run_id) AS calls
+      FROM (
+        SELECT run_id, id, step_key, kind, NULL AS called_by FROM open
+         WHERE begun_in = $1::bigint AND kind IN ('action', 'code', 'agent', 'callWorkflow') AND next_try_at IS NULL
+        UNION ALL
+        SELECT DISTINCT parent_run_id, NULL::uuid, NULL, NULL, parent_step_key FROM open WHERE parent_run_id IS NOT NULL
+      ) steps_and_calls
+  ), at_work AS (
+    SELECT id, EXISTS (
+         SELECT 1 FROM unnest(calls) AS call
+          WHERE call = step_key OR (kind = 'agent' AND starts_with(call, step_key || '#'))) AS inside
+      FROM by_run WHERE id IS NOT NULL
+  ), counted AS (
+    UPDATE runtime_run_steps s SET strikes = CASE WHEN a.inside THEN 0 ELSE s.strikes + 1 END FROM at_work a
+     WHERE s.id = a.id AND (NOT a.inside OR s.strikes > 0)
+    RETURNING s.strikes
   )
-  SELECT count(*)::int AS struck FROM struck`;
+  SELECT count(*) FILTER (WHERE strikes > 0)::int AS struck FROM counted`;
 
 // Every step with a strike in a run tree that goes on, ended called runs of it included, with the tree's root.
 const STRUCK = `
-  WITH RECURSIVE struck AS (
-    SELECT id, run_id, step_key, strikes, given_up, begun_in, status FROM runtime_run_steps WHERE strikes > 0
-  ), up AS (
-    SELECT r.id AS run_id, r.workflow_id, r.id AS root, r.parent_run_id AS parent, r.status
-      FROM runtime_runs r WHERE r.id IN (SELECT run_id FROM struck)
+  WITH RECURSIVE up AS (
+    SELECT s.id, s.run_id, s.step_key, s.strikes, s.given_up, s.begun_in, s.status = 'running' AS at_work,
+           r.workflow_id, r.id AS root, r.parent_run_id AS parent, r.status
+      FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id WHERE s.strikes > 0
     UNION ALL
-    SELECT u.run_id, u.workflow_id, p.id, p.parent_run_id, p.status FROM up u JOIN runtime_runs p ON p.id = u.parent
+    SELECT u.id, u.run_id, u.step_key, u.strikes, u.given_up, u.begun_in, u.at_work,
+           u.workflow_id, p.id, p.parent_run_id, p.status
+      FROM up u JOIN runtime_runs p ON p.id = u.parent
   )
-  SELECT s.id, s.run_id, s.step_key, s.strikes, s.given_up, s.begun_in, s.status = 'running' AS at_work, u.root,
-         CASE WHEN u.root <> u.run_id THEN u.workflow_id::text END AS workflow
-    FROM struck s JOIN up u ON u.run_id = s.run_id
-   WHERE u.parent IS NULL AND u.${UNFINISHED} ORDER BY s.run_id, s.step_key`;
+  SELECT id, run_id, step_key, strikes, given_up, begun_in, at_work, root,
+         CASE WHEN root <> run_id THEN workflow_id::text END AS workflow
+    FROM up WHERE parent IS NULL AND ${UNFINISHED} ORDER BY run_id, step_key`;
 
 // In how many ends of the service rounds of step $3, of the called workflow $2 or of the root's own, were cut off that were given up in the run tree $1, since one of it
 // last ended by itself, those only refused left out, and which are still at work beside round $5 of run $4. One that ended while a given up one was at work counts as having ended after it.
@@ -154,11 +170,13 @@ export class UncleanEnds {
     return this.start;
   }
 
-  /** Numbers this start and counts the end of the one before it; answers how many starts in a row before this one hadn't lasted. A lock held longer than `lockTimeoutMs` costs what it is on, the count of the steps it may be, and never the start. */
-  async begin(lockTimeoutMs: number): Promise<number> {
+  /** Numbers this start and counts the end of the one before it; answers how many starts in a row before this one hadn't lasted. A lock held longer than `lockTimeoutMs`, or a statement that takes longer than `statementMaxMs`, costs what it is on, the count of the steps it may be, and never the start. */
+  async begin(lockTimeoutMs: number, statementMaxMs = STATEMENT_MAX_MS): Promise<number> {
     const within = <T>(work: (em: EntityManager) => Promise<T>): Promise<T> =>
       this.dataSource.transaction(async (em) => {
-        await em.query(`SET LOCAL lock_timeout = ${lockTimeoutMs}`);
+        await em.query(
+          `SET LOCAL lock_timeout = ${lockTimeoutMs}; SET LOCAL statement_timeout = ${statementMaxMs}`,
+        );
         return work(em);
       });
     const [begun] = await within((em) => rawQuery<Begun>(em, BEGIN));

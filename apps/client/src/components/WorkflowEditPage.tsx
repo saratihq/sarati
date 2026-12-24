@@ -17,7 +17,7 @@ import { dropDraft, dropDraftsOf, loadDrafts, withBase, type StoredDraft } from 
 import { irContentKey } from "@/lib/irCompare";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
-import { useMissingRequired } from "@/lib/workflow-validation";
+import { useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { composerCovers } from "@/lib/composerCovers";
 import { SaratiLoader } from "./SaratiLogo";
@@ -155,7 +155,7 @@ export default function WorkflowEditPage() {
 
   // Deploy gate: the same per-node required-field walk the compose page's
   // Create gate uses, so an incomplete node is caught here, not at run time.
-  const missing = useMissingRequired(workflowJson);
+  const missing = useMissingToSave(workflowJson);
   const canvas = useRef<CanvasHandle>(null);
 
   // The server refuses a commit to a protected branch; say so before the edit, not after it.

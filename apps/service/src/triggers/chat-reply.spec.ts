@@ -389,6 +389,19 @@ describe('lastStepsRunTogether', () => {
     expect(found([choose, node('a'), node('b')], fallback)).toBeNull();
   });
 
+  it('names none that no run comes to, by a wire that doesn’t say which output of an If it leaves by', () => {
+    const unsaid = (source: string, target: string) =>
+      ({ id: `${source}->${target}`, source_node_id: source, target_node_id: target }) as IREdge;
+    const nodes = [router('if'), node('a'), node('b')];
+    const never = [on('chat', 'if'), unsaid('if', 'a'), unsaid('if', 'b')];
+    expect(found(nodes, never)).toBeNull();
+    const beside = [unsaid('chat', 'save'), unsaid('a', 'reply'), unsaid('save', 'reply'), on('chat', 'c')];
+    expect(found([...nodes, node('save'), node('reply'), node('c')], [...never, ...beside])).toEqual([
+      'reply',
+      'c',
+    ]);
+  });
+
   it('names none where two Ifs decide apart, which may exclude each other', () => {
     const nodes = [router('one'), router('two'), node('a'), node('b')];
     const edges = [on('chat', 'one'), on('chat', 'two'), on('one', 'a'), on('two', 'b')];

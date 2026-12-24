@@ -5,9 +5,11 @@ import {
   type FetchLikeResponse,
 } from '@sarati/actions-sdk';
 
+import { cleanName } from '../auth/local/account-name';
 import { cappedText } from '../common/capped-text';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 import { MAX_REDIRECT_URIS, redirectUriFault } from './redirect-uris';
 
 const DOCUMENT_TIMEOUT_MS = 5_000;
@@ -34,11 +36,11 @@ export class ClientRefused extends Error {
   }
 }
 
-/** A client's name as shown: control and format characters (bidi overrides included) dropped, trimmed, capped; null when nothing is left. */
+/** A client's name as shown: cleaned as a person's is, capped; null when nothing is left. */
 export function displayName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const clean = raw.replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
-  return clean ? clean.slice(0, MAX_CLIENT_NAME_LENGTH) : null;
+  const clean = cleanName(raw);
+  return clean ? cutText(clean, MAX_CLIENT_NAME_LENGTH) : null;
 }
 
 /** Whether `clientId` names a client metadata document: an https URL with a path, no fragment, credentials or dot segments. */

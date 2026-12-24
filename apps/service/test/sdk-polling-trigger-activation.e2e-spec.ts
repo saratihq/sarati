@@ -248,6 +248,22 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
     expect(err.rows[0].last_error).toBeNull();
   });
 
+  it('an item whose own id Postgres cannot read back starts one run, however often it is listed', async () => {
+    const runs = async (): Promise<number> =>
+      (
+        await db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM runtime_runs WHERE workflow_id = $1 AND source = 'trigger'`,
+          [wfId],
+        )
+      ).rows[0]!.n;
+    const before = await runs();
+    feedItems = [...feedItems, { id: 'cut \ud83d \0', title: 'cut' }];
+
+    for (let poll = 0; poll < 3; poll++) await app.get(TriggersService).checkAppTriggers();
+
+    expect(await runs()).toBe(before + 1);
+  });
+
   it('a slack.new_channel trigger with no env slot activates but never fires', async () => {
     const deployed = await asA(
       http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: slackPollingDoc() }),
@@ -266,7 +282,7 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
     expect(rows.rows[0].trigger_type).toBe('slack.new_channel');
     expect(rows.rows[0].connection_id).toBeNull();
     expect(rows.rows[0].last_error).toBe(
-      'production has no slack account assigned, so "When a channel is created" can\'t run there — an owner assigns one under Integrations → Environments',
+      'production has no Slack account yet, so this trigger starts no runs. Pick one of yours under Integrations → Environments.',
     );
 
     // A poll cycle must not fire a run for a connection trigger with no slot.

@@ -647,9 +647,7 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
         .set('X-Org-Id', orgId)
         .send({ connection_id: c1 }),
     ).expect(422);
-    expect(wrongApp.body.detail).toBe(
-      'That account is for slack, not gmail — assign a gmail account to this slot',
-    );
+    expect(wrongApp.body.detail).toBe('That account is for Slack, not Gmail — pick one for Gmail');
     const zoho = await mk(asA(http().post('/api/connections').send({ provider: 'zoho', credential: 'tz' })));
     await asA(
       http()
@@ -704,7 +702,9 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
 
     // Delete refuses with the references payload TOP-LEVEL next to detail…
     const blocked = await asA(http().delete(`/api/connections/${c2}`)).expect(409);
-    expect(blocked.body.detail).toMatch(/assigned to environment slots/i);
+    expect(blocked.body.detail).toBe(
+      'At least one environment uses this account, so what runs there would fail without it',
+    );
     expect(blocked.body.references).toEqual(refs.body.references);
 
     // A key is told the names in its own workspace, and of the others only how many there are.
@@ -806,7 +806,7 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     const brokenRun = await awaitRun(brokenFire.body.run_id as string);
     expect(brokenRun.status).toBe('error');
     expect(String(brokenRun.error)).toMatch(
-      /^staging has no gmail account assigned, so "Profile" can't run there/,
+      /^staging has no Gmail account yet, so "Profile" can't run there/,
     );
     expect(toolCalls).toHaveLength(0); // nothing executed anywhere
   }, 30_000);

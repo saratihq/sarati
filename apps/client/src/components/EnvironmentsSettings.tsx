@@ -136,10 +136,10 @@ export default function EnvironmentsSettings() {
   const doEmpty = async ({ env, slot }: { env: Environment; slot: EnvironmentSlot }) => {
     try {
       await envApi.emptySlot(env.id, slot.app);
-      toast.success(`Emptied ${appDisplayName(slot.app)} in ${env.name}`);
+      toast.success(`Removed the ${appDisplayName(slot.app)} account from ${env.name}`);
       await load();
     } catch (e) {
-      toast.error("Couldn't empty the slot", e instanceof Error ? e.message : undefined);
+      toast.error(`Couldn't remove the ${appDisplayName(slot.app)} account from ${env.name}`, e instanceof Error ? e.message : undefined);
     }
   };
 
@@ -257,14 +257,14 @@ export default function EnvironmentsSettings() {
 
       <ConfirmDialog
         open={confirmEmpty !== null}
-        title={confirmEmpty ? `Empty the ${appDisplayName(confirmEmpty.slot.app)} slot?` : ""}
+        title={confirmEmpty ? `Remove the ${appDisplayName(confirmEmpty.slot.app)} account from ${confirmEmpty.env.name}?` : ""}
         message={
           confirmEmpty
             ? `${confirmEmpty.env.name} runs will fail on ${appDisplayName(confirmEmpty.slot.app)} until ` +
               `reassigned. The account itself stays in Default.`
             : ""
         }
-        confirmLabel="Empty slot"
+        confirmLabel="Remove account"
         destructive
         onConfirm={() => {
           if (confirmEmpty) void doEmpty(confirmEmpty);
@@ -707,7 +707,7 @@ function SlotRow({
             <button
               type="button"
               onClick={onEmpty}
-              aria-label={`Empty ${appName} in ${env.name}`}
+              aria-label={`Remove the ${appName} account from ${env.name}`}
               className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
               style={{ color: "var(--orchestr-ink-muted)" }}
             >

@@ -38,7 +38,7 @@ export class EnvReadinessService {
     const env = await this.environments.byIdForOrg(em, wf.orgId, environmentId);
     const version = await this.reads.getHeadVersion(wf);
     if (!version) throw new DomainError('Workflow has no version to publish', 400);
-    const refusal = slotGapsRefusal(env, await this.envPointers.slotGapsFor(em, env, version));
+    const refusal = slotGapsRefusal(await this.envPointers.slotGapsFor(em, env, version));
     return {
       environment: { id: env.id, name: env.name },
       version_id: version.id,

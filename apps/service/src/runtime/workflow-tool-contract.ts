@@ -1,4 +1,5 @@
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 import type { JsonSchema } from './agent';
 
 /**
@@ -30,12 +31,12 @@ export interface WorkflowToolContract {
 /** A tool name an agent can actually call: lowercase, underscore-joined, never shadowing a platform tool. */
 export function toolNameOf(raw: unknown, fallback: string): string | null {
   const source = typeof raw === 'string' && raw.trim() ? raw : fallback;
-  const name = source
+  const words = source
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 60);
+    .replace(/^_+|_+$/g, '');
+  const name = cutText(words, 60);
   // `constructor` and the like read as already registered off Object.prototype in the MCP SDK's tool map.
   if (!name || /^\d/.test(name) || name in Object.prototype) return null;
   // Refused rather than silently renamed: an author who picks a reserved name should find out,

@@ -1,4 +1,4 @@
-import type { DagNode, DagPlan, DagWaitForEventNode } from './dag-plan';
+import { type DagNode, type DagPlan, type DagWaitForEventNode, failureOf, hasOutput } from './dag-plan';
 
 /** The prefix of a step's own receive, which no authored wait may use. */
 export const EVENT_TOPIC_PREFIX = 'orchestr:wait:';
@@ -24,7 +24,7 @@ type Waits = Map<string, DagWaitForEventNode[]>;
 type Together = (i: number, j: number) => boolean;
 interface InPlanGuard {
   source: number;
-  port: number;
+  port: number | undefined;
 }
 
 /** Waits another wait on their topic can be parked beside; frozen for runs carrying `sharedTopicsByStep` (a change needs a new arg). */
@@ -142,7 +142,7 @@ function inPlanGuards(plan: DagPlan): InPlanGuard[][] {
   const index = new Map(plan.nodes.map((n, i) => [n.id, i]));
   return plan.nodes.map((node, i) =>
     node.guards.flatMap((g) => {
-      const source = index.get(g.source);
+      const source = index.get(failureOf(g.source) ?? g.source);
       return source !== undefined && source < i ? [{ source, port: g.port }] : [];
     }),
   );
@@ -180,9 +180,7 @@ function liveTogether(
   const exitOfPort = new Map<string, number>();
   const exitFor = ({ source, port }: InPlanGuard): number | null => {
     if (ports[source] === 0) return source;
-    const possible = taken.has(source)
-      ? port === taken.get(source)
-      : Number.isInteger(port) && port >= 0 && port < ports[source]!;
+    const possible = taken.has(source) ? port === taken.get(source) : hasOutput(plan.nodes[source]!, port);
     if (!possible) return null;
     const key = `${source}:${port}`;
     let exit = exitOfPort.get(key);

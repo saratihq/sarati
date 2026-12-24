@@ -1,11 +1,13 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
 
+import { MadeBy } from './made-by';
+
 /**
  * Version numbers are PER-BRANCH (UNIQUE(workflow_id, branch_id, version_number)) and the next one
  * must be computed under a branch-row FOR UPDATE lock.
  */
 @Entity('workflow_versions')
-export class WorkflowVersionEntity {
+export class WorkflowVersionEntity extends MadeBy {
   @PrimaryColumn('uuid')
   id!: string;
 
@@ -34,7 +36,7 @@ export class WorkflowVersionEntity {
   @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
   createdAt!: Date | null;
 
-  /** Free string (user name / automation actor / user-id) — superseded by actor propagation. */
+  /** The name of the person who made it, or whose key or agent did, as it was then. */
   @Column({ type: 'varchar', length: 255, nullable: true })
   author!: string | null;
 

@@ -1587,6 +1587,7 @@ export interface WorkflowVersionSummary {
   ir_diff?: Record<string, unknown> | null;
   commit_message?: string | null;
   author?: string | null;
+  made_by?: MadeBy | null;
   branch_name?: string | null;
   parent_id?: string | null;
   created_at?: string | null;
@@ -1642,20 +1643,21 @@ export interface ConflictInfo {
   field_path: string | null;
   /** edit_delete only: which side deleted the node. */
   deleted_on?: "source" | "target";
-  /** edit_delete only: the steps that only deletions asked about lead to; without any of those a step runs on every start. */
-  leads_to?: Array<{
-    node_id: string;
-    node_name: string;
-    name_shared?: boolean;
-    /** The others that lead to it, by node id. */
-    also_from: string[];
-    /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
-    unless_picked: Array<{ node_id: string; side: "source" | "target" }>;
-  }>;
   /** Left out where that side has no such key; null means null. */
   source_value?: unknown;
   target_value?: unknown;
   ancestor_value?: unknown;
+}
+
+/** A step that only deletions asked about lead to; once all of those are accepted it runs on every start. */
+export interface StepLeftAlone {
+  node_id: string;
+  node_name: string;
+  name_shared?: boolean;
+  /** The deletions that lead to it, by node id. */
+  from: string[];
+  /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
+  unless_picked: Array<{ node_id: string; side: "source" | "target" }>;
 }
 
 /** What a merge refused for one of its resolutions says about itself; without `conflict`, it is about the whole merge. */
@@ -1685,9 +1687,10 @@ const shownBody = (shown: ShownVersions) => ({
   target_version_id: shown.target ?? undefined,
 });
 
-/** What a merge that stopped on conflicts carries: the conflicts, and the versions they were read from. */
+/** What a merge that stopped on conflicts carries: the conflicts, the steps their deletions can leave alone, and the versions they were read from. */
 export interface MergeConflicts {
   conflicts?: ConflictInfo[];
+  steps_left_alone?: StepLeftAlone[];
   source_version_id?: string;
   target_version_id?: string;
 }
@@ -1783,7 +1786,6 @@ export async function commitVersion(
     workflow_ir?: Record<string, unknown>;
     branch?: string;
     commit_message?: string;
-    author?: string;
     /** Optimistic-concurrency base: a moved branch head rejects with 409 `branch_moved`. */
     base_version_id?: string | null;
   },
@@ -1890,6 +1892,13 @@ export async function getVersionDiff(
 
 // ─── Review Types & API ───
 
+/** What made something for the person it names: themselves, or a key or agent of theirs, by the name it had then. */
+export interface MadeBy {
+  kind: "person" | "api_key" | "agent";
+  name: string | null;
+  client_id: string | null;
+}
+
 export interface ReviewSummary {
   id: string;
   title: string;
@@ -1897,6 +1906,7 @@ export interface ReviewSummary {
   source_branch: string;
   target_branch: string;
   author_name?: string | null;
+  made_by?: MadeBy | null;
   created_at?: string | null;
   updated_at?: string | null;
   comment_count: number;
@@ -1914,6 +1924,7 @@ type StaleApproval = "moved" | "unversioned";
 export interface ReviewComment {
   id: string;
   author_name?: string | null;
+  made_by?: MadeBy | null;
   body: string;
   node_id?: string | null;
   created_at?: string | null;
@@ -1927,6 +1938,8 @@ export interface ReviewApproval {
   created_at?: string | null;
   /** Why it no longer counts: out of date, `replaced` by a later decision, or `left` — its maker can't decide reviews here any more. */
   lapsed?: StaleApproval | "replaced" | "left" | null;
+  /** Given though a rule stops its maker, because it stopped everybody else who may approve as well: everybody's work is in the review. */
+  nobody_else_could?: boolean;
 }
 
 // ─── Pre-merge "Test this branch" ───
@@ -1997,10 +2010,12 @@ export interface ReviewTestReadiness {
   blocked: BlockedStep[];
 }
 
-/** A request for changes that still holds a review: its reviewer's own approval clears it, or anyone's when the review's author made it. */
+/** A request for changes that still holds a review: its reviewer's own approval clears it, or anybody else's while they may not approve it themselves. */
 export interface ChangesRequest {
   reviewer_name: string | null;
   is_author: boolean;
+  /** Whether anybody else's next approval clears it. */
+  cleared_by_others: boolean;
   /** Whether it is the person asking. */
   is_you: boolean;
 }
@@ -2292,6 +2307,8 @@ export interface ListedRun extends RunSummary {
   id: string;
   /** Whose run it is: who started it, or who set up the trigger that did. */
   triggered_by: { id: string; email: string | null; name: string | null };
+  /** Whether they started it themselves or a key or agent of theirs did; null for a trigger's, or where nobody recorded it. */
+  started_by?: Pick<MadeBy, "kind" | "name"> | null;
 }
 
 export interface RunStepInfo {
@@ -2860,6 +2877,17 @@ export async function listTriggerCatalog(): Promise<{
 }
 
 /** Runtime health per live canvas-trigger activation — poll cursor + last error. */
+/** What is wrong with a trigger, as the service judges it: the rule is there alone, for the emails too. */
+export interface TriggerTrouble {
+  /** It takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
+  kind: "not_listening" | "held" | "failing" | "refusing" | "waiting";
+  /** What puts it right; null when nobody has to do anything, or it isn't known yet. */
+  fix: "account" | "version" | "trigger" | null;
+  since: string | null;
+  since_at_least: boolean;
+  lasting: boolean;
+}
+
 export interface TriggerActivationHealth {
   /** The promoted env the activation runs under — canonical name (e.g. "production"). */
   environment: string;
@@ -2883,6 +2911,8 @@ export interface TriggerActivationHealth {
   /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
   left_out: { at: string; after: number } | null;
   updated_at: string | null;
+  /** Null while nothing is wrong; absent from a service that doesn't say yet. */
+  trouble?: TriggerTrouble | null;
 }
 
 export async function listTriggerActivations(

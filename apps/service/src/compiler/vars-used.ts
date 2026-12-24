@@ -1,8 +1,9 @@
+import { nameSaid } from '../common/said';
 import { edgePortType, type IREdge, type IRNode } from '../ir/models';
-import type { VariableUse } from '../runtime/variable-rules';
+import { type VariableUse, VARS_ROOT } from '../runtime/variable-rules';
 import { isCodeNode, isIfNode } from './compile-ir';
 import { AGENT_TOOL_PORT_TYPE, isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
-import { variablesIn, VARS_ROOT } from './vars-ref';
+import { variablesIn } from './vars-ref';
 
 /** A workflow document, whole or not. */
 interface Doc {
@@ -15,7 +16,7 @@ export function varsUsedBy(ir: Doc): VariableUse[] {
   return valuesFilledIn(ir).flatMap(({ node, values }) =>
     [...new Set(variablesIn(values))]
       .filter(Boolean)
-      .map((name) => ({ name, node_id: node.id, node_name: node.name || node.id })),
+      .map((name) => ({ name, node_id: node.id, node_name: nameSaid(node.name || node.id) })),
   );
 }
 
@@ -34,10 +35,11 @@ export function varsLeftAsText(ir: Doc): Map<string, string> {
   const left = new Map<string, string>();
   for (const { node, values } of valuesFilledIn(ir)) {
     if (isCodeNode(node) || hidesTheRest(node)) continue;
-    const filled = variablesIn(values);
+    const filled = new Map<string, number>();
+    for (const name of variablesIn(values)) filled.set(name, (filled.get(name) ?? 0) + 1);
     for (const name of variablesIn(node.parameters)) {
-      const at = filled.indexOf(name);
-      if (at >= 0) filled.splice(at, 1);
+      const more = filled.get(name) ?? 0;
+      if (more > 0) filled.set(name, more - 1);
       else if (!left.has(node.id)) left.set(node.id, `{{${name ? `${VARS_ROOT}.${name}` : VARS_ROOT}}}`);
     }
   }

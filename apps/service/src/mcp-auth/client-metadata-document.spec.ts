@@ -62,8 +62,8 @@ describe('clientFromDocument', () => {
 });
 
 describe('displayName', () => {
-  it('drops control and bidi characters, trims and caps', () => {
-    expect(displayName('  Claude‮ Code\u0007 ')).toBe('Claude Code');
+  it('drops control and bidi characters and what a broken one arrives as, trims and caps', () => {
+    expect(displayName('  Claude‮ Code\u0007\ufffd ')).toBe('Claude Code');
     expect(displayName('x'.repeat(200))).toHaveLength(120);
     expect(displayName(7)).toBeNull();
   });

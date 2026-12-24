@@ -498,7 +498,7 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
     const nodes = document.nodes as unknown as Array<Record<string, unknown>>;
     nodes[1] = { ...nodes[1], name: 'Who am I', node_type: 'asana.get_current_user', parameters: {} };
     const expected =
-      'Step "Who am I" runs only on a one-click (managed) asana account, and you have none — connect one under Integrations';
+      'Step "Who am I" runs only on a one-click (managed) Asana account, and you have none — connect one under Integrations';
 
     const canvas = await http().post('/api/connections/run-as').send({ workflow_json: document }).expect(200);
     expect(canvas.body.steps).toEqual([expect.objectContaining({ state: 'none', message: expected })]);
@@ -525,7 +525,7 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
       .send({ environment_id: environment })
       .expect(428);
     expect(refused.body.detail).toBe(
-      `parity's gmail account isn't active, so "${STEP}" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments, or test on Default (your connections)`,
+      `The Gmail account for parity no longer works, so "${STEP}" can't run there. Connect Gmail again and pick that account under Integrations → Environments. Or test on Default (your connections).`,
     );
     expect(refused.body.code).toBe('environment_slots_inactive');
     const after = await db.query<{ n: number }>(
@@ -649,37 +649,37 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
       'on Default, not active',
       'default',
       'inactive',
-      `Step "${STEP}" runs as a gmail account that isn't active — pick another of your gmail accounts on the step`,
+      `Step "${STEP}" runs as a Gmail account that isn't active — pick another of your Gmail accounts on the step`,
     ],
     [
       'on Default, removed',
       'default',
       'removed',
-      `Step "${STEP}" runs as a gmail account that no longer exists or isn't yours — pick one of your gmail accounts on the step`,
+      `Step "${STEP}" runs as a Gmail account that no longer exists or isn't yours — pick one of your Gmail accounts on the step`,
     ],
     [
       'under an environment, not active',
       'environment',
       'inactive',
-      `parity's gmail account isn't active, so "${STEP}" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments`,
+      `The Gmail account for parity no longer works, so "${STEP}" can't run there. Connect Gmail again and pick that account under Integrations → Environments.`,
     ],
     [
       'under an environment, removed',
       'environment',
       'removed',
-      `parity has no gmail account assigned, so "${STEP}" can't run there — an owner assigns one under Integrations → Environments`,
+      `parity has no Gmail account yet, so "${STEP}" can't run there. Pick one of yours under Integrations → Environments.`,
     ],
     [
       'on Default, a credential its sign-in lacks',
       'default',
       'unusable',
-      `Step "${STEP}" runs as a gmail account that has no API key or token — reconnect it with one, or pick another of your gmail accounts on the step`,
+      `Step "${STEP}" runs as a Gmail account that has no API key or token — reconnect it with one, or pick another of your Gmail accounts on the step`,
     ],
     [
       'under an environment, a credential its sign-in lacks',
       'environment',
       'unusable',
-      `parity's gmail account has no API key or token, so "${STEP}" can't run there — reconnect it with one, or an owner reassigns it under Integrations → Environments`,
+      `The Gmail account for parity has no API key or token, so "${STEP}" can't run there. Connect Gmail again with one and pick that account under Integrations → Environments.`,
     ],
   ] as const)(
     'an account lost after the decision is reported as the decision words it (%s)',

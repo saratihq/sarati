@@ -33,8 +33,8 @@ Click **+ Add step**, search `hacker`, and pick **Fetch Top Stories**.
 
 It needs no account: it runs in-process with no credentials. The new step wires itself to the trigger.
 
-<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog, each entry badged with whether it needs an account." />
-<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog, each entry badged with whether it needs an account." />
+<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog open beside the canvas, with a search box and the control steps first." />
+<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog open beside the canvas, with a search box and the control steps first." />
 
 ## 4. Test it before it exists anywhere
 
@@ -80,10 +80,11 @@ The webhook accepts and returns a run id. It does not wait for the workflow to f
 ## 8. See the run
 
 Go back to the workflow with the arrow at the top left, and open **Runs**. One row:
-`Completed · WEBHOOK · PRODUCTION · v1 · 1.6s`. Click it for the step log and the full output.
+`Completed · WEBHOOK · PRODUCTION · v1 · 1.6s`. Click it to see each step,
+and **Output** beside a step for what it returned.
 
-<img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run expanded to show its step log and full JSON output." />
-<img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run expanded to show its step log and full JSON output." />
+<img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run opened: its step by name, how long it took, and the output it returned." />
+<img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run opened: its step by name, how long it took, and the output it returned." />
 
 That is the whole build-and-run loop. The rest is what makes it safe to change.
 
@@ -147,8 +148,8 @@ Back on the `more-stories` branch, click **New review**, give it a title, **Crea
 
 **Approve**, then **Merge**.
 
-Working alone, you can approve your own review — otherwise you would deadlock. Once there is
-someone else in the workspace, you cannot.
+Working alone, you can approve your own review, otherwise you could never merge. Once somebody else in
+the workspace can approve it, they have to.
 
 ## 14. Merging is not deploying
 

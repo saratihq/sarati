@@ -106,7 +106,7 @@ export class ReviewProposalService {
       input.sourceBranch,
       input.targetBranch,
       input.title,
-      principal.user.id,
+      principal,
       input.description,
     );
 

@@ -1,3 +1,4 @@
+import { madeByView } from '../auth/made-by';
 import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 
 /** The ONE place version list/detail shapes are assembled — every field is always emitted (nulls included). */
@@ -23,6 +24,7 @@ export function versionResponse(
     ir_diff: v.irDiff,
     commit_message: v.commitMessage,
     author: v.author,
+    made_by: madeByView(v),
     branch_name: extras.branchName ?? null,
     parent_id: v.parentId,
     created_at: v.createdAt?.toISOString() ?? null,

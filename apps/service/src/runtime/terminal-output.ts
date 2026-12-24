@@ -3,7 +3,7 @@ import { isLoopBodyEdge, isLoopNode, reachable, successorsOf } from '../compiler
 import { isRecord } from '../common/json-util';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import type { AgentResult } from './agent';
-import { type DagNode, type DagPlan, isScopeStart } from './dag-plan';
+import { type DagNode, type DagPlan, hasOutput, isScopeStart } from './dag-plan';
 import type { RunResult, TraceEntry } from './run-plan';
 
 /** Reply-extraction seam for the deferred first-class respond node; no node carries this type in v1. */
@@ -61,9 +61,10 @@ const MOST_WAYS = 32;
  */
 export function lastStepsRunTogether({ nodes }: DagPlan): [string, string] | null {
   const goesOn = new Set(nodes.flatMap((node) => node.guards.map((guard) => guard.source)));
-  const last = nodes.filter((node) => !goesOn.has(node.id) && canAnswer(node));
-  if (last.length < 2 || last.length > MOST_WAYS) return null;
+  const ends = nodes.filter((node) => !goesOn.has(node.id) && canAnswer(node));
+  if (ends.length < 2 || ends.length > MOST_WAYS) return null;
   const ways = waysToEach(nodes);
+  const last = ends.filter(({ id }) => ways.has(id));
   for (const [i, { id }] of last.entries()) {
     const other = last.slice(i + 1).find((step) => oneBringsTheOther(ways.get(id)!, ways.get(step.id)!));
     if (other) return [id, other.id];
@@ -86,13 +87,18 @@ const oneBringsTheOther = (a: readonly Way[], b: readonly Way[]): boolean =>
 
 const isWithin = (inner: Way, outer: Way): boolean => [...inner].every((choice) => outer.has(choice));
 
-/** Every way to each step, a plan's steps standing after those they wait for; none where there are too many to tell. */
+/** Every way to each step a run can come to, a plan's steps standing after those they wait for; none where there are too many to tell. */
 function waysToEach(nodes: readonly DagNode[]): Map<string, readonly Way[]> {
   const routers = new Set(nodes.filter(isRouter).map((node) => node.id));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   const ways = new Map<string, readonly Way[]>();
   for (const { id, guards } of nodes) {
+    const followed = guards.filter(
+      ({ source, port }) => ways.has(source) && hasOutput(byId.get(source)!, port),
+    );
+    if (guards.length > 0 && followed.length === 0) continue;
     const found = new Map<string, Way>(guards.length === 0 ? [['', new Set()]] : []);
-    for (const { source, port } of guards) {
+    for (const { source, port } of followed) {
       const choice = routers.has(source) ? [`${source}:${port}`] : [];
       const before = ways.get(source) ?? [];
       for (const way of before.map((w) => new Set([...w, ...choice]))) found.set([...way].join(), way);

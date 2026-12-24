@@ -46,6 +46,27 @@ beforeEach(async () => {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("what a field with a ?? will read", () => {
+  const typed = (text: string) => act(() => useWorkflow.getState().updateIrNode("send", { parameters: { text } }));
+
+  it.each([
+    ["the first value", '{{fetch.first ?? "none"}}', "→ 1"],
+    ["the fixed text", 'For {{fetch.gone ?? "nobody, yet"}}', "→ For nobody, yet"],
+    ["the fixed number", "{{ fetch.gone ?? 0 }}", "→ 0"],
+    ["the next step's value", "{{fetch.gone ?? fetch.last}}", "→ 3"],
+    ["nothing where the ?? can't be read", "{{fetch.first ?? 'none'}}", "→ (empty)"],
+  ])("shows %s", async (_, text, shown) => {
+    typed(text);
+    expect((await screen.findByTestId("ref-preview")).textContent).toBe(shown);
+  });
+
+  it("asks for a test of the step by its name, not of the whole reference", async () => {
+    act(() => useStepSamples.getState().clearSample("fetch"));
+    typed('{{fetch ?? "none"}}');
+    expect((await screen.findByTestId("ref-preview-missing")).textContent).toBe('→ no sample yet — test "Fetch"');
+  });
+});
+
 describe("the picker of an earlier step's fields", () => {
   it("stays open while it scrolls itself, or the text in its field does", async () => {
     fireEvent.scroll(await openPicker());

@@ -1,7 +1,7 @@
 import { ActionError } from '@sarati/actions-sdk';
 
 import { errorMessage } from '../common/error-message';
-import { whole } from '../common/whole-json';
+import { cutText, whole } from '../common/whole-json';
 
 const MAX_LENGTH = 1000;
 /** `String(err)` on a thrown Error glues its class name on: "TypeError: Invalid URL". */
@@ -18,7 +18,7 @@ export function activationError(err: unknown): string {
 
 /** A reason at the length a `last_error` keeps, and as text its column takes; one that quotes a step's name can be of any length. */
 export function storedReason(message: string): string {
-  return whole(message.slice(0, MAX_LENGTH));
+  return whole(cutText(message, MAX_LENGTH));
 }
 
 // The SDK says where it could not get to and why, so the copy does not parse its message.

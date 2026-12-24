@@ -44,6 +44,20 @@ model writes for its tools.
 In an **AI Agent** step, references go in **Task / user message**; its system prompt is sent as it is
 written.
 
+## When there is no value
+
+A reference to something that isn't there is empty. Say what to use instead after `??`:
+
+```
+{{get_price.price ?? "none"}}
+```
+
+It is used when the step returned no such field or `null`, when the step was skipped, and when it failed
+and the run went on. An empty text and `0` are values, so they stay.
+
+Put a space on each side of `??`. After it comes a text in double quotes, a number, or another reference,
+which can have a `??` of its own: `{{quote.price ?? get_price.price ?? 0}}`.
+
 ## Your own account
 
 A step that signs in to an app can refer to the account it signs in as: the **Me** group in the

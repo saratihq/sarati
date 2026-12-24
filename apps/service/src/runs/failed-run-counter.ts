@@ -19,8 +19,13 @@ export const uncountedFailure = (run: string): string =>
 const MAY_BEGIN_ANEW = `COALESCE(r.finished_at, r.started_at) > now() - interval '10 minutes'
   AND NOT EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = r.id)`;
 
-// Shorter than PostgreSQL's deadlock check, so a count in anyone's way gives way, and one that waits never holds the pruning after it back.
-async function givesWay(tx: EntityManager): Promise<void> {
+/** SQL for when an alert's next email is due once something else is wrong than its emails said: a day after the last one, even while they are a week apart. */
+export const dueSooner = (alert: string): string =>
+  `LEAST(${alert}.next_email_at, GREATEST(now(), (SELECT max(e.tried_at) FROM failure_emails e WHERE e.alert_id = ${alert}.id) + interval '1 day'))`;
+
+/** Bounds how long the writes of `tx` wait for a lock and how long they take. */
+export async function givesWay(tx: EntityManager): Promise<void> {
+  // Shorter than PostgreSQL's deadlock check, so a count in anyone's way gives way, and one that waits never holds the pruning after it back.
   await tx.query(`SET LOCAL lock_timeout = '500ms'`);
   await tx.query(`SET LOCAL statement_timeout = '20s'`);
 }
@@ -45,10 +50,26 @@ export class FailedRunCounter {
   private async forget(): Promise<void> {
     await this.dataSource.transaction(async (tx) => {
       await givesWay(tx);
+      // Its runs and its trigger are each forgotten by themselves, and the row, whose emails keep one pace, once neither is left.
+      await rawMutate(
+        tx,
+        `UPDATE failure_emails SET failures = 0 WHERE failures > 0 AND alert_id IN (
+           SELECT id FROM failure_alerts WHERE last_failed_at <= now() - ${FORGOTTEN_AFTER})`,
+      );
+      await rawMutate(
+        tx,
+        `UPDATE failure_alerts SET failures = 0, first_failed_at = NULL, last_failed_at = NULL, last_run_id = NULL WHERE id IN (
+           SELECT id FROM failure_alerts WHERE last_failed_at <= now() - ${FORGOTTEN_AFTER} FOR UPDATE SKIP LOCKED)`,
+      );
+      await rawMutate(
+        tx,
+        `UPDATE failure_alerts SET trigger_trouble = NULL, trigger_ended_at = NULL WHERE id IN (
+           SELECT id FROM failure_alerts WHERE trigger_ended_at <= now() - ${FORGOTTEN_AFTER} FOR UPDATE SKIP LOCKED)`,
+      );
       await rawMutate(
         tx,
         `DELETE FROM failure_alerts WHERE id IN (
-           SELECT id FROM failure_alerts WHERE last_failed_at <= now() - ${FORGOTTEN_AFTER} FOR UPDATE SKIP LOCKED)`,
+           SELECT id FROM failure_alerts WHERE failures = 0 AND trigger_trouble IS NULL FOR UPDATE SKIP LOCKED)`,
       );
     });
   }
@@ -93,8 +114,9 @@ export class FailedRunCounter {
             ORDER BY workflow_id, environment_id
            ON CONFLICT (workflow_id, environment_id) DO UPDATE
               SET failures = a.failures + EXCLUDED.failures,
+                  next_email_at = CASE WHEN a.failures = 0 THEN ${dueSooner('a')} ELSE a.next_email_at END,
                   first_failed_at = LEAST(a.first_failed_at, EXCLUDED.first_failed_at),
-                  last_run_id = CASE WHEN EXCLUDED.last_failed_at >= a.last_failed_at THEN EXCLUDED.last_run_id ELSE a.last_run_id END,
+                  last_run_id = CASE WHEN a.last_failed_at IS NULL OR EXCLUDED.last_failed_at >= a.last_failed_at THEN EXCLUDED.last_run_id ELSE a.last_run_id END,
                   last_failed_at = GREATEST(a.last_failed_at, EXCLUDED.last_failed_at)
          )
          SELECT count(*)::int AS counted FROM counted`,

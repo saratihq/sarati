@@ -44,6 +44,8 @@ function catalogOf(opts: {
 
 /** What the author gate asks of the one trigger list: the in-process half decided at once, Composio's half only when it can be read in time. */
 describe('TriggerCatalogService — what the trigger picker offers, for the author gate', () => {
+  afterEach(() => jest.useRealTimers());
+
   it('decides without Composio the manual trigger and every type it offers in-process, and a hand-polled one the instance leaves out', () => {
     const own = catalogOf({ listing: Promise.resolve(null) });
     for (const type of [
@@ -80,10 +82,14 @@ describe('TriggerCatalogService — what the trigger picker offers, for the auth
       'no_composio_key',
     );
 
-    const started = Date.now();
+    jest.useFakeTimers();
+    const answered = jest.fn();
     const stalled = catalogOf({ listing: new Promise<never>(() => undefined) });
-    expect(await stalled.liveTypes(SCOPE, 50)).toBe('listing_unavailable');
-    expect(Date.now() - started).toBeLessThan(1_000);
+    void stalled.liveTypes(SCOPE, 50).then(answered);
+    await jest.advanceTimersByTimeAsync(49);
+    expect(answered).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(answered).toHaveBeenCalledWith('listing_unavailable');
   });
 
   it("answers a caller arriving while a listing has already run past one wait at once, never another workspace's, and reads it again once it settles", async () => {
@@ -92,15 +98,16 @@ describe('TriggerCatalogService — what the trigger picker offers, for the auth
       settle = resolve;
     });
     const catalog = catalogOf({ listing, otherListing: Promise.resolve(live('slack.new_message')) });
-    expect(await catalog.liveTypes(SCOPE, 50)).toBe('listing_unavailable');
+    jest.useFakeTimers();
+    const first = catalog.liveTypes(SCOPE, 50);
+    await jest.advanceTimersByTimeAsync(50);
+    expect(await first).toBe('listing_unavailable');
     expect(await catalog.liveTypes(OTHER_SCOPE, 1_000)).toEqual(new Set(['slack.new_message']));
 
-    let timer: NodeJS.Timeout | undefined;
-    const waited = new Promise((resolve) => {
-      timer = setTimeout(() => resolve('waited'), 1_000);
-    });
-    expect(await Promise.race([catalog.liveTypes(SCOPE, 60_000), waited])).toBe('listing_unavailable');
-    clearTimeout(timer);
+    const answered = jest.fn();
+    void catalog.liveTypes(SCOPE, 60_000).then(answered);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(answered).toHaveBeenCalledWith('listing_unavailable');
 
     settle(live('gmail.new_email'));
     await listing;

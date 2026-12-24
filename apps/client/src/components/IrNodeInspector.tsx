@@ -16,13 +16,14 @@ import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeO
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
-import { REFERENCE } from "@/lib/copiedReferences";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
 import { stepCallability } from "@/lib/stepCallability";
+import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
+import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
 import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
@@ -257,6 +258,22 @@ function partsOfJson(text: string) {
   return { names: names.join(), bare };
 }
 
+/** What to do about the first reference that keeps `text` from being JSON, for want of quotes around it or a `\` before those inside; null where more than that is wrong. */
+function howToQuote(text: string): { advice: string; addsQuotes: boolean } | null {
+  const found: { advice: string; addsQuotes: boolean }[] = [];
+  let inQuotes = false;
+  const mended = text.replace(/\{\{[^}]+\}\}|\\.|"/g, (part) => {
+    if (part === '"') inQuotes = !inQuotes;
+    if (!part.startsWith("{{")) return part;
+    const inside = readJson(`"${part}"`) ? part : JSON.stringify(part).slice(1, -1);
+    const instead = inQuotes ? inside : `"${inside}"`;
+    if (instead !== part) found.push({ advice: inside === part ? `Put quotes around ${part}` : `Write ${part} as ${instead}`, addsQuotes: !inQuotes });
+    return instead;
+  });
+  // A number can't be a name, so a reference that stands for one is no matter of quotes.
+  return (jsonIn(text.replace(REFERENCE, "0")) && jsonIn(mended) && found[0]) || null;
+}
+
 /** The first whole number in `bare` that has other digits once it is read as a number. */
 function numberThatChanges(bare: string): string | undefined {
   const digits = (n: string) => n.replace(/\.|e.*$/g, "").replace(/0+$/, "");
@@ -275,9 +292,9 @@ function noListIn(items: string): string | null {
   if (first && text.replace(first, "").replace(/\s/g, "") === "[]") {
     return `Not a list yet, so a run fails here. Remove the brackets to go through ${first}.`;
   }
-  const [unquoted] = partsOfJson(text).bare.match(REFERENCE) ?? [];
-  return unquoted && Array.isArray(jsonIn(text.replace(REFERENCE, "0")))
-    ? `Put quotes around ${unquoted}, or this isn't a list and a run fails here.`
+  const quote = text.startsWith("[") ? howToQuote(text) : null;
+  return quote
+    ? `${quote.advice}, or this isn't a list and a run fails here.`
     : 'Not a list yet, so a run fails here. Write one as ["ana", "ben"], or pick one with the { } button.';
 }
 
@@ -286,14 +303,14 @@ function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text:
   const asText = typeof value === "string";
   if (asText && !STARTS_LIKE_JSON.test(value)) return null;
   const json = asText ? jsonIn(value) : null;
+  const quote = asText && !json ? howToQuote(value) : null;
   const { names, bare } = partsOfJson(asText ? value : text);
-  const [unquoted] = bare.match(REFERENCE) ?? [];
   const [inName] = names.match(REFERENCE) ?? [];
   const long = asText && !json ? undefined : numberThatChanges(bare);
   const says = [
     asText &&
-      (unquoted && jsonIn(value.replace(REFERENCE, "0"))
-        ? `Put quotes around ${unquoted}, or the step gets all of this as text, not as JSON. In quotes, a number stays a number.`
+      (quote
+        ? `${quote.advice}, or the step gets all of this as text, not as JSON.${quote.addsQuotes ? " In quotes, a number stays a number." : ""}`
         : json
           ? "The step gets this as text, not as JSON."
           : "Not valid JSON yet, so the step gets this as text."),
@@ -627,39 +644,29 @@ const PREVIEW_MAX = 80;
 /**
  * Client-side twin of the runtime's string interpolation, for the field preview. Returns null when
  * there is nothing to preview: no refs, or a reserved `{{$…}}` ref the runtime owns — an account
- * reference previews as the step's own account when this editor knows it.
+ * reference previews as the step's own account when this editor knows it. In a text that is `spelledOut`
+ * JSON, a reference is what its escapes stand for.
  */
 function resolveRefsPreview(
   value: string,
   samples: Record<string, unknown>,
   account?: AccountIdentity | null,
+  spelledOut = false,
 ): RefPreview | null {
-  const REF = /\{\{\s*([^}]+?)\s*\}\}/g;
-  if (!REF.test(value)) return null;
-  REF.lastIndex = 0;
+  if (value.search(REFERENCE) === -1) return null;
   let reserved = false;
   const missing = new Set<string>();
-  const out = value.replace(REF, (_m, ref: string) => {
+  const out = value.replace(REFERENCE, (_m, written: string) => {
+    const ref = spelledOut ? String(readJson(`"${written}"`)?.value ?? written) : written;
     if (isAccountRef(ref)) {
       const known = accountRefValue(ref, account);
       if (known === null) reserved = true;
       return known ?? "";
     }
-    const segments = ref.split(".").map((x: string) => x.trim());
-    const root = segments[0] ?? "";
-    if (!root || root.startsWith("$")) {
-      reserved = true; // `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
-      return "";
-    }
-    if (!Object.prototype.hasOwnProperty.call(samples, root)) {
-      missing.add(root); // the referenced step hasn't been sampled yet
-      return "";
-    }
-    let cur: unknown = samples[root];
-    for (const key of segments.slice(1)) {
-      if (cur === null || cur === undefined) break;
-      cur = (cur as Record<string, unknown>)[key];
-    }
+    const { names, value: cur } = lookUp(ref, samples);
+    // `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
+    if (names.some((name) => !name || name.startsWith("$"))) reserved = true;
+    for (const name of names) if (!Object.hasOwn(samples, name)) missing.add(name);
     if (cur === null || cur === undefined) return ""; // field absent in the sample → empty, not "no sample"
     if (typeof cur === "string") return cur;
     if (typeof cur === "number" || typeof cur === "boolean") return String(cur);
@@ -1235,6 +1242,7 @@ function ReferenceTextInput({
   onTriggerSample,
   multiline = false,
   json = false,
+  spelledOut = false,
   account = null,
   suggestMe = false,
 }: {
@@ -1248,6 +1256,8 @@ function ReferenceTextInput({
   multiline?: boolean;
   /** The field takes JSON: in a text that is some, what the list inserts is escaped to stand between its quotes. */
   json?: boolean;
+  /** `value` is JSON spelled out, which a run reads as the JSON it is. */
+  spelledOut?: boolean;
   /** The account the step runs as, when known — offered as "Me". */
   account?: AccountIdentity | null;
   /** A recipient field: an empty one offers "Send to me". */
@@ -1319,7 +1329,7 @@ function ReferenceTextInput({
 
   const me = accountFields(account);
   const myEmail = me.find((f) => f.field === "email");
-  const preview = resolveRefsPreview(value, samples, account);
+  const preview = resolveRefsPreview(value, samples, account, spelledOut);
   return (
     <div className="flex flex-col gap-0.5">
     <div className={`flex gap-1 ${multiline ? "items-start" : "items-center"}`}>
@@ -2973,8 +2983,8 @@ function AppTriggerConfig({
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             data-testid="trigger-slot-connection"
           >
-            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{connectionName(connectionInSlot(slot)) ?? appDisplayName(app ?? "")}</span> — production&apos;s{" "}
-            {appDisplayName(app ?? "")}{" "}slot. Change it under{" "}
+            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{connectionName(connectionInSlot(slot)) ?? appDisplayName(app ?? "")}</span>{" "}
+            — the {appDisplayName(app ?? "")} account for production. Change it under{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
             </Link>
@@ -2988,8 +2998,8 @@ function AppTriggerConfig({
           >
             <AlertTriangle size={11} className="shrink-0 mt-[1px]" />
             <span>
-              No production slot for {appDisplayName(app ?? "")}
-              {" yet — this trigger can't go live until one is assigned under "}
+              Production has no {appDisplayName(app ?? "")}
+              {" account yet — this trigger can't go live until one is assigned under "}
               <Link href="/integrations" target="_blank" className="underline" style={{ color: "inherit" }}>
                 Integrations
               </Link>
@@ -3068,7 +3078,7 @@ function AppTriggerConfig({
                 fallback={plainText}
                 connectionHint={
                   needsConnection && !pickerConnectionId
-                    ? `Assign a production slot for ${appDisplayName(app ?? "")} (or connect an account) to pick from a list instead of typing an id.`
+                    ? `Assign an account for ${appDisplayName(app ?? "")} to production (or connect one) to pick from a list instead of typing an id.`
                     : undefined
                 }
               />
@@ -3674,6 +3684,7 @@ function LoopEditor({
               onChange={onItemsChange}
               ariaLabel="items"
               json
+              spelledOut={jsonIn(items.trim()) !== null}
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
@@ -4117,7 +4128,8 @@ function AgentEditor({
           ))}
         </select>
         <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Runs on the {provider} account — the environment&apos;s slot on a promoted run, or the account you pick below.
+          Runs on the {group?.provider ?? provider}{" "}
+          account — the environment&apos;s on a promoted run, or the one you pick below.
         </p>
       </div>
 
@@ -4135,8 +4147,8 @@ function AgentEditor({
         helpText={
           <>
             Optional — with none chosen the model runs on your only active {group?.provider ?? provider}{" "}
-            account, and a promoted run always on its environment&apos;s {provider}{" "}
-            slot (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in{" "}
+            account, and a promoted run always on its environment&apos;s {group?.provider ?? provider}{" "}
+            account (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
             </Link>
@@ -4655,6 +4667,7 @@ export default function IrNodeInspector({
 
   if (!node) return null;
   const params = node.parameters ?? {};
+  const nameProblem = stepNameProblem(node.name);
   // Each of these node types owns its own params through a dedicated editor below, so the generic
   // field form must exclude them (see the filter under `keys`).
   const isSwitch = node.node_type === "orchestr:switch";
@@ -4836,6 +4849,7 @@ export default function IrNodeInspector({
         onTriggerSample={onTriggerSample}
         multiline={multiline}
         json={fieldKindFor(key) === "json"}
+        spelledOut={typeof params[key] === "object"}
         account={stepAccount}
         suggestMe={isEmailRecipientField(key)}
       />
@@ -5104,10 +5118,18 @@ export default function IrNodeInspector({
           <input
             value={node.name ?? ""}
             onChange={(e) => updateIrNode(node.id, { name: e.target.value })}
+            maxLength={MAX_STEP_NAME}
             aria-label="Step title"
+            aria-invalid={nameProblem !== null}
+            aria-describedby={nameProblem ? "step-name-problem" : undefined}
             className="w-full bg-transparent border-none outline-none text-[13px] font-semibold"
             style={{ color: "var(--orchestr-ink)" }}
           />
+          {nameProblem && (
+            <p id="step-name-problem" className="text-[10px] m-0 mt-0.5" style={{ color: "var(--orchestr-warning)" }}>
+              {nameProblem}
+            </p>
+          )}
           <div
             className="text-[10px] mt-0.5 flex items-center gap-1.5 min-w-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}

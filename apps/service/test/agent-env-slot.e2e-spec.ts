@@ -190,7 +190,7 @@ describe('AI agent model call — env-slot connection fallback', () => {
         orgId: ORG_ID,
         initialScope: { trigger: { chatInput: 'hi' } },
       }),
-    ).rejects.toThrow(/^staging has no Claude account assigned, so "Agent" can't run there/);
+    ).rejects.toThrow(/^staging has no Claude account yet, so "Agent" can't run there/);
     expect(calls).toHaveLength(0); // resolved to a 428 before any provider call
   });
 });

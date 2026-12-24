@@ -5,6 +5,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import { whole } from '../common/whole-json';
 import { RuntimeBlobEntity } from '../database/entities/runtime-blob.entity';
 import {
   type BlobContent,
@@ -36,8 +37,8 @@ export class DbBlobStore implements BlobStore {
     }
     const repo = this.repo();
     const id = randomUUID();
-    const filename = input.filename || 'file';
-    const mimeType = input.mimeType || 'application/octet-stream';
+    const filename = whole(input.filename) || 'file';
+    const mimeType = whole(input.mimeType) || 'application/octet-stream';
     await repo.insert({
       id,
       runId,

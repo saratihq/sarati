@@ -18,12 +18,16 @@ export interface ComposioMail {
 export interface ComposioFixture {
   origin: string;
   arrivals: ComposioArrival[];
-  /** The live trigger instances `GET /trigger_instances/active` lists. */
+  /** The live trigger instances `GET /trigger_instances/active` lists, at most 50 a page. */
   active: Array<{ id: string; connected_account_id: string }>;
   /** The mailbox `GMAIL_FETCH_EMAILS` searches by time, a page at a time and the newest first. */
   mails: ComposioMail[];
   /** Tool executions, typed and proxied, in arrival order. */
   executions: () => ComposioArrival[];
+  /** The pages asked for of the live trigger instances, in arrival order. */
+  listings: () => ComposioArrival[];
+  /** The deletes of trigger instances, in arrival order. */
+  deletes: () => ComposioArrival[];
   close: () => Promise<void>;
 }
 
@@ -48,6 +52,24 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
       resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {});
     });
   });
+}
+
+const INSTANCE_PAGE_MAX = 50;
+
+function instancePage(
+  active: ComposioFixture['active'],
+  query: URLSearchParams,
+): { status: number; page: Record<string, unknown> } {
+  const limit = Number(query.get('limit'));
+  if (limit > INSTANCE_PAGE_MAX) {
+    return { status: 400, page: { error: `limit is at most ${INSTANCE_PAGE_MAX}` } };
+  }
+  const from = Number(query.get('cursor') ?? 0);
+  const next = from + limit;
+  return {
+    status: 200,
+    page: { items: active.slice(from, next), next_cursor: next < active.length ? String(next) : null },
+  };
 }
 
 // What the app behind Composio's proxy answers, by the request the action made.
@@ -141,7 +163,11 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     } else if (method === 'GET' && path === '/api/v3/triggers_types') {
       json(200, { items: TRIGGER_TYPES, next_cursor: null });
     } else if (method === 'GET' && path === '/api/v3/trigger_instances/active') {
-      json(200, { items: active, next_cursor: null });
+      const { status, page } = instancePage(
+        active,
+        new URL(call.slice(4), 'http://composio.test').searchParams,
+      );
+      json(status, page);
     } else if (method === 'DELETE' && path.startsWith('/api/v3/trigger_instances/manage/')) {
       json(200, {});
     } else if (method === 'POST' && /^\/api\/v3\/trigger_instances\/[^/]+\/upsert$/.test(path)) {
@@ -165,6 +191,8 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     active,
     mails,
     executions: () => arrivals.filter((a) => a.call.startsWith('POST /api/v3/tools/execute/')),
+    listings: () => arrivals.filter((x) => x.call.startsWith('GET /api/v3/trigger_instances/active')),
+    deletes: () => arrivals.filter((x) => x.call.startsWith('DELETE /api/v3/trigger_instances/')),
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }

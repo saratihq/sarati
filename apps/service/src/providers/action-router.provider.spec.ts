@@ -87,7 +87,7 @@ function build(opts: {
     resolveSlotConnection,
     ownConnections,
     accountsServing,
-    environmentNameOf: jest.fn().mockResolvedValue(null),
+    environmentPlaceOf: jest.fn().mockResolvedValue(null),
   } as unknown as ConnectionsService;
   const router = new ActionRouterProvider(orchestrActions, composio, connections, platformKeysStub());
   const runAction = router.runAction.bind(router);
@@ -221,7 +221,7 @@ describe('ActionRouterProvider', () => {
   it('a step with no account to run as is refused naming it, before any rail runs', async () => {
     const { router, execute, runOurs } = build({});
     const refused = router.runAction({ ...input('gmail.get_profile'), stepName: 'Who am I' });
-    await expect(refused).rejects.toThrow('Step "Who am I" has no gmail account to run as — connect one');
+    await expect(refused).rejects.toThrow('Step "Who am I" has no Gmail account to run as — connect one');
     expect(runOurs).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   });
@@ -291,7 +291,7 @@ describe('ActionRouterProvider', () => {
     const { router, execute } = build({});
     const dry: RunActionInput = { ...input(COMPOSIO_ONLY), dryRun: { readsAccounts: true } };
     await expect(router.runAction(dry)).rejects.toThrow(
-      /runs only on a one-click \(managed\) asana account, and you have none/,
+      /runs only on a one-click \(managed\) Asana account, and you have none/,
     );
     expect(execute).not.toHaveBeenCalled();
   });
@@ -300,7 +300,7 @@ describe('ActionRouterProvider', () => {
     const { router, execute } = build({ managedRef: managed({ status: 'pending' }) });
     const err = await router.runAction(input(TRELLO_CATALOG, 'conn-1')).catch((e: unknown) => e);
     expect((err as Error).message).toBe(
-      'Step "trello.add_boards" runs as a trello account that isn\'t active — pick another of your trello accounts on the step',
+      'Step "trello.add_boards" runs as a Trello account that isn\'t active — pick another of your Trello accounts on the step',
     );
     expect(execute).not.toHaveBeenCalled();
   });
@@ -314,7 +314,7 @@ describe('ActionRouterProvider', () => {
     ).rejects.toMatchObject({
       status: 422,
       message:
-        'Step "Who am I" runs as an account that uses its own credentials, and it runs only on a one-click (managed) asana account — pick one on the step, or connect one under Integrations',
+        'Step "Who am I" runs as an account that uses its own credentials, and it runs only on a one-click (managed) Asana account — pick one on the step, or connect one under Integrations',
     });
     expect(execute).not.toHaveBeenCalled();
   });
@@ -322,7 +322,7 @@ describe('ActionRouterProvider', () => {
   it('asks for a one-click account when a Composio-only action has none to run as', async () => {
     const { router, execute, accountsServing } = build({});
     await expect(router.runAction(input(COMPOSIO_ONLY))).rejects.toThrow(
-      'Step "asana.get_current_user" runs only on a one-click (managed) asana account, and you have none — connect one under Integrations',
+      'Step "asana.get_current_user" runs only on a one-click (managed) Asana account, and you have none — connect one under Integrations',
     );
     expect(accountsServing).toHaveBeenCalledWith('user-1', ['asana']);
     expect(execute).not.toHaveBeenCalled();
@@ -399,7 +399,7 @@ describe('ActionRouterProvider', () => {
     const { router, runOurs } = build({ clusterConn: null });
     await expect(
       router.runAction(input('slack.send_channel_message', 'personal-conn', PROD)),
-    ).rejects.toThrow(/^prod has no slack account assigned/);
+    ).rejects.toThrow(/^prod has no Slack account yet, so /);
     expect(runOurs).not.toHaveBeenCalled();
   });
 
@@ -480,7 +480,7 @@ describe('ActionRouterProvider', () => {
     });
     await expect(
       router.runAction(input('slack.send_channel_message', 'personal-conn', STAGING_SLOT)),
-    ).rejects.toThrow(/^staging has no slack account assigned/);
+    ).rejects.toThrow(/^staging has no Slack account yet, so /);
     await expect(
       router.runAction(input('slack.send_channel_message', 'personal-conn', STAGING_SLOT)),
     ).rejects.toMatchObject({ status: 428 });
@@ -508,7 +508,7 @@ describe('ActionRouterProvider', () => {
     expect(err).toMatchObject({
       status: 428,
       message:
-        "staging's trello account isn't active, so \"Add a board\" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments",
+        'The Trello account for staging no longer works, so "Add a board" can\'t run there. An owner or admin of the workspace connects Trello again and picks that account under Integrations → Environments.',
     });
     expect(managedRef).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
@@ -522,7 +522,7 @@ describe('ActionRouterProvider', () => {
     expect(err).toMatchObject({
       status: 422,
       message:
-        'Step "Who am I" runs as an account for slack, not gmail — pick one of your gmail accounts on the step',
+        'Step "Who am I" runs as an account for Slack, not Gmail — pick one of your Gmail accounts on the step',
     });
     expect(runOurs).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();

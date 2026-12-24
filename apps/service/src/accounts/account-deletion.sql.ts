@@ -1,10 +1,17 @@
+import { CREDENTIAL_EVENTS } from '../auth/credential-events';
 import { endCredentialsIn } from '../auth/membership-credentials';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
 import { now } from '../database/ids';
 import type { Sql } from '../database/sql-port';
 import { mailboxOf } from '../mail/recipient';
-import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from '../orgs/leave-rules';
+import {
+  isLastOwner,
+  leaveRows,
+  strandedConnections,
+  strandedText,
+  type LeaveRow,
+} from '../orgs/leave-rules';
 import { personalOrgIdSql } from '../orgs/orgs.service';
 import { DELETED_USER_NAME, placeholderEmailSql } from './deleted-user';
 import { ownAddressSql } from './own-address';
@@ -21,6 +28,40 @@ const byUser =
   (table: string, column = 'user_id') =>
   (alias: string): string =>
     `EXISTS (SELECT 1 FROM ${table} x WHERE x.${column} = ${alias}.id)`;
+
+/** SQL true for a version, a review or a comment `alias` that says which key or agent made it. */
+export const namesMaker = (alias: string): string =>
+  `COALESCE(${alias}.made_by_name, ${alias}.made_by_client_id) IS NOT NULL`;
+
+/** SQL true for a run `alias` that says which key or agent started it; one that no longer does holds its person's id instead. */
+export const namesStarter = (alias: string): string =>
+  `(${alias}.started_by_kind <> 'person' AND ${alias}.started_by_id <> ${alias}.user_id)`;
+
+/** SQL true for an event `alias` that says which key or agent did it; it reads no other's payload, where an earlier release may have left text Postgres can't read. */
+export const namesActor = (alias: string): string =>
+  `CASE WHEN ${alias}.actor_type IN ('api_key', 'agent') THEN ${alias}.payload ->> 'credential_id' END IS NOT NULL`;
+
+/** SQL true for a record `alias` of {@link CREDENTIAL_EVENTS} that says which key or agent of the account `user` it is about; its types are written out, as its index has them. */
+export const namesCredential = (alias: string, user: string): string =>
+  `(${alias}.type IN (${CREDENTIAL_EVENTS.map((type) => `'${type}'`).join(', ')})
+    AND ${alias}.payload ->> 'user_id' = ${user}::text AND ${alias}.subject_id IS NOT NULL)`;
+
+/** SQL true while a row still shows the name of the account `user`, or which key or agent acted for it, by where. */
+export const NAMES_LEFT = {
+  versions: (user: string): string =>
+    `EXISTS (SELECT 1 FROM workflow_versions x WHERE x.author_id = ${user}
+              AND (x.author IS DISTINCT FROM '${DELETED_USER_NAME}' OR ${namesMaker('x')}))`,
+  reviews: (user: string): string =>
+    `EXISTS (SELECT 1 FROM workflow_reviews x WHERE x.author_id = ${user} AND ${namesMaker('x')})`,
+  comments: (user: string): string =>
+    `EXISTS (SELECT 1 FROM review_comments x WHERE x.author_id = ${user} AND ${namesMaker('x')})`,
+  runs: (user: string): string =>
+    `EXISTS (SELECT 1 FROM runtime_runs x WHERE x.user_id = ${user} AND ${namesStarter('x')})`,
+  // Counted: for an EXISTS the planner expects a match at once and reads the whole table instead of the index.
+  events: (user: string): string =>
+    `((SELECT count(*) FROM domain_events x WHERE x.actor_user_id = ${user} AND ${namesActor('x')}) > 0
+      OR (SELECT count(*) FROM domain_events x WHERE ${namesCredential('x', user)}) > 0)`,
+};
 
 /** Every row an account owns; the foreign keys to `users(id)` it leaves out keep naming a tombstone, as the deletion e2e lists them. */
 export const OWN_ROWS: readonly OwnRow[] = [
@@ -58,13 +99,11 @@ export const OWN_ROWS: readonly OwnRow[] = [
     held: (alias) =>
       `EXISTS (SELECT 1 FROM workspace_vars x WHERE x.org_id = ${personalOrgIdSql(`${alias}.id`)})`,
   },
-  {
-    table: 'workflow_versions',
-    column: 'author_id',
-    held: (alias) =>
-      `EXISTS (SELECT 1 FROM workflow_versions x
-                WHERE x.author_id = ${alias}.id AND x.author IS DISTINCT FROM '${DELETED_USER_NAME}')`,
-  },
+  { table: 'workflow_versions', column: 'author_id', held: (alias) => NAMES_LEFT.versions(`${alias}.id`) },
+  { table: 'workflow_reviews', column: 'author_id', held: (alias) => NAMES_LEFT.reviews(`${alias}.id`) },
+  { table: 'review_comments', column: 'author_id', held: (alias) => NAMES_LEFT.comments(`${alias}.id`) },
+  { table: 'runtime_runs', column: 'user_id', held: (alias) => NAMES_LEFT.runs(`${alias}.id`) },
+  { table: 'domain_events', column: 'actor_user_id', held: (alias) => NAMES_LEFT.events(`${alias}.id`) },
   {
     table: 'composer_threads',
     column: 'user_key',
@@ -192,7 +231,7 @@ async function leaveBlockers(sql: Sql, org: OrgRow, rows: LeaveRow[], userId: st
       blocker(
         'stranded_connections',
         org,
-        `You own ${stranded} connection(s) that "${org.name}"'s environments rely on — remove them, or have an owner or admin reconnect or reassign them, first.`,
+        strandedText(stranded, { before: 'your Sarati account can be deleted', workspace: org.name }),
       ),
     );
   }

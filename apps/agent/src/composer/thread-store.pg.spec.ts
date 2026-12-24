@@ -9,8 +9,8 @@ import { ThreadStore } from './thread-store';
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The rekey against a real composer_threads table, raced by a workflow delete (constitution #11's lock order). */
-describe('ThreadStore.rekey (e2e, throwaway Postgres database)', () => {
+/** The event log, and the rekey raced by a workflow delete (constitution #11's lock order), against the real tables. */
+describe('ThreadStore (e2e, throwaway Postgres database)', () => {
   let url: string;
   let db: Client;
   let pool: Pool;
@@ -135,6 +135,25 @@ describe('ThreadStore.rekey (e2e, throwaway Postgres database)', () => {
     expect(await threadsOf(workflowId)).toEqual([]);
     await pause(1_500);
     expect((await deadlocks()) - before).toBe(0);
+  });
+
+  it('keeps a step’s failure whose text Postgres can’t read, and what comes after it', async () => {
+    const thread = await db.query<{ id: string }>(
+      `INSERT INTO composer_threads (user_key, workflow_id) VALUES ('user_3', NULL) RETURNING id`,
+    );
+    const id = thread.rows[0]!.id;
+    const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
+    const failed = (seq: number, summary: string) =>
+      ({ event: 'step_result', data: { node_id: 'fetch', status: 'failed', summary }, seq }) as const;
+    store.append(id, failed(1, 'a\0b'));
+    store.append(id, failed(2, 'half \ud83d'));
+    store.append(id, failed(3, 'whole 😀, and a typed \\u0000'));
+    await store.flush();
+    expect(await store.loadEvents(id, 0)).toEqual([
+      failed(1, 'a\ufffdb'),
+      failed(2, 'half \ufffd'),
+      failed(3, 'whole 😀, and a typed \\u0000'),
+    ]);
   });
 
   it('rekeying to a workflow that is already gone drops its scratch thread, as the delete would have', async () => {

@@ -73,6 +73,7 @@ SARATI_TRUSTED_PROXIES=
 # "A platform's edge".
 SARATI_CLIENT_IP_HEADER=
 
+# The largest request in bytes. Sign-in and agent sign-in take 64 KB at most, whatever this says.
 MAX_REQUEST_BODY_BYTES=2097152
 
 # The Claude model the AI composer calls — change it when your Anthropic key cannot use this one.
@@ -164,10 +165,15 @@ One workflow holds at most:
 | Steps, its trigger included | 1,000 |
 | Connections | 5,000 |
 | Cases of one **Switch** | 200 |
+| Characters of a step's name | 200 |
+| Characters of the keys that lead to one value in a step | 1,000 |
+
+The keys are counted from `parameters` on, with a dot between two: `parameters.data.email` has 21.
 
 A save that would hold more is refused and says what is over, from the editor, the API and an agent
 alike, and so is a merge whose result would. Move part of the workflow into one of its own and
-call that with a [**Call workflow**](/build/steps/) step. These numbers can't be changed.
+call that with a [**Call workflow**](/build/steps/) step; shorten a name or a key. These numbers can't be
+changed.
 
 A workflow that was already larger keeps opening, running, publishing and rolling back as it is
 saved. Saving it again asks for it to be within the maximum.
@@ -351,7 +357,7 @@ With them set:
   everyone. Every request the account sends to an app counts once, charged before it is sent to the
   person whose connected account it runs as — a step, a test, an AI Agent's tool call, an account
   check on connect, a dropdown in the step inspector, each page of a listing and each retry. A step
-  that runs as an [environment's slot](/run/environments/) is charged to the slot account's owner.
+  that runs as an [environment's account](/run/environments/) is charged to that account's owner.
   An [API key](/agents/api-keys/#scopes) spends it outside a run only if it has `connection:write`.
   Settings shows each person their count and when it resets: midnight UTC on the first of the month.
   Past the limit a step fails naming the limit and the reset date
@@ -438,7 +444,8 @@ EMAIL_FROM="Sarati <no-reply@mail.example.com>"
 
 ### Emails about failed workflows
 
-Once a transport is set, [whoever made a workflow is emailed when it fails](/run/runs/#when-a-workflow-fails-youre-emailed).
+Once a transport is set, [whoever made a workflow is emailed when it fails](/run/runs/#when-a-workflow-fails-youre-emailed)
+or [its trigger stops working](/run/runs/#when-its-trigger-stops-working).
 Nothing else needs setting up.
 
 | Variable | Default | What it sets |

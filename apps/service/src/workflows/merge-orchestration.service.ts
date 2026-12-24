@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
+import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { BranchService, type MergeDecision, type MergePair } from './branch.service';
 import { conflictsBody } from './merge-conflicts-body';
@@ -22,7 +23,7 @@ export class MergeOrchestrationService {
     workflowId: string,
     sourceBranchName: string,
     targetBranchName: string,
-    userId: string,
+    actor: Principal,
     decision: MergeDecision = {},
   ): Promise<Record<string, unknown>> {
     const merging: MergePair = { names: [sourceBranchName, targetBranchName] };
@@ -36,7 +37,7 @@ export class MergeOrchestrationService {
           workflowId,
           sourceBranchName,
           targetBranchName,
-          userId,
+          actor,
           facts,
           decision,
         );
@@ -58,7 +59,7 @@ export class MergeOrchestrationService {
         };
 
         // A resolved review keeps its source: `workflow_reviews.source_branch_id` is ON DELETE CASCADE.
-        const resolvedReviewIds = await this.branches.endReviewsMerged(em, workflowId, result, userId);
+        const resolvedReviewIds = await this.branches.endReviewsMerged(em, workflowId, result, actor);
         if (resolvedReviewIds.length > 0) {
           return {
             ...merged,
@@ -69,7 +70,7 @@ export class MergeOrchestrationService {
 
         // A protected branch outlives its merge, as the default branch does: neither can be deleted.
         if (pair.source.isProtected || pair.source.isDefault) return { ...merged, cleaned_up: null };
-        await this.branches.deleteBranchIn(em, workflowId, sourceBranchName, userId);
+        await this.branches.deleteBranchIn(em, workflowId, sourceBranchName, actor);
 
         return { ...merged, cleaned_up: { branch_deleted: sourceBranchName } };
       }),
@@ -84,7 +85,7 @@ export class MergeOrchestrationService {
     workflowId: string,
     branchName: string,
     fromBranch: string,
-    userId: string,
+    actor: Principal,
     decision: MergeDecision = {},
   ): Promise<Record<string, unknown>> {
     const merging: MergePair = { names: [fromBranch, branchName] };
@@ -106,7 +107,7 @@ export class MergeOrchestrationService {
           workflowId,
           fromBranch,
           branchName,
-          userId,
+          actor,
           facts,
           { ...decision, act: 'update' },
         );

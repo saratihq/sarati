@@ -1,6 +1,6 @@
 "use client";
 
-import type { MissingField } from "@/lib/workflow-validation";
+import { STEP_NAME, type MissingField } from "@/lib/workflow-validation";
 
 const NAMED = 2;
 const NAME_CHARS = 20;
@@ -26,10 +26,11 @@ function cut(name: string): string {
   return chars.length > NAME_CHARS ? `${chars.slice(0, NAME_CHARS - 1).join("").trimEnd()}…` : name;
 }
 
-/** The required fields a save still waits for, on one line: by name while they are few, else how many. It opens the first step with one. */
+/** The fields a save still waits for, on one line: by name while they are few, else how many. It opens the first step with one. */
 export default function MissingFields({ missing, onOpen }: { missing: MissingField[]; onOpen: (nodeId: string) => void }) {
   const steps = byStep(missing);
   const named = missing.length <= NAMED;
+  const what = missing.some(({ field }) => field === STEP_NAME) ? "fields to fix" : "required fields missing";
   const whole = steps.map(({ name, labels }) => `${name}: ${labels.join(", ")}`);
   return (
     <button
@@ -42,7 +43,7 @@ export default function MissingFields({ missing, onOpen }: { missing: MissingFie
     >
       {named
         ? steps.map(({ name, labels }) => `${cut(name)}: ${labels.join(", ")}`).join(" · ")
-        : `${missing.length} required fields missing`}
+        : `${missing.length} ${what}`}
     </button>
   );
 }

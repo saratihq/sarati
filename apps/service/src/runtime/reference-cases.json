@@ -1,0 +1,686 @@
+{
+  "about": [
+    "What stands inside {{…}} and what it means: every reader in the service, the editor and the assistant is held to this one list.",
+    "text: what a person wrote, in a field of step C, which also runs when nothing fails; by: \"handler\" where a step that only runs after a failure reads it. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, K failed and is set to Continue, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, order what a loop calls its item, and $vars the workspace's variables.",
+    "names: the steps it names, in order; only what can be a step's id counts.",
+    "value: what C gets. missing: it gets nothing, and the run notes it. refused: C fails with this sentence. None of the three: the text stays as it is.",
+    "warns: what saving says about it; it is saved all the same.",
+    "new: from the release that knows ??; the others are read this way today."
+  ],
+  "scope": {
+    "$vars": { "city": "Dubai", "limit": 3 },
+    "trigger": {
+      "email": "me@example.com",
+      "Any more??": "no"
+    },
+    "A": {
+      "text": "hello",
+      "count": 0,
+      "empty": "",
+      "no": false,
+      "nothing": null,
+      "rows": [
+        {
+          "id": 7
+        },
+        {
+          "id": 8
+        }
+      ]
+    },
+    "F": {
+      "text": "from F"
+    },
+    "X": {
+      "error": {
+        "message": "boom"
+      },
+      "__errored": true
+    },
+    "G": {
+      "text": "half an answer",
+      "error": {
+        "message": "boom"
+      },
+      "__errored": true
+    },
+    "L": [
+      {
+        "A": {
+          "text": "one"
+        },
+        "M": [
+          {
+            "A": {
+              "text": "deep"
+            }
+          },
+          {
+            "A": {
+              "error": {
+                "message": "boom"
+              },
+              "__errored": true
+            }
+          }
+        ]
+      },
+      {
+        "A": {
+          "error": {
+            "message": "boom"
+          },
+          "__errored": true
+        }
+      }
+    ],
+    "loopPrev": {
+      "A": {
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    "order": {
+      "name": "Tea"
+    },
+    "orderIndex": 1,
+    "loopRound": 2,
+    "K": {
+      "error": {
+        "message": "boom"
+      },
+      "__errored": true
+    }
+  },
+  "skipped": ["S"],
+  "loops": ["L", "M"],
+  "cases": [
+    {
+      "says": "no reference",
+      "text": "hello",
+      "names": []
+    },
+    {
+      "says": "a value, with its type",
+      "text": "{{A.count}}",
+      "names": ["A"],
+      "value": 0
+    },
+    {
+      "says": "spaces inside, kept when a step is replaced",
+      "text": "{{ A . text }}",
+      "names": ["A"],
+      "value": "hello"
+    },
+    {
+      "says": "inside a text",
+      "text": "Say {{A.text}} {{F.text}}!",
+      "names": ["A", "F"],
+      "value": "Say hello from F!"
+    },
+    {
+      "says": "an item of a list",
+      "text": "{{A.rows.1.id}}",
+      "names": ["A"],
+      "value": 8
+    },
+    {
+      "says": "a whole step",
+      "text": "{{F}}",
+      "names": ["F"],
+      "value": {
+        "text": "from F"
+      }
+    },
+    {
+      "says": "null is a value",
+      "text": "{{A.nothing}}",
+      "names": ["A"],
+      "value": null
+    },
+    {
+      "says": "a field that isn't there",
+      "text": "{{A.other}}",
+      "names": ["A"],
+      "missing": true
+    },
+    {
+      "says": "a step that was skipped",
+      "text": "{{S.text}}",
+      "names": ["S"],
+      "missing": true
+    },
+    {
+      "says": "the trigger is no step",
+      "text": "{{trigger.email}}",
+      "names": [],
+      "value": "me@example.com"
+    },
+    {
+      "says": "?? without spaces belongs to the name",
+      "text": "{{trigger.Any more??}}",
+      "names": [],
+      "value": "no"
+    },
+    {
+      "says": "a step's name in a text that is no reference",
+      "text": "A.text {A.text} {{A.text}",
+      "names": [],
+      "value": "A.text {A.text} {{A.text}"
+    },
+    {
+      "says": "nothing inside",
+      "text": "{{}}",
+      "names": [],
+      "value": "{{}}"
+    },
+    {
+      "says": "the account a step runs as is filled later",
+      "text": "{{$account.email}}",
+      "names": [],
+      "value": "{{$account.email}}"
+    },
+    {
+      "says": "a step this workflow doesn't have",
+      "text": "{{Z.text}}",
+      "names": ["Z"],
+      "refused": "Reference {{Z.text}} points at unknown step \"Z\""
+    },
+    {
+      "says": "why a step failed",
+      "text": "{{X.error.message}}",
+      "names": ["X"],
+      "value": "boom"
+    },
+    {
+      "says": "a step inside a loop, by its round",
+      "text": "{{L.0.A.text}}",
+      "names": ["L", "A"],
+      "value": "one"
+    },
+    {
+      "says": "a step inside a loop inside a loop",
+      "text": "{{L.0.M.0.A.text}}",
+      "names": ["L", "M", "A"],
+      "value": "deep"
+    },
+    {
+      "says": "the item a loop is at is no step",
+      "text": "{{order.name}}",
+      "names": [],
+      "value": "Tea"
+    },
+    {
+      "says": "nor is its place in the list",
+      "text": "{{orderIndex}}",
+      "names": [],
+      "value": 1
+    },
+    {
+      "says": "nor is a While's round",
+      "text": "{{loopRound}}",
+      "names": [],
+      "value": 2
+    },
+    {
+      "says": "why a step failed in the round before",
+      "text": "{{loopPrev.A.error.message}}",
+      "names": ["A"],
+      "value": "boom"
+    },
+    {
+      "says": "the partial answer of an agent that failed",
+      "text": "{{G.text}}",
+      "names": ["G"],
+      "value": "half an answer"
+    },
+    {
+      "says": "a loop's rounds, one of them with a failed step",
+      "text": "{{L}}",
+      "names": ["L"],
+      "value": [
+        {
+          "A": {
+            "text": "one"
+          },
+          "M": [
+            {
+              "A": {
+                "text": "deep"
+              }
+            },
+            {
+              "A": {
+                "error": {
+                  "message": "boom"
+                },
+                "__errored": true
+              }
+            }
+          ]
+        },
+        {
+          "A": {
+            "error": {
+              "message": "boom"
+            },
+            "__errored": true
+          }
+        }
+      ]
+    },
+    {
+      "says": "a whole step that failed, read by its handler",
+      "text": "{{X}}",
+      "by": "handler",
+      "names": ["X"],
+      "value": {
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    {
+      "says": "the same with a partial answer",
+      "text": "{{G}}",
+      "by": "handler",
+      "names": ["G"],
+      "value": {
+        "text": "half an answer",
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    {
+      "says": "a value of a step set to Continue that failed",
+      "text": "{{K.text}}",
+      "names": ["K"],
+      "missing": true
+    },
+    {
+      "says": "a whole step set to Continue that failed",
+      "text": "{{K}}",
+      "names": ["K"],
+      "value": {
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    {
+      "says": "a variable",
+      "text": "{{$vars.city}}",
+      "names": [],
+      "value": "Dubai"
+    },
+    {
+      "says": "a variable behind a ??, where there is no such value",
+      "text": "{{A.nothing ?? $vars.city}}",
+      "new": true,
+      "names": ["A"],
+      "value": "Dubai"
+    },
+    {
+      "says": "a variable behind a ??, with its type",
+      "text": "{{A.other ?? $vars.limit}}",
+      "new": true,
+      "names": ["A"],
+      "value": 3
+    },
+    {
+      "says": "a variable behind two ??",
+      "text": "{{A.other ?? F.other ?? $vars.city}}",
+      "new": true,
+      "names": ["A", "F"],
+      "value": "Dubai"
+    },
+    {
+      "says": "a variable behind a ??, not needed",
+      "text": "{{A.text ?? $vars.city}}",
+      "new": true,
+      "names": ["A"],
+      "value": "hello"
+    },
+    {
+      "says": "a variable behind a ??, inside a text",
+      "text": "To {{A.other ?? $vars.city}}!",
+      "new": true,
+      "names": ["A"],
+      "value": "To Dubai!"
+    },
+    {
+      "says": "a variable in place of a value of a step that failed",
+      "text": "{{X.text ?? $vars.city}}",
+      "new": true,
+      "names": ["X"],
+      "value": "Dubai"
+    },
+    {
+      "says": "the name a run keeps its variables under, behind a ??",
+      "text": "{{A.other ?? vars$.city}}",
+      "new": true,
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.other ?? vars$.city}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "all of what a run keeps under it, behind a ??",
+      "text": "{{A.other ?? vars$}}",
+      "new": true,
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.other ?? vars$}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "?? without spaces, before a step",
+      "text": "{{A.text??F.text}}",
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.text??F.text}}. Put a space on each side of ??: {{A.text ?? F.text}}"
+    },
+    {
+      "says": "?? with a space on one side only",
+      "text": "{{A.other ??\"none\"}}",
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.other ??\"none\"}}. Put a space on each side of ??: {{A.other ?? \"none\"}}"
+    },
+    {
+      "says": "?? without spaces between two whole steps",
+      "text": "{{A??F}}",
+      "names": [],
+      "refused": "Reference {{A??F}} points at unknown step \"A??F\"",
+      "warns": "\"C\" uses {{A??F}}. Put a space on each side of ??: {{A ?? F}}"
+    },
+    {
+      "says": "the first that has a value",
+      "text": "{{A.text ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "value": "hello"
+    },
+    {
+      "says": "the step before failed",
+      "text": "{{X.text ?? F.text}}",
+      "new": true,
+      "names": ["X", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "the step before was skipped",
+      "text": "{{S.text ?? F.text}}",
+      "new": true,
+      "names": ["S", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "the field isn't there",
+      "text": "{{A.other ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "null counts as none",
+      "text": "{{A.nothing ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "0 is a value",
+      "text": "{{A.count ?? 5}}",
+      "new": true,
+      "names": ["A"],
+      "value": 0
+    },
+    {
+      "says": "an empty text is a value",
+      "text": "{{A.empty ?? \"none\"}}",
+      "new": true,
+      "names": ["A"],
+      "value": ""
+    },
+    {
+      "says": "false is a value",
+      "text": "{{A.no ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "value": false
+    },
+    {
+      "says": "three alternatives",
+      "text": "{{X.text ?? S.text ?? F.text}}",
+      "new": true,
+      "names": ["X", "S", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "a fixed text last",
+      "text": "{{X.text ?? \"unknown\"}}",
+      "new": true,
+      "names": ["X"],
+      "value": "unknown"
+    },
+    {
+      "says": "a fixed text that looks like a reference",
+      "text": "{{X.text ?? \"F.text ?? A\"}}",
+      "new": true,
+      "names": ["X"],
+      "value": "F.text ?? A"
+    },
+    {
+      "says": "a fixed empty text",
+      "text": "{{X.text ?? \"\"}}",
+      "new": true,
+      "names": ["X"],
+      "value": ""
+    },
+    {
+      "says": "a fixed number last",
+      "text": "{{X.count ?? -1.5}}",
+      "new": true,
+      "names": ["X"],
+      "value": -1.5
+    },
+    {
+      "says": "alternatives inside a text",
+      "text": "Hi {{X.name ?? \"you\"}}, {{A.text}}",
+      "new": true,
+      "names": ["X", "A"],
+      "value": "Hi you, hello"
+    },
+    {
+      "says": "no alternative has a value",
+      "text": "{{S.text ?? A.other}}",
+      "names": ["S", "A"],
+      "missing": true
+    },
+    {
+      "says": "a whole step that failed",
+      "text": "{{X ?? F}}",
+      "new": true,
+      "names": ["X", "F"],
+      "value": {
+        "text": "from F"
+      }
+    },
+    {
+      "says": "an agent's partial answer gives way to a fallback",
+      "text": "{{G.text ?? F.text}}",
+      "new": true,
+      "names": ["G", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "the trigger as an alternative",
+      "text": "{{X.email ?? trigger.email}}",
+      "new": true,
+      "names": ["X"],
+      "value": "me@example.com"
+    },
+    {
+      "says": "a failed step in the round before",
+      "text": "{{loopPrev.A.text ?? \"start\"}}",
+      "new": true,
+      "names": ["A"],
+      "value": "start"
+    },
+    {
+      "says": "a failed step in a loop's round",
+      "text": "{{L.1.A.text ?? F.text}}",
+      "new": true,
+      "names": ["L", "A", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "an item's field that isn't there",
+      "text": "{{order.email ?? A.text}}",
+      "new": true,
+      "names": ["A"],
+      "value": "hello"
+    },
+    {
+      "says": "a step set to Continue that failed gives way to a fallback",
+      "text": "{{K.text ?? F.text}}",
+      "new": true,
+      "names": ["K", "F"],
+      "value": "from F"
+    },
+    {
+      "says": "a value of a step that failed",
+      "text": "{{X.text}}",
+      "new": true,
+      "names": ["X"],
+      "refused": "\"C\" reads \"text\" from \"X\", which failed. Write {{X.text ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a whole step that failed, read by a step that also runs when nothing fails",
+      "text": "{{X}}",
+      "new": true,
+      "names": ["X"],
+      "refused": "\"C\" reads \"X\", which failed. Write {{X ?? ...}} to say what to use then."
+    },
+    {
+      "says": "the same with a partial answer, all of it",
+      "text": "{{G}}",
+      "new": true,
+      "names": ["G"],
+      "refused": "\"C\" reads \"G\", which failed. Write {{G ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a whole step that failed in the round before",
+      "text": "{{loopPrev.A}}",
+      "new": true,
+      "names": ["A"],
+      "refused": "\"C\" reads \"A\", which failed. Write {{loopPrev.A ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a value of a step that failed, inside a text",
+      "text": "Dear {{X.contact.name}}",
+      "new": true,
+      "names": ["X"],
+      "refused": "\"C\" reads \"contact.name\" from \"X\", which failed. Write {{X.contact.name ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a value of a step that failed in the round before",
+      "text": "{{loopPrev.A.text}}",
+      "new": true,
+      "names": ["A"],
+      "refused": "\"C\" reads \"text\" from \"A\", which failed. Write {{loopPrev.A.text ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a value of a step that failed in a loop's round",
+      "text": "{{L.1.A.text}}",
+      "new": true,
+      "names": ["L", "A"],
+      "refused": "\"C\" reads \"text\" from \"A\", which failed. Write {{L.1.A.text ?? ...}} to say what to use then."
+    },
+    {
+      "says": "every alternative failed",
+      "text": "{{X.text ?? loopPrev.A.text}}",
+      "new": true,
+      "names": ["X", "A"],
+      "refused": "\"C\" reads \"text\" from \"X\" and \"text\" from \"A\", which failed. End with a fixed value, such as ?? \"none\", to say what to use then."
+    },
+    {
+      "says": "a step this workflow doesn't have, when it isn't needed",
+      "text": "{{A.text ?? Z.text}}",
+      "new": true,
+      "names": ["A", "Z"],
+      "value": "hello",
+      "warns": "\"C\" references {{A.text ?? Z.text}}, but no step \"Z\" exists — so it never gives a value"
+    },
+    {
+      "says": "the same, when it is needed",
+      "text": "{{A.gone ?? null}}",
+      "new": true,
+      "names": ["A", "null"],
+      "missing": true,
+      "warns": "\"C\" references {{A.gone ?? null}}, but no step \"null\" exists — so it never gives a value"
+    },
+    {
+      "says": "nothing after ??",
+      "text": "{{A.text ?? }}",
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ??}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a fixed value that isn't the last",
+      "text": "{{A.text ?? \"none\" ?? F.text}}",
+      "names": ["A", "F"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ?? \"none\" ?? F.text}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a fixed value alone after nothing",
+      "text": "{{ ?? \"none\"}}",
+      "names": [],
+      "refused": "Reference {{?? \"none\"}} points at unknown step \"?? \"none\"\"",
+      "warns": "\"C\" uses {{?? \"none\"}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a sum",
+      "text": "{{A.count ?? F.count + 1}}",
+      "names": ["A", "F"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.count ?? F.count + 1}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a text in single quotes",
+      "text": "{{A.text ?? 'none'}}",
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ?? 'none'}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a text left open",
+      "text": "{{A.text ?? \"none}}",
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ?? \"none}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "the account a step runs as",
+      "text": "{{A.email ?? $account.email}}",
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.email ?? $account.email}}, which can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
+    },
+    {
+      "says": "the same, first",
+      "text": "{{$account.email ?? \"none\"}}",
+      "names": [],
+      "warns": "\"C\" uses {{$account.email ?? \"none\"}}, which can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
+    }
+  ],
+  "items": ["order"],
+  "continued": ["K"]
+}

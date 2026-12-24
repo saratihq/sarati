@@ -8,7 +8,8 @@ import {
   RUN_CONDITION_CHARS,
   RunConditions,
 } from './condition-budget';
-import { evaluateCondition, routedPort, type CompareOp, type Condition } from './conditions';
+import type { CompareOp, Condition } from './condition';
+import { evaluateCondition, routedPort } from './conditions';
 import { DagInterpreter } from './dag-interpreter';
 import type { DagNode, DagPlan, Guard } from './dag-plan';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
@@ -389,12 +390,15 @@ describe('all conditions of one run', () => {
 
   // Each switch counts 40 million, by two records of 2 MB or by 4 MB of its own text in each of ten cases: two of the
   // three fit, so the last to be reached is refused.
-  it.each([
-    ['data', 2_000_000, (lane: string) => `{{${lane}}}`],
-    ['own text', 1, (lane: string) => `${text(4_000_000)}{{${lane}.id}}`],
-  ])(
-    'are refused in the same place for their %s when a stopped run is replayed, whatever order parallel steps now settle in',
-    async (_what, size, leftOf) => {
+  it.each(
+    ['abc', 'cab', 'bca'].flatMap((order) => [
+      { what: 'data', order, size: 2_000_000, leftOf: (lane: string) => `{{${lane}}}` },
+      { what: 'own text', order, size: 1, leftOf: (lane: string) => `${text(4_000_000)}{{${lane}.id}}` },
+    ]),
+  )(
+    'are refused in the same place for their $what when a stopped run is replayed, whatever order parallel steps now settle in ($order)',
+    async ({ order: settled, size, leftOf }) => {
+      const order = settled.split('');
       const record = (id: number) => ({ id, text: text(size) });
       const lanes = ['a', 'b', 'c'];
       const casesOf = (lane: string) =>
@@ -438,41 +442,32 @@ describe('all conditions of one run', () => {
         return { execution, state };
       };
 
-      const refusedAt = new Set<string>();
-      for (const order of [
-        ['a', 'b', 'c'],
-        ['c', 'a', 'b'],
-        ['b', 'c', 'a'],
-      ]) {
-        const clock = new VirtualClock();
-        const wf = new SimWorkflow('run', clock);
-        const last = order[2]!;
-        const takes = { slow: 5_000, [order[0]!]: 100, [order[1]!]: 200, [last]: 300 };
-        const first = start(clock, wf, takes, () => 1);
-        let replay: ReturnType<typeof start> | undefined;
-        // By now two switches went their way and the third was refused; the run still waits for the slow step.
-        clock.at(1_000, () => {
-          first.execution.crash();
-          let lookup = 0;
-          // Records now come back in the opposite order.
-          replay = start(clock, wf, { slow: 10 }, () => 50 - (lookup++ % 5) * 10);
-        });
-        await clock.drive(() => replay?.state.settled === true);
-        expect(first.state.calls.filter((id) => id.startsWith('act.after')).sort()).toEqual(
-          order
-            .slice(0, 2)
-            .map((id) => `act.after-${id}`)
-            .sort(),
-        );
-        expect(replay!.state.error).toMatchObject({
-          ...REFUSED,
-          message: conditionsTooLarge(`switch "pick-${last}"`).message,
-        });
-        expect(replay!.state.calls).toEqual(['act.slow']);
-        expect(wf.stats.loud).toBe(0);
-        refusedAt.add(last);
-      }
-      expect(refusedAt.size).toBe(3);
+      const clock = new VirtualClock();
+      const wf = new SimWorkflow('run', clock);
+      const last = order[2]!;
+      const takes = { slow: 5_000, [order[0]!]: 100, [order[1]!]: 200, [last]: 300 };
+      const first = start(clock, wf, takes, () => 1);
+      let replay: ReturnType<typeof start> | undefined;
+      // By now two switches went their way and the third was refused; the run still waits for the slow step.
+      clock.at(1_000, () => {
+        first.execution.crash();
+        let lookup = 0;
+        // Records now come back in the opposite order.
+        replay = start(clock, wf, { slow: 10 }, () => 50 - (lookup++ % 5) * 10);
+      });
+      await clock.drive(() => replay?.state.settled === true);
+      expect(first.state.calls.filter((id) => id.startsWith('act.after')).sort()).toEqual(
+        order
+          .slice(0, 2)
+          .map((id) => `act.after-${id}`)
+          .sort(),
+      );
+      expect(replay!.state.error).toMatchObject({
+        ...REFUSED,
+        message: conditionsTooLarge(`switch "pick-${last}"`).message,
+      });
+      expect(replay!.state.calls).toEqual(['act.slow']);
+      expect(wf.stats.loud).toBe(0);
     },
   );
 });

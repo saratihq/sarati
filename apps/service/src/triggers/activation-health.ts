@@ -1,4 +1,23 @@
+import { type ActivationFault, type FaultCause, hasLasted, startsNothing } from './activation-fault';
 import type { ActivationKind } from './canvas/trigger-activation';
+
+/** What keeps a trigger from starting runs as it should: it takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
+export type TroubleKind = 'not_listening' | 'held' | 'failing' | 'refusing' | 'waiting';
+
+/** What puts a trouble right: an account for the environment, another version, or whatever the trigger's error names. */
+export type TroubleFix = 'account' | 'version' | 'trigger';
+
+export interface TriggerTrouble {
+  kind: TroubleKind;
+  /** Null when nobody has to do anything, or it isn't known yet. */
+  fix: TroubleFix | null;
+  /** When it began; null when that isn't known. */
+  since: string | null;
+  /** It may have begun before `since`. */
+  since_at_least: boolean;
+  /** The trigger starts nothing and has for so long that whoever hears of its workflow's failed runs is told. */
+  lasting: boolean;
+}
 
 /** One canvas-trigger activation's runtime health, read off its `runtime_trigger_activations` row. */
 export interface ActivationHealth {
@@ -25,6 +44,8 @@ export interface ActivationHealth {
   /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
   left_out: { at: string; after: number } | null;
   updated_at: string | null;
+  /** THE answer to what is wrong with it, which the card, the lists and the emails all read; null while nothing is. */
+  trouble: TriggerTrouble | null;
 }
 
 /** A trigger's health as a key or agent of a team workspace is told it: how it stands, not `last_error`, which can hold what its app answered. */
@@ -63,4 +84,52 @@ export function notedHealth(
     more_waiting: row.lastPolledAt !== null && notes.get(MORE_WAITING_KEY) === row.lastPolledAt.toISOString(),
     left_out: (notes.get(LEFT_OUT_KEY) as ActivationHealth['left_out'] | undefined) ?? null,
   };
+}
+
+const FIXES: Record<FaultCause, TroubleFix | null> = {
+  unassigned: 'account',
+  account: 'account',
+  version: 'version',
+  refused: 'trigger',
+  passing: 'trigger',
+  no_room: null,
+};
+
+/** What is wrong with a trigger whose health is `entry`, `fault` being what its error is of. Reading it writes nothing. */
+export function troubleOf(
+  entry: Omit<ActivationHealth, 'trouble'>,
+  fault: ActivationFault | null,
+): TriggerTrouble | null {
+  const kind = kindOf(entry, fault);
+  if (!kind) return null;
+  return {
+    kind,
+    fix: fault && FIXES[fault.cause],
+    since: fault?.since ?? null,
+    since_at_least: fault?.first_seen_at !== undefined,
+    lasting: STARTS_NOTHING.has(kind) && fault !== null && hasLasted(fault),
+  };
+}
+
+const STARTS_NOTHING: ReadonlySet<TroubleKind> = new Set(['not_listening', 'failing', 'refusing']);
+
+// A trigger somebody stopped is in no trouble, whatever its row says: any such reason is asked first.
+function kindOf(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): TroubleKind | null {
+  if (!entry.active) return null;
+  if (!entry.listening) return 'not_listening';
+  if (entry.held_back_by_slot) return pausedAtComposio(entry, fault) ? 'not_listening' : 'held';
+  if (entry.last_error === null) return null;
+  if (entry.last_refused_at) return 'refusing';
+  // An app's event that couldn't start a run says nothing of the next one, unless no run of the live version can; a subscription that can't be renewed starts none either, once that isn't likely to pass.
+  if (entry.kind !== 'polling' && entry.kind !== 'schedule')
+    return fault && startsNothing(fault) && (fault.cause !== 'passing' || hasLasted(fault))
+      ? 'failing'
+      : null;
+  return entry.status === 'at_run_limit' ? 'waiting' : 'failing';
+}
+
+// Composio pauses a trigger whose account has expired and tells nobody, so a held one that is sent nothing for as long as a trouble has to last is taken to start nothing.
+function pausedAtComposio(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): boolean {
+  if (entry.kind !== 'composio_subscription' || !fault || !hasLasted(fault)) return false;
+  return !entry.last_polled_at || Date.parse(entry.last_polled_at) <= Date.parse(fault.since);
 }

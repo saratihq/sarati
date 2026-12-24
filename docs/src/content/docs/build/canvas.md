@@ -3,10 +3,11 @@ title: The canvas
 description: Add steps, wire them, and handle errors per step.
 ---
 
-The canvas is the editor. Open a workflow and click **Edit**, or create a new one.
+The canvas is the editor. Open a workflow and click its newest version, or create a new one.
 
-Every new workflow starts with a **Trigger** step already placed. You cannot delete it — a workflow
-has exactly one way in. You can [change what kind it is](/build/triggers/).
+Every new workflow starts with a **Trigger** step already placed. It is the one way in: to start the workflow
+another way, [change what kind it is](/build/triggers/). Don't delete it. Without it nothing but you starts the
+workflow, and the catalog has no other. **Undo** brings it back, and so does an earlier version.
 
 <img class="shot shot-dark" src="/shots/canvas-dark.webp" alt="The canvas with a trigger step wired to an action." />
 <img class="shot shot-light" src="/shots/canvas-light.webp" alt="The canvas with a trigger step wired to an action." />
@@ -86,13 +87,88 @@ the steps that should handle the failure. The error lane runs *instead of* the n
 both: steps already running finish, but no other step starts any more, on any branch.
 
 An error lane has steps of its own. A wire from it back to the normal path isn't followed, and one step
-can't handle failures both inside a loop and outside it. Saving warns you about such wires.
+can't handle failures both inside a loop and outside it. An AI Agent in an error lane or a loop can't use
+a step of the flow around it as its tool: give it a copy. Saving warns you about all of these.
 
 Where a step has none of these:
 
 - **Loop** — set the steps inside it to *Continue*, and it goes on with the next item.
 - **An agent's tool** — the agent reads the error and decides what to do next.
 - **Wait for event** — nobody answering in time isn't a failure. The run goes on without an answer.
+
+### What a coming version changes
+
+Today the run ends once an error lane is done. In a coming version it goes on after that, as after any
+other step. Nothing changes until then, and nothing for a workflow in which only the lane runs after the
+failed step.
+
+Where something does change, publishing tells you the worst of it for each error output, and what to do.
+Repair that, publish again, and you read the next. Whoever runs the instance can
+[list everything at once](/operate/upgrades/#error-outputs-in-a-coming-version). What you change now works
+the same in both versions.
+
+In these drawings "Get price" fails, and "Alert" is on its error output.
+
+**A later step reads what the failed one never gave.** "Log" runs after "Alert", asks for the price and
+fails too, so the run ends as failed:
+
+```
+Get price ────────────────────► Log
+    └── error ──► Alert ─────────┘
+```
+
+Give the reference a fallback: `{{get_price.price ?? "none"}}`. What stands after `??` is used when there
+is no value, and that works today already. Put a space on each side of `??`, and a text in double quotes.
+Or remove the wire from "Alert" to "Log".
+
+**A step that handles the failure no longer does.** "Alert" is inside a loop that "Get price" isn't in, so
+it can't be reached from there, and the run ends as failed:
+
+```
+Get stock ── error ──► Each order ── each ──► Alert
+    └──► Get price ── error ────────────────────┘
+```
+
+The same goes for a step outside the loop the failed one is in, and for an agent's tool. Give "Get price"
+its own copy of "Alert".
+
+**A step beside the failed one runs as well.** Today the failure can cut "Update sheet" off:
+
+```
+Start ──► Get price ── error ──► Alert
+  └─────► Update sheet
+```
+
+If it should run, there is nothing to do. If not, lead a wire from "Get price" to "Update sheet": it then
+runs only when "Get price" succeeded.
+
+**A wire back to the normal path is followed.** It is ignored today:
+
+```
+Get price ─────────────► Update sheet ──► Send mail
+    └── error ──► Alert ───┘
+```
+
+"Update sheet" and "Send mail" then run after "Alert". If they shouldn't, remove the wire.
+
+**A loop goes on with its next round.** Today the first failure ends the run, even when it is handled:
+
+```
+Each order ── each ──► Get price ── error ──► Alert
+    └── done ──► Send report
+```
+
+The other orders are then worked through, and "Send report" runs. There is nothing to repair.
+
+**A step that handles two failures waits for both.** It runs once, when both steps are done. If one of
+them comes after a long **Wait**, the other's failure is told only then:
+
+```
+Start ──► Get price ── error ────────────────────► Alert
+  └─────► Wait 3 days ──► Get stock ── error ────────┘
+```
+
+Give each of the two its own copy of "Alert".
 
 ## Save
 

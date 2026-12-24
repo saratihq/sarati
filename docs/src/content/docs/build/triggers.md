@@ -20,8 +20,8 @@ in to nothing. The count depends on your
 instance: the built-in actions bring a few dozen, and configuring
 [managed connections](/build/connections/) takes it into the hundreds.
 
-<img class="shot shot-dark" src="/shots/trigger-picker-dark.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and callable-by-an-agent." />
-<img class="shot shot-light" src="/shots/trigger-picker-light.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and callable-by-an-agent." />
+<img class="shot shot-dark" src="/shots/trigger-picker-dark.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
+<img class="shot shot-light" src="/shots/trigger-picker-light.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
 
 ## Incoming webhook
 
@@ -234,7 +234,7 @@ minute.
 
 An app trigger that is live in an environment is registered with the app — a webhook in GitHub or
 Stripe, a subscription, or a place in a polled feed. Promoting a version that changes the trigger's
-type or its settings, or giving the environment's slot a different account, replaces that
+type or its settings, or giving the environment a different account, replaces that
 registration:
 
 1. The old one is deleted, with the account and settings that created it.
@@ -288,7 +288,13 @@ itself and picks up from where the trigger stopped.
 
 When a webhook's live version can't run, it reads **Live, but its calls are refused** and gives the
 reason and the time of the last refused call. The next call that is accepted clears it, and so does
-another version.
+another version. A trigger that listens to an app and whose live version can't run reads **Live, but its
+trigger is failing** until another version is live. So does one from a one-click app that the app no longer lets Sarati
+renew, until it can be set up there again.
+
+Calls turned away for a wrong signature don't show here, as anybody who knows the address can send them.
+
+[You're emailed](/run/runs/#when-its-trigger-stops-working) when a trigger goes on not working.
 
 When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is

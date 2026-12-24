@@ -1,3 +1,4 @@
+import { cutText } from '../common/whole-json';
 import { deepEqual } from '../ir/models';
 import type { RunOutputChange, RunOutputRegression } from './review-test.types';
 
@@ -92,12 +93,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 /** Cap a leaf value's stored size so the review summary stays small. */
 function preview(value: unknown): unknown {
   if (typeof value === 'string' && value.length > VALUE_PREVIEW_CHARS) {
-    return `${value.slice(0, VALUE_PREVIEW_CHARS)}… (${value.length} chars)`;
+    return `${cutText(value, VALUE_PREVIEW_CHARS)}… (${value.length} chars)`;
   }
   if (value !== null && typeof value === 'object') {
     const json = JSON.stringify(value);
     if (json && json.length > VALUE_PREVIEW_CHARS)
-      return `${json.slice(0, VALUE_PREVIEW_CHARS)}… (truncated)`;
+      return `${cutText(json, VALUE_PREVIEW_CHARS)}… (truncated)`;
   }
   return value;
 }

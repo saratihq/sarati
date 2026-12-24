@@ -1,9 +1,10 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { failureNotes } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
-import { VARS_ROOT } from '../compiler/vars-ref';
+import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -26,6 +27,7 @@ import {
   NATIVE_TRIGGER_TYPES,
   type UnreadListing,
 } from '../triggers/trigger-catalog.service';
+import { type Astray, type LostTools, lostTools, onlyTools } from './lost-tools';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
 export const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/;
@@ -185,6 +187,18 @@ function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
   return Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
 }
 
+/** Layout is presentation, not history: a run does fine without, so this never blocks, and is said after all else. */
+function withoutPosition(nodes: DocNode[]): ValidationError[] {
+  return nodes
+    .filter((node) => !hasUsablePosition(node.position))
+    .map((node) => ({
+      code: 'invalid_node_position',
+      node_id: node.id,
+      node_name: node.name,
+      message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
+    }));
+}
+
 function checkNodes(
   nodes: DocNode[],
   facts: AuthoringFacts,
@@ -210,16 +224,6 @@ function checkNodes(
         code: 'invalid_node_name',
         node_id: node.id,
         message: `Node "${node.id}" has a name that isn't text — set "name" to a string, or leave it out.`,
-      });
-    }
-
-    // Layout is presentation, not history — the engine runs such a node fine, so this never blocks.
-    if (!hasUsablePosition(node.position)) {
-      warnings.push({
-        code: 'invalid_node_position',
-        node_id: node.id,
-        node_name: node.name,
-        message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
       });
     }
 
@@ -382,7 +386,7 @@ function checkEdges(
   }
 }
 
-/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. Only here is said what its error outputs will do otherwise in a coming version, to the person who puts it live: an agent told of it on a save would set about repairing it. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
   workflowId?: string,
@@ -394,7 +398,12 @@ export function runVerdict(
   if (tooLarge) return { problem: tooLarge, warnings: [] };
   const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
-  return { problem: stuck || null, warnings: firstProblems(warnings) };
+  const notes = failureNotes(ir as unknown as WorkflowIR, plan).map(({ step, message }) => ({
+    code: 'error_output_changes',
+    message,
+    node_id: step,
+  }));
+  return { problem: stuck || null, warnings: firstProblems([...warnings, ...notes]) };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
@@ -575,6 +584,78 @@ function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): T
   });
 }
 
+/** Each wire that leads to a step as if it were one of the flow, while it is only an agent's tool. */
+function wiresIntoTools(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  lost: LostTools[],
+  nodes: DocNode[],
+): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const holders = onlyTools(ir as unknown as WorkflowIR, plan, lost);
+  return edgesOf(ir).flatMap((edge) => {
+    const [source, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
+    const agent = tool && byId.get(holders.get(tool.id) ?? '');
+    if (!source || !agent || edgePortType(edge) === AGENT_TOOL_PORT_TYPE) return [];
+    return wireWarning(
+      edge,
+      source,
+      'wire_not_followed',
+      () =>
+        `The wire from "${stepName(source)}" to "${stepName(tool)}" isn't followed: "${stepName(tool)}" is a tool of "${stepName(agent)}" and runs only when the agent asks. If it should run as a step too, give "${stepName(agent)}" its own copy.`,
+    );
+  });
+}
+
+/** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
+function toolsNotGiven(lost: LostTools[], nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  return lost.flatMap(({ agent, steps, inLoop, astray }) => {
+    const warn = (message: string, ...about: unknown[]): Told[] =>
+      warnAt([byId.get(agent)!], 'tool_not_given', () => message).map((warning) => [warning, about]);
+    const astrayBy = (step: string) => (astray?.first === step && astray.toolOf === agent ? astray : null);
+    const taken = (tool: string, why: string): Told[] => {
+      const own = astrayBy(tool);
+      return warn(
+        `${named(agent)} can't use ${named(tool)}: ${why}. Give ${named(agent)} its own copy.${own ? untilThen(own, true, named) : ''}`,
+        tool,
+        own?.alone,
+        own?.emptiesLoop,
+      );
+    };
+    const told = [
+      ...steps.flatMap((tool) => taken(tool, 'it is a step of the flow too')),
+      ...inLoop.flatMap((tool) => taken(tool, 'an agent in a loop has it as a tool too')),
+    ];
+    if (!astray || astray.toolOf === agent || astray.others.length === 0) return told;
+    const { first, toolOf, others } = astray;
+    const text = `${named(agent)} can't use its tools: ${named(first)} is a step of the flow and a tool of ${named(toolOf)} at once. Give ${named(toolOf)} its own copy.${untilThen(astray, false, named)}`;
+    return [...told, ...warn(text, first, others)];
+  });
+}
+
+/** What a run does otherwise than drawn while the first step on the way to an agent is a tool too. */
+function untilThen(
+  { others, alone, emptiesLoop }: Astray,
+  saysNone: boolean,
+  named: (id: string) => string,
+): string {
+  const shown =
+    alone.length > 3 ? [...alone.slice(0, 2).map(named), `${alone.length - 2} more`] : alone.map(named);
+  const does = [
+    ...(saysNone && others.length > 0 ? ['the agent gets none of its tools'] : []),
+    ...(alone.length > 0
+      ? [`${inOneSentence(shown)} ${alone.length > 1 ? 'run' : 'runs'} without being asked`]
+      : []),
+    ...(emptiesLoop ? ['the steps of a loop run outside it'] : []),
+  ];
+  return does.length > 0 ? ` Until then ${inOneSentence(does)}.` : '';
+}
+
+const inOneSentence = (parts: string[]): string =>
+  parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
+
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   const loops = new Set<string>();
@@ -704,9 +785,16 @@ function everyRefWarning(ir: Record<string, unknown>, facts: AuthoringFacts): st
 export const MAX_WORKFLOW_STEPS = 1_000;
 export const MAX_WORKFLOW_CONNECTIONS = 5_000;
 export const MAX_SWITCH_CASES = 200;
+/** The most characters a step's name may have, and the keys that lead to a value in a step or the settings, a dot between two. */
+export const MAX_STEP_NAME = 200;
+export const MAX_KEY_PATH = 1_000;
 
 /** Why a document is too large to save, by counting alone; null when it is not. */
-export function sizeProblem(ir: { nodes?: unknown; edges?: unknown }): ValidationError | null {
+export function sizeProblem(ir: {
+  nodes?: unknown;
+  edges?: unknown;
+  settings?: unknown;
+}): ValidationError | null {
   const steps = countOf(ir.nodes);
   if (steps > MAX_WORKFLOW_STEPS) return tooMany('steps', steps, MAX_WORKFLOW_STEPS);
   const connections = countOf(ir.edges);
@@ -714,18 +802,58 @@ export function sizeProblem(ir: { nodes?: unknown; edges?: unknown }): Validatio
     return tooMany('connections', connections, MAX_WORKFLOW_CONNECTIONS);
   }
   for (const node of nodesOf(ir)) {
-    if (node.node_type !== 'orchestr:switch') continue;
-    const cases = countOf(node.parameters.cases);
-    if (cases <= MAX_SWITCH_CASES) continue;
+    const problem = stepSizeProblem(node);
+    if (problem) {
+      return { ...problem, node_id: node.id, node_name: nameSaid(node.name), node_type: node.node_type };
+    }
+  }
+  const path = longPathIn({ settings: ir.settings });
+  return path === null ? null : keysTooLong("the workflow's settings", path);
+}
+
+function stepSizeProblem(node: DocNode): ValidationError | null {
+  if (node.name.length > MAX_STEP_NAME) {
+    return {
+      code: 'name_too_long',
+      message: `The step "${nameSaid(node.name)}" has a name of ${counted(node.name.length)} characters, and the most is ${counted(MAX_STEP_NAME)}. Shorten it.`,
+    };
+  }
+  const cases = node.node_type === 'orchestr:switch' ? countOf(node.parameters.cases) : 0;
+  if (cases > MAX_SWITCH_CASES) {
     return {
       code: 'too_many_cases',
       message: `The Switch "${node.name}" has ${counted(cases)} cases, and the most is ${counted(MAX_SWITCH_CASES)}. Put the rest into a second Switch on its default output.`,
-      node_id: node.id,
-      node_name: node.name,
-      node_type: node.node_type,
     };
   }
+  const path = longPathIn({ parameters: node.parameters, metadata: node.metadata });
+  return path === null ? null : keysTooLong(`the step "${nameSaid(node.name || node.id)}"`, path);
+}
+
+/** A path of keys in `within` that is over the maximum; a list adds nothing to one. */
+function longPathIn(within: Record<string, unknown>): string | null {
+  const open: { value: unknown; path: string }[] = [{ value: within, path: '' }];
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { value, path } = next;
+    if (Array.isArray(value)) {
+      for (const item of value) if (holdsMore(item)) open.push({ value: item, path });
+      continue;
+    }
+    for (const [key, inside] of Object.entries(value as Record<string, unknown>)) {
+      const to = path ? `${path}.${key}` : key;
+      if (to.length > MAX_KEY_PATH) return to;
+      if (holdsMore(inside)) open.push({ value: inside, path: to });
+    }
+  }
   return null;
+}
+
+const holdsMore = (value: unknown): boolean => typeof value === 'object' && value !== null;
+
+function keysTooLong(where: string, path: string): ValidationError {
+  return {
+    code: 'keys_too_long',
+    message: `In ${where}, the keys that lead to a value come to ${counted(path.length)} characters, and the most is ${counted(MAX_KEY_PATH)}: "${nameSaid(path)}". Use shorter ones.`,
+  };
 }
 
 function countOf(list: unknown): number {
@@ -797,12 +925,14 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   if (wrongIdIn(ir)) {
+    warnings.push(...withoutPosition(nodes));
     const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
     return { report, plan: null, tooLarge: null, told: new Map() };
   }
   const outcome = compiled(document, workflowId, compileForRun);
   const { plan, problem } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
+  const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
@@ -810,6 +940,8 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
+          ...wiresIntoTools(ir, plan, lost, nodes),
+          ...toolsNotGiven(lost, nodes),
           ...racingAnswers(ir, plan, nodes),
         ]
       : [],
@@ -821,6 +953,8 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...told.keys());
   }
+
+  warnings.push(...withoutPosition(nodes));
 
   const report = {
     valid: errors.length === 0,

@@ -20,6 +20,7 @@ function store(
     accounts?: Array<{ id: string; provider: string; owner?: string; status?: string; managed?: boolean }>;
     slots?: Record<string, string | { id: string; status?: string; provider?: string; managed?: boolean }>;
     envNames?: Record<string, string>;
+    personal?: boolean;
   } = {},
 ): RunAsAccounts & { calls: string[] } {
   const accounts = opts.accounts ?? [];
@@ -39,7 +40,10 @@ function store(
       return Promise.resolve({ id, ownerUserId: OWNER, status, provider, managed });
     },
     resolveClusterConnection: () => Promise.resolve(null),
-    environmentNameOf: (environmentId) => Promise.resolve(opts.envNames?.[environmentId] ?? null),
+    environmentPlaceOf: (environmentId) => {
+      const name = opts.envNames?.[environmentId];
+      return Promise.resolve(name ? { name, personal: opts.personal ?? false } : null);
+    },
     ownConnections: (userId, ids) => {
       calls.push(`own:${userId}:${ids.join(',')}`);
       const own = accounts.filter((a) => ids.includes(a.id) && (a.owner ?? RUNNER) === userId);
@@ -146,7 +150,7 @@ describe('which account a step runs as', () => {
       kind: 'refused',
       reason: 'none',
       status: 422,
-      message: 'Step "Email me the report" has no gmail account to run as — connect one',
+      message: 'Step "Email me the report" has no Gmail account to run as — connect one',
     });
   });
 
@@ -165,7 +169,7 @@ describe('which account a step runs as', () => {
       kind: 'refused',
       reason: 'several',
       message:
-        'Step "Email me the report" has no gmail account chosen and you have 2 active gmail accounts — pick one on the step',
+        'Step "Email me the report" has no Gmail account chosen and you have 2 active Gmail accounts — pick one on the step',
     });
   });
 
@@ -195,7 +199,7 @@ describe('which account a step runs as', () => {
       expect(decision).toMatchObject({ kind: 'refused', reason: 'stale', status: 422 });
       if (decision.kind !== 'refused') throw new Error('expected a refusal');
       expect(decision.message).toBe(
-        'Step "Email me the report" runs as a gmail account that no longer exists or isn\'t yours — pick one of your gmail accounts on the step',
+        'Step "Email me the report" runs as a Gmail account that no longer exists or isn\'t yours — pick one of your Gmail accounts on the step',
       );
       expect(decision.message).not.toContain(chosen);
     }
@@ -214,7 +218,7 @@ describe('which account a step runs as', () => {
         reason: 'inactive',
         status: 422,
         message:
-          'Step "Email me the report" runs as a gmail account that isn\'t active — pick another of your gmail accounts on the step',
+          'Step "Email me the report" runs as a Gmail account that isn\'t active — pick another of your Gmail accounts on the step',
       });
     },
   );
@@ -235,7 +239,7 @@ describe('which account a step runs as', () => {
       reason: 'wrong_app',
       status: 422,
       message:
-        'Step "Email me the report" runs as an account for slack, not gmail — pick one of your gmail accounts on the step',
+        'Step "Email me the report" runs as an account for Slack, not Gmail — pick one of your Gmail accounts on the step',
     });
   });
 
@@ -279,7 +283,7 @@ describe('which account a step runs as', () => {
       reason: 'empty_slot',
       status: 428,
       message:
-        'production has no gmail account assigned, so "Email me the report" can\'t run there — an owner assigns one under Integrations → Environments',
+        'production has no Gmail account yet, so "Email me the report" can\'t run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.',
     });
   });
 
@@ -300,7 +304,7 @@ describe('which account a step runs as', () => {
         reason: 'inactive_slot',
         status: 428,
         message:
-          "production's gmail account isn't active, so \"Email me the report\" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments",
+          'The Gmail account for production no longer works, so "Email me the report" can\'t run there. An owner or admin of the workspace connects Gmail again and picks that account under Integrations → Environments.',
       });
     },
   );
@@ -313,7 +317,7 @@ describe('which account a step runs as', () => {
     );
     expect(decision).toMatchObject({
       reason: 'empty_slot',
-      message: expect.stringMatching(/^zz-renamed has no gmail/),
+      message: expect.stringMatching(/^zz-renamed has no Gmail/),
     });
   });
 
@@ -331,7 +335,7 @@ describe('which account a step runs as', () => {
       reason: 'wrong_app_slot',
       status: 428,
       message:
-        'production\'s gmail account is for slack, so "Email me the report" can\'t run there — an owner assigns a gmail account under Integrations → Environments',
+        'The Gmail account for production is for Slack, so "Email me the report" can\'t run there. An owner or admin of the workspace picks a Gmail account of their own under Integrations → Environments.',
     });
   });
 
@@ -361,7 +365,7 @@ describe('which account a step runs as', () => {
         reason: 'none',
         status: 422,
         message:
-          'Step "Remind me" runs only on a one-click (managed) slack account, and you have none — connect one under Integrations',
+          'Step "Remind me" runs only on a one-click (managed) Slack account, and you have none — connect one under Integrations',
       });
     });
 
@@ -374,7 +378,7 @@ describe('which account a step runs as', () => {
       expect(decision).toMatchObject({
         reason: 'several',
         message:
-          'Step "Remind me" has no slack account chosen and you have 2 active one-click slack accounts — pick one on the step',
+          'Step "Remind me" has no Slack account chosen and you have 2 active one-click Slack accounts — pick one on the step',
       });
     });
 
@@ -389,7 +393,7 @@ describe('which account a step runs as', () => {
         reason: 'needs_managed',
         status: 422,
         message:
-          'Step "Remind me" runs as an account that uses its own credentials, and it runs only on a one-click (managed) slack account — pick one on the step, or connect one under Integrations',
+          'Step "Remind me" runs as an account that uses its own credentials, and it runs only on a one-click (managed) Slack account — pick one on the step, or connect one under Integrations',
       });
     });
 
@@ -401,7 +405,7 @@ describe('which account a step runs as', () => {
         reason: 'needs_managed_slot',
         status: 428,
         message:
-          'production\'s slack account uses its own credentials, and "Remind me" runs only on a one-click (managed) one, so it can\'t run there — an owner assigns a one-click slack account under Integrations → Environments',
+          'The Slack account for production uses its own credentials, and "Remind me" runs only on a one-click (managed) one, so it can\'t run there. An owner or admin of the workspace picks a one-click Slack account of their own under Integrations → Environments.',
       });
       expect(await decideRunAs({ ...reminder(), managedOnly: false }, scope, accounts)).toMatchObject({
         kind: 'account',
@@ -427,6 +431,7 @@ describe('which account a step runs as', () => {
       app: 'stripe',
       connectionId: null,
       ownCredentialsOnly: true,
+      isTrigger: true,
     };
     const slot = (managed: boolean, status = 'active') => ({
       id: 'slot-1',
@@ -435,7 +440,7 @@ describe('which account a step runs as', () => {
       status,
       managed,
     });
-    const production = (): Promise<string> => Promise.resolve('production');
+    const production = () => Promise.resolve({ name: 'production', personal: false });
 
     it('is refused a one-click slot account before its status, and served by one with its own credentials', async () => {
       expect(await decideBySlot(signsUp, slot(true, 'expired'), production)).toEqual({
@@ -443,7 +448,7 @@ describe('which account a step runs as', () => {
         reason: 'needs_own_credentials_slot',
         status: 428,
         message:
-          'production\'s stripe account is one-click (managed), and "When a customer signs up" runs only on one that uses its own credentials, so it can\'t run there — an owner assigns a stripe account that uses its own credentials under Integrations → Environments',
+          'The Stripe account for production is one-click (managed), and this trigger runs only on one that uses its own credentials, so it starts no runs. An owner or admin of the workspace picks a Stripe account of their own that uses its own credentials under Integrations → Environments.',
       });
       expect(await decideBySlot(signsUp, slot(false), production)).toMatchObject({
         kind: 'account',

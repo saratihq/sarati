@@ -218,6 +218,94 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     expect(app.get(AgentStepBus).openSessionCount).toBe(0);
   }, 20_000);
 
+  /** Saves and runs the steps `wires` names, each a source, a target and a kind: what the save says, the model is offered and the run does. */
+  const savedAndRun = async (more: object, wires: Array<[string, string, string]>) => {
+    const { nodes, ...rest } = draftAgentDoc() as { nodes: Array<{ id: string }> };
+    const edges = wires.map(([source_node_id, target_node_id, port_type]) => ({
+      id: `${source_node_id}-${target_node_id}-${port_type}`,
+      source_node_id,
+      source_port: 0,
+      target_node_id,
+      target_port: 0,
+      port_type,
+    }));
+    const wired = new Set(wires.flatMap(([source, target]) => [source, target]));
+    const drawn = [...nodes, { ...nodes.find(({ id }) => id === 'hook')!, ...more }];
+    const workflow_ir = { ...rest, nodes: drawn.filter(({ id }) => wired.has(id)), edges };
+    const saved = await asA(http().post('/api/deploy').send({ workflow_json: workflow_ir })).expect(201);
+    const before = model.requests.length;
+    const run = await asA(
+      http()
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir, trigger_payload: { message: 'hi' } }),
+    ).expect(201);
+    return {
+      warnings: saved.body.warnings.map((w: { message: string }) => w.message),
+      offered: model.requests.slice(before).map(({ tools }) => tools.map(({ name }) => name)),
+      ran: run.body.trace.map(({ node }: { node: string }) => node),
+    };
+  };
+
+  it('saves an agent on an error output whose tool is a step of the flow too, and says that a run gives it none', async () => {
+    const price = {
+      id: 'price',
+      name: 'Get price',
+      node_type: 'orchestr:code',
+      parameters: { language: 'js', code: "throw new Error('no price today')" },
+    };
+    const wires = (next: string): Array<[string, string, string]> => [
+      ['hook', 'price', 'main'],
+      ['price', next, 'main'],
+      ['price', 'agent', 'error'],
+      ['agent', 'tool', 'tool'],
+    ];
+    expect(await savedAndRun(price, wires('tool'))).toEqual({
+      warnings: ['"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.'],
+      offered: [[]],
+      ran: ['price', 'agent'],
+    });
+    const { warnings, offered } = await savedAndRun(price, wires('reply'));
+    expect([warnings, offered]).toEqual([[], [['lookup']]]);
+  }, 20_000);
+
+  it('says of an agent whose tool is the first step that its other tool runs without being asked, as it does', async () => {
+    const list = { id: 'list', name: 'List', node_type: 'text.concat', parameters: { texts: ['a'] } };
+    const flow: Array<[string, string, string]> = [
+      ['hook', 'list', 'main'],
+      ['list', 'agent', 'main'],
+      ['agent', 'tool', 'tool'],
+    ];
+    const lost = await savedAndRun(list, [...flow, ['agent', 'list', 'tool']]);
+    expect({ ...lost, ran: lost.ran.sort() }).toEqual({
+      warnings: [
+        '"agent" can\'t use "List": it is a step of the flow too. Give "agent" its own copy. Until then the agent gets none of its tools and "tool" runs without being asked.',
+      ],
+      offered: [[]],
+      ran: ['agent', 'list', 'tool'],
+    });
+    expect(await savedAndRun(list, flow)).toEqual({
+      warnings: [],
+      offered: [['lookup']],
+      ran: ['list', 'agent'],
+    });
+  }, 20_000);
+
+  it('says that the wire from the trigger to a tool is not followed, as it is not', async () => {
+    const list = { id: 'list', name: 'List', node_type: 'text.concat', parameters: { texts: ['a'] } };
+    const wires: Array<[string, string, string]> = [
+      ['hook', 'list', 'main'],
+      ['hook', 'agent', 'main'],
+      ['agent', 'list', 'tool'],
+    ];
+    expect(await savedAndRun(list, wires)).toEqual({
+      warnings: [
+        'The wire from "hook" to "List" isn\'t followed: "List" is a tool of "agent" and runs only when the agent asks. If it should run as a step too, give "agent" its own copy.',
+      ],
+      offered: [['text_concat']],
+      ran: ['agent'],
+    });
+  }, 20_000);
+
   it('rejects a node that is not an agent (400) and an uncompilable document (400)', async () => {
     await asA(
       http().post('/api/runs/test-agent').send({ workflow_ir: draftAgentDoc(), node_id: 'reply' }),

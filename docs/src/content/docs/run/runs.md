@@ -21,8 +21,8 @@ to.
 Every run records the version it executed, so a run from last week is still explainable after the
 workflow has moved on.
 
-<img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run expanded to show its step log and output." />
-<img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run expanded to show its step log and output." />
+<img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run opened: its step by name, how long it took, and the output it returned." />
+<img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run opened: its step by name, how long it took, and the output it returned." />
 
 ## One run
 
@@ -32,6 +32,13 @@ id is at the bottom.
 **From v0.2.40 on**, a step shows by its name, the one it had when the run started, and **Output** beside
 it opens all it returned. An output of more than 16,000 characters isn't kept whole: you see its start,
 and how much was cut. A run from before the upgrade still shows its steps by their ids.
+A character the history can't keep, such as half an emoji or a NUL, shows as `�`. The next step still gets
+what the app sent. In what a person, a connected agent or your own program with an API key sends to Sarati,
+such as the input it starts a run with, that character becomes `�` at once, so the first step gets `�` too.
+
+**From v0.2.41 on**, a run that an API key or a connected agent started says so under its source, for example
+*by your key Nightly* or *by Ada’s agent Cursor*. `GET /api/runs` gives it as `started_by`. A run from before
+the upgrade says only whose it is.
 
 While a run is still going the list refreshes on its own and stops once everything has settled.
 
@@ -54,9 +61,9 @@ Completed — it sent nothing, so it never reads as a run that did. Open it and 
 carry out says what it did instead:
 
 ```
-post_summary   Not sent — would call POST https://slack.com/api/chat.postMessage
-pause          Wait skipped — 48h 0m
-approve        Not waited for — a dry run does not pause for an event
+Post summary   Not sent — would call POST https://slack.com/api/chat.postMessage
+Pause          Wait skipped — 48h 0m
+Approve        Not waited for — a dry run does not pause for an event
 ```
 
 Over the API the run carries `dry_run: true`, and each such step's output carries `withheld`:
@@ -260,7 +267,8 @@ mail, and is then marked failed. In a loop that can go on for many rounds before
 less from each step there instead of relying on *Continue*.
 
 [Workflow size](/operate/configuration/#workflow-size) lists how many steps, connections and cases a
-workflow may have. Running a change to a larger one before you save it is refused too.
+workflow may have, and how long names and keys may be. Running a change to a larger one before you save
+it is refused too.
 
 ### Built-in steps
 
@@ -307,6 +315,31 @@ the error, which can contain what the run was given.
 Turn them off for one workflow with **Email me when it fails** on its **Runs** page, which the email
 links to and only the people it goes to see. Turn them off for all of them in **Settings → Preferences**. When a maker turns
 them off, nobody else is emailed instead.
+
+### When its trigger stops working
+
+The same people are emailed when a workflow's trigger stops working in an environment, since no run is
+there to fail then. The email says since when, and what puts it right:
+
+| What is wrong | When it is emailed |
+|---|---|
+| The environment's account is gone or no longer active, and the trigger starts nothing | After an hour |
+| The account of a one-click trigger is no longer active, and its app has sent nothing since | After an hour |
+| The live version can't run | After an hour |
+| The app says no to the trigger, or it can't be set up as it is | After an hour of tries |
+| The app doesn't answer, is out of order or asks for fewer requests | Once no check has worked for 24 hours |
+
+- **Not for every trigger that starts nothing.** One whose environment was never given an account and one that waits
+  for other runs to finish email nobody, and neither does one event that couldn't start a run.
+- **It shares the pace and the switches above.** If runs of the workflow failed there too, one email says both. A trigger
+  that stays broken is told of again a day later, and once a week after the third email.
+- **Sarati can't see an app that stops sending.** A webhook somebody deleted at the app looks like one that has nothing
+  to say.
+- **Calls with a wrong signature show and email nothing**, even if every call is turned away for it: anybody who knows
+  the address can send such calls. If a webhook starts no runs, compare its secret with the one at the app.
+
+The button opens the workflow's overview at its **Trigger** card, which gives the reason in full. The email leaves
+it out, as it can contain what the app answered.
 
 ## How long runs are kept
 

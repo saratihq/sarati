@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react";
-import type { ConflictInfo, MergeResolution, MergeResultResponse, RefusedChoice } from "@/api/client";
+import type { ConflictInfo, MergeResolution, MergeResultResponse, RefusedChoice, StepLeftAlone } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
 import { rememberOpener } from "@/lib/focusReturn";
 import { keysOfPath } from "@/lib/keysOfPath";
+import { stepNameProblem } from "@/lib/stepName";
 import { fieldInWords, typeInWords } from "@/lib/stepType";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 import StepId from "./StepId";
@@ -18,6 +19,7 @@ import StepId from "./StepId";
 
 interface ConflictResolverProps {
   conflicts: ConflictInfo[];
+  stepsLeftAlone?: StepLeftAlone[];
   sourceBranch: string;
   targetBranch: string;
   /** Re-POST the merge endpoint with the resolutions; resolves with the outcome. */
@@ -52,11 +54,11 @@ function serialize(val: unknown): string {
   return val === undefined ? "" : JSON.stringify(val, null, 2);
 }
 
-// null when the buffer is valid JSON; also decides whether the conflict counts as resolved.
-function jsonError(text: string): string | null {
+// null when the buffer holds a value its place can take; also decides whether the conflict counts as resolved.
+function customError({ field_path }: ConflictInfo, text: string): string | null {
   try {
-    JSON.parse(text);
-    return null;
+    const value: unknown = JSON.parse(text);
+    return field_path === "name" ? stepNameProblem(value) : null;
   } catch {
     return 'Not valid JSON — wrap text in quotes, e.g. "hello".';
   }
@@ -68,8 +70,10 @@ function refusedConflict(e: unknown, conflicts: ConflictInfo[]): number {
   return about ? conflicts.findIndex((c) => c.node_id === about.node_id && c.field_path === about.field_path) : -1;
 }
 
-/** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
-function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[]): string[] {
+const NO_STEPS: StepLeftAlone[] = [];
+
+/** For each deletion, the steps that accepting it leaves with nothing before them, given what is picked on the others. */
+function namesLeftAlone(steps: StepLeftAlone[], conflicts: ConflictInfo[], decisions: Decision[]): Map<string, string[]> {
   // A step's own choice, not one on a field of it.
   const choiceOn = new Map(conflicts.flatMap((c, i) => (c.field_path === null ? [[c.node_id, decisions[i].choice]] : [])));
   const isDeleted = (id: string) => choiceOn.get(id) === "delete";
@@ -77,9 +81,19 @@ function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decision
     const choice = choiceOn.get(node_id);
     return choice !== undefined && choice !== side && choice !== "custom";
   };
-  return (deletion.leads_to ?? [])
-    .filter((step) => !isDeleted(step.node_id) && step.also_from.every(isDeleted) && step.unless_picked.every(isOtherPicked))
-    .map((step) => `"${step.node_name}"${step.name_shared ? ` (${step.node_id})` : ""}`);
+  const names = new Map<string, string[]>();
+  for (const step of steps) {
+    if (isDeleted(step.node_id) || !step.unless_picked.every(isOtherPicked)) continue;
+    const others = step.from.filter((id) => !isDeleted(id));
+    if (others.length > 1) continue;
+    const name = `"${step.node_name}"${step.name_shared ? ` (${step.node_id})` : ""}`;
+    for (const id of others.length === 1 ? others : step.from) {
+      const said = names.get(id);
+      if (said) said.push(name);
+      else names.set(id, [name]);
+    }
+  }
+  return names;
 }
 
 function ValueBlock({
@@ -289,7 +303,7 @@ function ConflictCard({
   const kind = kindAt(conflict.field_path);
   const absent = conflict.ancestor_value === undefined ? "not there" : "removed";
   const editing = decision.choice === "custom";
-  const liveJsonError = editing ? jsonError(decision.customText) : null;
+  const liveError = editing ? customError(conflict, decision.customText) : null;
   return (
     <div className="rounded-xl p-3.5" style={cardStyle}>
       {header}
@@ -326,15 +340,15 @@ function ConflictCard({
                 className="w-full rounded-lg px-2.5 py-2 text-[11px] font-mono leading-relaxed outline-none resize-y"
                 style={{
                   background: "var(--orchestr-surface)",
-                  border: `1px solid ${liveJsonError ? "var(--orchestr-danger)" : "var(--orchestr-line-strong)"}`,
+                  border: `1px solid ${liveError ? "var(--orchestr-danger)" : "var(--orchestr-line-strong)"}`,
                   color: "var(--orchestr-ink)",
                 }}
                 aria-label="Custom value (JSON)"
-                aria-invalid={Boolean(liveJsonError)}
+                aria-invalid={Boolean(liveError)}
               />
-              {liveJsonError ? (
+              {liveError ? (
                 <div className="text-[10px] mt-1 flex items-center gap-1" style={{ color: "var(--orchestr-danger)" }}>
-                  <AlertTriangle size={11} /> {liveJsonError}
+                  <AlertTriangle size={11} className="shrink-0" /> {liveError}
                 </div>
               ) : (
                 <div className="text-[10px] mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -353,6 +367,7 @@ function ConflictCard({
 
 export default function ConflictResolver({
   conflicts,
+  stepsLeftAlone = NO_STEPS,
   sourceBranch,
   targetBranch,
   onResolve,
@@ -383,17 +398,18 @@ export default function ConflictResolver({
   const setDecision = (i: number, next: Decision) =>
     setDecisions((prev) => prev.map((d, idx) => (idx === i ? next : d)));
 
-  // A conflict is resolved once it has a choice, and for a custom value that the JSON parses.
+  // A conflict is resolved once it has a choice, and for a custom value once nothing is wrong with it.
   const resolvedCount = useMemo(
     () =>
       decisions.filter((d, i) => {
         if (!d.choice) return false;
-        if (conflicts[i].kind === "field" && d.choice === "custom") return !jsonError(d.customText);
+        if (conflicts[i].kind === "field" && d.choice === "custom") return !customError(conflicts[i], d.customText);
         return true;
       }).length,
     [decisions, conflicts],
   );
   const allResolved = resolvedCount === conflicts.length;
+  const leftAlone = useMemo(() => namesLeftAlone(stepsLeftAlone, conflicts, decisions), [stepsLeftAlone, conflicts, decisions]);
 
   const complete = async () => {
     setFormError(null);
@@ -404,7 +420,7 @@ export default function ConflictResolver({
       const d = decisions[i];
       if (!d.choice) return;
       if (c.kind === "field" && d.choice === "custom") {
-        if (jsonError(d.customText)) return;
+        if (customError(c, d.customText)) return;
         resolutions.push({ node_id: c.node_id, field_path: c.field_path, choice: "custom", value: JSON.parse(d.customText) });
       } else {
         resolutions.push({ node_id: c.node_id, field_path: c.field_path, choice: d.choice });
@@ -496,7 +512,7 @@ export default function ConflictResolver({
               sourceBranch={sourceBranch}
               targetBranch={targetBranch}
               decision={decisions[i]}
-              leftAlone={leftAloneBy(c, conflicts, decisions)}
+              leftAlone={leftAlone.get(c.node_id) ?? []}
               onChange={(next) => setDecision(i, next)}
             />
           ))}

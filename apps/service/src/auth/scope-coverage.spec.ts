@@ -1,10 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
+import { RequestMethod } from '@nestjs/common';
 import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 
+import { SMALL_BODY_PATHS } from '../bootstrap';
 import { ANSWER_SHOWN_ONCE } from '../common/idempotency.interceptor';
 import { loggedUrl } from '../common/request-log-redaction';
+import { INBOUND_PATHS } from '../triggers/inbound-body';
 import { AuthGuard } from './auth.guard';
 import { SCOPE_METADATA } from './scope.decorator';
 
@@ -113,6 +116,7 @@ describe('API-key scope coverage', () => {
   const publicControllers: string[] = [];
   const routes: string[] = [];
   const publicRoutes: string[] = [];
+  const publicBodies: string[] = [];
   const shownOnce: string[] = [];
 
   beforeAll(() => {
@@ -126,7 +130,11 @@ describe('API-key scope coverage', () => {
         for (const { handler } of handlers) {
           const paths = routePaths(controller, handler);
           routes.push(...paths);
-          if (!guardedByAuth(controller, handler)) publicRoutes.push(...paths);
+          if (!guardedByAuth(controller, handler)) {
+            publicRoutes.push(...paths);
+            if (Reflect.getMetadata(METHOD_METADATA, handler) !== RequestMethod.GET)
+              publicBodies.push(...paths);
+          }
           if (Reflect.getMetadata(ANSWER_SHOWN_ONCE, handler) === true) shownOnce.push(...paths);
         }
         if (!handlers.some((h) => guardedByAuth(controller, h.handler))) {
@@ -153,6 +161,15 @@ describe('API-key scope coverage', () => {
 
   it('the controllers open to unauthenticated callers are exactly the reviewed set', () => {
     expect([...new Set(publicControllers)].sort()).toEqual(PUBLIC_CONTROLLERS);
+  });
+
+  it('a route open to unauthenticated callers takes a small body, unless it takes what an app or a chat sends', () => {
+    const under = (paths: readonly string[], route: string) =>
+      paths.some((path) => route.startsWith(`${path}/`));
+    expect(publicBodies.filter((route) => under(SMALL_BODY_PATHS, route)).length).toBeGreaterThan(10);
+    expect(publicBodies.filter((route) => !under([...SMALL_BODY_PATHS, ...INBOUND_PATHS], route))).toEqual(
+      [],
+    );
   });
 
   it('no path parameter of a route open to unauthenticated callers reaches the request log', () => {

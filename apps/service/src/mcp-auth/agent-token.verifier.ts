@@ -25,12 +25,15 @@ export class AgentTokenVerifier implements TokenVerifier {
       grant_id: string;
       user_id: string;
       org_id: string;
+      client_name: string | null;
+      client_id: string;
       scopes: string[];
       resource: string;
       expired: boolean;
     }>(
       em,
-      `SELECT g.id AS grant_id, g.user_id, g.org_id, g.scopes, g.resource, t.expires_at <= now() AS expired
+      `SELECT g.id AS grant_id, g.user_id, g.org_id, g.client_name, g.client_id, g.scopes, g.resource,
+              t.expires_at <= now() AS expired
          FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
         WHERE t.token_hash = $1 AND t.kind = 'access'`,
       [secretHash(token)],
@@ -45,7 +48,14 @@ export class AgentTokenVerifier implements TokenVerifier {
     );
     return {
       userId: held.user_id,
-      apiKey: { id: held.grant_id, scopes: held.scopes, orgId: held.org_id, holder: 'agent' },
+      apiKey: {
+        id: held.grant_id,
+        name: held.client_name,
+        clientId: held.client_id,
+        scopes: held.scopes,
+        orgId: held.org_id,
+        holder: 'agent',
+      },
       audience: held.resource,
     };
   }

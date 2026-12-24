@@ -233,25 +233,26 @@ aren't read, so a sender that can only post those can't start a run.
 ## A promote or publish says a trigger or step "can't run there"
 
 ```
-staging's gmail account isn't active, so "New email" can't run there — its owner tests it under
-Integrations once it works again, or an owner reassigns the slot under Integrations → Environments
-before promoting here
+The Gmail account for staging no longer works, so "New email" can't run there. An owner or admin of
+the workspace connects Gmail again and picks that account under Integrations → Environments.
 ```
 
-The environment's account for that app can't serve what the message names: there is none, it is for
-another app, it isn't active, or it is of the wrong kind — one that uses its own credentials where
+The environment's account for that app can't serve a trigger or step of the version: there is none, it
+is for another app, it no longer works, or it is of the wrong kind — one that uses its own credentials where
 only a one-click account runs the trigger or step, or a one-click one for a trigger that signs in
 with its own. A trigger listens as the environment's account even when it names one of its own, so
-picking an account on the trigger does not help. Fix the slot under
+picking an account on the trigger does not help. Pick a working account under
 **Integrations → Environments** and promote again. **Reconnect** under Integrations connects a new
-account, which the slot holds only once an owner assigns it there.
+account, which the environment uses only once an owner or admin picks it there.
 
-The same reason on the workflow overview, under **Not listening**, means a trigger is held back by
-the environment's account, and starts once the slot is fixed. A trigger whose own account stopped
+"This trigger starts no runs" on the workflow overview, under **Not listening**, means the trigger
+waits for the environment's account, and starts once a working one is picked. A trigger whose own account stopped
 being active is **held** as it was, and the overview's reason says what it still does: a polled feed
 is not listening and picks up from where it stopped once a **Test** under Integrations finds that
 account working, while a webhook or subscription still starts a run for each delivery, which the
-service checks without the account. One whose new version's change, or move to a renamed
+service checks without the account. Composio may stop sending for a one-click account that has
+expired: the reason says that new events may not start runs, and after an hour without an event the
+trigger reads **Not listening**. One whose new version's change, or move to a renamed
 environment's URL, waits for the account is not listening either, and starts afresh once the account
 works again. One whose move to a new public URL for the service waits still starts a run for each
 delivery that reaches the service at its old address, and moves once the account works again. A
@@ -289,14 +290,14 @@ reaches the step only sometimes goes live, with the same warning.
 
 ```
 Renaming 'staging' would leave "New customer" in "Billing" registered at its old URL, which serves
-nothing, because the stripe account it was registered with (Billing Stripe) isn't active — before
-renaming, its owner tests it under Integrations once it works again, or an owner reassigns the slot
-under Integrations → Environments
+nothing, because the Stripe account it was registered with (Billing Stripe) no longer works. An owner
+or admin of the workspace connects Stripe again and picks that account under Integrations →
+Environments. Then it can be renamed.
 ```
 
-A webhook trigger in that environment is held: the account it was registered with at the app isn't
-active, and without it the webhook can be neither deleted nor registered again at the new URL. Once
-the account works again, a **Test** under Integrations brings it back; or assign the slot another
+A webhook trigger in that environment is held: the account it was registered with at the app no longer
+works, and without it the webhook can be neither deleted nor registered again at the new URL. Once
+the account works again, a **Test** under Integrations brings it back; or pick another
 account under **Integrations → Environments**, which registers the trigger anew as that account,
 deleting the old webhook with it first where the app keeps one per address, as GitHub does, if that
 account can reach it. Then rename. See [Rename and delete](/run/environments/#rename-and-delete).
@@ -630,7 +631,7 @@ the person whose one-click account the step runs as has used every app action it
 calendar month. Nothing was sent. **Provider keys** in Settings shows how many are used and when the
 count starts again. Until then, connect the app with your own credentials if it offers that, or ask
 the operator to raise `INSTANCE_COMPOSIO_MONTHLY_ACTIONS_PER_PERSON`. A step under an environment
-counts against the owner of the slot's account, so a teammate's limit can stop it too. For the same
+counts against the owner of the environment's account, so a teammate's limit can stop it too. For the same
 reason a dropdown in the step inspector says so under its text field, and checking which account a
 connection is says Sarati didn't ask the app, keeping what it said last.
 
@@ -672,7 +673,7 @@ Set **Instance URL** to one of the sites the message lists.
 ## A step says it has no account to run as
 
 ```json
-{"detail":"Step \"List channels\" has no slack account to run as — connect one"}
+{"detail":"Step \"List channels\" has no Slack account to run as — connect one"}
 ```
 
 Connect the app; the step runs as it. If it says you have two accounts for the app, pick the one the
@@ -687,12 +688,12 @@ runs only through one-click sign-in — connect the app that way, and pick that 
 names another. See [Connections](/build/connections/#using-one-in-a-step).
 
 Under an environment the message names it instead —
-`production has no gmail account assigned, so "Email me the report" can't run there`,
-`production's gmail account is for slack`, `production's slack account uses its own credentials`, or
-`production's gmail account isn't active` — and an owner assigns or reassigns one under
-**Integrations → Environments**. An account that isn't active is also mended once its owner's
-**Test** under **Integrations** finds it working; **Reconnect** connects a new account, which the
-slot holds only once an owner assigns it there.
+`production has no Gmail account yet, so "Email me the report" can't run there`,
+`The Gmail account for production is for Slack`, `The Slack account for production uses its own
+credentials`, or `The Gmail account for production no longer works` — and an owner or admin picks a
+working account under **Integrations → Environments**. **Reconnect** connects a new account, which the
+environment uses only once it is picked there; if the old one works again by itself, its owner's
+**Test** under **Integrations** is enough.
 
 ## An AI Agent step says it has no Claude account
 
@@ -991,21 +992,24 @@ log says why it wasn't sent, naming the invite by its id:
 `sarati-test-mail you@example.com` sends a test message from the server and prints why it failed,
 the same way ([Testing it](/operate/configuration/#testing-it)).
 
-## A workflow failed and nobody was emailed
+## A workflow failed or its trigger stopped, and nobody was emailed
 
 Look in this order:
 
 1. **The boot log.** `No email is sent when a workflow fails: …` says why: no email transport is configured,
    `FAILURE_EMAILS_PER_DAY` is `0`, or `PGBOSS_ENABLED` is `false`.
 2. **How the run started.** Only one that a trigger started counts, not one from the editor or another workflow
-   ([which runs count](/run/runs/#when-a-workflow-fails-youre-emailed)).
+   ([which runs count](/run/runs/#when-a-workflow-fails-youre-emailed)). A trigger that stopped is emailed about after an
+   hour or a day, depending on [what is wrong](/run/runs/#when-its-trigger-stops-working).
 3. **The workflow's Runs page.** Whoever the email goes to sees **Email me when it fails** there, and whether it
    is on. Somebody who sees no switch gets no email.
 4. **The log line about the email.** `Could not email workflow_failed <id>: …` says what the mail server answered. A full
    mailbox is tried three times: at once, after five minutes, and an hour later, or six hours later where the server has
-   taken nothing since or Sarati was restarted. While the server takes no mail from Sarati at all, it is asked every five
-   minutes, and the emails go once it does. If it refuses one person's address alone, the workspace's owners are emailed
-   instead, within a day.
+   taken nothing since or Sarati was restarted. While the server can't be reached or takes no mail from Sarati at all, it
+   is asked every five minutes, and the emails go once it does. When its answer leaves open whether it means one person or
+   everybody, such as `Relay access denied`, each try waits twice as long as the one before, up to six hours. Once you
+   have put it right, a restart sends what is waiting at once. If it refuses one person's address alone, the workspace's
+   owners are emailed instead, within a day.
 5. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
    `Could not email workflow_failed <id>: …` has the same reasons as an invite, just above.
 

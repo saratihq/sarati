@@ -71,7 +71,6 @@ export class ExampleService {
   }
 
   private async makeIn(em: EntityManager, principal: UserPrincipal, facts: AuthoringFacts): Promise<string> {
-    const { id: userId, name: author } = principal.user;
     const live = await this.lifecycle.deployLiveIn(
       em,
       { principal, irDoc: exampleDocument(EXAMPLE_LIVE), source: EXAMPLE_SOURCE },
@@ -79,7 +78,7 @@ export class ExampleService {
     );
     if (!live) throw new DomainError('You may not change what runs in this workspace', 403);
     const workflowId = live.workflow.id;
-    await this.branches.createBranchIn(em, workflowId, EXAMPLE_BRANCH, live.version.id, userId);
+    await this.branches.createBranchIn(em, workflowId, EXAMPLE_BRANCH, live.version.id, principal);
     await this.versions.commitIn(
       em,
       {
@@ -87,8 +86,7 @@ export class ExampleService {
         workflowIr: exampleDocument(EXAMPLE_CHANGED),
         branchName: EXAMPLE_BRANCH,
         commitMessage: EXAMPLE_CHANGE,
-        author,
-        actorId: userId,
+        principal,
         baseVersionId: live.version.id,
       },
       facts,
@@ -99,7 +97,7 @@ export class ExampleService {
       EXAMPLE_BRANCH,
       live.branchName,
       EXAMPLE_CHANGE,
-      userId,
+      principal,
       EXAMPLE_REVIEW_DESCRIPTION,
     );
     return workflowId;

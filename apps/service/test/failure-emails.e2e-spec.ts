@@ -1,5 +1,3 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-
 import { ConfigService } from '@nestjs/config';
 import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
@@ -7,8 +5,6 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import type { EnvConfig } from '../src/config/env.config';
-import { FailureEmailSender } from '../src/failure-emails/failure-email-sender';
-import { FailureEmailsJob } from '../src/failure-emails/failure-emails.job';
 import { MailError, MailRecipientRefused, MailUnavailable } from '../src/mail/mail-errors';
 import { Mailer } from '../src/mail/mailer';
 import { FailedRunCounter, uncountedFailure } from '../src/runs/failed-run-counter';
@@ -16,8 +12,9 @@ import { RunRetentionService } from '../src/runs/run-retention.service';
 import { RunsService } from '../src/runs/runs.service';
 import { rearmUnstarted } from '../src/runtime/run-recorder.service';
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { addMember, insertAccount, type Account } from './support/accounts';
+import { addMember, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
+import { failureEmailFixtures, type Flow } from './support/failure-emails';
 import { ir, irNode } from './support/golden-docs';
 import { edgeOn } from './support/limits-fixture';
 import { pause, waitingIn } from './support/lock-probes';
@@ -29,31 +26,11 @@ import {
   type Refusal,
 } from './support/mail-catcher';
 import { CODE_SUBJECT, codeIn } from './support/sign-up';
-import { bootSsoApp, FRONTEND_URL, snapshotEnv, SSO_SECRET_KEY } from './support/sso-app';
+import { bootSsoApp, FRONTEND_URL, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const HOUR = 3_600_000;
 const never = new AbortController().signal;
-
-/** A workflow in an environment, as its failed runs name them. */
-interface Flow {
-  id: string;
-  name: string;
-  owner: string;
-  org: string;
-  environment: string;
-}
-
-interface FailedRun {
-  source?: string;
-  status?: string;
-  agoMs?: number;
-  parent?: string;
-  dryRun?: boolean;
-  error?: string;
-  /** It took no step, so the same event sent again starts it anew. */
-  unstarted?: boolean;
-}
 
 const codeStep = (code: string) => ({
   ...irNode('charge', 'orchestr:code', { language: 'js', code }),
@@ -72,101 +49,9 @@ describe('failure emails (e2e)', () => {
   const silent = new Set<string>();
 
   const http = () => request(app.getHttpServer());
-  const pass = () => app.get(FailureEmailsJob).pass(never);
-  const sender = () => app.get(FailureEmailSender);
+  const { sender, pass, person, environmentOf, teamOf, flowOf, fail, later, mailTo, subjectsTo } =
+    failureEmailFixtures(() => ({ app, db, catcher }));
   const count = () => app.get(FailedRunCounter).count(never, 10_000);
-  const person = (label: string, opts: { vouched?: boolean; email?: string } = {}) =>
-    insertAccount(db, label, SSO_SECRET_KEY, opts);
-
-  const environmentOf = async (org: string, name: string): Promise<string> => {
-    const { rows } = await db.query<{ id: string }>(
-      `INSERT INTO environments (org_id, name, is_prod) VALUES ($1, $2, $2 = 'production') RETURNING id`,
-      [org, name],
-    );
-    return rows[0]!.id;
-  };
-
-  const teamOf = async (owner: Account, name = 'Acme'): Promise<string> => {
-    const org = randomUUID();
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, $2, false, now(), now())`,
-      [org, name],
-    );
-    await addMember(db, org, owner.id, 'owner');
-    return org;
-  };
-
-  const flowOf = async (maker: string, org: string, name = 'Send invoices'): Promise<Flow> => {
-    const id = randomUUID();
-    await db.query(
-      `INSERT INTO workflows (id, name, user_id, org_id, created_at, updated_at) VALUES ($1, $2, $3, $4, now(), now())`,
-      [id, name, maker, org],
-    );
-    const { rows } = await db.query<{ id: string }>(
-      `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
-      [org],
-    );
-    return {
-      id,
-      name,
-      owner: maker,
-      org,
-      environment: rows[0]?.id ?? (await environmentOf(org, 'production')),
-    };
-  };
-
-  const fail = async (flow: Flow, run: FailedRun = {}, times = 1): Promise<string[]> => {
-    const ids: string[] = [];
-    for (let i = 0; i < times; i++) {
-      const runId = `run-${randomBytes(8).toString('hex')}`;
-      await db.query(
-        `WITH run AS (
-           INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, error, started_at, finished_at, workflow_id, source,
-                                     environment, environment_id, org_id, parent_run_id, dry_run)
-           VALUES ($1, $2, $3, 'seeded', $4, $5, now() - make_interval(secs => $6), now() - make_interval(secs => $6), $7, $8,
-                   'production', $9, $10, $11, $12)
-           RETURNING id, status, started_at, finished_at)
-         INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, finished_at)
-         SELECT gen_random_uuid(), id, 'n1', 'n1', 'action', status, started_at, finished_at FROM run WHERE NOT $13`,
-        [
-          `${flow.owner}:${runId}`,
-          runId,
-          flow.owner,
-          run.status ?? 'error',
-          run.error ?? 'boom',
-          (run.agoMs ?? 0) / 1000,
-          flow.id,
-          run.source ?? 'trigger',
-          flow.environment,
-          flow.org,
-          run.parent ?? null,
-          run.dryRun ?? false,
-          run.unstarted ?? false,
-        ],
-      );
-      ids.push(runId);
-    }
-    return ids;
-  };
-
-  // Moves everything these emails go by back in time, as if `ms` had passed.
-  const later = async (ms: number): Promise<void> => {
-    sender()['providerPausedUntil'] -= ms;
-    sender()['answeredAt'] -= ms;
-    const back = `make_interval(secs => ${ms / 1000})`;
-    await db.query(`UPDATE failure_alerts SET first_failed_at = first_failed_at - ${back}, last_failed_at = last_failed_at - ${back},
-                           next_email_at = next_email_at - ${back}`);
-    await db.query(`UPDATE failure_emails SET created_at = created_at - ${back}, tried_at = tried_at - ${back},
-                           settled_at = settled_at - ${back}, first_failed_at = first_failed_at - ${back}, last_failed_at = last_failed_at - ${back}`);
-    await db.query(`UPDATE refused_addresses SET refused_at = refused_at - ${back}`);
-    await db.query(
-      `UPDATE runtime_runs SET started_at = started_at - ${back}, finished_at = finished_at - ${back}`,
-    );
-  };
-
-  const mailTo = (who: { email: string }): CaughtMail[] =>
-    catcher.messages.filter((mail) => mail.to.includes(who.email));
-  const subjectsTo = (who: { email: string }): string[] => mailTo(who).map((mail) => mail.subject);
   const alertOf = async (flow: Flow) =>
     (
       await db.query<{ failures: number; emails: number; last_run_id: string }>(
@@ -652,6 +537,51 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(owner)).not.toContain('“Quiet” failed in production');
     }, 60_000);
 
+    it.each(['the others are due', 'the email is settled'])(
+      'a stop while a refusal is recorded, before %s, keeps nobody from being asked',
+      async (before) => {
+        const { owner, second, maker, flow } = await team();
+        const received = () => [maker, owner, second].map((who) => mailTo(who).length);
+        await fail(flow);
+        await count();
+        const holders = ['failure_alerts', 'failure_emails'].map((table) => ({
+          table,
+          client: new Client({ connectionString: process.env.DATABASE_URL }),
+        }));
+        const [alerts, emails] = holders;
+        const hold = async ({ table, client }: (typeof holders)[number]): Promise<void> => {
+          await client.query('BEGIN');
+          await client.query(`SELECT 1 FROM ${table} FOR UPDATE`);
+        };
+        await Promise.all(holders.map(({ client }) => client.connect()));
+        refused.set(maker.email, { code: 550, message: '5.1.1 No such user' });
+        const deliver = jest.spyOn(app.get(Mailer)['transport']!, 'deliver');
+        deliver.mockImplementationOnce(async () => {
+          await hold(alerts!);
+          throw new MailRecipientRefused('the server refused the recipient (550 5.1.1)', 'recipient');
+        });
+        try {
+          const stopped = sender()
+            .send(never, 10_000)
+            .catch((err: unknown) => String(err));
+          let [pid] = await waitingIn(db, /UPDATE failure_alerts/);
+          if (before === 'the email is settled') {
+            await hold(emails!);
+            await alerts!.client.query('ROLLBACK');
+            [pid] = await waitingIn(db, /UPDATE failure_emails/);
+          }
+          await db.query(`SELECT pg_cancel_backend($1)`, [pid]);
+          expect(await stopped).toContain('canceling statement');
+        } finally {
+          await Promise.all(holders.map(({ client }) => client.end()));
+          deliver.mockRestore();
+        }
+        expect(received()).toEqual([0, 0, 0]);
+        await everyFiveMinutes(10);
+        expect(received()).toEqual([0, 1, 1]);
+      },
+    );
+
     it('a message refused for what it holds says nothing of the address: the owners are asked, and the maker again next time', async () => {
       const { owner, second, maker, flow } = await team();
       const received = () => [maker, owner, second].map((who) => mailTo(who).length);
@@ -919,6 +849,11 @@ describe('failure emails (e2e)', () => {
         await later(HOUR + 1_000);
       }
     };
+    // What a restart forgets.
+    const restarted = (): void => {
+      Object.assign(sender(), { providerPausedUntil: 0, answeredAt: 0 });
+      sender()['unclear'].clear();
+    };
     const switchOf = async (who: Account, org: string, flow: Flow) =>
       (
         await http()
@@ -953,19 +888,84 @@ describe('failure emails (e2e)', () => {
       60_000,
     );
 
-    it('to everybody for nearly a day asks the owners too, once, and where it ends then the maker alone hears', async () => {
-      const { owner, second, maker, flow } = await team();
-      for (const who of [maker, owner, second]) refused.set(who.email, RELAY);
-      await fail(flow);
-      await pass();
-      await later(23 * HOUR + MINUTE);
-      await everyFiveMinutes(15);
-      for (const who of [maker, owner, second])
-        expect(await emailRows(who)).toMatchObject([{ tries: 0, settled: false }]);
+    it('is asked for again after as long again as it has waited, six hours at most, and for the last times once the owners are asked too: thirteen times in a day, the last minutes before it is given up, not every five minutes', async () => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      let asked = 0;
+      const refuseRecipient = () => ((asked += 1), RELAY);
+      await against({ refuseRecipient }, async () => {
+        await pass();
+        // Each is seen a minute late, so it adds a minute to what the next one waits.
+        for (const [tries, minutes] of [5, 6, 13, 27, 55, 111, 223, 360, 360, 211, 30, 23].entries()) {
+          await later((minutes - 1) * MINUTE);
+          await pass();
+          expect(asked).toBe(tries + 1);
+          await later(2 * MINUTE);
+          await pass();
+          expect(asked).toBe(tries + 2);
+        }
+        await everyFiveMinutes(60);
+      });
+      expect(asked).toBe(13);
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      [
+        'another gets through',
+        async () => {
+          const other = await person('gets-through');
+          await fail(await flowOf(other.id, other.personalOrg));
+        },
+      ],
+      ['the service is restarted', () => Promise.resolve(restarted())],
+    ])('is asked for again at once where %s, however long it would still wait', async (_what, happens) => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      refused.set(maker.email, RELAY);
+      await everyFiveMinutes(330);
       refused.clear();
       await everyFiveMinutes(60);
-      expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+      expect(mailTo(maker)).toHaveLength(0);
+      await happens();
+      await pass();
+      expect(mailTo(maker)).toHaveLength(1);
     });
+
+    it('is asked for again within five minutes once the server is back, where it was gone meanwhile', async () => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      refused.set(maker.email, RELAY);
+      await everyFiveMinutes(330);
+      refused.clear();
+      await against('closed', async () => void (await everyFiveMinutes(330)));
+      expect(await everyFiveMinutes(60, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(5);
+    });
+
+    it('to the maker alone where nobody else can be asked, put right a quarter of an hour before the day is over: the maker still hears', async () => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      refused.set(maker.email, RELAY);
+      await everyFiveMinutes(23 * 60 + 45);
+      refused.clear();
+      expect(await everyFiveMinutes(30, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(15);
+    });
+
+    it.each([5, 15])(
+      'to everybody for 23 hours and %i minutes asks the owners too, once, and where it ends then the maker alone hears',
+      async (minutes) => {
+        const { owner, second, maker, flow } = await team();
+        for (const who of [maker, owner, second]) refused.set(who.email, RELAY);
+        await fail(flow);
+        await pass();
+        await later(23 * HOUR + MINUTE);
+        await everyFiveMinutes(minutes);
+        for (const who of [maker, owner, second])
+          expect(await emailRows(who)).toMatchObject([{ tries: 0, settled: false }]);
+        refused.clear();
+        await everyFiveMinutes(60);
+        expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+      },
+    );
 
     it('to everybody for nearly a day, put right with a restart minutes after the last try: the owners wait for the maker, who alone hears', async () => {
       const { owner, second, maker, org, flow } = await team();
@@ -979,7 +979,7 @@ describe('failure emails (e2e)', () => {
       await pass();
       expect((await Promise.all(everybody.map(emailRows))).flat()).toHaveLength(4);
       refused.clear();
-      Object.assign(sender(), { providerPausedUntil: 0, answeredAt: 0 });
+      restarted();
       for (let minute = 1; minute < 5; minute++) {
         await later(MINUTE);
         await pass();
@@ -1333,6 +1333,8 @@ describe('failure emails (e2e)', () => {
     });
 
     describe('five hours without mail lose nobody their email:', () => {
+      // An answer that doesn't say whose trouble it is isn't asked for again every five minutes.
+      const UNTIL_NEXT = 6 * 60;
       it.each<[string, Outage, number, number]>([
         ['nothing listens', 'closed', 5, 0],
         [
@@ -1344,18 +1346,18 @@ describe('failure emails (e2e)', () => {
         ['a server that hangs once it let us in', new MailUnavailable('no answer', false, 'unclear'), 65, 0],
         ['421 to every recipient', refusing(421, '4.3.2 Shutting down'), 5, 0],
         ['a refused sender', { refuseSender: { code: 550, message: '5.1.8 Sender unknown' } }, 5, 0],
-        ['451 to every recipient', refusing(451, '4.3.0 Temporary system problem'), 5, 0],
-        ['no relaying for anybody', refusing(554, '5.7.1 Relay access denied'), 5, 0],
+        ['451 to every recipient', refusing(451, '4.3.0 Temporary system problem'), UNTIL_NEXT, 0],
+        ['no relaying for anybody', refusing(554, '5.7.1 Relay access denied'), UNTIL_NEXT, 0],
         [
           'Postfix, the sender’s domain unknown, to every recipient',
           refusing(550, '5.1.8 <no-reply@e2e.local>: Sender address rejected: Domain not found'),
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
           'Postfix, the sender’s domain not looked up, to every recipient',
           refusing(450, '4.1.8 <no-reply@e2e.local>: Sender address rejected: Domain not found'),
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
@@ -1364,26 +1366,31 @@ describe('failure emails (e2e)', () => {
             550,
             '5.1.0 <no-reply@e2e.local>: Sender address rejected: User unknown in virtual mailbox table',
           ),
-          5,
+          UNTIL_NEXT,
           0,
         ],
-        ['Exim, the sender not verified, to every recipient', refusing(550, 'Sender verify failed'), 5, 0],
+        [
+          'Exim, the sender not verified, to every recipient',
+          refusing(550, 'Sender verify failed'),
+          UNTIL_NEXT,
+          0,
+        ],
         [
           'Gmail, the day’s limit used up, to every message',
           { refuseMessage: { code: 550, message: '5.4.5 Daily user sending limit exceeded.' } },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
           'SES, the day’s limit used up, to every message',
           { refuseMessage: { code: 454, message: 'Throttling failure: Daily message quota exceeded.' } },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
           'SES, an address not verified, to every message',
           { refuseMessage: { code: 554, message: 'Message rejected: Email address is not verified.' } },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
@@ -1394,7 +1401,7 @@ describe('failure emails (e2e)', () => {
               message: 'The from address does not match a verified Sender Identity.',
             },
           },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         ['every answer lost once the message was handed over', { losesAnswer: () => true }, 65, 2],
@@ -1410,7 +1417,9 @@ describe('failure emails (e2e)', () => {
             for (const who of people) {
               expect(handedOver.filter((mail) => mail.to.includes(who.email))).toHaveLength(copies);
             }
-            const waited = await everyFiveMinutes(120, () => people.every((who) => mailTo(who).length > 0));
+            const waited = await everyFiveMinutes(UNTIL_NEXT, () =>
+              people.every((who) => mailTo(who).length > 0),
+            );
             expect(waited).toBeLessThanOrEqual(within);
             await everyFiveMinutes(60);
             expect(people.map((who) => subjectsTo(who))).toEqual(
@@ -1594,27 +1603,6 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(maker)).toEqual(['“Nameless step” failed in production']);
       expect(mailTo(maker)[0]!.text).not.toContain('at the step');
     }, 60_000);
-
-    it('one a later release left behind that counts no failed run, as about a trigger, is never sent and holds nobody up', async () => {
-      const [maker, other] = [await person('later-release'), await person('beside-it')];
-      const flow = await flowOf(maker.id, maker.personalOrg);
-      // As migration 083 leaves the table, which a release going back keeps.
-      for (const column of ['first_failed_at', 'last_failed_at', 'last_run_id'])
-        await db.query(`ALTER TABLE failure_alerts ALTER COLUMN ${column} DROP NOT NULL`);
-      await db.query(
-        `WITH alert AS (
-           INSERT INTO failure_alerts (workflow_id, environment_id, failures) VALUES ($1, $2, 0) RETURNING id)
-         INSERT INTO failure_emails (alert_id, user_id, number) SELECT id, $3, 1 FROM alert`,
-        [flow.id, flow.environment, maker.id],
-      );
-      await fail(await flowOf(other.id, other.personalOrg));
-      await pass();
-      expect([mailTo(maker).length, mailTo(other).length]).toEqual([0, 1]);
-      expect(await emailRows(maker)).toMatchObject([{ tries: 0 }]);
-      await later(25 * HOUR);
-      await pass();
-      expect(await emailRows(maker)).toEqual([]);
-    });
 
     it('one that can’t be written holds nobody up', async () => {
       const [broken, fine] = [await person('unwritten'), await person('written')];

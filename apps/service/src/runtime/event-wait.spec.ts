@@ -1,3 +1,4 @@
+import { costOf } from './cost-of.testkit';
 import type { DagNode, DagPlan, Guard } from './dag-plan';
 import { eventMessage, isStepTopic, waitsRoutedByStep } from './event-wait';
 
@@ -173,18 +174,22 @@ describe('waitsRoutedByStep', () => {
   });
 
   it('answers for as many waits as a workflow may hold, each behind IFs of its own, while a person waits', () => {
-    const nodes = Array.from({ length: 142 }, (_, w) => [
-      ...Array.from({ length: 6 }, (_g, g): DagNode => ({
-        kind: 'if',
-        id: `g${w}_${g}`,
-        condition: { left: true, op: 'truthy' },
-        guards: [],
-      })),
-      wait(`w${w}`, 'approval', Array.from({ length: 6 }, (_g, g) => after(`g${w}_${g}`)).flat()),
-    ]).flat();
-    const start = performance.now();
-    expect(routedIds(plan(nodes))).toHaveLength(142);
-    expect(performance.now() - start).toBeLessThan(5_000);
+    const behind = (ifs: number): DagPlan =>
+      plan(
+        Array.from({ length: 142 }, (_, w) => [
+          ...Array.from({ length: ifs }, (_g, g) => gate(`g${w}_${g}`)),
+          wait(`w${w}`, 'approval', Array.from({ length: ifs }, (_g, g) => after(`g${w}_${g}`)).flat()),
+        ]).flat(),
+      );
+    const [few, all] = [behind(2), behind(6)];
+    expect(routedIds(all)).toHaveLength(142);
+    const cost = costOf(
+      () => waitsRoutedByStep(few),
+      () => waitsRoutedByStep(all),
+      40,
+    );
+    expect(cost.times).toBeLessThan(40);
+    expect(cost.ms).toBeLessThan(5_000);
   });
 
   it('routes waits on the same IF port, which run together', () => {
@@ -259,6 +264,9 @@ const fan = (id: string, cases: number, guards: Guard[] = []): DagNode => ({
   cases: Array.from({ length: cases }, () => ({ condition: truthy })),
   guards,
 });
+const eitherWay = (k: number): Guard[] => [...after(`g${k}`, 0), ...after(`g${k}`, 1)];
+const chained = (ifs: number): DagNode[] =>
+  Array.from({ length: ifs }, (_, k) => gate(`g${k}`, k ? eitherWay(k - 1) : []));
 const ports = (n: DagNode): number => {
   if (n.kind === 'if') return 2;
   return n.kind === 'switch' ? n.cases.length + 1 : 1;
@@ -272,7 +280,7 @@ const nested = (n: DagNode): DagPlan[] => {
 // The frozen rule stated plainly and slowly: every assignment of the routers upstream of a pair, and liveness by recursion.
 function referenceRouted(p: DagPlan, routed = new Set<string>()): Set<string> {
   const index = new Map(p.nodes.map((n, k) => [n.id, k]));
-  const sources = (k: number): Array<{ s: number; port: number }> =>
+  const sources = (k: number): Array<{ s: number; port: number | undefined }> =>
     p.nodes[k]!.guards.flatMap((g) => {
       const s = index.get(g.source);
       return s !== undefined && s < k ? [{ s, port: g.port }] : [];
@@ -343,7 +351,8 @@ function randomPlan(
       ? []
       : Array.from({ length: 1 + Math.floor(rand() * 2) }, () => {
           const source = nodes[Math.floor(rand() * k)]!;
-          return { source: source.id, port: Math.floor(rand() * ports(source)) };
+          const port = Math.floor(rand() * ports(source));
+          return rand() < 0.1 ? { source: source.id } : { source: source.id, port };
         });
   for (let k = 0; k < size; k++) {
     const id = `n${ids.next++}`;
@@ -388,56 +397,53 @@ describe('waitsRoutedByStep against the frozen rule', () => {
     ).toEqual(['c', 'd']);
   });
 
-  it.each<[string, () => DagNode[], number]>([
+  it.each<[string, (routers: number) => DagNode[], [few: number, all: number], number]>([
     [
       '50 approvals on one topic over 12 chained IFs',
-      () => [
-        ...Array.from({ length: 12 }, (_, k) =>
-          gate(`g${k}`, k ? [...after(`g${k - 1}`, 0), ...after(`g${k - 1}`, 1)] : []),
-        ),
+      (ifs) => [
+        ...chained(ifs),
         ...Array.from({ length: 50 }, (_, k) =>
-          wait(`w${k}`, 'approval', after(`g${k % 12}`, Math.floor(k / 12) % 2)),
+          wait(`w${k}`, 'approval', after(`g${k % ifs}`, Math.floor(k / ifs) % 2)),
         ),
       ],
+      [4, 12],
       50,
     ],
     [
       '50 approvals on one topic, each behind a random half of 12 IFs',
-      () => {
+      (ifs) => {
         const rand = seeded(7);
         return [
-          ...Array.from({ length: 12 }, (_, k) => gate(`g${k}`)),
+          ...Array.from({ length: ifs }, (_, k) => gate(`g${k}`)),
           ...Array.from({ length: 50 }, (_, k) =>
             wait(
               `w${k}`,
               'approval',
-              Array.from({ length: 12 }, (_, m) => m)
+              Array.from({ length: ifs }, (_, m) => m)
                 .filter(() => rand() < 0.5)
                 .map((m) => ({ source: `g${m}`, port: rand() < 0.5 ? 0 : 1 })),
             ),
           ),
         ];
       },
+      [4, 12],
       50,
     ],
     [
       'an approval on each port of a 32-way Switch behind 7 IFs',
-      () => [
-        ...Array.from({ length: 7 }, (_, k) =>
-          gate(`g${k}`, k ? [...after(`g${k - 1}`, 0), ...after(`g${k - 1}`, 1)] : []),
-        ),
-        fan('s', 31, [...after('g6', 0), ...after('g6', 1)]),
+      (ifs) => [
+        ...chained(ifs),
+        fan('s', 31, eitherWay(ifs - 1)),
         ...Array.from({ length: 32 }, (_, k) => wait(`w${k}`, 'approval', after('s', k))),
       ],
+      [1, 7],
       0,
     ],
     [
       'an approval on each port of a 128-way Switch behind 5 IFs, then 300 steps',
-      () => [
-        ...Array.from({ length: 5 }, (_, k) =>
-          gate(`g${k}`, k ? [...after(`g${k - 1}`, 0), ...after(`g${k - 1}`, 1)] : []),
-        ),
-        fan('s', 127, [...after('g4', 0), ...after('g4', 1)]),
+      (ifs) => [
+        ...chained(ifs),
+        fan('s', 127, eitherWay(ifs - 1)),
         ...Array.from({ length: 128 }, (_, k) => wait(`w${k}`, 'approval', after('s', k))),
         ...Array.from({ length: 300 }, (_, k): DagNode => ({
           kind: 'code',
@@ -446,26 +452,32 @@ describe('waitsRoutedByStep against the frozen rule', () => {
           guards: k ? after(`c${k - 1}`) : [],
         })),
       ],
+      [1, 5],
       0,
     ],
     [
       'an approval on each leaf of a 10 by 10 Switch tree',
-      () => [
-        fan('top', 9),
-        ...Array.from({ length: 10 }, (_, a) => fan(`s${a}`, 9, after('top', a))),
-        ...Array.from({ length: 100 }, (_, k) =>
-          wait(`w${k}`, 'approval', after(`s${Math.floor(k / 10)}`, k % 10)),
+      (ways) => [
+        fan('top', ways - 1),
+        ...Array.from({ length: ways }, (_, a) => fan(`s${a}`, ways - 1, after('top', a))),
+        ...Array.from({ length: ways * ways }, (_, k) =>
+          wait(`w${k}`, 'approval', after(`s${Math.floor(k / ways)}`, k % ways)),
         ),
       ],
+      [5, 10],
       0,
     ],
-  ])('answers %s within 200 ms of CPU', (_, nodes, routed) => {
-    const p = plan(nodes());
-    const before = process.cpuUsage();
-    const answer = waitsRoutedByStep(p);
-    const { user, system } = process.cpuUsage(before);
-    expect((user + system) / 1000).toBeLessThan(200);
-    expect(answer.size).toBe(routed);
+  ])('answers %s without listing what the routers can do together', (_, nodes, sizes, routed) => {
+    const [few, all] = sizes.map((routers) => plan(nodes(routers))) as [DagPlan, DagPlan];
+    expect(waitsRoutedByStep(all).size).toBe(routed);
+    // A list of the outcomes is 30 to 300 times as long for all the routers as for the few.
+    const cost = costOf(
+      () => waitsRoutedByStep(few),
+      () => waitsRoutedByStep(all),
+      15,
+    );
+    expect(cost.times).toBeLessThan(15);
+    expect(cost.ms).toBeLessThan(1_000);
   });
 });
 

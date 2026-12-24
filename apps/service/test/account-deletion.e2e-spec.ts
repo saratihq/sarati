@@ -318,6 +318,12 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
 
     const codes = (refused.body.blockers as Array<{ code: string }>).map((b) => b.code).sort();
     expect(codes).toEqual(['last_owner', 'stranded_connections']);
+    expect(refused.body.blockers).toContainEqual(
+      expect.objectContaining({
+        message:
+          'The environments of "Owned by blocked" use an account of yours. Before your Sarati account can be deleted, an owner or admin replaces or removes it under Integrations → Environments, or you disconnect it under Integrations.',
+      }),
+    );
     expect((preview.body.blockers as Array<{ code: string }>).map((b) => b.code).sort()).toEqual(codes);
     const { rows } = await db.query(
       `SELECT u.deleted_at, (SELECT count(*)::int FROM org_members WHERE user_id = u.id) AS memberships

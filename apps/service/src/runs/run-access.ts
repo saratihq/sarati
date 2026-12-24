@@ -1,18 +1,11 @@
-import { isOrgPinned, isTeamKey, principalScopes, recordedKindOf, type Principal } from '../auth/principal';
+import { makerOf } from '../auth/made-by';
+import { isOrgPinned, isTeamKey, principalScopes, type Principal } from '../auth/principal';
 import { scopeSatisfied, TEAM_ONLY_SCOPE } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import type { RunSource, RuntimeRunEntity } from '../database/entities/runtime-run.entity';
 import type { DryRun } from '../runtime/dry-run';
-import type { RunStarter } from '../runtime/run-recorder.service';
 import type { PolicyService } from '../policy/policy.service';
 import { notByAKey } from './run-history';
-
-/** What a run this caller starts is recorded as started by. */
-export function starterOf(principal: Principal): RunStarter {
-  return principal.kind === 'user'
-    ? { kind: 'person', id: principal.user.id }
-    : { kind: recordedKindOf(principal), id: principal.id };
-}
 
 /** The dry run this caller asks for, or false: it may use its person's accounts, unless a key or agent of a team workspace lacks the permission. */
 export function dryRunFor(principal: Principal, asked: boolean | undefined): DryRun {
@@ -63,7 +56,7 @@ export async function runAccessOf(principal: Principal, policy: PolicyService): 
 
 function teamReachOf(principal: Principal): TeamKeyReach {
   return {
-    id: starterOf(principal).id,
+    id: makerOf(principal).id,
     usesAccounts: scopeSatisfied(principalScopes(principal), TEAM_ONLY_SCOPE),
   };
 }

@@ -88,8 +88,10 @@ describe('UncleanEnds', () => {
   ) => {
     const said: string[] = [];
     const givenUp: string[] = [];
+    const limits: string[] = [];
     const query = (sql: string, params: unknown[] = []): Promise<unknown> => {
       if (locked && sql.includes(locked)) return Promise.reject(new Error('lock timeout'));
+      if (sql.startsWith('SET LOCAL')) limits.push(sql);
       said.push(sql.trim().split(/\s+/).slice(0, 2).join(' '));
       if (sql.includes('RETURNING starts')) {
         return Promise.resolve([{ starts: '4', before: '3', failed: 1, unclean: true }]);
@@ -107,7 +109,7 @@ describe('UncleanEnds', () => {
     const ends = new UncleanEnds({ query, manager: { query }, transaction } as unknown as DataSource);
     const refusal = (stepKey: string, at: { runId?: string; root?: string; workflow?: string } = {}) =>
       ends.refusal({ runId: 'r', root: 'r', workflow: null, stepKey, ...at });
-    return { said, givenUp, ends, refusal };
+    return { said, limits, givenUp, ends, refusal };
   };
 
   it('writes nothing for a step without a strike as its parts end, and clears one it has once', async () => {
@@ -120,6 +122,12 @@ describe('UncleanEnds', () => {
     await ends.movedOn('r', 'agent');
     await ends.movedOn('r', 'agent');
     expect(said.slice(before)).toEqual(['UPDATE runtime_run_steps']);
+  });
+
+  it('gives each of its statements before the launch ten seconds at most', async () => {
+    const { limits, ends } = onSteps([row('bad', 3, { at_work: true })]);
+    await ends.begin(7);
+    expect(limits).toEqual(Array(4).fill('SET LOCAL lock_timeout = 7; SET LOCAL statement_timeout = 10000'));
   });
 
   it('marks no start as told to stop before it has its number', async () => {

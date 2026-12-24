@@ -168,7 +168,7 @@ describe('review pre-merge test — "Test this branch" (e2e, isolated DB, mock a
     expect(res.body.head.error).toContain('boom');
   }, 30_000);
 
-  it('keeps an output shortened in the middle of an emoji, and an error that ends in half of one, as text every query can read', async () => {
+  it('shortens an output before an emoji it would cut, and keeps an error that ends in half of one as text every query can read', async () => {
     const kept: string[] = [];
     for (const [name, code] of [
       ['long', "return { msg: 'x'.repeat(511) + '😀 and more' };"],
@@ -185,7 +185,8 @@ describe('review pre-merge test — "Test this branch" (e2e, isolated DB, mock a
       expect(rows[0]!.summary).toEqual(rows[0]!.last_test);
       kept.push(JSON.stringify(rows[0]!.last_test));
     }
-    expect(kept[0]).toContain('x�…');
+    expect(kept[0]).toContain('x… (522 chars)');
+    expect(kept[0]).not.toContain('�');
     expect(kept[1]).toContain('cut �');
   }, 30_000);
 

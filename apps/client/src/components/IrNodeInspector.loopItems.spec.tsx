@@ -48,10 +48,11 @@ const SERVICE = join(dirname(fileURLToPath(import.meta.url)), "../../../service/
 const fromService = (file: string) => import(/* @vite-ignore */ join(SERVICE, file)) as Promise<Record<string, (items: string) => unknown>>;
 
 const LISTS = ['["ana", "ben"]', "[]", "[1]", '["{{a.b}}"]', '["ana", {{a.b}}]', "[{{a.b}}]", '["ana",]', "['ana']", '{"a": 1}', "null", "5", '"ana"', "ana"];
+const FALLBACKS = ['["ana", {{a.b ?? "none"}}]', '["{{a.b ?? "none"}}"]', '["{{a.b ?? \\"none\\"}}"]', '{{a.b ?? "none"}}', '[1{{a.b}}]'];
 const REFERENCES = ["{{a.b}}", "{{ a.b }}", "{{a}}{{b}}", "x {{a.b}}", "{{a.b}", "{{}}", "{{ }}", "{{a}b}}", "{{{a}}", "{{{a}}}", "{{{{a}}", "{{$account.email}}"];
 // A no-break space and a byte order mark, which a copied text can start with, among those a person can type.
 const SPACES = ["", " ", "\t", "\u00a0", "\ufeff"];
-const ITEMS = [...LISTS, ...REFERENCES].flatMap((items) => SPACES.map((space) => space + items + space));
+const ITEMS = [...LISTS, ...FALLBACKS, ...REFERENCES].flatMap((items) => SPACES.map((space) => space + items + space));
 
 describe("a Loop's Items", () => {
   it.each(["", "{{fetch.rows}}", "  {{fetch.rows}} ", '["ana", "ben"]', "[1, 2]", "[]", '["ana", "{{trigger.name}}"]', '[{ "name": "ana" }]'])(
@@ -63,7 +64,7 @@ describe("a Loop's Items", () => {
     },
   );
 
-  it.each(["ana, ben", '["ana", "ben"', "['ana', 'ben']", "{{a.x}}{{b.y}}", "rows: {{fetch.rows}}", '{ "name": "ana" }', "5"])(
+  it.each(["ana, ben", '["ana", "ben"', "['ana', 'ben']", "{{a.x}}{{b.y}}", "rows: {{fetch.rows}}", '{ "name": "ana" }', '{ "name": {{fetch.rows}} }', "5"])(
     "says at once that it is no list: %s",
     async (items) => {
       await openLoop(items);
@@ -75,6 +76,19 @@ describe("a Loop's Items", () => {
   it("names the reference that lacks its quotes", async () => {
     await openLoop('["ana", {{trigger.name}}]');
     expect(problem()).toBe("Put quotes around {{trigger.name}}, or this isn't a list and a run fails here.");
+  });
+
+  it.each([
+    ['["ana", {{fetch.gone ?? "ben"}}]', '"{{fetch.gone ?? \\"ben\\"}}"'],
+    ['["ana", "{{fetch.gone ?? "ben"}}"]', '{{fetch.gone ?? \\"ben\\"}}'],
+  ])("says what to write for a ?? text, and that is a list with it once pasted: %s", async (items, instead) => {
+    const reference = '{{fetch.gone ?? "ben"}}';
+    const field = await openLoop(items);
+    expect(problem()).toBe(`Write ${reference} as ${instead}, or this isn't a list and a run fails here.`);
+    fireEvent.change(field, { target: { value: items.replace(reference, () => instead) } });
+    expect(problem()).toBeNull();
+    expect(JSON.parse(saved("items") as string)).toEqual(["ana", reference]);
+    expect(screen.getByTestId("ref-preview").textContent).toBe('→ ["ana", "ben"]');
   });
 
   it.each(["[{{fetch.rows}}]", " [ {{fetch.rows}} ]"])("says to take the brackets off a reference alone in them: %s", async (items) => {
@@ -116,6 +130,13 @@ describe("a name with a quote in it, picked from the list", () => {
     expect(problem()).toBeNull();
   });
 
+  it("is read with its \\ in a plain text, where a run does so too", async () => {
+    const parameters = { body: { type: "LONG_TEXT", label: "Body", required: true } };
+    vi.mocked(catalogEntryFor).mockResolvedValue({ type: "x", name: "X", parameters } as unknown as NodeTypeEntry);
+    await open({ node_type: "slack.send", parameters: { body: 'To {{fetch.say \\"hi\\"}}!' } }, "body");
+    expect(screen.getByTestId("ref-preview").textContent).toBe("→ To !");
+  });
+
   it("stands as it is where Items are that reference alone", async () => {
     await pickAt(await openLoop(""), 0);
     expect(saved("items")).toBe('{{fetch.say "hi"}}');
@@ -137,5 +158,6 @@ describe("a name with a quote in it, picked from the list", () => {
     await pickAt(field, at);
 
     expect(saved("body")).toEqual(kept);
+    expect(screen.getByTestId("ref-preview").textContent).toBe(`→ ${typeof text === "string" ? "[alert] Ana" : '{"to":"Ana"}'}`);
   });
 });

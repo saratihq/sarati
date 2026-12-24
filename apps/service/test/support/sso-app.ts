@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import request from 'supertest';
 
 import { AppModule } from '../../src/app.module';
@@ -60,10 +60,11 @@ export function snapshotEnv(): () => void {
   };
 }
 
-/** Boot the service on `databaseUrl` with exactly `env` on top of the e2e base; unlisted sign-in variables are unset. */
+/** Boot the service on `databaseUrl` with exactly `env` on top of the e2e base, and with what `stub` puts in place of a provider; unlisted sign-in variables are unset. */
 export async function bootSsoApp(
   databaseUrl: string,
   env: Record<string, string>,
+  stub: (module: TestingModuleBuilder) => TestingModuleBuilder = (module) => module,
 ): Promise<INestApplication> {
   for (const name of BOOT_VARS) delete process.env[name];
   Object.assign(process.env, {
@@ -78,7 +79,7 @@ export async function bootSsoApp(
     TRUST_PROXY_HOPS: '1',
     ...env,
   });
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  const moduleRef = await stub(Test.createTestingModule({ imports: [AppModule] })).compile();
   const app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
   configureApp(app);
   await app.init();

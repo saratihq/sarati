@@ -45,7 +45,7 @@ describe('failure emails in the service (e2e)', () => {
   it('are asked for every minute, one pass waiting at most and none repeated; a boot with FAILURE_EMAILS_PER_DAY=0 says so, forgets the counts and the emails, and keeps who turned them off', async () => {
     const first = await boot({});
     await first.logged(
-      'A workflow whose triggered runs fail is emailed about, at most 20 emails a day (FAILURE_EMAILS_PER_DAY)',
+      'A workflow whose triggered runs fail or whose trigger stops working is emailed about, at most 20 emails a day (FAILURE_EMAILS_PER_DAY)',
     );
     expect((await db.query(`SELECT cron FROM pgboss.schedule WHERE name = 'failure-emails'`)).rows).toEqual([
       { cron: '* * * * *' },

@@ -340,7 +340,8 @@ CREATE TABLE public.review_approvals (
     decision public.approvaldecision NOT NULL,
     comment text,
     created_at timestamp with time zone DEFAULT now(),
-    source_version_id uuid
+    source_version_id uuid,
+    nobody_else_could boolean DEFAULT false NOT NULL
 );
 
 
@@ -355,7 +356,11 @@ CREATE TABLE public.review_comments (
     author_id uuid NOT NULL,
     body text NOT NULL,
     node_id character varying(50),
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    made_by_kind character varying(20),
+    made_by_name character varying(120),
+    made_by_client_id character varying(2048),
+    CONSTRAINT review_comments_made_by_check CHECK ((made_by_kind IS NULL OR made_by_kind IN ('person', 'api_key', 'agent')) AND (COALESCE(made_by_kind, 'person') <> 'person' OR (made_by_name IS NULL AND made_by_client_id IS NULL)))
 );
 
 
@@ -465,6 +470,7 @@ CREATE TABLE public.runtime_runs (
     called_vars jsonb,
     started_by_kind character varying(20),
     started_by_id uuid,
+    started_by_name character varying(120),
     CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 
@@ -493,7 +499,8 @@ CREATE TABLE public.runtime_trigger_activations (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     materialized jsonb,
     webhook_url text,
-    held boolean DEFAULT false NOT NULL
+    held boolean DEFAULT false NOT NULL,
+    fault jsonb
 );
 
 
@@ -628,7 +635,11 @@ CREATE TABLE public.workflow_reviews (
     merged_version_id uuid,
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
-    last_test json
+    last_test json,
+    made_by_kind character varying(20),
+    made_by_name character varying(120),
+    made_by_client_id character varying(2048),
+    CONSTRAINT workflow_reviews_made_by_check CHECK ((made_by_kind IS NULL OR made_by_kind IN ('person', 'api_key', 'agent')) AND (COALESCE(made_by_kind, 'person') <> 'person' OR (made_by_name IS NULL AND made_by_client_id IS NULL)))
 );
 
 
@@ -667,7 +678,11 @@ CREATE TABLE public.workflow_versions (
     branch_id uuid,
     parent_id uuid,
     merge_parent_id uuid,
-    author_id uuid
+    author_id uuid,
+    made_by_kind character varying(20),
+    made_by_name character varying(120),
+    made_by_client_id character varying(2048),
+    CONSTRAINT workflow_versions_made_by_check CHECK ((made_by_kind IS NULL OR made_by_kind IN ('person', 'api_key', 'agent')) AND (COALESCE(made_by_kind, 'person') <> 'person' OR (made_by_name IS NULL AND made_by_client_id IS NULL)))
 );
 
 
@@ -1128,6 +1143,24 @@ CREATE INDEX ix_domain_events_type ON public.domain_events USING btree (type);
 
 
 --
+-- Name: ix_domain_events_named_actor; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_domain_events_named_actor ON public.domain_events USING btree (actor_user_id) WHERE (
+CASE
+    WHEN ((actor_type)::text = ANY ((ARRAY['api_key'::character varying, 'agent'::character varying])::text[])) THEN (payload ->> 'credential_id'::text)
+    ELSE NULL::text
+END IS NOT NULL);
+
+
+--
+-- Name: ix_domain_events_named_credential; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_domain_events_named_credential ON public.domain_events USING btree (((payload ->> 'user_id'::text))) WHERE (((type)::text = ANY ((ARRAY['agent.connected'::character varying, 'agent.disconnected'::character varying, 'api_key.created'::character varying, 'api_key.revoked'::character varying])::text[])) AND (subject_id IS NOT NULL));
+
+
+--
 -- Name: ix_idempotency_keys_created_at; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1233,6 +1266,13 @@ CREATE INDEX ix_runtime_runs_user_started ON public.runtime_runs USING btree (us
 
 
 --
+-- Name: ix_runtime_runs_named_starter; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_named_starter ON public.runtime_runs USING btree (user_id) WHERE ((started_by_kind)::text <> 'person'::text AND started_by_id <> user_id);
+
+
+--
 -- Name: ix_runtime_runs_workflow_started; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1314,6 +1354,20 @@ CREATE INDEX ix_users_deleted ON public.users USING btree (deleted_at) WHERE (de
 --
 
 CREATE INDEX ix_workflow_branches_wf ON public.workflow_branches USING btree (workflow_id);
+
+
+--
+-- Name: ix_review_comments_named_maker; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_review_comments_named_maker ON public.review_comments USING btree (author_id) WHERE (COALESCE(made_by_name, made_by_client_id) IS NOT NULL);
+
+
+--
+-- Name: ix_workflow_reviews_named_maker; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_workflow_reviews_named_maker ON public.workflow_reviews USING btree (author_id) WHERE (COALESCE(made_by_name, made_by_client_id) IS NOT NULL);
 
 
 --
@@ -2277,12 +2331,14 @@ CREATE TABLE public.failure_alerts (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     workflow_id uuid NOT NULL,
     environment_id uuid NOT NULL,
-    failures integer NOT NULL,
-    first_failed_at timestamp with time zone NOT NULL,
-    last_failed_at timestamp with time zone NOT NULL,
-    last_run_id character varying(200) NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    first_failed_at timestamp with time zone,
+    last_failed_at timestamp with time zone,
+    last_run_id character varying(200),
     emails integer DEFAULT 0 NOT NULL,
     next_email_at timestamp with time zone DEFAULT now() NOT NULL,
+    trigger_trouble jsonb,
+    trigger_ended_at timestamp with time zone,
     CONSTRAINT failure_alerts_pkey PRIMARY KEY (id),
     CONSTRAINT uq_failure_alerts_workflow_environment UNIQUE (workflow_id, environment_id),
     CONSTRAINT failure_alerts_workflow_id_fkey FOREIGN KEY (workflow_id) REFERENCES public.workflows(id) ON DELETE CASCADE,
@@ -2308,6 +2364,7 @@ CREATE TABLE public.failure_emails (
     tried_at timestamp with time zone,
     settled_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    trigger_trouble jsonb,
     CONSTRAINT failure_emails_pkey PRIMARY KEY (id),
     CONSTRAINT failure_emails_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL
 );

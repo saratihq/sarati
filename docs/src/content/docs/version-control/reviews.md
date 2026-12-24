@@ -57,14 +57,15 @@ to the branch, press **Show the changes** on the card first. It checks the workf
 with an API key, this check takes `connection:read` as well as `workflow:read`, since it reads your
 accounts. A refused AI Agent tool is handed back to its agent as the tool's result, so the agent may
 carry on without it. An environment with no account for one of those apps, whose account can't run
-the step, or whose account for it isn't active, is refused outright rather than run:
+the step, or whose account for it no longer works, is refused outright rather than run:
 
-> production has no gmail account assigned, so "Email me the report" can't run there — assign one
-> under Integrations → Environments, or test on Default (your connections)
+> production has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of
+> the workspace picks one of their own under Integrations → Environments. Or test on Default (your
+> connections).
 
-> production's gmail account isn't active, so "Email me the report" can't run there — its owner
-> tests it under Integrations once it works again, or an owner reassigns the slot under Integrations →
-> Environments, or test on Default (your connections)
+> The Gmail account for production no longer works, so "Email me the report" can't run there. An owner
+> or admin of the workspace connects Gmail again and picks that account under Integrations →
+> Environments. Or test on Default (your connections).
 
 **From v0.2.40 on**, only the versions on the card are run. If either branch has changed since you
 opened the review, nothing runs, and the card reloads with the new changes.
@@ -75,9 +76,8 @@ branch has moved on:
 
 ```
 ✓ Passed     Tested your-branch v1 against main v2 · just now
-fetch_top_stories · count         45 → 7
-fetch_top_stories · stories[7]    {…} → not set
-fetch_top_stories · stories[8]    {…} → not set
+Fetch Top Stories · count           25 → 10
+Fetch Top Stories · stories[10…24]  15 entries removed
 ```
 
 :::caution
@@ -114,8 +114,9 @@ counts:
 **From v0.2.39 on**, a decision that no longer counts stays on the card in grey, with the reason. An
 approved review whose approval is out of date reads **approval out of date** instead of **approved**.
 
-**You cannot approve your own review while there is anyone else in the workspace.** Working alone,
-you can — otherwise a solo instance could never merge anything.
+**You can't approve your own review while somebody else in the workspace could.** Viewers don't count, as
+they can't approve. Working alone you can, otherwise you could never merge anything. You can always
+request changes.
 
 An approval covers the version it was given on. Into a protected branch, a commit to your branch
 after approval needs approving again — the card says *Approved before the latest changes*, and

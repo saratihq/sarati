@@ -15,13 +15,14 @@ import { Allow, IsBoolean, IsInt, IsObject, IsOptional, IsString, Max, Min } fro
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
+import { makerOf } from '../auth/made-by';
 import { requirePrincipal } from '../auth/principal';
 import { isIdShape } from '../database/ids';
 import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
 import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
-import { dryRunFor, ONLY_THEIR_KEYS_RUNS, runAccessOf, starterOf, type RunAccess } from './run-access';
+import { dryRunFor, ONLY_THEIR_KEYS_RUNS, runAccessOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
 import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
 import type { TeamRunTold } from './team-run-view';
@@ -235,7 +236,7 @@ export class RunsController {
       source,
       initialScope: body.trigger_payload ? { trigger: body.trigger_payload } : undefined,
       authored: true,
-      startedBy: starterOf(principal),
+      startedBy: makerOf(principal),
     };
   }
 
@@ -252,7 +253,7 @@ export class RunsController {
       source: 'api',
       dryRun: dryRunFor(principal, body.dry_run),
       authored: true,
-      startedBy: starterOf(principal),
+      startedBy: makerOf(principal),
     });
   }
 

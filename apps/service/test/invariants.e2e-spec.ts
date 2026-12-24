@@ -1303,18 +1303,18 @@ describe('domain invariants (the constitution)', () => {
     // An empty slot refuses before the action, naming the environment even from its id alone.
     gmailSearches.length = 0;
     await expect(run(doc(), { environmentId: emptyEnv, orgId: org })).rejects.toThrow(
-      /^inv18-empty has no gmail account assigned, so "Find mail to me" can't run there/,
+      /^inv18-empty has no Gmail account yet, so "Find mail to me" can't run there/,
     );
 
     // Two accounts and none chosen: refused naming the step — never a guess.
     await gmail(runner, 'tok-runner-2');
     await expect(run(doc())).rejects.toThrow(
-      'Step "Find mail to me" has no gmail account chosen and you have 2 active gmail accounts — pick one on the step',
+      'Step "Find mail to me" has no Gmail account chosen and you have 2 active Gmail accounts — pick one on the step',
     );
 
     // A chosen account that isn't the runner's is refused — never swapped for one of theirs.
     await expect(run(doc(slot.id))).rejects.toThrow(
-      `Step "Find mail to me" runs as a gmail account that no longer exists or isn't yours`,
+      `Step "Find mail to me" runs as a Gmail account that no longer exists or isn't yours`,
     );
     expect(gmailSearches).toEqual([]);
 

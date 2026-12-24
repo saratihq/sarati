@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { makerOf } from '../auth/made-by';
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -17,10 +18,14 @@ import { ReviewTestResultEntity } from '../database/entities/review-test-result.
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { now } from '../database/ids';
-import { type NamedEnvironment, slotRefusalError, stepsRefusedIn } from '../environments/env-slot-preflight';
+import {
+  type NamedEnvironment,
+  placeOf,
+  slotRefusalError,
+  stepsRefusedIn,
+} from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
-import { starterOf } from '../runs/run-access';
 import { isRunCancelled, RunsService } from '../runs/runs.service';
 import { assertHeadShown, isDecisiveTest, isNewerTest, type ShownHeads } from '../workflows/branch.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
@@ -143,7 +148,8 @@ export class ReviewTestService {
     if (environment) {
       const refused = await stepsRefusedIn(headIr, environment, this.connections);
       if (refused.length > 0) {
-        throw slotRefusalError(environment, refused, ', or test on Default (your connections)');
+        const place = await placeOf(environment, this.connections);
+        throw slotRefusalError(place, refused, [], 'Or test on Default (your connections).');
       }
     }
     const payload =
@@ -276,7 +282,7 @@ export class ReviewTestService {
           environmentId: environment?.id ?? null,
           orgId: wf.orgId,
           initialScope: payload !== undefined ? { trigger: payload } : undefined,
-          startedBy: starterOf(opts.principal),
+          startedBy: makerOf(opts.principal),
         },
       })),
     );

@@ -233,12 +233,12 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         blocked({
           reason: "inactive",
           message:
-            "Step \"Email me the report\" runs as a gmail account that isn't active — pick another of your gmail accounts on the step",
+            "Step \"Email me the report\" runs as a Gmail account that isn't active — pick another of your Gmail accounts on the step",
         }),
       ],
     });
     renderRunnable();
-    expect(await screen.findByTestId("test-readiness")).toHaveTextContent("isn't active — pick another of your gmail accounts");
+    expect(await screen.findByTestId("test-readiness")).toHaveTextContent("isn't active — pick another of your Gmail accounts");
     expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
@@ -252,7 +252,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         blocked({
           reason: "empty_slot",
           message:
-            'production has no gmail account assigned, so "Email me the report" can\'t run there — an owner assigns one under Integrations → Environments',
+            'production has no Gmail account yet, so "Email me the report" can\'t run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.',
         }),
       ],
     });
@@ -260,7 +260,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
 
     const box = await screen.findByTestId("test-readiness");
     expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
-    expect(box).toHaveTextContent(/^production has no gmail account assigned/);
+    expect(box).toHaveTextContent(/^production has no Gmail account yet/);
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
   });
 
@@ -271,17 +271,17 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         blocked({
           reason: "wrong_app",
           message:
-            'Step "Email me the report" runs as an account for slack, not gmail — pick one of your gmail accounts on the step',
+            'Step "Email me the report" runs as an account for Slack, not Gmail — pick one of your Gmail accounts on the step',
         }),
       ],
     });
     renderRunnable();
-    expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs as an account for slack, not gmail");
+    expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs as an account for Slack, not Gmail");
     expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
 
-  it("names an environment whose account isn't active, sends it to Integrations, and holds the run", async () => {
+  it("names an environment whose account no longer works, sends it to Integrations, and holds the run", async () => {
     renderRunnable();
     await screen.findByRole("button", { name: "Test this branch" });
     getReviewTestReadiness.mockResolvedValue({
@@ -290,13 +290,13 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         blocked({
           reason: "inactive_slot",
           message:
-            'production\'s gmail account isn\'t active, so "Email me the report" can\'t run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments',
+            'The Gmail account for production no longer works, so "Email me the report" can\'t run there. An owner or admin of the workspace connects Gmail again and picks that account under Integrations → Environments.',
         }),
       ],
     });
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "env-prod" } });
 
-    expect(await screen.findByTestId("test-readiness")).toHaveTextContent(/^production's gmail account isn't active/);
+    expect(await screen.findByTestId("test-readiness")).toHaveTextContent(/^The Gmail account for production no longer works/);
     expect(screen.getByRole("link", { name: "Open Integrations" })).toHaveAttribute("href", "/integrations");
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
   });
@@ -310,21 +310,21 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
           app: "slack",
           reason: "needs_managed",
           message:
-            'Step "Remind me" runs as an account that uses its own credentials, and it runs only on a one-click (managed) slack account — pick one on the step, or connect one under Integrations',
+            'Step "Remind me" runs as an account that uses its own credentials, and it runs only on a one-click (managed) Slack account — pick one on the step, or connect one under Integrations',
         }),
       ],
     });
     renderRunnable();
-    expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs only on a one-click (managed) slack account");
+    expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs only on a one-click (managed) Slack account");
     expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Integrations" })).toHaveAttribute("href", "/integrations");
   });
 
   it.each([
-    ["wrong_app_slot", 'production\'s gmail account is for slack, so "Email me the report" can\'t run there — an owner assigns a gmail account under Integrations → Environments'],
+    ["wrong_app_slot", 'The Gmail account for production is for Slack, so "Email me the report" can\'t run there. An owner or admin of the workspace picks a Gmail account of their own under Integrations → Environments.'],
     [
       "needs_managed_slot",
-      'production\'s gmail account uses its own credentials, and "Email me the report" runs only on a one-click (managed) one, so it can\'t run there — an owner assigns a one-click gmail account under Integrations → Environments',
+      'The Gmail account for production uses its own credentials, and "Email me the report" runs only on a one-click (managed) one, so it can\'t run there. An owner or admin of the workspace picks a one-click Gmail account of their own under Integrations → Environments.',
     ],
   ] as const)("names an environment whose account can't run a step (%s), sends it to Integrations, and holds the run", async (reason, message) => {
     renderRunnable();
@@ -347,7 +347,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         blocked({
           reason: "empty_slot",
           message:
-            'production has no gmail account assigned, so "Email me the report" can\'t run there — an owner assigns one under Integrations → Environments',
+            'production has no Gmail account yet, so "Email me the report" can\'t run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.',
         }),
       ],
     });

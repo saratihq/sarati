@@ -16,6 +16,8 @@ export interface DropdownResolution {
   parameters: Record<string, unknown>;
   /** One line per value rewritten or left unmatched — surfaced so the agent can self-correct. */
   notes: string[];
+  /** Those of `notes` on a value that is none of the options. */
+  unmatched: string[];
 }
 
 /** Prop kinds whose value must come from an option set. */
@@ -62,6 +64,7 @@ export async function resolveDropdownParams(
 ): Promise<DropdownResolution> {
   const resolved = { ...parameters };
   const notes: string[] = [];
+  const unmatched: string[] = [];
 
   for (const [key, value] of Object.entries(parameters)) {
     const def = schema[key];
@@ -81,9 +84,11 @@ export async function resolveDropdownParams(
       resolved[key] = match.value;
       notes.push(`${key}: "${value}" is the label of "${String(match.value)}" — stored the value.`);
     } else {
-      notes.push(`${key}: "${value}" is not one of the options (${sampleLabels(options)}).`);
+      const note = `${key}: "${value}" is not one of the options (${sampleLabels(options)}).`;
+      notes.push(note);
+      unmatched.push(note);
     }
   }
 
-  return { parameters: resolved, notes };
+  return { parameters: resolved, notes, unmatched };
 }

@@ -3,7 +3,8 @@ import { repairDocumentLayout } from '../compose/apply-ops';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import { isTeamKey, recordedKindOf, type Principal } from '../auth/principal';
+import { authorshipOf } from '../auth/made-by';
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { newId, now } from '../database/ids';
@@ -35,10 +36,8 @@ export interface CommitInput {
   workflowIr?: Record<string, unknown> | null;
   branchName: string;
   commitMessage: string | null;
-  author: string | null;
-  actorId: string | null;
-  /** The caller — every bearer-facing call site passes it; a non-interactive one (API key: CI, an MCP agent) must then send `baseVersionId`. */
-  principal?: Principal;
+  /** Who the version is made by; a non-interactive caller (API key: CI, an MCP agent) must send `baseVersionId`. */
+  principal: Principal;
   /** Optimistic-concurrency token: the head the client edited from; a moved branch is a 409, never a silent clobber. Omitted → no guard. */
   baseVersionId?: string | null;
   /** The first version of the workflow this caller is creating: there is nothing yet to propose it against. */
@@ -63,8 +62,8 @@ interface CommitConflict {
 }
 
 /** Refuses a key or agent of a team workspace the branch people work from, protected or not, and any its person didn't make: it may only propose. */
-function assertMayChange(principal: Principal | undefined, branch: WorkflowBranchEntity): void {
-  if (!principal || !isTeamKey(principal)) return;
+function assertMayChange(principal: Principal, branch: WorkflowBranchEntity): void {
+  if (!isTeamKey(principal)) return;
   if (branch.isDefault) {
     throw new DomainError(
       `The API keys and agents of a team workspace can't change '${branch.name}' themselves — create a branch, commit there, and open a review`,
@@ -327,7 +326,7 @@ export class VersionsWriteService {
     }
 
     // Demanded HERE because the same key is a bearer on this route AND on the tool wrapping it.
-    if (branch.headVersionId && input.principal?.kind === 'api_key' && !input.baseVersionId) {
+    if (branch.headVersionId && input.principal.kind === 'api_key' && !input.baseVersionId) {
       throw new DomainError(BASE_VERSION_REQUIRED, 400, { code: 'base_version_id_required' });
     }
 
@@ -356,8 +355,6 @@ export class VersionsWriteService {
       workflowJson: irData,
       workflowIr: irData,
       commitMessage: input.commitMessage,
-      author: input.author,
-      actorId: input.actorId,
       principal: input.principal,
       eventType: 'workflow.committed',
     });
@@ -411,7 +408,7 @@ export class VersionsWriteService {
     workflowId: string,
     versionNumber: number,
     branchName: string | null,
-    actorId: string | null,
+    actor: Principal,
   ): Promise<Record<string, unknown>> {
     // One version-resolution site (invariant #1): an ambiguous bare number raises here too, never rolls
     // back whichever branch Postgres happened to return.
@@ -467,8 +464,7 @@ export class VersionsWriteService {
         workflowJson: target.workflowJson,
         workflowIr: target.workflowIr,
         commitMessage: `Rollback to v${versionNumber}`,
-        author: null,
-        actorId,
+        principal: actor,
         eventType: 'workflow.rolled_back',
         // A rollback deliberately stores no ir_diff.
         skipIrDiff: true,
@@ -558,7 +554,7 @@ export class VersionsWriteService {
         await this.envPointers.setPointer(em, wf.id, production, target.id);
         await this.events.emit(em, {
           orgId: wf.orgId,
-          actorUserId: actor.user.id,
+          by: actor,
           type: opts.eventType,
           subjectType: 'workflow',
           subjectId: wf.id,
@@ -584,9 +580,7 @@ export class VersionsWriteService {
       workflowJson: Record<string, unknown>;
       workflowIr: Record<string, unknown> | null;
       commitMessage: string | null;
-      author: string | null;
-      actorId: string | null;
-      principal?: Principal;
+      principal: Principal;
       eventType: string;
       parentOverride?: string | null;
       skipIrDiff?: boolean;
@@ -629,8 +623,7 @@ export class VersionsWriteService {
       irDiff: irDiffData,
       // Precedence: the user's words > a summary of the diff > nothing. Never numbered boilerplate.
       commitMessage: args.commitMessage ?? summary,
-      author: args.author,
-      authorId: args.author === null ? null : args.actorId,
+      ...authorshipOf(args.principal),
       branchId: branch.id,
       parentId: args.parentOverride !== undefined ? args.parentOverride : branch.headVersionId,
       createdAt: now(),
@@ -644,18 +637,15 @@ export class VersionsWriteService {
     // Save ≠ Live: a commit advances the branch head + `latest` but NEVER the live pointer —
     // going live is the explicit Publish act (brand-new workflows excepted, which go live on create).
 
-    const credential = args.principal?.kind === 'api_key' ? args.principal : null;
     await this.events.emit(em, {
       orgId: wf.orgId,
-      actorUserId: args.actorId,
-      actorType: credential ? recordedKindOf(credential) : 'user',
+      by: args.principal,
       type: args.eventType,
       subjectType: 'version',
       subjectId: version.id,
       payload: eventPayloadOf(wf, {
         branch: branch.name,
         version_number: nextVersion,
-        ...(credential ? { credential_id: credential.id } : {}),
       }),
     });
     return version;

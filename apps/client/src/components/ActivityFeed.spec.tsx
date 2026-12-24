@@ -90,6 +90,12 @@ beforeEach(() => {
   vi.mocked(api.getWorkflow).mockResolvedValue({ org_id: "org-a" } as never);
 });
 
+/** The button, once the page lets it be pressed. */
+const ready = async (name: string) => {
+  await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+  return screen.getByRole("button", { name });
+};
+
 describe("ActivityFeed review card", () => {
   it("shows a review's whole title, and wraps the line under it, at every width", async () => {
     vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, author_name: "Ada" }] });
@@ -99,6 +105,36 @@ describe("ActivityFeed review card", () => {
     expect(title).toHaveClass("min-w-0", "wrap-anywhere");
     expect(title).not.toHaveClass("truncate");
     expect(screen.getByText("by Ada").parentElement).toHaveClass("flex-wrap", "wrap-anywhere");
+  });
+
+  it("names the key or agent after its person, on a version, a review and a comment, and nothing more for a person or an unrecorded maker", async () => {
+    const key = { kind: "api_key", name: "Nightly CI", client_id: null } as const;
+    const agent = { kind: "agent", name: null, client_id: "https://agent.example/client.json" } as const;
+    const nameless = { kind: "agent", name: null, client_id: "8b1f2d0e" } as const;
+    const person = { kind: "person", name: null, client_id: null } as const;
+    const version = (n: number, made_by: api.MadeBy | null) => ({ id: `v${n}`, version_number: n, workflow_json: {}, author: `Ada ${n}`, made_by });
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf",
+      env_pointers: [],
+      versions: [version(3, key), version(2, person), version(1, null)],
+    });
+    const byAgent = { ...review, author_name: "Maya", made_by: agent };
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [byAgent] });
+    vi.mocked(api.getReview).mockResolvedValue({
+      ...approvedDetail,
+      ...byAgent,
+      comments: [{ id: "c1", body: "Looks good", author_name: "Bo", made_by: nameless, created_at: "2026-10-08T10:00:00.000Z" }] as never,
+    });
+    vi.mocked(api.getVersionDiff).mockReturnValueOnce(new Promise(() => {}));
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+
+    const line = (text: RegExp): string | null => screen.getByText((_, el) => text.test(el?.textContent ?? "") && !Array.from(el!.children).some((c) => text.test(c.textContent ?? ""))).textContent;
+    expect(await screen.findByText("Looks good")).toBeInTheDocument();
+    expect(line(/^by Maya/)).toBe("by Maya via Agent agent.example");
+    expect(line(/^by Ada 3/)).toBe("by Ada 3 via Key Nightly CI");
+    expect(line(/^by Ada 2/)).toBe("by Ada 2");
+    expect(line(/^by Ada 1/)).toBe("by Ada 1");
+    expect(screen.getByText("Bo").parentElement).toHaveTextContent(/^Bo via Agent(?! agent)/);
   });
 
   it.each([
@@ -482,8 +518,8 @@ describe("ActivityFeed promote menu", () => {
     await user.keyboard("{Enter}");
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(menu).toHaveFocus();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(menu).toHaveFocus());
   });
 
   it("promotes to the environment it lists by its id", async () => {
@@ -792,6 +828,15 @@ describe("ActivityFeed merges what it showed", () => {
     ]);
   });
 
+  it("shows a deletion's conflict with the step the answer says it leaves alone", async () => {
+    const deletion = { ...conflict, node_id: "check", node_name: "Check", kind: "edit_delete" as const, field_path: null, deleted_on: "source" as const };
+    const mail = { node_id: "mail", node_name: "Tell Maya", from: ["check"], unless_picked: [] };
+    vi.mocked(api.mergeReview).mockResolvedValueOnce({ ...conflicts, conflicts: [deletion], steps_left_alone: [mail] });
+    const { user } = show("main");
+    await press(user, "Merge");
+    expect(await screen.findByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent('"Tell Maya" then has nothing before it and runs on every start.');
+  });
+
   it("a branch's merge sends its newest version on the page, then the ones its conflicts were read from", async () => {
     vi.mocked(api.mergeBranch).mockResolvedValueOnce(conflicts).mockResolvedValueOnce({ status: "merged" });
     const { user } = show("lane");
@@ -834,7 +879,7 @@ describe("ActivityFeed merges what it showed", () => {
     await press(user, button);
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(screen.getByText(/has changed since you loaded it/)).toBeInTheDocument();
+    expect(await screen.findByText(/has changed since you loaded it/)).toBeInTheDocument();
   });
 
   it("closes the resolver when a branch moves under it: its picks were made on other versions", async () => {
@@ -844,8 +889,8 @@ describe("ActivityFeed merges what it showed", () => {
     await complete(user);
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(screen.queryByText("Resolve merge conflicts")).not.toBeInTheDocument();
-    expect(screen.getByText(/has changed since you loaded it/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Resolve merge conflicts")).not.toBeInTheDocument());
+    expect(await screen.findByText(/has changed since you loaded it/)).toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("Couldn't merge", moved.message);
   });
 });
@@ -854,7 +899,7 @@ describe("ActivityFeed tests what it showed", () => {
   const press = async (user: ReturnType<typeof userEvent.setup>) => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Test this branch" }));
-    await user.click(screen.getByRole("button", { name: "Run test" }));
+    await user.click(await screen.findByRole("button", { name: "Run test" }));
   };
   const show = () => {
     vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
@@ -886,7 +931,7 @@ describe("ActivityFeed tests what it showed", () => {
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(vi.mocked(api.testReviewBranch).mock.calls).toEqual([["wf", "r1", { source: "v-lane-2", target: "v-main" }, {}]]);
-    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("Couldn't test this branch", reason);
 
     await press(user);
@@ -930,6 +975,7 @@ describe("ActivityFeed keeps the versions a person read", () => {
     vi.mocked(api.getReview).mockResolvedValue(detail);
     const { rerender } = render(feed());
     await vi.waitFor(() => expect(shownDiffs()).toEqual([["v-main", "v-lane-2"]]));
+    await waitFor(() => expect(within(changes()).queryByLabelText(/loading/i)).not.toBeInTheDocument());
     return { user: userEvent.setup(), refresh: () => rerender(feed(1)) };
   };
 
@@ -1203,39 +1249,58 @@ describe("ActivityFeed protected merges", () => {
       <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId="r1" />,
     );
 
-    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    await user.click(await ready("Approve"));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(api.approveReview).toHaveBeenCalledWith("wf", "r1", "approved", undefined, "v-lane-2");
-    expect(screen.getByText(/has changed since you loaded this review/)).toBeInTheDocument();
+    expect(await screen.findByText(/has changed since you loaded this review/)).toBeInTheDocument();
   });
 
   it.each([
-    [[{ reviewer_name: "Maya", is_author: false, is_you: false }], "Maya asked for changes — their approval clears it."],
+    [[{ reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false }], "Maya asked for changes — their approval clears it."],
     [
       [
-        { reviewer_name: "Maya", is_author: false, is_you: false },
-        { reviewer_name: "Ben", is_author: false, is_you: false },
-        { reviewer_name: "Ana", is_author: true, is_you: false },
+        { reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false },
+        { reviewer_name: "Ben", is_author: false, cleared_by_others: false, is_you: false },
+        { reviewer_name: "Ana", is_author: true, cleared_by_others: true, is_you: false },
       ],
       "Maya and Ben asked for changes — each clears theirs by approving.",
     ],
     [
-      [{ reviewer_name: "Ana", is_author: true, is_you: false }],
+      [{ reviewer_name: "Ana", is_author: true, cleared_by_others: true, is_you: false }],
       "Ana asked for changes on their own review — the next approval clears it.",
     ],
-    [[{ reviewer_name: null, is_author: false, is_you: false }], "Someone asked for changes — their approval clears it."],
-    [[{ reviewer_name: "Maya", is_author: false, is_you: true }], "You asked for changes — your approval clears it."],
+    [[{ reviewer_name: null, is_author: false, cleared_by_others: false, is_you: false }], "Someone asked for changes — their approval clears it."],
+    [[{ reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: true }], "You asked for changes — your approval clears it."],
     [
       [
-        { reviewer_name: "Maya", is_author: false, is_you: false },
-        { reviewer_name: "Ben", is_author: false, is_you: true },
+        { reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false },
+        { reviewer_name: "Ben", is_author: false, cleared_by_others: false, is_you: true },
       ],
       "You and Maya asked for changes — each clears theirs by approving.",
     ],
     [
-      [{ reviewer_name: "Ana", is_author: true, is_you: true }],
+      [{ reviewer_name: "Ana", is_author: true, cleared_by_others: true, is_you: true }],
       "You asked for changes on your own review — the next approval clears it.",
+    ],
+    [
+      [{ reviewer_name: "Sam", is_author: true, cleared_by_others: false, is_you: false }],
+      "Sam asked for changes — their approval clears it.",
+    ],
+    [
+      [{ reviewer_name: "Priya", is_author: false, cleared_by_others: true, is_you: true }],
+      "You asked for changes on your own work — the next approval clears it.",
+    ],
+    [
+      [{ reviewer_name: "Priya", is_author: false, cleared_by_others: true, is_you: false }],
+      "Priya asked for changes on their own work — the next approval clears it.",
+    ],
+    [
+      [
+        { reviewer_name: "Priya", is_author: false, cleared_by_others: true, is_you: false },
+        { reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false },
+      ],
+      "Maya asked for changes — their approval clears it.",
     ],
   ])("says who asked for changes and what clears it, and offers no merge: %j", async (changes_requested_by, note) => {
     vi.mocked(api.getReview).mockResolvedValue({
@@ -1283,7 +1348,7 @@ describe("ActivityFeed protected merges", () => {
       <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId="r1" />,
     );
 
-    await user.click(await screen.findByRole("button", { name: button }));
+    await user.click(await ready(button));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(...said);
@@ -1434,7 +1499,7 @@ describe("ActivityFeed says why a press was refused", () => {
     if (confirm) await confirmWith(user, confirm);
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(title, reason));
-    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledOnce();
   });
 
@@ -1559,5 +1624,20 @@ describe("ActivityFeed on an approval that no longer counts", () => {
     expect(counts).not.toHaveTextContent("no longer counts");
     expect(within(counts).getByText("approved")).toHaveStyle({ color: "var(--orchestr-success)" });
     expect(within(row).getByText("approved")).toHaveStyle({ color: "var(--orchestr-ink-subtle)" });
+  });
+
+  it("says of an approval given where every rule stops everybody that everybody’s work is in it, and nothing of any other", async () => {
+    const approval = { id: "a1", reviewer_name: "Priya", decision: "approved", created_at: null, lapsed: null };
+    vi.mocked(api.getReview).mockResolvedValue({
+      ...approvedDetail,
+      approvals: [
+        { ...approval, nobody_else_could: true },
+        { ...approval, id: "a2", reviewer_name: "Ben", nobody_else_could: false },
+      ] as api.ReviewApproval[],
+    });
+    show("r1");
+
+    expect((await screen.findByText("Priya")).parentElement!).toHaveTextContent("everybody’s work is in it");
+    expect(screen.getByText("Ben").parentElement!).not.toHaveTextContent("everybody’s work");
   });
 });

@@ -3,7 +3,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 
 import { errorMessage } from '../common/error-message';
-import { wholeJson } from '../common/whole-json';
+import { nameSaid } from '../common/said';
+import { cutText, whole, wholeJson } from '../common/whole-json';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -23,12 +24,8 @@ import { planRefusal } from './plan-size';
 import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
-import type {
-  RunSource,
-  RunStarterKind,
-  RuntimeRunStatus,
-  RuntimeStepKind,
-} from '../database/entities/runtime-run.entity';
+import type { Maker } from '../database/entities/made-by';
+import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
 /** Per-VALUE storage cap: a value whose JSON is longer is stored as a {@link TruncatedValue}. */
 const MAX_STORED_JSON_CHARS = 16_000;
@@ -98,7 +95,7 @@ function workspaceSql(workflowParam: string, orgParam: string): string {
 }
 
 // SQL for who started a run: a called run's caller's, read in the insert, so a call made again after a crash records the same.
-function starterSql(column: 'started_by_kind' | 'started_by_id', param: string): string {
+function starterSql(column: 'started_by_kind' | 'started_by_id' | 'started_by_name', param: string): string {
   return `CASE WHEN $13::varchar IS NULL THEN ${param}
                     ELSE (SELECT caller.${column} FROM runtime_runs caller WHERE caller.id = $13) END`;
 }
@@ -146,12 +143,6 @@ export function truncatedValueOf(stored: unknown): TruncatedValue | null {
   return shaped ? (marker as TruncatedValue) : null;
 }
 
-/** Who or what started a run: a person signed in, or the key or agent's connection that acted for them. */
-export interface RunStarter {
-  kind: RunStarterKind;
-  id: string;
-}
-
 /** Provenance a run record carries beyond the plan itself. */
 export interface RunStartMeta {
   /** The workflow this run executes (manual from-ir / workflow-bound trigger fires). */
@@ -177,7 +168,7 @@ export interface RunStartMeta {
   /** The variables the run was given, by name; none for one that uses none. */
   vars?: Record<string, VariableValue> | null;
   /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
-  startedBy?: RunStarter | null;
+  startedBy?: Maker | null;
 }
 
 /** What follows a failed try of a step. */
@@ -417,13 +408,14 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
                ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
-               ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')})
+               ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')},
+               ${starterSql('started_by_name', '$22::varchar')})
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -434,7 +426,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               parent_run_id = EXCLUDED.parent_run_id, parent_step_key = EXCLUDED.parent_step_key,
               org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL, failure_counted = false,
               vars = EXCLUDED.vars,
-              started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id
+              started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id,
+              started_by_name = EXCLUDED.started_by_name
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -455,12 +448,13 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           meta?.parentRunId ?? null,
           meta?.parentStepKey ?? null,
           meta?.orgId ?? null,
-          error,
+          whole(error),
           REFUSED_RUN_ERROR_PREFIX,
           limits ? JSON.stringify(limits) : null,
           meta?.vars ? JSON.stringify(meta.vars) : null,
           meta?.startedBy?.kind ?? null,
           meta?.startedBy?.id ?? null,
+          meta?.startedBy?.name ?? null,
         ],
       ],
       failOpen,
@@ -514,7 +508,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now())
         WHERE run_id = $1 AND step_key = $2
         RETURNING kind, waiting_topic, claimed_at IS NOT NULL AS claimed`,
-      [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), error],
+      [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), whole(error)],
     ]);
     // A wait or claim still set here lost its resume write; recording it now credits a decision the step took.
     const step = finished?.[0][0];
@@ -551,7 +545,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_run_steps
           SET attempts = $3, failed_tries = $3, next_try_at = now() + $4 * interval '1 millisecond', error = $5
         WHERE run_id = $1 AND step_key = $2`,
-      [scopedRunId, stepKey, tries, againInMs, error],
+      [scopedRunId, stepKey, tries, againInMs, whole(error)],
     ]);
   }
 
@@ -579,7 +573,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   async stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void> {
     await this.write('stepWarnings', scopedRunId, [
       `UPDATE runtime_run_steps SET warnings = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
-      [scopedRunId, stepKey, JSON.stringify(warnings)],
+      [scopedRunId, stepKey, wholeJson(warnings)],
     ]);
   }
 
@@ -649,7 +643,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_runs
           SET status = $2, outputs = CAST($3 AS json), error = $4, finished_at = now(), ${CLEAR_SLOT}
         WHERE id = $1 AND status <> 'cancelled' AND NOT ${LIMIT_ENDED}`,
-      [scopedRunId, error === null ? 'completed' : 'error', cappedOutputsJson(outputs), error],
+      [scopedRunId, error === null ? 'completed' : 'error', cappedOutputsJson(outputs), whole(error)],
     ]);
     await this.clearWaits('runFinished', scopedRunId);
   }
@@ -667,7 +661,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_run_steps
           SET error = CASE WHEN EXISTS (SELECT 1 FROM runtime_runs WHERE id = $1 AND ${LIMIT_ENDED}) THEN $4 ELSE $3 END
         WHERE run_id = $1 AND error = $2`,
-      [scopedRunId, unwindError, CANCELLED_STEP_ERROR, STOPPED_STEP_ERROR],
+      [scopedRunId, whole(unwindError), CANCELLED_STEP_ERROR, STOPPED_STEP_ERROR],
     ]);
   }
 
@@ -942,7 +936,8 @@ export async function rearmUnstarted(
             review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL,
             failure_counted = false, ${CLEAR_SLOT},
             started_by_kind = CASE WHEN parent_run_id IS NULL THEN $12::varchar ELSE started_by_kind END,
-            started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END
+            started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END,
+            started_by_name = CASE WHEN parent_run_id IS NULL THEN $14::varchar ELSE started_by_name END
       WHERE id = $1 AND status IN ('error', 'running') AND NOT dry_run AND ${NO_STEP}
         AND workflow_id IS NOT DISTINCT FROM $8 AND environment_id IS NOT DISTINCT FROM $9`,
     [
@@ -959,6 +954,7 @@ export async function rearmUnstarted(
       meta.vars ? JSON.stringify(meta.vars) : null,
       meta.startedBy?.kind ?? null,
       meta.startedBy?.id ?? null,
+      meta.startedBy?.name ?? null,
     ],
   );
   return rearmed === 1;
@@ -969,7 +965,7 @@ export async function refuseUnstarted(em: EntityManager, scopedRunId: string, re
   await em.query(
     `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), ${CLEAR_SLOT}
       WHERE id = $1 AND status = 'running' AND ${NO_STEP}`,
-    [scopedRunId, `${REFUSED_RUN_ERROR_PREFIX}${reason}`],
+    [scopedRunId, whole(`${REFUSED_RUN_ERROR_PREFIX}${reason}`)],
   );
 }
 
@@ -1053,7 +1049,7 @@ export async function clearStepWaits(em: EntityManager, scopedRunId: string): Pr
 
 function planIdOf(plan: unknown): string {
   const id = plan !== null && typeof plan === 'object' ? (plan as { id?: unknown }).id : undefined;
-  return (typeof id === 'string' && id ? id : 'plan').slice(0, 200);
+  return cutText(typeof id === 'string' && id ? id : 'plan', 200);
 }
 
 /** A value as it is stored: itself when it fits the cap, else a {@link TruncatedValue} keeping its head. */
@@ -1065,7 +1061,7 @@ function cappedValue(value: unknown): unknown {
     truncated: true,
     size_chars: raw.length,
     max_chars: MAX_STORED_JSON_CHARS,
-    preview: raw.slice(0, TRUNCATED_HEAD_CHARS),
+    preview: cutText(raw, TRUNCATED_HEAD_CHARS),
   } satisfies TruncatedValue;
 }
 
@@ -1073,13 +1069,12 @@ function cappedValue(value: unknown): unknown {
 export function headWhenLarge(value: unknown): unknown {
   const stored = cappedValue(value);
   const cut = stored === value ? null : truncatedValueOf(stored);
-  // Copied: a slice would keep the whole text it was cut from in memory.
-  return cut ? Buffer.from(cut.preview).toString() : value;
+  return cut ? cut.preview : value;
 }
 
-/** JSON for storage, size-capped — an oversized payload keeps a head, never a failed write. */
+/** JSON for storage, size-capped and whole — an oversized payload keeps a head, never a failed write. */
 function cappedJson(value: unknown): string {
-  return JSON.stringify(cappedValue(value)) ?? 'null';
+  return wholeJson(cappedValue(value));
 }
 
 // What each called plan is stored as: each call of a workflow in a loop is recorded with the one plan they share.
@@ -1113,11 +1108,11 @@ function stepNamesIn(plan: DagPlan): Record<string, string> {
   return Object.fromEntries(names);
 }
 
-/** The name of the step a node is, as the plan its run was recorded with has it; null where that names none. */
+/** The start of the name of the step a node is, as the plan its run was recorded with has it; null where that names none. */
 export function stepNameIn(stepNames: unknown, nodeId: string): string | null {
   if (stepNames === null || typeof stepNames !== 'object' || !Object.hasOwn(stepNames, nodeId)) return null;
   const name = (stepNames as Record<string, unknown>)[nodeId];
-  return typeof name === 'string' ? name : null;
+  return typeof name === 'string' ? nameSaid(name) : null;
 }
 
 /** The run's outputs map, capped PER STEP — one oversized value must never take the whole map down. */
@@ -1125,5 +1120,5 @@ function cappedOutputsJson(outputs: unknown): string {
   if (outputs === null || typeof outputs !== 'object' || Array.isArray(outputs)) return cappedJson(outputs);
   const capped: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(outputs)) capped[key] = cappedValue(value);
-  return JSON.stringify(capped) ?? 'null';
+  return wholeJson(capped);
 }

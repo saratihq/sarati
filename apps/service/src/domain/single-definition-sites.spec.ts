@@ -73,6 +73,9 @@ const SINGLE_DEFINITION = [
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/stored-data.ts' },
   { symbol: 'dataRefusal', definedIn: 'runtime/stored-data.ts' },
+  // Constitution #36 — how text Postgres can't read back is made whole, and how a text is cut.
+  { symbol: 'wholeJson', definedIn: 'common/whole-json.ts' },
+  { symbol: 'cutText', definedIn: 'common/whole-json.ts' },
   // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, which count of sign-in at its address it forgets, and what a session's own count is named by.
   { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },
@@ -978,7 +981,7 @@ describe('vault: one definition site per load-bearing question', () => {
       'em.create(RuntimeTriggerActivationEntity, { id, held: false });',
       'em.update(RuntimeTriggerActivationEntity, { id }, { held: true, lastError });',
       'logger.warn(`composio intake: held activation ${id} did not fire`);',
-      "const copy = `${env}'s account isn't active, so it is held: what it sends still starts runs`;",
+      'const copy = `The account for ${env} no longer works, so it is held: what it sends still starts runs`;',
       sql('SELECT held_back, withheld FROM runtime_trigger_activations'),
       "qb.where('a.id = :id', { id: 'held' });",
       'em.update(RuntimeTriggerActivationEntity, { id }, live ? { held: true } : { lastError });',

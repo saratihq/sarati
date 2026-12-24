@@ -5,7 +5,8 @@ import type { ManagedIntegrationProvider, RunActionInput } from '../providers/ma
 import type { ModelTurn } from './agent';
 import { ScriptedAgentModel } from './agent.testkit';
 import { ConditionBudget } from './condition-budget';
-import { evaluateCondition, routedPort, type Condition } from './conditions';
+import type { Condition } from './condition';
+import { evaluateCondition, routedPort } from './conditions';
 import { DagInterpreter } from './dag-interpreter';
 import type { DagAgentNode, DagNode, DagPlan, Guard } from './dag-plan';
 import { resolveReference, resolveReferences } from './reference-resolver';

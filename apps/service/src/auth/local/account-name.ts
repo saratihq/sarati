@@ -5,7 +5,7 @@ import { IsString, Matches } from 'class-validator';
 export const IsAccountName = (): PropertyDecorator =>
   applyDecorators(IsString(), Matches(/^[\s\S]{0,80}$/u, { message: 'name must be at most 80 characters' }));
 
-/** A display name without control or format characters, which would garble or reverse it wherever it is shown. */
+/** A display name without control or format characters, which would garble or reverse it wherever it is shown, nor the `�` a broken one arrives as. */
 export function cleanName(raw: string): string {
-  return raw.replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  return raw.replace(/[\p{Cc}\p{Cf}\ufffd]/gu, '').trim();
 }

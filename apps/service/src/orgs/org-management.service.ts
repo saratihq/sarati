@@ -41,7 +41,7 @@ import {
   type MailCap,
   rootOfInvite,
 } from './invite-mail-budget';
-import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from './leave-rules';
+import { isLastOwner, leaveRows, strandedConnections, strandedText, type LeaveRow } from './leave-rules';
 import { lockInvite, lockOrgForDelete, lockOrgForWrite } from './org-row-lock';
 import { OrgsService } from './orgs.service';
 import { shownEmailSql } from '../accounts/deleted-user';
@@ -226,10 +226,7 @@ export class OrgManagementService {
       if (role === 'member' && target.role !== 'member') {
         const strandCount = await strandedConnections(sqlOver(em), orgId, targetUserId);
         if (strandCount > 0) {
-          throw new DomainError(
-            `This member owns ${strandCount} connection(s) that the organization's environments rely on — reconnect them as another owner/admin, reassign the slot, or remove them, before demoting to member.`,
-            409,
-          );
+          throw new DomainError(strandedText(strandCount), 409);
         }
       }
       const previous = target.role;
@@ -301,9 +298,7 @@ export class OrgManagementService {
       const strandCount = await strandedConnections(sqlOver(em), orgId, targetUserId);
       if (strandCount > 0) {
         throw new DomainError(
-          isSelf
-            ? `You own ${strandCount} connection(s) that this organization's environments rely on — reconnect them as another owner/admin, reassign the slot, or remove them, before leaving.`
-            : `This member owns ${strandCount} connection(s) that the organization's environments rely on — reconnect them as another owner/admin, reassign the slot, or remove them, before removing the member.`,
+          strandedText(strandCount, isSelf ? { before: 'you can leave' } : undefined),
           409,
         );
       }

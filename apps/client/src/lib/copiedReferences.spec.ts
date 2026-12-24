@@ -43,6 +43,33 @@ describe("a step copied together with the step it reads", () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["behind every ??", '{{a.to ?? d.to ?? "none"}}', '{{a_2.to ?? d_2.to ?? "none"}}'],
+    ["but not in a fixed text, nor a step left behind", '{{ c.to ?? a.to ?? "d.to ?? a" }}', '{{ c.to ?? a_2.to ?? "d.to ?? a" }}'],
+    ["where the ?? can't be read", "{{a.to ?? d.to + 1}}", "{{a_2.to ?? d_2.to + 1}}"],
+  ])("reads the copies %s", (_, field, copied) => {
+    const nodes = [step("a"), step("d"), step("b", { field }), step("c")];
+    open(nodes);
+    paste(nodes.slice(0, 3));
+    expect(held("b_2")).toEqual({ field: copied });
+  });
+
+  it.each([
+    ["with its loop", ["each", "a", "b"], "{{each_2.0.a_2.x ?? loopPrev.a_2.x}}"],
+    ["without it, whose rounds hold the original", ["a", "b"], "{{each.0.a.x ?? loopPrev.a_2.x}}"],
+  ])("reads the copy of a step in a loop's rounds, copied %s", (_, along, copied) => {
+    const nodes = [step("each", {}, "orchestr:loop"), step("a"), step("b", { field: "{{each.0.a.x ?? loopPrev.a.x}}" })];
+    open(nodes);
+    paste(nodes.filter(({ id }) => along.includes(id)));
+    expect(held("b_2")).toEqual({ field: copied });
+  });
+
+  it("reads it in the rounds of a loop that keeps its id in another workflow", () => {
+    open([step("a")]);
+    paste([step("each", {}, "orchestr:loop"), step("a"), step("b", { field: "{{each.0.a.x}}" })]);
+    expect(held("b")).toEqual({ field: "{{each.0.a_2.x}}" });
+  });
+
   it("reads the original when only it was copied", () => {
     open([step("a"), step("b", { field: "{{a.text}}" })]);
     paste([step("b", { field: "{{a.text}}" })]);
@@ -108,6 +135,7 @@ describe("a copy's id is never a name that means something else", () => {
 
   it.each([
     ["a field", step("b", { list: [{ field: "{{fetch.x}} {{ fetch_2.x }}" }] }), { list: [{ field: "{{fetch.x}} {{ fetch_3.x }}" }] }],
+    ["a field, behind a ??", step("b", { field: "{{gone.x ?? fetch.x ?? fetch_2.x}}" }), { field: "{{gone.x ?? fetch.x ?? fetch_3.x}}" }],
     ["code", code("return [steps.fetch.x, steps['fetch_2'].x];"), { code: "return [steps.fetch.x, steps['fetch_3'].x];" }],
     ["code that names it another way", code("const { fetch } = steps; return [fetch.x, steps.fetch_2.x];"), { code: "const { fetch } = steps; return [fetch.x, steps.fetch_3.x];" }],
   ])("nor that of a step left behind, which the pasted ones read in %s", (_, reader, copied) => {

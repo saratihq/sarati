@@ -9,6 +9,9 @@ import {
 } from '../providers/sdk-actions.registry';
 import { AGENT_PROVIDER_LABEL, type AgentProvider } from '../runtime/agent';
 import { holdsAccountsBack, type DryRun } from '../runtime/dry-run';
+import { appName } from './app-name';
+import { type AccountProblem, accountProblemText, anAccount, whoStops } from './environment-account-texts';
+import type { EnvironmentPlace } from './environment-place';
 
 /** Where a run is: an `environmentId` (or the legacy NAME + `orgId`) is an environment run; none is a Default run. */
 export interface RunAsWhere {
@@ -30,7 +33,7 @@ export interface RunAsStep {
   name: string;
   /** The app whose account it runs as. */
   app: string;
-  /** How a message writes the app; the slug when absent. */
+  /** How a message writes the app; its {@link appName} when absent. */
   label?: string;
   /** The account chosen on the step, if any. */
   connectionId: string | null;
@@ -44,6 +47,8 @@ export interface RunAsStep {
 export interface SlotStep extends RunAsStep {
   /** It runs only on an account that uses its own credentials: a trigger on the SDK's direct rail. */
   ownCredentialsOnly?: boolean;
+  /** It is a trigger, whose refusal is read on its own card, so the words don't name it. */
+  isTrigger?: boolean;
 }
 
 /** A pool connection and the user who owns it — the step runs AS that user. */
@@ -73,7 +78,7 @@ export interface ServingAccount {
 export interface RunAsAccounts {
   resolveSlotConnection(environmentId: string, app: string): Promise<SlotAccount | null>;
   resolveClusterConnection(orgId: string, environment: string, app: string): Promise<SlotAccount | null>;
-  environmentNameOf(environmentId: string): Promise<string | null>;
+  environmentPlaceOf(environmentId: string): Promise<EnvironmentPlace | null>;
   /** Those of `connectionIds` that are `userId`'s connections, by id, in one read; an id that isn't theirs is absent. */
   ownConnections(userId: string, connectionIds: readonly string[]): Promise<ReadonlyMap<string, OwnAccount>>;
   /** The user's active personal accounts that serve any of `apps` (see {@link providersServing}), newest first, in one read. */
@@ -144,13 +149,13 @@ export async function decideRunAs(
   if (holdsAccountsBack(scope.dryRun)) {
     throw new DomainError(`Step "${step.name}" may not use an account in this dry run`, 403);
   }
-  const nameOf = async () => (await environmentNamed(scope, accounts)) ?? '';
+  const placeOf = async () => (await environmentPlaced(scope, accounts)) ?? unnamedPlace(scope);
   if (scope.environmentId) {
-    return decideBySlot(step, await accounts.resolveSlotConnection(scope.environmentId, step.app), nameOf);
+    return decideBySlot(step, await accounts.resolveSlotConnection(scope.environmentId, step.app), placeOf);
   }
   if (scope.environment && scope.orgId) {
     const slot = await accounts.resolveClusterConnection(scope.orgId, scope.environment, step.app);
-    return decideBySlot(step, slot, nameOf);
+    return decideBySlot(step, slot, placeOf);
   }
   return forRunner(step, scope.externalUserId, accounts);
 }
@@ -160,14 +165,19 @@ function runsAsRunner(scope: RunAsWhere): boolean {
 }
 
 // The environment a run is under, by its current name (a run records the one it had at dispatch); null on Default.
-async function environmentNamed(
+async function environmentPlaced(
   where: RunAsWhere,
-  accounts: Pick<RunAsAccounts, 'environmentNameOf'>,
-): Promise<string | null> {
+  accounts: Pick<RunAsAccounts, 'environmentPlaceOf'>,
+): Promise<EnvironmentPlace | null> {
   if (where.environmentId) {
-    return (await accounts.environmentNameOf(where.environmentId)) ?? where.environment ?? 'This environment';
+    return (await accounts.environmentPlaceOf(where.environmentId)) ?? unnamedPlace(where);
   }
-  return where.environment && where.orgId ? where.environment : null;
+  return where.environment && where.orgId ? unnamedPlace(where) : null;
+}
+
+// One known only by what the run recorded: a deleted one, or a legacy cluster's, which a personal org has none of.
+function unnamedPlace(where: RunAsWhere): EnvironmentPlace {
+  return { name: where.environment ?? 'This environment', personal: false };
 }
 
 /** {@link decideRunAs}, throwing the refusal a run fails with. */
@@ -213,68 +223,39 @@ export function agentModelStep(
 
 type NamedStep = Pick<RunAsStep, 'name' | 'app' | 'label'>;
 
+function appOf(step: Pick<RunAsStep, 'app' | 'label'>): string {
+  return step.label ?? appName(step.app);
+}
+
 /** What a step with no account to run as fails with, on Default or on a rail handed none. */
 export function noAccountMessage(step: Pick<RunAsStep, 'name' | 'app' | 'label' | 'connectHint'>): string {
-  return `Step "${step.name}" has no ${step.label ?? step.app} account to run as — connect one${step.connectHint ?? ''}`;
+  return `Step "${step.name}" has no ${appOf(step)} account to run as — connect one${step.connectHint ?? ''}`;
 }
 
 function staleAccountMessage(step: NamedStep): string {
-  const label = step.label ?? step.app;
-  return `Step "${step.name}" runs as a ${label} account that no longer exists or isn't yours — pick one of your ${label} accounts on the step`;
+  const label = appOf(step);
+  return `Step "${step.name}" runs as ${anAccount(label)} that no longer exists or isn't yours — pick one of your ${label} accounts on the step`;
 }
 
 function inactiveAccountMessage(step: NamedStep): string {
-  const label = step.label ?? step.app;
-  return `Step "${step.name}" runs as a ${label} account that isn't active — pick another of your ${label} accounts on the step`;
+  const label = appOf(step);
+  return `Step "${step.name}" runs as ${anAccount(label)} that isn't active — pick another of your ${label} accounts on the step`;
 }
-
-function emptySlotMessage(environment: string, step: NamedStep): string {
-  const label = step.label ?? step.app;
-  return `${environment} has no ${label} account assigned, so "${step.name}" can't run there — an owner assigns one under Integrations → Environments`;
-}
-
-/** What brings a slot's inactive account back, after "its owner": Reconnect connects a new account, which a slot holds only once assigned. */
-export const REVIVES_SLOT =
-  'tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments';
-
-function inactiveSlotMessage(environment: string, step: NamedStep): string {
-  const label = step.label ?? step.app;
-  return `${environment}'s ${label} account isn't active, so "${step.name}" can't run there — its owner ${REVIVES_SLOT}`;
-}
-
-/** What a held trigger does until its account is active again: fires what its app sends, resumes as a poll from where it stopped, fires what still reaches the service at its old URL while its move to a new public URL waits, or, while a change to it waits, starts no run and then starts afresh. */
-export type WhileHeld = 'fires' | 'resumes' | 'moves' | 'waits';
-
-const MEANWHILE: Record<WhileHeld, (label: string) => string> = {
-  fires: (label) =>
-    `what ${label} sends still starts runs, and nothing is changed at ${label} until the account is active again`,
-  resumes: () => "it isn't polled, and picks up from where it stopped once the account is active again",
-  moves: (label) =>
-    `its move to the service's new public URL waits until the account is active again, and meanwhile what ${label} sends to the old one still starts runs while that URL still reaches the service`,
-  waits: (label) =>
-    `a change to it waits, so it starts no run until the account is active again, and then starts afresh, without what happened at ${label} meanwhile`,
-};
 
 /** An account found not to be active when its credential was asked for, and marked so; its message is for where no step runs. */
 export class AccountInactiveError extends DomainError {
-  constructor(app: string) {
+  constructor(provider: string) {
     super(
-      `This ${app} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
+      `This ${appName(provider)} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
       422,
     );
   }
 }
 
-/** What a trigger held while its slot's account isn't active says: what it does meanwhile, and what releases it (#11). */
-export function heldTriggerMessage(environment: string, trigger: NamedStep, meanwhile: WhileHeld): string {
-  const label = trigger.label ?? trigger.app;
-  return `${environment}'s ${label} account isn't active, so "${trigger.name}" is held: ${MEANWHILE[meanwhile](label)} — the account's owner ${REVIVES_SLOT}`;
-}
-
-/** What a connected credential lacks for its step's sign-in, and how it is fixed. */
+/** What a connected credential lacks for its step's sign-in, and what it has to be connected again with. */
 export interface CredentialGap {
   lacks: string;
-  fix: string;
+  needs: string;
 }
 
 /** How an account decided for a step failed its rail: gone, not active, or its credential lacks what the step's sign-in needs. */
@@ -285,33 +266,32 @@ export async function lostAccountMessage(
   lost: LostAccount,
   step: NamedStep,
   where: RunAsWhere,
-  accounts: Pick<RunAsAccounts, 'environmentNameOf'>,
+  accounts: Pick<RunAsAccounts, 'environmentPlaceOf'>,
 ): Promise<string> {
-  const environment = await environmentNamed(where, accounts);
-  const label = step.label ?? step.app;
-  if (environment === null) {
+  const place = await environmentPlaced(where, accounts);
+  const label = appOf(step);
+  if (place === null) {
     if (typeof lost === 'object') {
-      return `Step "${step.name}" runs as a ${label} account that ${lost.lacks} — ${lost.fix}, or pick another of your ${label} accounts on the step`;
+      return `Step "${step.name}" runs as ${anAccount(label)} that ${lost.lacks} — reconnect it with ${lost.needs}, or pick another of your ${label} accounts on the step`;
     }
     return lost === 'removed' ? staleAccountMessage(step) : inactiveAccountMessage(step);
   }
-  if (typeof lost === 'object') {
-    return `${environment}'s ${label} account ${lost.lacks}, so "${step.name}" can't run there — ${lost.fix}, or an owner reassigns it under Integrations → Environments`;
-  }
-  return lost === 'removed' ? emptySlotMessage(environment, step) : inactiveSlotMessage(environment, step);
+  const apps = [label];
+  if (typeof lost === 'object') return refusalText(place, step, { kind: 'lacks_credential', apps, ...lost });
+  return refusalText(place, step, { kind: lost === 'removed' ? 'missing' : 'ended', apps });
 }
 
 /** The slot half of {@link decideRunAs}: whether an environment's account for the step's app, already read, serves it — the rule an app trigger listens by too (#11). */
 export async function decideBySlot(
   step: SlotStep,
   slot: SlotAccount | null,
-  nameOf: () => Promise<string>,
+  placeOf: () => Promise<EnvironmentPlace>,
 ): Promise<RunAsDecision> {
   const unfit = slot ? slotUnfitFor(step, slot) : null;
   if (slot && unfit === null) {
     return { kind: 'account', connectionId: slot.id, ownerUserId: slot.ownerUserId, via: 'slot' };
   }
-  return refuseSlot(await nameOf(), step, slot, unfit);
+  return refuseSlot(await placeOf(), step, slot, unfit);
 }
 
 type Unfit = 'wrong_app' | 'needs_managed' | 'needs_own_credentials' | 'inactive';
@@ -324,36 +304,46 @@ function slotUnfitFor(step: SlotStep, slot: SlotAccount): Unfit | null {
 }
 
 function refuseSlot(
-  environment: string,
-  step: NamedStep,
+  place: EnvironmentPlace,
+  step: SlotStep,
   slot: Pick<SlotAccount, 'provider'> | null,
   unfit: Unfit | null,
 ): RunAsRefusal {
-  const label = step.label ?? step.app;
-  if (!slot) return slotRefused('empty_slot', emptySlotMessage(environment, step));
-  if (unfit === 'wrong_app') {
-    return slotRefused(
-      'wrong_app_slot',
-      `${environment}'s ${label} account is for ${slot.provider}, so "${step.name}" can't run there — an owner assigns ${anAccount(label)} under Integrations → Environments`,
-    );
+  const apps = [appOf(step)];
+  const refuse = (reason: SlotRefusalReason, problem: AccountProblem) =>
+    slotRefused(reason, refusalText(place, step, problem));
+  if (!slot) return refuse('empty_slot', { kind: 'missing', apps });
+  switch (unfit) {
+    case 'wrong_app':
+      return refuse('wrong_app_slot', { kind: 'other_app', apps, holds: appName(slot.provider) });
+    case 'needs_managed':
+      return refuse('needs_managed_slot', { kind: 'needs_one_click', apps, runsOnly: [calledIn(step)] });
+    case 'needs_own_credentials':
+      return refuse('needs_own_credentials_slot', {
+        kind: 'needs_own_credentials',
+        apps,
+        runsOnly: [calledIn(step)],
+      });
+    default:
+      return refuse('inactive_slot', { kind: 'ended', apps });
   }
-  if (unfit === 'needs_managed') {
-    return slotRefused(
-      'needs_managed_slot',
-      `${environment}'s ${label} account uses its own credentials, and "${step.name}" runs only on a one-click (managed) one, so it can't run there — an owner assigns a one-click ${label} account under Integrations → Environments`,
-    );
-  }
-  if (unfit === 'needs_own_credentials') {
-    return slotRefused(
-      'needs_own_credentials_slot',
-      `${environment}'s ${label} account is one-click (managed), and "${step.name}" runs only on one that uses its own credentials, so it can't run there — an owner assigns ${anAccount(label)} that uses its own credentials under Integrations → Environments`,
-    );
-  }
-  return slotRefused('inactive_slot', inactiveSlotMessage(environment, step));
 }
 
-function anAccount(label: string): string {
-  return `${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label} account`;
+function calledIn(step: Pick<SlotStep, 'name' | 'isTrigger'>): string {
+  return step.isTrigger ? 'this trigger' : `"${step.name}"`;
+}
+
+function refusalText(
+  place: EnvironmentPlace,
+  step: Pick<SlotStep, 'name' | 'isTrigger'>,
+  problem: AccountProblem,
+): string {
+  const who = whoStops([problem], [calledIn(step)]);
+  return accountProblemText(
+    place,
+    [problem],
+    `${who} ${step.isTrigger ? 'starts no runs' : "can't run there"}`,
+  );
 }
 
 function unfitFor(
@@ -369,7 +359,7 @@ function slotRefused(reason: SlotRefusalReason, message: string): RunAsRefusal {
 }
 
 async function forRunner(step: RunAsStep, runner: string, accounts: RunAsAccounts): Promise<RunAsDecision> {
-  const label = step.label ?? step.app;
+  const label = appOf(step);
   if (step.connectionId) {
     const own = (await accounts.ownConnections(runner, [step.connectionId])).get(step.connectionId) ?? null;
     if (own === null) return refused('stale', staleAccountMessage(step));
@@ -377,7 +367,7 @@ async function forRunner(step: RunAsStep, runner: string, accounts: RunAsAccount
     if (unfit === 'wrong_app') {
       return refused(
         'wrong_app',
-        `Step "${step.name}" runs as an account for ${own.provider}, not ${label} — pick one of your ${label} accounts on the step`,
+        `Step "${step.name}" runs as an account for ${appName(own.provider)}, not ${label} — pick one of your ${label} accounts on the step`,
       );
     }
     if (unfit === 'needs_managed') {
@@ -526,8 +516,8 @@ function memoized(accounts: RunAsAccounts): RunAsAccounts {
       once(`cluster:${orgId}:${environment}:${app}`, () =>
         accounts.resolveClusterConnection(orgId, environment, app),
       ),
-    environmentNameOf: (environmentId) =>
-      once(`env:${environmentId}`, () => accounts.environmentNameOf(environmentId)),
+    environmentPlaceOf: (environmentId) =>
+      once(`env:${environmentId}`, () => accounts.environmentPlaceOf(environmentId)),
     ownConnections: async (userId, connectionIds) => {
       const key = (id: string) => `own:${userId}:${id}`;
       const unread = [...new Set(connectionIds)].filter((id) => !cache.has(key(id)));

@@ -3,6 +3,7 @@ import { MAX_DOC_NAME, repairDocumentLayout } from '../compose/apply-ops';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { authorshipOf } from '../auth/made-by';
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { newId, now } from '../database/ids';
@@ -130,7 +131,7 @@ export class WorkflowLifecycleService {
       const branch = await this.versionsWrite.ensureDefaultBranch(em, created);
       await this.events.emit(em, {
         orgId,
-        actorUserId: user.id,
+        by: input.principal,
         type: 'workflow.created',
         subjectType: 'workflow',
         subjectId: created.id,
@@ -145,8 +146,6 @@ export class WorkflowLifecycleService {
         workflowIr: input.irDoc,
         branchName,
         commitMessage: input.commitMessage ?? 'Initial version',
-        author: user.name,
-        actorId: user.id,
         principal: input.principal,
         creates: true,
       },
@@ -229,12 +228,11 @@ export class WorkflowLifecycleService {
     if (orgId) await lockOrgForWrite(em, orgId);
     const production = await this.envPointers.productionFor(em, orgId);
     await this.envPointers.holdVariables(em, production, irDoc);
-    const { id: userId, name: author } = principal.user;
     const wf = em.create(WorkflowEntity, {
       id: newId(),
       name,
       description: '',
-      userId,
+      userId: principal.user.id,
       orgId,
       source,
       createdAt: now(),
@@ -251,8 +249,7 @@ export class WorkflowLifecycleService {
       workflowJson: irDoc,
       workflowIr: irDoc,
       commitMessage: 'Initial version',
-      author: author ?? null,
-      authorId: author ? userId : null,
+      ...authorshipOf(principal),
       branchId: branch.id,
       createdAt: now(),
     });
@@ -278,7 +275,7 @@ export class WorkflowLifecycleService {
 
     await this.events.emit(em, {
       orgId,
-      actorUserId: userId,
+      by: principal,
       type: 'workflow.created',
       subjectType: 'workflow',
       subjectId: wf.id,
@@ -310,12 +307,12 @@ export class WorkflowLifecycleService {
     return { activated: rows.length === 0, error: rows[0]?.last_error ?? null };
   }
 
-  async deleteWorkflow(workflowId: string, actorId: string | null): Promise<Record<string, unknown>> {
+  async deleteWorkflow(workflowId: string, actor: Principal | null): Promise<Record<string, unknown>> {
     const em = this.dataSource.manager;
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
     if (!wf) throw new DomainError(`Workflow ${workflowId} not found`, 404);
 
-    await this.unpromoteEverywhere(wf, actorId);
+    await this.unpromoteEverywhere(wf, actor);
     // With the pointers gone the reconcile tears every activation down at its provider.
     await this.triggerSignals.reconcileNow(wf.id);
 
@@ -331,7 +328,7 @@ export class WorkflowLifecycleService {
       await tx.query(`DELETE FROM workflows WHERE id = $1`, [wf.id]);
       await this.events.emit(tx, {
         orgId: wf.orgId,
-        actorUserId: actorId,
+        by: actor,
         type: 'workflow.deleted',
         subjectType: 'workflow',
         subjectId: wf.id,
@@ -342,7 +339,7 @@ export class WorkflowLifecycleService {
     return { status: 'deleted' };
   }
 
-  private unpromoteEverywhere(wf: WorkflowEntity, actorId: string | null): Promise<void> {
+  private unpromoteEverywhere(wf: WorkflowEntity, actor: Principal | null): Promise<void> {
     return this.dataSource.transaction(async (tx) => {
       await lockWorkflowForPointerMove(tx, wf.id);
       await lockPointerEnvironments(tx, wf.id);
@@ -355,7 +352,7 @@ export class WorkflowLifecycleService {
       for (const { environment } of removed) {
         await this.events.emit(tx, {
           orgId: wf.orgId,
-          actorUserId: actorId,
+          by: actor,
           type: 'workflow.unpromoted',
           subjectType: 'workflow',
           subjectId: wf.id,

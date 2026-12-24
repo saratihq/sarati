@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import workerThreads from 'node:worker_threads';
 
 import { Logger } from '@nestjs/common';
@@ -9,14 +10,67 @@ import {
   CODE_ERROR_TEXT_LIMIT_CHARS,
   CODE_INPUT_LIMIT_BYTES,
   CODE_SANDBOXES,
+  CODE_TIME_LIMIT_MS,
   CodeRunner,
   type CodeInput,
+  type SandboxMessage,
 } from './code-runner';
+
+// Starting a thread can take seconds on a busy machine, and no test here is about how long that is.
+jest.setTimeout(60_000);
 
 const MiB = 1024 * 1024;
 // For a step whose test is not about time: a busy machine can need longer than CODE_TIME_LIMIT_MS.
 const UNHURRIED_MS = 50_000;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const LOOP = 'while (true) {}';
+const HANG = 'await new Promise(() => {}); return 1;';
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/** The sandbox threads started from here on, and how many snippets they have begun. */
+function watchThreads() {
+  const RealWorker = workerThreads.Worker;
+  const threads: workerThreads.Worker[] = [];
+  let begun = 0;
+  const spy = jest
+    .spyOn(workerThreads, 'Worker')
+    .mockImplementation((...args: ConstructorParameters<typeof RealWorker>) => {
+      const thread = new RealWorker(...args);
+      thread.on('message', (message: SandboxMessage) => {
+        if (message === 'started') begun += 1;
+      });
+      threads.push(thread);
+      return thread;
+    });
+  return {
+    threads,
+    /** Which of them have ended: an ended thread is given the id -1, and its sandbox's memory went with it. */
+    ended: () => threads.map(({ threadId }) => threadId === -1),
+    async begun(count: number): Promise<void> {
+      while (begun < count) await turn();
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+/** From here on a time limit passes only as `pass` says; threads still run by themselves. */
+function handClock() {
+  jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask'] });
+  return {
+    pass: (ms: number) => jest.advanceTimersByTime(ms),
+    /** How many limits are still to come. */
+    limits: () => jest.getTimerCount(),
+    restore: () => jest.useRealTimers(),
+  };
+}
+
+/** Whether `work` is still unsettled once all that was ready to happen has. */
+async function pending(work: Promise<unknown>): Promise<boolean> {
+  let settled = false;
+  const mark = () => (settled = true);
+  work.then(mark, mark);
+  await turn();
+  return !settled;
+}
 
 /** The largest process RSS seen while `work` runs, sampled every 10 ms. */
 async function peakRss<T>(work: Promise<T>): Promise<{ peak: number; settled: PromiseSettledResult<T> }> {
@@ -36,8 +90,12 @@ describe('CodeRunner (WASM sandbox)', () => {
   const runner = new CodeRunner();
   afterAll(() => runner.stop());
   const emptyInput: CodeInput = { steps: {}, trigger: undefined };
-  const run = (code: string, input: CodeInput = emptyInput, timeoutMs?: number, outputLimitBytes?: number) =>
-    runner.run({ code, input, timeoutMs, outputLimitBytes });
+  const run = (
+    code: string,
+    input: CodeInput = emptyInput,
+    timeoutMs = UNHURRIED_MS,
+    outputLimitBytes?: number,
+  ) => runner.run({ code, input, timeoutMs, outputLimitBytes });
 
   describe('I/O contract', () => {
     it('maps input → output: reads steps.<id>.field and returns a transformed object', async () => {
@@ -113,22 +171,29 @@ describe('CodeRunner (WASM sandbox)', () => {
   });
 
   describe('resource bounds', () => {
-    it('kills a CPU-bound infinite loop at the time limit (fast, does not hang)', async () => {
-      const started = Date.now();
-      await expect(run('while (true) {}', emptyInput, 300)).rejects.toMatchObject({
-        constructor: DomainError,
-        message: expect.stringContaining('timed out'),
-      });
-      expect(Date.now() - started).toBeLessThan(2000);
-    });
-
-    it('kills a never-resolving await at the time limit (async hang guard)', async () => {
-      const started = Date.now();
-      await expect(run('await new Promise(() => {}); return 1;', emptyInput, 300)).rejects.toMatchObject({
-        constructor: DomainError,
-        message: expect.stringContaining('timed out'),
-      });
-      expect(Date.now() - started).toBeLessThan(2000);
+    it.each([
+      ['a CPU-bound infinite loop', LOOP, 300],
+      ['a never-resolving await', HANG, 300],
+      ['a step given no limit of its own', LOOP, undefined],
+    ])('kills %s at the time limit, not before, and ends its thread', async (_what, code, timeoutMs) => {
+      const own = new CodeRunner();
+      const seen = watchThreads();
+      const clock = handClock();
+      try {
+        const limit = timeoutMs ?? CODE_TIME_LIMIT_MS;
+        const ended = own.run({ code, input: emptyInput, timeoutMs }).catch((err: unknown) => err);
+        await seen.begun(1);
+        clock.pass(limit - 1);
+        expect(clock.limits()).toBe(1);
+        clock.pass(1);
+        expect(clock.limits()).toBe(0);
+        expect(await ended).toEqual(new DomainError(`The Code step timed out after ${limit}ms`));
+        expect(seen.ended()).toEqual([true]);
+      } finally {
+        clock.restore();
+        seen.restore();
+        await own.stop();
+      }
     });
 
     it('a memory bomb ends as out of memory at the 128 MB cap, and the next step runs', async () => {
@@ -142,7 +207,7 @@ describe('CodeRunner (WASM sandbox)', () => {
       });
       expect(peak - before).toBeLessThan(512 * MiB);
       expect(await run('return 42;')).toBe(42);
-    }, 60_000);
+    });
 
     it('run data that fills the sandbox while it is parsed ends as out of memory, never as threw: null', async () => {
       const big = Array.from({ length: 660_000 }, (_, i) => ({ id: i, name: `item-${i}`, ok: i % 2 === 0 }));
@@ -153,7 +218,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         new DomainError('The code stopped with an error: out of memory'),
       );
       expect(await run('return 42;')).toBe(42);
-    }, 60_000);
+    });
 
     it('a runaway recursion overflows the guest stack, not the host', async () => {
       await expect(run('function f() { return 1 + f(); } return f();')).rejects.toBeInstanceOf(DomainError);
@@ -205,56 +270,67 @@ describe('CodeRunner (WASM sandbox)', () => {
 
   describe('on threads of their own', () => {
     it("a snippet that never stops leaves the caller's event loop free", async () => {
-      let last = Date.now();
-      let widest = 0;
-      const ticker = setInterval(() => {
-        const now = Date.now();
-        widest = Math.max(widest, now - last);
-        last = now;
-      }, 10);
+      const own = new CodeRunner();
       try {
-        await expect(run('while (true) {}', emptyInput, 1000)).rejects.toMatchObject({
-          constructor: DomainError,
-          message: expect.stringContaining('timed out after 1000ms'),
-        });
+        // Its sandbox is up before the measuring, which is about the snippet.
+        await own.run({ code: 'return 1;', input: emptyInput, timeoutMs: UNHURRIED_MS });
+        const before = performance.eventLoopUtilization();
+        await expect(own.run({ code: LOOP, input: emptyInput, timeoutMs: 1_000 })).rejects.toThrow(
+          new DomainError('The Code step timed out after 1000ms'),
+        );
+        // The share of that second the caller was held, by work or by waiting.
+        expect(performance.eventLoopUtilization(before).utilization).toBeLessThan(0.5);
       } finally {
-        clearInterval(ticker);
+        await own.stop();
       }
-      expect(Math.max(widest, Date.now() - last)).toBeLessThan(500);
     });
 
     it('Code steps past CODE_SANDBOXES wait their turn, and none of the wait counts toward their time limit', async () => {
-      const started = Date.now();
-      const loops = [run('while (true) {}', emptyInput, 400), run('while (true) {}', emptyInput, 400)];
-      const last = run('return 1;', emptyInput, 100).then((value) => ({
-        value,
-        after: Date.now() - started,
-      }));
-      await Promise.all(loops.map((loop) => expect(loop).rejects.toThrow('timed out after 400ms')));
-      const { value, after } = await last;
-      expect(value).toBe(1);
-      expect(after).toBeGreaterThanOrEqual(350);
+      const own = new CodeRunner();
+      const seen = watchThreads();
+      const clock = handClock();
+      try {
+        const loops = Array.from({ length: CODE_SANDBOXES }, () =>
+          own.run({ code: LOOP, input: emptyInput, timeoutMs: 400 }).catch((err: unknown) => err),
+        );
+        const last = own.run({ code: 'return 1;', input: emptyInput, timeoutMs: 100 });
+        await seen.begun(CODE_SANDBOXES);
+        expect(clock.limits()).toBe(CODE_SANDBOXES);
+        clock.pass(399);
+        expect(clock.limits()).toBe(CODE_SANDBOXES);
+        expect(await pending(last)).toBe(true);
+        expect(seen.threads).toHaveLength(CODE_SANDBOXES);
+        clock.pass(1);
+        for (const loop of loops)
+          expect(await loop).toEqual(new DomainError('The Code step timed out after 400ms'));
+        expect(await last).toBe(1);
+      } finally {
+        clock.restore();
+        seen.restore();
+        await own.stop();
+      }
     });
 
     it("a sandbox's start-up does not count toward the first step's time limit", async () => {
       const cold = new CodeRunner();
+      const seen = watchThreads();
+      const clock = handClock();
       try {
-        expect(await cold.run({ code: 'return 1;', input: emptyInput, timeoutMs: 40 })).toBe(1);
+        const first = cold.run({ code: 'return 1;', input: emptyInput, timeoutMs: 40 });
+        // No thread can say it is ready before the event loop's next turn, and none is awaited here.
+        while (seen.threads.length === 0) await Promise.resolve();
+        clock.pass(1_000);
+        expect(await first).toBe(1);
       } finally {
+        clock.restore();
+        seen.restore();
         await cold.stop();
       }
     });
 
     it('a sandbox that grew past half its memory gives it back once its step ends', async () => {
       const own = new CodeRunner();
-      const RealWorker = workerThreads.Worker;
-      const threads: workerThreads.Worker[] = [];
-      const spawn = jest
-        .spyOn(workerThreads, 'Worker')
-        .mockImplementation((...args: ConstructorParameters<typeof RealWorker>) => {
-          threads.push(new RealWorker(...args));
-          return threads.at(-1)!;
-        });
+      const seen = watchThreads();
       const hold = (mib: number) =>
         own.run({
           code: `const a = []; for (let i = 0; i < ${mib}; i++) a.push('x'.repeat(1024 * 1024) + i); return a.length;`,
@@ -263,15 +339,14 @@ describe('CodeRunner (WASM sandbox)', () => {
         });
       try {
         expect(await hold(1)).toBe(1);
-        // An ended thread is given the id -1, and its sandbox's memory went with it.
-        expect(threads.map((thread) => thread.threadId === -1)).toEqual([false]);
+        expect(seen.ended()).toEqual([false]);
         expect(await hold(90)).toBe(90);
-        expect(threads.map((thread) => thread.threadId)).toEqual([-1]);
+        expect(seen.ended()).toEqual([true]);
       } finally {
-        spawn.mockRestore();
+        seen.restore();
         await own.stop();
       }
-    }, 60_000);
+    });
 
     it('an input over a quarter of the sandbox memory is refused before it is copied', async () => {
       const input: CodeInput = { steps: { big: 'x'.repeat(CODE_INPUT_LIMIT_BYTES) }, trigger: undefined };
@@ -279,7 +354,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         constructor: DomainError,
         message: expect.stringMatching(/input is too large/),
       });
-    }, 15000);
+    });
 
     it('a starting or working sandbox keeps its process alive, and an idle one does not', () => {
       const child = spawnSync(
@@ -297,37 +372,26 @@ describe('CodeRunner (WASM sandbox)', () => {
         status: 0,
         signal: null,
       });
-    }, 20_000);
+    });
 
     it('a stopped runner drops its jobs unsettled and leaves no snippet running', async () => {
       const own = new CodeRunner();
-      await Promise.all([
-        own.run({ code: 'return 1;', input: emptyInput }),
-        own.run({ code: 'return 1;', input: emptyInput }),
-      ]);
-      const jobs = [
-        own.run({ code: 'while (true) {}', input: emptyInput, timeoutMs: 10_000 }),
-        own.run({ code: 'while (true) {}', input: emptyInput, timeoutMs: 10_000 }),
-        own.run({ code: 'return 1;', input: emptyInput }),
-      ];
-      await sleep(200);
-      await own.stop();
-      const timer = sleep(300).then(() => 'timer');
-      expect(
-        await Promise.race([
-          ...jobs.map((job) =>
-            job.then(
-              () => 'settled',
-              () => 'settled',
-            ),
+      const seen = watchThreads();
+      try {
+        const jobs = [
+          ...Array.from({ length: CODE_SANDBOXES }, () =>
+            own.run({ code: LOOP, input: emptyInput, timeoutMs: UNHURRIED_MS }),
           ),
-          timer,
-        ]),
-      ).toBe('timer');
-      const cpu = process.cpuUsage();
-      await sleep(500);
-      const { user, system } = process.cpuUsage(cpu);
-      expect((user + system) / 1000).toBeLessThan(250);
+          own.run({ code: 'return 1;', input: emptyInput }),
+        ];
+        await seen.begun(CODE_SANDBOXES);
+        await own.stop();
+        expect(seen.ended()).toEqual(Array.from({ length: CODE_SANDBOXES }, () => true));
+        expect(await pending(Promise.race(jobs))).toBe(true);
+        expect(seen.threads).toHaveLength(CODE_SANDBOXES);
+      } finally {
+        seen.restore();
+      }
     });
 
     it("a snippet's thrown text is cut to CODE_ERROR_TEXT_LIMIT_CHARS, and the next step runs", async () => {
@@ -342,7 +406,7 @@ describe('CodeRunner (WASM sandbox)', () => {
       );
       expect(message.endsWith('x…')).toBe(true);
       expect(await run('return 42;')).toBe(42);
-    }, 60_000);
+    });
 
     it('an error message too large to copy out of the sandbox still keeps its first characters', async () => {
       await expect(
@@ -350,7 +414,7 @@ describe('CodeRunner (WASM sandbox)', () => {
       ).rejects.toThrow(
         new DomainError(`The code stopped with an error: ${'y'.repeat(CODE_ERROR_TEXT_LIMIT_CHARS)}…`),
       );
-    }, 60_000);
+    });
 
     it('an output the host cannot parse fails its step as `The Code step failed`', async () => {
       await expect(run("JSON.stringify = () => '{'; return 1;")).rejects.toMatchObject({
@@ -386,7 +450,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         spawn.mockRestore();
         await own.stop();
       }
-    }, 60_000);
+    });
 
     it('a step given a few MiB of run data keeps its sandbox warm for the next', async () => {
       const own = new CodeRunner();
@@ -406,7 +470,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         spawn.mockRestore();
         await own.stop();
       }
-    }, 60_000);
+    });
 
     it("an engine fault is logged, and never replaces the step's decided outcome", async () => {
       const own = new CodeRunner();
@@ -433,7 +497,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         warn.mockRestore();
         await own.stop();
       }
-    }, 60_000);
+    });
 
     it('a sandbox that is not ready by the start deadline fails its step, and the next step runs', async () => {
       const hurried = new CodeRunner(1);
@@ -450,13 +514,22 @@ describe('CodeRunner (WASM sandbox)', () => {
   });
 
   describe('lifecycle stability', () => {
-    it('stays healthy and does not leak across many sequential runs (incl. killed ones)', async () => {
-      for (let i = 0; i < 10; i++) {
-        await expect(run('await new Promise(() => {}); return 1;', emptyInput, 50)).rejects.toBeInstanceOf(
-          DomainError,
-        );
+    it('stays healthy and does not leak across more killed runs than it has sandboxes', async () => {
+      const own = new CodeRunner();
+      const seen = watchThreads();
+      const killed = CODE_SANDBOXES + 2;
+      try {
+        for (let i = 0; i < killed; i++) {
+          await expect(own.run({ code: HANG, input: emptyInput, timeoutMs: 50 })).rejects.toThrow(
+            'timed out',
+          );
+        }
+        expect(await own.run({ code: 'return 42;', input: emptyInput, timeoutMs: UNHURRIED_MS })).toBe(42);
+        expect(seen.ended()).toEqual([...Array.from({ length: killed }, () => true), false]);
+      } finally {
+        seen.restore();
+        await own.stop();
       }
-      expect(await run('return 42;')).toBe(42);
-    }, 15000);
+    });
   });
 });

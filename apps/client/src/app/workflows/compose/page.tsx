@@ -20,7 +20,7 @@ import { useSessionUserId } from "@/lib/useSessionUserId";
 import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
-import { hasStepBeyondTrigger, useMissingRequired } from "@/lib/workflow-validation";
+import { hasStepBeyondTrigger, useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { composerCovers } from "@/lib/composerCovers";
@@ -137,7 +137,7 @@ function ComposeNewWorkflow() {
 
   const hasSteps = hasStepBeyondTrigger(workflowJson);
   // The create gate: nothing incomplete deploys straight to LIVE.
-  const missing = useMissingRequired(workflowJson);
+  const missing = useMissingToSave(workflowJson);
   const canvas = useRef<CanvasHandle>(null);
   // Once the agent's save created the workflow, Save MUST disarm — clicking again would duplicate it.
   const canCreate = !isLoading && !streaming && hasSteps && missing.length === 0 && !createdId;

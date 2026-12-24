@@ -28,6 +28,11 @@ import {
   AccountGone,
   judgeDeletion,
   markDeletion,
+  namesActor,
+  namesCredential,
+  NAMES_LEFT,
+  namesMaker,
+  namesStarter,
   unfinishedTombstone,
   type DeletionPlan,
 } from './account-deletion.sql';
@@ -36,6 +41,7 @@ import { heldBySql, heldWindows, keepSuccession, windowParams } from './held-add
 
 const SWEEP_EVERY_MS = 60_000;
 const STALLED_AFTER_MS = 24 * 60 * 60_000;
+const RUNS_UNNAMED_AT_ONCE = 1000;
 const ENDED = `(${ENDED_RUN_STATUSES.map((s) => `'${s}'`).join(', ')})`;
 
 /** What the dialog shows before a deletion. */
@@ -64,6 +70,11 @@ interface Tombstone {
   clerk_user_id: string | null;
   deleted_at: Date;
 }
+
+/** SQL true for a review, as `r`, that says which key or agent of the account `$1` made it or a comment on it. */
+const NAMES_A_MAKER = `((r.author_id = $1 AND ${namesMaker('r')})
+  OR EXISTS (SELECT 1 FROM review_comments c
+              WHERE c.review_id = r.id AND c.author_id = $1 AND ${namesMaker('c')}))`;
 
 const gone = (err: unknown): boolean => err instanceof DomainError && err.status === 404;
 
@@ -185,9 +196,11 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       await this.eraseOwnRuns(account);
       await this.deleteConnections(account);
       await this.detach(account);
+      await this.unnameRuns(account);
       await this.scrub(account);
       await this.deleteThreads(account);
       await this.settleSharedOrgs(account);
+      await this.unnameEvents(account);
       await this.finalize(account);
       await this.deleteThreads(account);
       this.logger.log(`account ${userId} deleted`);
@@ -287,14 +300,16 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     }
   }
 
-  // F5: each workflow elsewhere it created passes to that workspace's earliest-joined owner, and the versions it saved show the deleted name.
+  // F5: each workflow elsewhere it created passes to that workspace's earliest-joined owner, the versions it saved show the deleted name, and no version, review or comment says which key or agent of its made it.
   private async detach(account: Tombstone): Promise<void> {
     const named = await rawQuery<{ id: string; org_id: string | null }>(
       this.dataSource.manager,
       `SELECT w.id, w.org_id FROM workflows w
         WHERE w.user_id = $1
            OR EXISTS (SELECT 1 FROM workflow_versions v
-                       WHERE v.workflow_id = w.id AND v.author_id = $1 AND v.author IS DISTINCT FROM $2)
+                       WHERE v.workflow_id = w.id AND v.author_id = $1
+                         AND (v.author IS DISTINCT FROM $2 OR ${namesMaker('v')}))
+           OR EXISTS (SELECT 1 FROM workflow_reviews r WHERE r.workflow_id = w.id AND ${NAMES_A_MAKER})
         ORDER BY w.id`,
       [account.id, DELETED_USER_NAME],
     );
@@ -325,14 +340,53 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
         if (row?.user_id === userId) await this.reassign(tx, workflow.id, row.org_id, userId);
         await rawMutate(
           tx,
-          `UPDATE workflow_versions SET author = $3
-            WHERE workflow_id = $1 AND author_id = $2 AND author IS DISTINCT FROM $3`,
+          `UPDATE workflow_versions v SET author = $3, made_by_name = NULL, made_by_client_id = NULL
+            WHERE v.workflow_id = $1 AND v.author_id = $2 AND (v.author IS DISTINCT FROM $3 OR ${namesMaker('v')})`,
           [workflow.id, userId, DELETED_USER_NAME],
         );
+        await this.unnameReviews(tx, workflow.id, userId);
       });
     } catch (err) {
       if (!gone(err)) throw err;
     }
+  }
+
+  // Its reviews and those it commented on in id order, after their branches, as a branch delete takes them.
+  private async unnameReviews(tx: EntityManager, workflowId: string, userId: string): Promise<void> {
+    const reviews = await rawQuery<{ id: string }>(
+      tx,
+      `SELECT r.id FROM workflow_reviews r WHERE r.workflow_id = $2 AND ${NAMES_A_MAKER}
+        ORDER BY r.id FOR NO KEY UPDATE`,
+      [userId, workflowId],
+    );
+    if (reviews.length === 0) return;
+    const params = [userId, reviews.map((r) => r.id)];
+    await rawMutate(
+      tx,
+      `UPDATE workflow_reviews SET made_by_name = NULL, made_by_client_id = NULL
+        WHERE author_id = $1 AND id = ANY($2::uuid[])`,
+      params,
+    );
+    await rawMutate(
+      tx,
+      `UPDATE review_comments SET made_by_name = NULL, made_by_client_id = NULL
+        WHERE author_id = $1 AND review_id = ANY($2::uuid[])`,
+      params,
+    );
+  }
+
+  // The runs its keys and agents started in shared workspaces, some at a time; it waits for no run, and one busy just then is left for the next pass.
+  private async unnameRuns(account: Tombstone): Promise<void> {
+    let unnamed: number;
+    do {
+      unnamed = await rawMutate(
+        this.dataSource.manager,
+        `UPDATE runtime_runs SET started_by_name = NULL, started_by_id = user_id
+          WHERE id IN (SELECT r.id FROM runtime_runs r WHERE r.user_id = $1 AND ${namesStarter('r')}
+                        LIMIT ${RUNS_UNNAMED_AT_ONCE} FOR NO KEY UPDATE SKIP LOCKED)`,
+        [account.id],
+      );
+    } while (unnamed > 0);
   }
 
   private async reassign(
@@ -497,6 +551,36 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       this.logger.warn(`org ${orgId}: dropped ${forgotten} retired webhook registration(s) never torn down`);
   }
 
+  // No event says which key or agent of its did it, was made or was ended; after every leave, since one records the end of those it finds. Under each org's KEY SHARE in id order.
+  private async unnameEvents(account: Tombstone): Promise<void> {
+    await this.dataSource.transaction(async (tx) => {
+      const orgs = await rawQuery<{ id: string }>(
+        tx,
+        `SELECT id FROM organizations WHERE id IN (
+           SELECT e.org_id FROM domain_events e WHERE e.actor_user_id = $1 AND ${namesActor('e')}
+           UNION SELECT e.org_id FROM domain_events e WHERE ${namesCredential('e', '$1')})
+         ORDER BY id FOR KEY SHARE`,
+        [account.id],
+      );
+      const ids = orgs.map((org) => org.id);
+      await rawMutate(
+        tx,
+        `UPDATE domain_events e SET subject_id = NULL, payload = (
+           SELECT json_object_agg(kv.k, CASE WHEN kv.k NOT IN ('name', 'client_id') THEN kv.v END)
+             FROM json_each(e.payload) AS kv(k, v))
+          WHERE (e.org_id IS NULL OR e.org_id = ANY($2::uuid[])) AND ${namesCredential('e', '$1')}`,
+        [account.id, ids],
+      );
+      await rawMutate(
+        tx,
+        `UPDATE domain_events e SET payload = (
+           SELECT json_object_agg(kv.k, kv.v) FROM json_each(e.payload) AS kv(k, v) WHERE kv.k <> 'credential_id')
+          WHERE (e.org_id IS NULL OR e.org_id = ANY($2::uuid[])) AND e.actor_user_id = $1 AND ${namesActor('e')}`,
+        [account.id, ids],
+      );
+    });
+  }
+
   // F9: rechecked under its personal workspace's row, that workspace is emptied and kept, every other account's row of an address ending before one of the ends `keepSuccession` reads for it is marked succeeded, its own rows go, and its address becomes the placeholder.
   private async finalize(account: Tombstone): Promise<void> {
     await this.dataSource.transaction(async (tx) => {
@@ -508,10 +592,14 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
                 EXISTS (SELECT 1 FROM runtime_runs WHERE status NOT IN ${ENDED}
                          AND (org_id = $2 OR (org_id IS NULL AND user_id = $1))) AS runs,
                 EXISTS (SELECT 1 FROM connections WHERE user_id = $1) AS connections,
-                EXISTS (SELECT 1 FROM composer_threads WHERE user_key IN ($1::text, $4)) AS threads,
-                EXISTS (SELECT 1 FROM workflow_versions WHERE author_id = $1 AND author IS DISTINCT FROM $3) AS versions,
+                EXISTS (SELECT 1 FROM composer_threads WHERE user_key IN ($1::text, $3)) AS threads,
+                ${NAMES_LEFT.versions('$1')} AS versions,
+                ${NAMES_LEFT.reviews('$1')} AS reviews,
+                ${NAMES_LEFT.comments('$1')} AS comments,
+                ${NAMES_LEFT.runs('$1')} AS "run names",
+                ${NAMES_LEFT.events('$1')} AS "event names",
                 EXISTS (SELECT 1 FROM org_members WHERE user_id = $1 AND org_id IS DISTINCT FROM $2) AS memberships`,
-        [account.id, personal?.id ?? null, DELETED_USER_NAME, account.clerk_user_id],
+        [account.id, personal?.id ?? null, account.clerk_user_id],
       );
       const pending = Object.entries(left ?? {})
         .filter(([, held]) => held)

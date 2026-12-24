@@ -340,5 +340,53 @@ describe('Composio trigger intake (e2e, isolated DB)', () => {
       expect(res.body).toMatchObject({ status: 'accepted', fired: 1 });
       expect(await runsCreatedSince(before, f7Wf)).toBe(1);
     });
+
+    it("an event the live version can't run says the trigger is failing, since the first of them, until one runs", async () => {
+      const event = (): Promise<unknown> =>
+        deliver(
+          JSON.stringify({
+            metadata: { trigger_id: F7_INSTANCE, connected_account_id: 'ca_expected' },
+            data: {},
+          }),
+          'auto',
+        ).then((res) => expect(res.status).toBe(202));
+      const known = async () =>
+        (
+          await db.query<{
+            last_error: string | null;
+            fault: { during: string; cause: string; since: string } | null;
+          }>(`SELECT last_error, fault FROM runtime_trigger_activations WHERE workflow_id = $1`, [f7Wf])
+        ).rows[0]!;
+      const { rows } = await db.query<{ workflow_ir: { edges: object[] } }>(
+        `SELECT workflow_ir FROM workflow_versions WHERE workflow_id = $1`,
+        [f7Wf],
+      );
+      const doc = rows[0]!.workflow_ir;
+      const write = (edges: object[]): Promise<unknown> =>
+        db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE workflow_id = $1`, [
+          f7Wf,
+          JSON.stringify({ ...doc, edges }),
+        ]);
+
+      await write([...doc.edges, { ...doc.edges[0], id: 'again', source_node_id: 'say' }]);
+      await event();
+      const first = await known();
+      expect(first.fault).toMatchObject({ during: 'event', cause: 'version' });
+      await event();
+      expect((await known()).fault!.since).toBe(first.fault!.since);
+      const health = await asA(
+        http().get(`/api/triggers/activations?workflow_id=${f7Wf}`).set('X-Org-Id', orgId),
+      ).expect(200);
+      expect((health.body as { activations: unknown[] }).activations).toEqual([
+        expect.objectContaining({
+          last_error: first.last_error,
+          trouble: expect.objectContaining({ kind: expect.any(String) as string, fix: 'version' }) as object,
+        }),
+      ]);
+
+      await write(doc.edges);
+      await event();
+      expect(await known()).toEqual({ last_error: null, fault: null });
+    });
   });
 });

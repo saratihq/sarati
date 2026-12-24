@@ -7,6 +7,7 @@ import { LessThan, type DataSource, type EntityManager, type FindOptionsSelect }
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { NAME_CHARS_READ, nameSaid } from '../common/said';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import { nodeIdProblem, sizeProblem, validateAuthoredIr, wrongIdIn } from '../compose/author-validation';
 import { withoutErrorOutputs } from '../compiler/compile-ir-dag';
@@ -21,6 +22,7 @@ import {
   RuntimeRunStepEntity,
 } from '../database/entities/runtime-run.entity';
 import type { RunSource } from '../database/entities/runtime-run.entity';
+import type { Maker } from '../database/entities/made-by';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import {
   decideRunLimits,
@@ -73,7 +75,6 @@ import {
   RunRecorderService,
   stepNameIn,
   type RunAdmission,
-  type RunStarter,
   type RunStartMeta,
   truncatedValueOf,
   withRunLock,
@@ -124,6 +125,7 @@ import {
   waitFor,
 } from './run-waits';
 import { shownEmailSql } from '../accounts/deleted-user';
+import { cutText } from '../common/whole-json';
 
 /** ~2KB cap for the per-step `output_preview` the runs panel renders. */
 const OUTPUT_PREVIEW_CHARS = 2_048;
@@ -161,7 +163,7 @@ export interface RunDispatchOptions {
   /** A document the caller wrote, which faces the author-time gate a commit does before it compiles. */
   authored?: boolean;
   /** Who or what started it, null for a trigger's; every way in has to say. */
-  startedBy: RunStarter | null;
+  startedBy: Maker | null;
 }
 
 /** Dispatch options for the IR entry points, which additionally resolve the caller's org. */
@@ -248,7 +250,7 @@ function inboxEntries(rows: InboxRow[]): Array<Record<string, unknown>> {
         workflow_name: first.workflow_name,
         step_key: alone ? first.step_key : null,
         node_id: alone ? first.node_id : null,
-        step_name: alone ? first.step_name : null,
+        step_name: alone && first.step_name !== null ? nameSaid(first.step_name) : null,
         waits: members.length,
         topic: first.waiting_topic,
         waiting_since: first.waiting_since?.toISOString() ?? null,
@@ -1646,9 +1648,12 @@ export class RunsService implements OnApplicationShutdown {
       triggered_by: string;
       triggered_by_email: string | null;
       triggered_by_name: string | null;
+      started_by_kind: string | null;
       started_by_id: string | null;
+      started_by_name: string | null;
     }> = await this.dataSource.query(
-      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error, r.started_by_id,
+      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
+              r.started_by_kind, r.started_by_id, r.started_by_name,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
               r.workflow_version_id, v.version_number,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
@@ -1686,6 +1691,7 @@ export class RunsService implements OnApplicationShutdown {
       finished_at: r.finished_at?.toISOString() ?? null,
       duration_ms: durationMs(r.started_at, r.finished_at),
       triggered_by: { id: r.triggered_by, email: r.triggered_by_email, name: r.triggered_by_name },
+      started_by: r.started_by_kind ? { kind: r.started_by_kind, name: r.started_by_name } : null,
     }));
   }
 
@@ -1703,7 +1709,7 @@ export class RunsService implements OnApplicationShutdown {
     }
     const rows: InboxRow[] = await this.dataSource.query(
       `SELECT r.id, r.run_id, r.workflow_id, w.name AS workflow_name, s.step_key, s.node_id, s.waiting_topic,
-              r.plan -> 'step_names' ->> s.node_id AS step_name, s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
+              left(r.plan -> 'step_names' ->> s.node_id, ${NAME_CHARS_READ}) AS step_name, s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
          FROM runtime_run_steps s
          JOIN runtime_runs r ON r.id = s.run_id
@@ -2139,7 +2145,7 @@ function previewOf(output: unknown): string | null {
   // An oversized value was stored as its head — preview THAT, not the marker wrapping it.
   const stored = truncatedValueOf(output);
   const raw = stored ? stored.preview : JSON.stringify(output);
-  return raw.length > OUTPUT_PREVIEW_CHARS ? `${raw.slice(0, OUTPUT_PREVIEW_CHARS)}…` : raw;
+  return raw.length > OUTPUT_PREVIEW_CHARS ? `${cutText(raw, OUTPUT_PREVIEW_CHARS)}…` : raw;
 }
 
 /** Refuses a run that would replay the stored head of a step's answer as the answer itself. */

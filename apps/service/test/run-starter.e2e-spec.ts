@@ -8,7 +8,8 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import { GRANTABLE_SCOPES, TEAM_SCOPES } from '../src/auth/scopes';
-import { rearmUnstarted, type RunStarter } from '../src/runtime/run-recorder.service';
+import type { Maker } from '../src/database/entities/made-by';
+import { rearmUnstarted } from '../src/runtime/run-recorder.service';
 import { RunsService } from '../src/runs/runs.service';
 import { insertAccount, type Account } from './support/accounts';
 import { insertAgent, insertApiKey, keyHash } from './support/api-keys';
@@ -64,9 +65,9 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
   let db: Client;
   let baseUrl = '';
   let owner: Account;
-  let person: RunStarter;
-  let key: { token: string; starter: RunStarter };
-  let agent: { token: string; starter: RunStarter };
+  let person: Maker;
+  let key: { token: string; starter: Maker };
+  let agent: { token: string; starter: Maker };
   let team = '';
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
@@ -80,14 +81,15 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
   const deploy = async (doc: Record<string, unknown>, org = owner.personalOrg): Promise<string> =>
     (await as(owner.session, http().post('/api/deploy'), org).send({ workflow_json: doc }).expect(201)).body
       .workflow_id as string;
-  const starters = async (where: string, value: string): Promise<(RunStarter | null)[]> =>
+  const starters = async (where: string, value: string): Promise<(Maker | null)[]> =>
     (
-      await db.query<{ kind: RunStarter['kind'] | null; id: string | null }>(
-        `SELECT started_by_kind AS kind, started_by_id AS id FROM runtime_runs WHERE ${where} = $1 ORDER BY started_at`,
+      await db.query<{ [K in keyof Maker]: Maker[K] | null }>(
+        `SELECT started_by_kind AS kind, started_by_id AS id, started_by_name AS name
+           FROM runtime_runs WHERE ${where} = $1 ORDER BY started_at`,
         [value],
       )
-    ).rows.map(({ kind, id }) => (kind === null && id === null ? null : ({ kind, id } as RunStarter)));
-  const starterOfRun = async (runId: string): Promise<RunStarter | null | undefined> =>
+    ).rows.map((by) => (Object.values(by).every((v) => v === null) ? null : (by as Maker)));
+  const starterOfRun = async (runId: string): Promise<Maker | null | undefined> =>
     (await starters('run_id', runId))[0];
   const completed = async (workflowId: string): Promise<void> => {
     for (const until = Date.now() + 10_000; Date.now() < until; await sleep(25)) {
@@ -96,12 +98,12 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
     }
     throw new Error(`the run of ${workflowId} did not complete`);
   };
-  const keyFor = async (org: string): Promise<{ token: string; starter: RunStarter }> => {
-    const token = await insertApiKey(db, owner.id, org, { scopes: EVERYTHING });
+  const keyFor = async (org: string): Promise<{ token: string; starter: Maker }> => {
+    const token = await insertApiKey(db, owner.id, org, { scopes: EVERYTHING, name: ' Nightly \u202eCI' });
     const { rows } = await db.query<{ id: string }>(`SELECT id FROM api_keys WHERE key_hash = $1`, [
       keyHash(token),
     ]);
-    return { token, starter: { kind: 'api_key', id: rows[0]!.id } };
+    return { token, starter: { kind: 'api_key', id: rows[0]!.id, name: 'Nightly CI' } };
   };
 
   beforeAll(async () => {
@@ -116,14 +118,17 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
     db = new Client({ connectionString: process.env.DATABASE_URL });
     await db.connect();
     owner = await insertAccount(db, 'owner', SECRET_KEY);
-    person = { kind: 'person', id: owner.id };
+    person = { kind: 'person', id: owner.id, name: null };
     app = await bootDeletionApp([]);
     baseUrl = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
     const made = await as(owner.session, http().post('/api/orgs')).send({ name: 'Team' }).expect(201);
     team = made.body.id as string;
     key = await keyFor(owner.personalOrg);
-    const connected = await insertAgent(db, owner.id, owner.personalOrg, { scopes: EVERYTHING });
-    agent = { token: connected.token, starter: { kind: 'agent', id: connected.id } };
+    const connected = await insertAgent(db, owner.id, owner.personalOrg, {
+      scopes: EVERYTHING,
+      name: 'Cursor',
+    });
+    agent = { token: connected.token, starter: { kind: 'agent', id: connected.id, name: 'Cursor' } };
   }, 60_000);
 
   afterAll(async () => {
@@ -234,7 +239,8 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
     expect(await tested()).toEqual([{ who: 'person' }, { who: 'person' }]);
 
     await db.query(
-      `UPDATE runtime_runs SET started_by_kind = NULL, started_by_id = NULL, finished_at = now() + interval '1 minute'
+      `UPDATE runtime_runs SET started_by_kind = NULL, started_by_id = NULL, started_by_name = NULL,
+              finished_at = now() + interval '1 minute'
         WHERE workflow_id = $1 AND outputs -> 'trigger' ->> 'who' = 'key'`,
       [id],
     );
@@ -289,10 +295,10 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
       startedBy: agent.starter,
     });
     expect(rearmed).toBe(false);
-    await db.query(`UPDATE runtime_runs SET status = 'error' WHERE id = $1`, [scoped]);
-    expect(
-      await rearmUnstarted(app.get(DataSource).manager, scoped, PLAN, { startedBy: agent.starter }),
-    ).toBe(true);
-    expect(await starterOfRun(runId)).toEqual(agent.starter);
+    for (const { starter } of [agent, key]) {
+      await db.query(`UPDATE runtime_runs SET status = 'error' WHERE id = $1`, [scoped]);
+      const again = await rearmUnstarted(app.get(DataSource).manager, scoped, PLAN, { startedBy: starter });
+      expect([again, await starterOfRun(runId)]).toEqual([true, starter]);
+    }
   });
 });

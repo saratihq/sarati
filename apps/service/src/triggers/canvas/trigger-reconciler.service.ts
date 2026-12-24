@@ -3,16 +3,20 @@ import { randomBytes } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { Pool } from 'pg';
-import { In, Not } from 'typeorm';
+import type { Pool, PoolClient } from 'pg';
+import { In } from 'typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { runBounded } from '../../common/bounded';
 import { withDeadline } from '../../common/deadline';
+import { DomainError } from '../../common/domain-error';
 import { errorMessage } from '../../common/error-message';
 import { whole } from '../../common/whole-json';
 import { ConnectionsService } from '../../connections/connections.service';
-import { heldTriggerMessage, type WhileHeld } from '../../connections/run-as-account';
+import { appName } from '../../connections/app-name';
+import { heldTriggerText, type WhileHeld } from '../../connections/environment-account-texts';
+import type { EnvironmentPlace } from '../../connections/environment-place';
+import type { RunAsRefusal } from '../../connections/run-as-account';
 import type { EnvConfig } from '../../config/env.config';
 import { newId, now } from '../../database/ids';
 import { rawMutate, rawQuery } from '../../database/raw-query';
@@ -33,9 +37,19 @@ import {
   WEBHOOK_SECRET_KEY,
   WebhookCredentialError,
 } from '../../providers/sdk-webhook.provider';
-import { activationError, storedReason } from '../activation-error';
+import { storedReason } from '../activation-error';
+import { failureOf } from '../activation-failure';
+import {
+  failedAt,
+  type Failure,
+  type FaultMoment,
+  faultOf,
+  hasUnknownError,
+  WORKED,
+} from '../activation-fault';
 import { withActivationLock } from '../activation-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore } from '../activation-store';
+import { heldByLiveActivation, whileNoneIsDeleted, whileNoneIsSetUp } from '../composio-account-lock';
 import {
   legacyRegistrationOf,
   type RegisteredWebhook,
@@ -81,10 +95,19 @@ export const WEBHOOK_DELETE_WAIT_MS = Symbol('WEBHOOK_DELETE_WAIT_MS');
 /** Cap the self-heal re-subscribe fan-out so one slow Composio upsert can't stall the whole sweep. */
 const SELFHEAL_CONCURRENCY = 5;
 
+/** One connected account at Composio, null once Sarati has it no more, its project's scope, and the database connection that holds the account's lock. */
+interface OnComposioAccount {
+  scope: PlatformKeyScope;
+  connectedAccountId: string | null;
+  connection: PoolClient;
+}
+
 /** One env pointer as reconcile reads it: which version answers, in which env (id + name). */
 interface PointerRow {
   environment_id: string;
   environment: string;
+  /** Whether the environment is a personal workspace's. */
+  personal: boolean;
   version_id: string;
 }
 
@@ -169,9 +192,10 @@ export class TriggerReconcilerService {
     // The env's name comes from its row, as the intake resolves it, never from the pointer's copy of it.
     const pointers = await rawQuery<PointerRow>(
       em,
-      `SELECT p.environment_id, e.name AS environment, p.version_id
+      `SELECT p.environment_id, e.name AS environment, p.version_id, o.is_personal AS personal
          FROM workflow_env_pointers p
          JOIN environments e ON e.id = p.environment_id
+         JOIN organizations o ON o.id = e.org_id
         WHERE p.workflow_id = $1`,
       [workflowId],
     );
@@ -189,7 +213,10 @@ export class TriggerReconcilerService {
     const actual = actualRows.map((r) => actualOf(r));
 
     // The pure derive is synchronous, so slots must be resolved up front.
-    const slots = await this.resolveSlots(pointerInputs, envNameById);
+    const placeById = new Map(
+      pointers.map((p) => [p.environment_id, { name: p.environment, personal: p.personal }]),
+    );
+    const slots = await this.resolveSlots(pointerInputs, placeById);
     const desired = deriveDesiredActivations({
       workflowId,
       pointers: pointerInputs,
@@ -254,22 +281,22 @@ export class TriggerReconcilerService {
       targets.push({ id: row.id, desired: d });
     }
     await runBounded(targets, SELFHEAL_CONCURRENCY, ({ id, desired: d }) =>
-      withActivationLock(this.pool, id, () => this.standUp(id, d)).catch((err) =>
+      withActivationLock(this.pool, id, (connection) => this.standUp(id, d, connection)).catch((err) =>
         this.logApplyError('selfheal', d.key, err),
       ),
     );
   }
 
   // A failed apply stays visible on its row; the row still disagrees with what is desired, so a later pass applies it again.
-  private async applyFailed(op: string, row: RuntimeTriggerActivationEntity, err: unknown): Promise<void> {
+  private async applyFailed(
+    op: 'update' | 'delete',
+    row: RuntimeTriggerActivationEntity,
+    err: unknown,
+  ): Promise<void> {
     this.logApplyError(op, activationKeyOf(row), err);
-    await this.dataSource.manager
-      .update(RuntimeTriggerActivationEntity, { id: row.id }, { lastError: activationError(err) })
-      .catch((recordErr: unknown) =>
-        this.logger.warn(
-          `activation ${row.id}: could not record the failed ${op}: ${errorMessage(recordErr)}`,
-        ),
-      );
+    await this.recordFailure(row.id, err, op === 'delete' ? 'delete' : 'set_up').catch((recordErr: unknown) =>
+      this.logger.warn(`activation ${row.id}: could not record the failed ${op}: ${errorMessage(recordErr)}`),
+    );
   }
 
   private logApplyError(op: string, key: DesiredActivation['key'], err: unknown): void {
@@ -372,20 +399,21 @@ export class TriggerReconcilerService {
       webhookUrl: desired.webhookUrl,
       held: false,
       lastPolledAt: null,
-      lastError: heldBack ? slotReason(desired, slots, null) : null,
+      ...WORKED,
       createdAt: ts,
       updatedAt: ts,
       // Paused or held back stands nothing up, so that much is already in effect.
       materialized: standsUp ? null : materializedOf(desired),
     });
-    await withActivationLock(this.pool, id, async () => {
+    if (heldBack) Object.assign(row, failedAt(row, slotFailure(desired, slots, null, false)));
+    await withActivationLock(this.pool, id, async (connection) => {
       const created = await this.dataSource.transaction(async (em) => {
         await lockWorkflowForPointerMove(em, desired.key.workflowId);
         if (!(await pointerStillServes(em, desired.key))) return false;
         await em.save(RuntimeTriggerActivationEntity, row);
         return true;
       });
-      if (created && standsUp) await this.standUp(id, desired);
+      if (created && standsUp) await this.standUp(id, desired, connection);
     });
   }
 
@@ -399,17 +427,22 @@ export class TriggerReconcilerService {
     const live = liveOf(row);
     const held = isHeld(desired, slots);
     const heldBack = heldBackBySlot({ ...desired, held });
-    describeRow(row, update, held, heldBack ? slotReason(desired, slots, held ? row : null) : null);
-    await withActivationLock(this.pool, row.id, async () => {
+    await withActivationLock(this.pool, row.id, async (connection) => {
+      // As its last check left it, which may have ended since the plan was read.
+      const { lastError, fault, lastPolledAt } =
+        (await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: { id: row.id } })) ??
+        row;
+      Object.assign(row, { lastError, fault, lastPolledAt });
+      describeRow(row, update, held, heldBack ? slotFailure(desired, slots, row, held) : null);
       await this.dataSource.manager.save(RuntimeTriggerActivationEntity, row);
       // A 'keep' leaves the cursor/subscription untouched, and a held row asks nothing of its app; a 'reset' tears down what is live and starts from now.
       if (update.cursorAction === 'keep' || held) return;
-      await this.teardown(row, live, envName);
+      await this.teardown(row, live, envName, connection);
       if (desired.paused || heldBack) {
         await this.recordMaterialized(row.id, desired);
         return;
       }
-      await this.standUp(row.id, desired);
+      await this.standUp(row.id, desired, connection);
     });
   }
 
@@ -417,34 +450,52 @@ export class TriggerReconcilerService {
     row: RuntimeTriggerActivationEntity,
     envName: Map<string, string>,
   ): Promise<void> {
-    await withActivationLock(this.pool, row.id, async () => {
-      await this.teardown(row, liveOf(row), envName);
+    await withActivationLock(this.pool, row.id, async (connection) => {
+      await this.teardown(row, liveOf(row), envName, connection);
       await this.dataSource.manager.delete(RuntimeTriggerActivationEntity, { id: row.id }); // store cascades
     });
   }
 
-  private async standUp(activationId: string, desired: DesiredActivation): Promise<void> {
+  private async standUp(
+    activationId: string,
+    desired: DesiredActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     try {
-      await this.materialize(activationId, desired);
+      await this.materialize(activationId, desired, connection);
     } catch (err) {
-      await this.recordError(activationId, err);
+      // The operator gets the error as thrown; the row carries the copy the user reads.
+      this.logger.warn(`activation ${activationId}: ${errorMessage(err)}`);
+      await this.recordFailure(activationId, err, 'set_up');
       return;
     }
     await this.recordMaterialized(activationId, desired);
   }
 
+  // What was set up answers a failed set-up and the checks that failed before it, never an app's event or a slot's refusal; an earlier release's error, only where it wasn't set up before.
   private async recordMaterialized(activationId: string, desired: DesiredActivation): Promise<void> {
     await rawMutate(
       this.dataSource.manager,
-      `UPDATE runtime_trigger_activations SET materialized = CAST($2 AS jsonb) WHERE id = $1`,
+      `UPDATE runtime_trigger_activations a
+          SET materialized = CAST($2 AS jsonb),
+              last_error = CASE WHEN answered THEN NULL ELSE a.last_error END,
+              fault = CASE WHEN answered THEN NULL ELSE a.fault END
+         FROM (SELECT id, CASE WHEN fault ->> 'reason' = last_error THEN fault ->> 'during' IN ('set_up', 'check')
+                               ELSE materialized IS DISTINCT FROM CAST($2 AS jsonb) END AS answered
+                 FROM runtime_trigger_activations WHERE id = $1 FOR UPDATE) known
+        WHERE a.id = known.id`,
       [activationId, JSON.stringify(materializedOf(desired))],
     );
   }
 
   // ─── provider materialization / teardown (per kind) ───
 
-  /** Stand up the live side-effect for an activation; throws so the caller records the failure. */
-  private async materialize(activationId: string, desired: DesiredActivation): Promise<void> {
+  /** Stand up the live side-effect for an activation, whose lock `connection` holds; throws so the caller records the failure. */
+  private async materialize(
+    activationId: string,
+    desired: DesiredActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     const store = new DbActivationStore(this.dataSource, activationId);
     switch (desired.kind) {
       case 'schedule':
@@ -475,7 +526,7 @@ export class TriggerReconcilerService {
         });
         return;
       case 'composio_subscription':
-        await this.subscribeComposio(activationId, desired);
+        await this.subscribeComposio(activationId, desired, connection);
         return;
       case 'webhook':
         return; // the per-(workflow,env) URL IS the deployment — nothing to stand up
@@ -489,6 +540,7 @@ export class TriggerReconcilerService {
     row: RuntimeTriggerActivationEntity,
     live: MaterializedActivation,
     envName: Map<string, string>,
+    connection: PoolClient,
   ): Promise<void> {
     const store = new DbActivationStore(this.dataSource, row.id);
     await this.unregisterWebhook(row, live, store, envName);
@@ -502,7 +554,7 @@ export class TriggerReconcilerService {
         store,
       });
     } else if (live.kind === 'composio_subscription') {
-      await this.unsubscribeComposio(row.id, row.workflowId);
+      await this.unsubscribeComposio(row, live, connection);
     }
     await store.clear();
   }
@@ -614,7 +666,7 @@ export class TriggerReconcilerService {
         `activation ${row.id}: ${webhookLabel(webhook)} delete failed, retried by later reconciles: ${errorMessage(err)}`,
       );
     }
-    await this.retire(row, webhook, errorMessage(err));
+    await this.retire(row, webhook, storedReason(errorMessage(err)));
   }
 
   // The activation carries on as if the delete had succeeded; only a retry after its stand-up, which may take the webhook over, gives it up.
@@ -687,7 +739,7 @@ export class TriggerReconcilerService {
       await this.dataSource.manager.update(
         TriggerRetiredWebhookEntity,
         { id: entry.id },
-        { lastError: errorMessage(err), updatedAt: now() },
+        { lastError: storedReason(errorMessage(err)), updatedAt: now() },
       );
       return false;
     }
@@ -827,45 +879,57 @@ export class TriggerReconcilerService {
   /**
    * Subscribe a Composio trigger INSTANCE for this activation and persist its id
    * on the row — the intake maps deliveries back through it and teardown deletes it.
+   * Both under the account's lock, so a delete under way there lands before the upsert.
    */
-  private async subscribeComposio(activationId: string, desired: DesiredActivation): Promise<void> {
+  private async subscribeComposio(
+    activationId: string,
+    desired: DesiredActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     const scope = await this.platformKeys.scopeForWorkflow(desired.key.workflowId);
     if (!scope || !(await this.composioTriggers.isConfigured(scope))) {
-      throw new Error(
+      throw new DomainError(
         'This trigger runs on a managed (Composio) connection, but no Composio API key is set for this workspace — add one in Settings',
       );
     }
     const conn = desired.connection;
     if (!conn) {
-      throw new Error(
+      throw new DomainError(
         `The trigger type "${desired.triggerType}" names no app, so no environment's account can serve it`,
       );
     }
     const ref = await this.connections.managedRef(conn.ownerUserId, conn.connectionId);
-    if (!ref) throw new Error(`Connection ${conn.connectionId} not found`);
-    if (ref.authType !== 'managed' || !ref.connectedAccountId) {
-      throw new Error(
+    if (!ref) throw new DomainError(`Connection ${conn.connectionId} not found`);
+    const { connectedAccountId } = ref;
+    if (ref.authType !== 'managed' || !connectedAccountId) {
+      throw new DomainError(
         'This trigger needs a managed connection — a bring-your-own connection has no Composio subscription rail',
       );
     }
     if (ref.status !== 'active') {
-      throw new Error("The trigger's connection is not active yet — complete the connect flow, then retry");
+      throw new DomainError(
+        "The trigger's connection is not active yet — complete the connect flow, then retry",
+      );
     }
     const slug = this.composioTriggers.slugForPublicType(desired.triggerType);
-    if (!slug) throw new Error(`Malformed Composio trigger type "${desired.triggerType}"`);
+    if (!slug) throw new DomainError(`Malformed Composio trigger type "${desired.triggerType}"`);
 
-    const instanceId = await this.composioTriggers.createTriggerInstance(scope, {
-      slug,
-      connectedAccountId: ref.connectedAccountId,
-      userId: conn.ownerUserId,
-      triggerConfig: desired.props,
+    const { instanceId, affected } = await whileNoneIsDeleted(connection, connectedAccountId, async () => {
+      const instanceId = await this.composioTriggers.createTriggerInstance(scope, {
+        slug,
+        connectedAccountId,
+        userId: conn.ownerUserId,
+        triggerConfig: desired.props,
+      });
+      const { affected } = await this.dataSource.manager.update(
+        RuntimeTriggerActivationEntity,
+        { id: activationId },
+        { composioTriggerInstanceId: instanceId },
+      );
+      return { instanceId, affected };
     });
-    const { affected } = await this.dataSource.manager.update(
-      RuntimeTriggerActivationEntity,
-      { id: activationId },
-      { composioTriggerInstanceId: instanceId },
-    );
-    await this.compensateIfOrphaned(scope, activationId, instanceId, affected ?? 0);
+    const at = { scope, connectedAccountId, connection };
+    await this.compensateIfOrphaned(at, activationId, instanceId, affected ?? 0);
   }
 
   /**
@@ -874,7 +938,7 @@ export class TriggerReconcilerService {
    * dedupes on account+slug+config, so deleting a referenced instance breaks the sibling).
    */
   private async compensateIfOrphaned(
-    scope: PlatformKeyScope,
+    at: OnComposioAccount,
     activationId: string,
     instanceId: string,
     affected: number,
@@ -895,13 +959,21 @@ export class TriggerReconcilerService {
         { composioTriggerInstanceId: null },
       );
     }
-    const otherLiveHolders = await this.dataSource.manager.count(RuntimeTriggerActivationEntity, {
-      where: { composioTriggerInstanceId: instanceId, paused: false, id: Not(activationId) },
-    });
-    if (otherLiveHolders > 0) return; // a live sibling still needs this shared instance
-    await this.composioTriggers
-      .deleteTriggerInstance(scope, instanceId)
-      .catch((err) => this.logger.warn(`compensating delete of ${instanceId} failed: ${errorMessage(err)}`));
+    await this.deleteUnlessHeld(at, instanceId).catch((err) =>
+      this.logger.warn(`compensating delete of ${instanceId} failed: ${errorMessage(err)}`),
+    );
+  }
+
+  /** Delete `instanceId` at Composio under its account's lock unless a live activation holds it by now. An account no longer connected has nobody setting up on it. */
+  private async deleteUnlessHeld(
+    { scope, connectedAccountId, connection }: OnComposioAccount,
+    instanceId: string,
+  ): Promise<void> {
+    const remove = async (): Promise<void> => {
+      if (await heldByLiveActivation(this.dataSource.manager, instanceId)) return;
+      await this.composioTriggers.deleteTriggerInstance(scope, instanceId);
+    };
+    await (connectedAccountId ? whileNoneIsSetUp(connection, connectedAccountId, remove) : remove());
   }
 
   /**
@@ -909,10 +981,14 @@ export class TriggerReconcilerService {
    * share a `ti_…`, so delete the instance only when no other activation references it;
    * always clear this row's id (non-null means "holds a live subscription").
    */
-  private async unsubscribeComposio(activationId: string, workflowId: string): Promise<void> {
+  private async unsubscribeComposio(
+    { id: activationId, workflowId }: RuntimeTriggerActivationEntity,
+    live: MaterializedActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     // The refcount decision must be ATOMIC across co-subscribers, or two concurrent
     // teardowns each count the other and both skip the delete → the instance leaks. The
-    // Composio DELETE stays outside the tx (no network under a lock).
+    // Composio DELETE stays outside the tx (no network under a row lock).
     const instanceToDelete = await this.dataSource.transaction(async (em) => {
       const row = await em.findOne(RuntimeTriggerActivationEntity, { where: { id: activationId } });
       const instanceId = row?.composioTriggerInstanceId ?? null;
@@ -939,13 +1015,15 @@ export class TriggerReconcilerService {
     // Without the owning scope's key we cannot delete it, and we do not try — the reaper
     // reports it instead. Dropping our reference above already stopped it firing here.
     if (scope && (await this.composioTriggers.isConfigured(scope))) {
-      await this.composioTriggers
-        .deleteTriggerInstance(scope, instanceToDelete)
-        .catch((err) =>
-          this.logger.warn(
-            `delete of ${instanceToDelete} failed, left to the orphan reaper: ${errorMessage(err)}`,
-          ),
-        );
+      const ref =
+        live.connection &&
+        (await this.connections.managedRef(live.connection.ownerUserId, live.connection.connectionId));
+      const at = { scope, connectedAccountId: ref?.connectedAccountId ?? null, connection };
+      await this.deleteUnlessHeld(at, instanceToDelete).catch((err) =>
+        this.logger.warn(
+          `delete of ${instanceToDelete} failed, left to the orphan reaper: ${errorMessage(err)}`,
+        ),
+      );
     }
   }
 
@@ -954,16 +1032,19 @@ export class TriggerReconcilerService {
   /** Each trigger node's slot under each env pointer, judged by the run-as slot rule (#18). */
   private async resolveSlots(
     pointers: EnvPointerInput[],
-    envNameById: Map<string, string>,
+    placeById: ReadonlyMap<string, EnvironmentPlace>,
   ): Promise<SlotReads> {
     const decisions: SlotReads = new Map();
     for (const pointer of pointers) {
-      const environment = envNameById.get(pointer.environmentId) ?? 'This environment';
-      const decided = await decideTriggerSlots(pointer.ir.nodes, environment, (app) =>
-        this.connections.resolveSlotConnection(pointer.environmentId, app),
+      const place = placeById.get(pointer.environmentId);
+      if (!place) throw new Error(`No environment ${pointer.environmentId} read for its pointer`);
+      const decided = await decideTriggerSlots(
+        pointer.ir.nodes,
+        () => Promise.resolve(place),
+        (app) => this.connections.resolveSlotConnection(pointer.environmentId, app),
       );
       for (const read of decided) {
-        decisions.set(triggerKey(pointer.environmentId, read.nodeId), { ...read, environment });
+        decisions.set(triggerKey(pointer.environmentId, read.nodeId), { ...read, place });
       }
     }
     return decisions;
@@ -990,14 +1071,19 @@ export class TriggerReconcilerService {
     return map;
   }
 
-  private async recordError(activationId: string, err: unknown): Promise<void> {
-    // The operator gets the error as thrown; the row carries the copy the user reads.
-    this.logger.warn(`activation ${activationId}: ${errorMessage(err)}`);
-    await this.dataSource.manager.update(
-      RuntimeTriggerActivationEntity,
-      { id: activationId },
-      { lastError: activationError(err) },
-    );
+  private async recordFailure(activationId: string, err: unknown, during: FaultMoment): Promise<void> {
+    await this.dataSource.transaction(async (em) => {
+      const row = await em.findOne(RuntimeTriggerActivationEntity, {
+        where: { id: activationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row) return;
+      await em.update(
+        RuntimeTriggerActivationEntity,
+        { id: activationId },
+        failedAt(row, failureOf(err, during)),
+      );
+    });
   }
 }
 
@@ -1032,7 +1118,7 @@ function webhookLabel(webhook: RegisteredWebhook): string {
 
 // A trigger's slot as one reconcile reads it, under the environment's current name.
 interface SlotRead extends TriggerSlotDecision {
-  environment: string;
+  place: EnvironmentPlace;
 }
 
 type SlotReads = Map<string, SlotRead>;
@@ -1062,9 +1148,12 @@ function liveConnection(row: RuntimeTriggerActivationEntity): ConnectionRef | nu
   return applyFinished(actual) ? actual.materialized.connection : null;
 }
 
-function refusedBy(desired: DesiredActivation, slots: SlotReads): SlotRead | null {
+function refusedBy(
+  desired: DesiredActivation,
+  slots: SlotReads,
+): { read: SlotRead; decision: RunAsRefusal } | null {
   const read = slots.get(triggerKey(desired.key.environmentId, desired.key.triggerNodeId));
-  return read?.decision.kind === 'refused' ? read : null;
+  return read?.decision.kind === 'refused' ? { read, decision: read.decision } : null;
 }
 
 // Refused, yet listening as an account: listensAs kept the one it was stood up with.
@@ -1078,21 +1167,44 @@ function slotReason(
   slots: SlotReads,
   held: RuntimeTriggerActivationEntity | null,
 ): string {
-  const read = refusedBy(desired, slots);
+  const refused = refusedBy(desired, slots);
   // resolveSlots judges every trigger heldBackBySlot names, so a held-back one always has the rule's refusal.
-  if (read?.decision.kind !== 'refused') {
-    throw new Error(`No slot decision for trigger node ${desired.key.triggerNodeId}`);
-  }
-  if (held === null) return storedReason(read.decision.message);
-  return storedReason(
-    heldTriggerMessage(read.environment, { name: read.name, app: read.slot.app }, whileHeld(held, desired)),
-  );
+  if (!refused) throw new Error(`No slot decision for trigger node ${desired.key.triggerNodeId}`);
+  const { read, decision } = refused;
+  if (held === null) return storedReason(decision.message);
+  return storedReason(heldTriggerText(read.place, appName(read.slot.app), whileHeld(held, desired)));
 }
 
-// A held trigger fires or resumes only while the version its pointer names holds it as it is live, a webhook at the intake served for it.
+// Its slot's refusal as a failure: a trigger that had an account lost it, and one nobody ever gave an account waits for its first.
+function slotFailure(
+  desired: DesiredActivation,
+  slots: SlotReads,
+  row: RuntimeTriggerActivationEntity | null,
+  held: boolean,
+): Failure {
+  const unfilled = refusedBy(desired, slots)?.decision.reason === 'empty_slot';
+  const had = row !== null && row.triggerType === desired.triggerType && hadAccount(row);
+  return {
+    during: 'slot',
+    cause: unfilled && !had ? 'unassigned' : 'account',
+    reason: slotReason(desired, slots, held ? row : null),
+  };
+}
+
+// An earlier release's row says so only by a check or an event of its own.
+function hadAccount(row: RuntimeTriggerActivationEntity): boolean {
+  const fault = faultOf(row);
+  if (row.connectionId !== null || fault?.cause === 'account') return true;
+  return fault === null && row.lastPolledAt !== null;
+}
+
+// A held trigger fires or polls again only while the version its pointer names holds it as it is live, a webhook at the intake served for it.
 function whileHeld(row: RuntimeTriggerActivationEntity, desired: DesiredActivation): WhileHeld {
-  if (!holdsTrigger(row, desired)) return 'waits';
-  if (!firesWhileHeld(liveOf(row).kind)) return 'resumes';
+  if (!holdsTrigger(row, desired)) return 'changes';
+  const { kind } = liveOf(row);
+  if (!firesWhileHeld(kind)) return 'polls';
+  // Composio pauses a trigger whose account has expired.
+  if (kind === 'composio_subscription') return 'may_fire';
   return row.webhookUrl === desired.webhookUrl ? 'fires' : 'moves';
 }
 
@@ -1101,8 +1213,11 @@ function describeRow(
   row: RuntimeTriggerActivationEntity,
   { desired, cursorAction }: ActivationUpdate,
   held: boolean,
-  refusal: string | null,
+  refusal: Failure | null,
 ): void {
+  // Of an error an earlier release wrote, only how it left the row says that the trigger stood still.
+  const stoodStill = heldBackBySlot({ ...actualOf(row), held: row.held }) || !applyFinished(actualOf(row));
+  if (hasUnknownError(row) && !stoodStill) Object.assign(row, WORKED);
   if (!held || cursorAction === 'keep') row.versionId = desired.versionId;
   if (!held) {
     row.kind = desired.kind;
@@ -1114,8 +1229,17 @@ function describeRow(
     row.webhookUrl = desired.webhookUrl;
   }
   row.held = held;
-  row.lastError = refusal;
+  if (refusal) Object.assign(row, failedAt(row, refusal));
+  else if (desired.paused || !outlivesUpdate(row, cursorAction === 'reset' && !held))
+    Object.assign(row, WORKED);
   row.updatedAt = now();
+}
+
+// A failed set-up or check stands until another answers it, whatever version is live, and so does an earlier release's error where the trigger is now `setUp`; one put right by another version or account goes with it.
+function outlivesUpdate(row: RuntimeTriggerActivationEntity, setUp: boolean): boolean {
+  const fault = faultOf(row);
+  if (fault === null) return setUp;
+  return fault.cause !== 'version' && (fault.during === 'set_up' || fault.during === 'check');
 }
 
 // A row the plan leaves alone is rewritten in place when its slot's answer changes: held, released, or refused in other words.
@@ -1135,7 +1259,7 @@ function restatements(
     if (!row || planned.has(keyStr)) return [];
     const held = isHeld(d, slots);
     const refusal = heldBackBySlot({ ...d, held }) ? slotReason(d, slots, held ? row : null) : null;
-    const restated = refusal !== null && row.lastError !== refusal;
+    const restated = refusal !== null && (row.lastError !== refusal || faultOf(row) === null);
     return restated || row.held !== held ? [{ desired: d, actual: actualOf(row), cursorAction: 'keep' }] : [];
   });
 }

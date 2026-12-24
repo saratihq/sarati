@@ -17,6 +17,7 @@ import type {
   ReviewSummary,
   ReviewTestSummary,
   ShownVersions,
+  StepLeftAlone,
   WorkflowVersionSummary,
 } from "@/api/client";
 import { listEnvironments, removeEnvPointer } from "@/api/environments";
@@ -33,6 +34,7 @@ import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/revie
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import { FOCUS_ROWS } from "@/lib/useKeepFocus";
+import ActedThrough from "./ActedThrough";
 import ConflictResolver from "./ConflictResolver";
 import DiffView from "./DiffView";
 import { SaratiLoader } from "./SaratiLogo";
@@ -96,16 +98,17 @@ function cardLinkProps(href: string, label: string, navigate: (to: string) => vo
 /** Who still holds a review by asking for changes, first the person reading it, and what clears it; null when nobody does. */
 function changesRequestedText(requests: ChangesRequest[]): string | null {
   if (requests.length === 0) return null;
-  const reviewers = requests.filter((r) => !r.is_author).sort((a, b) => Number(b.is_you) - Number(a.is_you));
+  const reviewers = requests.filter((r) => !r.cleared_by_others).sort((a, b) => Number(b.is_you) - Number(a.is_you));
   const names = reviewers.map((r) => (r.is_you ? "You" : r.reviewer_name || "Someone"));
   if (names.length > 1) {
     return `${names.slice(0, -1).join(", ")} and ${names.at(-1)} asked for changes — each clears theirs by approving.`;
   }
-  const [{ is_you: isYou, reviewer_name: name }] = reviewers.length === 1 ? reviewers : requests;
+  const [{ is_you: isYou, is_author: isAuthor, reviewer_name: name }] = reviewers.length === 1 ? reviewers : requests;
   if (reviewers.length === 1) return `${names[0]} asked for changes — ${isYou ? "your" : "their"} approval clears it.`;
+  const own = isAuthor ? "review" : "work";
   return isYou
-    ? "You asked for changes on your own review — the next approval clears it."
-    : `${name || "The author"} asked for changes on their own review — the next approval clears it.`;
+    ? `You asked for changes on your own ${own} — the next approval clears it.`
+    : `${name || (isAuthor ? "The author" : "Someone")} asked for changes on their own ${own} — the next approval clears it.`;
 }
 
 function itemTime(iso: string | null | undefined): number {
@@ -166,6 +169,7 @@ function ApprovalRow({ approval }: { approval: ReviewApproval }) {
         <span style={{ color }}>{label}</span>
         <span className="ml-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {timeAgo(approval.created_at)}
+          {approval.nobody_else_could && " · everybody’s work is in it"}
           {approval.lapsed && ` · no longer counts: ${LAPSED_BECAUSE[approval.lapsed]}`}
         </span>
         {approval.comment && (
@@ -463,7 +467,12 @@ function ReviewFeedCard({
             {review.approval_count} approval{review.approval_count !== 1 ? "s" : ""}
           </span>
         )}
-        {review.author_name && <span>by {review.author_name}</span>}
+        {review.author_name && (
+          <span>
+            by {review.author_name}
+            <ActedThrough madeBy={review.made_by} />
+          </span>
+        )}
       </div>
 
       <div className="mt-2.5">
@@ -577,6 +586,7 @@ function ReviewFeedCard({
                       <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
                         {c.author_name || "Someone"}
                       </span>
+                      <ActedThrough madeBy={c.made_by} />
                       <span className="ml-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                         {timeAgo(c.created_at)}
                       </span>
@@ -769,6 +779,7 @@ export default function ActivityFeed({
   // Active conflict-resolution modal; `onResolve` re-POSTs the merge endpoint with the resolutions.
   const [resolver, setResolver] = useState<{
     conflicts: ConflictInfo[];
+    stepsLeftAlone?: StepLeftAlone[];
     source: string;
     target: string;
     onResolve: (resolutions: MergeResolution[]) => Promise<MergeResultResponse>;
@@ -999,7 +1010,7 @@ export default function ActivityFeed({
   const openResolver = (
     source: string,
     target: string,
-    { conflicts, source_version_id, target_version_id }: MergeConflicts,
+    { conflicts, steps_left_alone, source_version_id, target_version_id }: MergeConflicts,
     resolve: (shown: ShownVersions, resolutions: MergeResolution[]) => Promise<MergeResultResponse>,
     reviewId: string | null,
     updated?: string,
@@ -1021,7 +1032,7 @@ export default function ActivityFeed({
         throw e;
       }
     };
-    setResolver({ source, target, conflicts, onResolve, reviewId, updated });
+    setResolver({ source, target, conflicts, stepsLeftAlone: steps_left_alone, onResolve, reviewId, updated });
   };
 
   const handleResolverMerged = (result: MergeResultResponse) => {
@@ -1431,6 +1442,7 @@ export default function ActivityFeed({
         {v.author && (
           <div className="text-[11px] mt-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
             by {v.author}
+            <ActedThrough madeBy={v.made_by} />
           </div>
         )}
 
@@ -1737,6 +1749,7 @@ export default function ActivityFeed({
       {resolver && (
         <ConflictResolver
           conflicts={resolver.conflicts}
+          stepsLeftAlone={resolver.stepsLeftAlone}
           sourceBranch={resolver.source}
           targetBranch={resolver.target}
           onResolve={resolver.onResolve}

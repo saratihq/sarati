@@ -195,7 +195,7 @@ export class EnvPointersService {
       }
       await this.events.emit(em, {
         orgId: wf.orgId,
-        actorUserId: actor.user.id,
+        by: actor,
         type: 'workflow.unpromoted',
         subjectType: 'workflow',
         subjectId: wf.id,
@@ -286,7 +286,7 @@ export class EnvPointersService {
         await this.setPointer(em, wf.id, env, version.id);
         await this.events.emit(em, {
           orgId: wf.orgId,
-          actorUserId: actor.user.id,
+          by: actor,
           type: 'workflow.promoted',
           subjectType: 'workflow',
           subjectId: wf.id,
@@ -365,7 +365,7 @@ export class EnvPointersService {
     env: PointerEnvironment,
     version: WorkflowVersionEntity,
   ): Promise<EnvSlotGaps> {
-    if (typeof env === 'string') return { triggers: [], steps: [] };
+    if (typeof env === 'string') return { triggers: [], steps: [], place: null };
     return envSlotGaps(version.workflowIr ?? version.workflowJson, env, this.connections.accountsOn(em));
   }
 

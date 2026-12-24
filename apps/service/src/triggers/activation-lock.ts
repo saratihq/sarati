@@ -7,12 +7,11 @@ import { ACTIVATION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 export async function withActivationLock<T>(
   pool: Pool,
   activationId: string,
-  work: () => Promise<T>,
+  work: (connection: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = await pool.connect();
-  return releasing(client, activationId, async () => {
+  return onLockConnection(pool, `Activation ${activationId}`, async (client) => {
     await client.query('SELECT pg_advisory_lock($1, hashtext($2))', [ACTIVATION_LOCK_SPACE, activationId]);
-    return holding(client, activationId, work);
+    return holding(client, activationId, () => work(client));
   });
 }
 
@@ -22,8 +21,7 @@ export async function ifActivationUnlocked<T>(
   activationId: string,
   work: () => Promise<T>,
 ): Promise<T | null> {
-  const client = await pool.connect();
-  return releasing(client, activationId, async () => {
+  return onLockConnection(pool, `Activation ${activationId}`, async (client) => {
     const { rows } = await client.query<{ locked: boolean }>(
       'SELECT pg_try_advisory_lock($1, hashtext($2)) AS locked',
       [ACTIVATION_LOCK_SPACE, activationId],
@@ -40,19 +38,23 @@ async function holding<T>(client: PoolClient, activationId: string, work: () => 
   }
 }
 
-async function releasing<T>(client: PoolClient, activationId: string, body: () => Promise<T>): Promise<T> {
+/** Run `body` on a connection of its own, which holds the session locks it takes; `holder` is who the log says lost them with it. */
+export async function onLockConnection<T>(
+  pool: Pool,
+  holder: string,
+  body: (connection: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
   // Checked out, the connection is out of the pool's hearing; unheard, its 'error' would end the process.
   let heard = false;
   const lost = (err: Error): void => {
     if (heard) return;
     heard = true;
-    new Logger('ActivationLock').warn(
-      `Activation ${activationId} lost its lock with its database connection: ${err.message}`,
-    );
+    new Logger('ActivationLock').warn(`${holder} lost its lock with its database connection: ${err.message}`);
   };
   client.on('error', lost);
   try {
-    const result = await body();
+    const result = await body(client);
     client.release();
     return result;
   } catch (err) {

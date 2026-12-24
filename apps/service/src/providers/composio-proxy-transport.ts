@@ -16,6 +16,7 @@ import {
 import { ANSWER_TOO_LARGE, cappedText } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { cutText } from '../common/whole-json';
 import { answerTooLarge, composioAnswerLimit, composioFetch } from '../connections/composio-http';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 
@@ -164,7 +165,7 @@ export class ComposioProxyTransport implements Transport {
     if (status < 200 || status >= 300) {
       throw new ActionError({
         code: 'transport_unreachable',
-        message: `Composio proxy request failed (${status}): ${text.slice(0, 300)}`,
+        message: `Composio proxy request failed (${status}): ${cutText(text, 300)}`,
         status,
         retryable: status >= 500 || status === 429,
       });

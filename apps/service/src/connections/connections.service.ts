@@ -16,11 +16,13 @@ import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { whole } from '../common/whole-json';
 import { ConnectionEntity } from '../database/entities/connection.entity';
 import { isIdShape, newId, now } from '../database/ids';
 import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
+import { environmentPlace, type EnvironmentPlace } from './environment-place';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
 import {
   AccountInactiveError,
@@ -355,9 +357,9 @@ export class ConnectionsService implements RunAsAccounts {
     return clusterAccount(this.dataSource.manager, orgId, environment, provider);
   }
 
-  /** An environment's name, for a message that names it; null when there is no such environment. */
-  environmentNameOf(environmentId: string): Promise<string | null> {
-    return environmentName(this.dataSource.manager, environmentId);
+  /** An environment as a message names it; null when there is no such environment. */
+  environmentPlaceOf(environmentId: string): Promise<EnvironmentPlace | null> {
+    return environmentPlace(this.dataSource.manager, environmentId);
   }
 
   /** Those of `ids` that are `userId`'s connections, in one `(id, owner)` read — the lookup a run makes. */
@@ -375,7 +377,7 @@ export class ConnectionsService implements RunAsAccounts {
     return {
       resolveSlotConnection: (environmentId, app) => slotAccount(em, environmentId, app),
       resolveClusterConnection: (orgId, environment, app) => clusterAccount(em, orgId, environment, app),
-      environmentNameOf: (environmentId) => environmentName(em, environmentId),
+      environmentPlaceOf: (environmentId) => environmentPlace(em, environmentId),
       ownConnections: (userId, ids) => ownAccounts(em, userId, ids),
       accountsServing: (userId, apps) => servingAccounts(em, userId, apps),
     };
@@ -441,7 +443,11 @@ export class ConnectionsService implements RunAsAccounts {
 
   /** Store what the provider said; null records that it was asked and named no account. */
   async recordAccount(id: string, account: AccountIdentity | null): Promise<void> {
-    await this.dataSource.manager.update(ConnectionEntity, { id }, { account, accountCheckedAt: now() });
+    await this.dataSource.manager.update(
+      ConnectionEntity,
+      { id },
+      { account: whole(account), accountCheckedAt: now() },
+    );
   }
 
   /** Announce a just-saved, usable row, then return it as it now stands — the account included. */
@@ -1147,13 +1153,6 @@ async function clusterAccount(
         managed: row.authType === 'managed',
       }
     : null;
-}
-
-async function environmentName(em: EntityManager, environmentId: string): Promise<string | null> {
-  const rows: Array<{ name: string }> = await em.query(`SELECT name FROM environments WHERE id = $1`, [
-    environmentId,
-  ]);
-  return rows[0]?.name ?? null;
 }
 
 async function ownAccounts(

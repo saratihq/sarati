@@ -9,20 +9,11 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { ROW_PADDING, SettingsCard, SettingsList, SettingsSection, SettingsSkeleton } from "@/components/ui/settings-section";
+import { agentName } from "@/lib/agentName";
 import { scopeLabel } from "@/lib/apiKeyScopes";
 import { formatDate } from "@/lib/format";
 import { CHOICE_TITLE, choiceOf } from "@/lib/mcpConnect";
 import { toast } from "@/lib/toast";
-
-/** The name an agent gave itself, or where it said it lives when it gave none. */
-export function agentName(agent: Pick<ConnectedAgent, "client_name" | "client_id">): string {
-  if (agent.client_name) return agent.client_name;
-  try {
-    return new URL(agent.client_id).hostname;
-  } catch {
-    return "Unnamed agent";
-  }
-}
 
 const mayDo = (scopes: readonly string[]): string => {
   const choice = choiceOf(scopes);

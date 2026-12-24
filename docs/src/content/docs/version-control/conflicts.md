@@ -90,7 +90,7 @@ two choices:
 
 | | |
 |---|---|
-| **Keep the edited node** | the step stays, with its edits and its connections |
+| **Keep the edited step** | the step stays, with its edits and its connections |
 | **Accept the deletion** | the step goes, and every connection to and from it |
 
 **From v0.2.38 on**, connecting something to the step counts as an edit too. If you accept the deletion, what

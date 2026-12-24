@@ -10,6 +10,7 @@ import { ANSWER_TOO_LARGE, cappedText } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 import type { EnvConfig } from '../config/env.config';
 import { ComposioAuthConfigEntity } from '../database/entities/composio-auth-config.entity';
 import { now } from '../database/ids';
@@ -30,8 +31,8 @@ const TOOLKIT_PAGE_LIMIT = 1000;
 const TOOL_PAGE_LIMIT = 100;
 /** Trigger-type catalog page size. */
 const TRIGGER_TYPE_PAGE_LIMIT = 100;
-/** Active trigger-instance page size (orphan reaper). */
-const TRIGGER_INSTANCE_PAGE_LIMIT = 100;
+/** Composio allows at most 50 active trigger instances a page. */
+const TRIGGER_INSTANCE_PAGE_LIMIT = 50;
 
 /**
  * The `ti_…` id of a `GET /trigger_instances/active` item, read from whichever key exposes it.
@@ -618,13 +619,13 @@ export class ComposioProvider {
       throw new ComposioUpstreamError(`Composio request failed: ${message}`);
     }
     if (statusCode >= 500) {
-      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${text.slice(0, 500)}`);
+      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${cutText(text, 500)}`);
       throw new ComposioUpstreamError(`Composio returned ${statusCode}`);
     }
     if (statusCode >= 400) {
-      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${text.slice(0, 500)}`);
+      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${cutText(text, 500)}`);
       throw new ComposioRequestError(
-        `Composio rejected the request (${statusCode}): ${text.slice(0, 300)}`,
+        `Composio rejected the request (${statusCode}): ${cutText(text, 300)}`,
         statusCode,
       );
     }

@@ -1,3 +1,5 @@
+import { cutText } from '../../common/whole-json';
+
 /** The statements that may leave with their text; of every other only that there was one. */
 const KNOWN =
   /^(?:SELECT|INSERT|UPDATE|DELETE|MERGE|WITH|LOCK|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)$/;
@@ -39,5 +41,5 @@ export function withoutValues(sql: string): string | undefined {
     if (!piece) return undefined;
     text += piece.kept ?? (piece.value === undefined ? ' ' : '?');
   }
-  return text.replace(/\s+/g, ' ').trim().slice(0, LONGEST_SENT);
+  return cutText(text.replace(/\s+/g, ' ').trim(), LONGEST_SENT);
 }

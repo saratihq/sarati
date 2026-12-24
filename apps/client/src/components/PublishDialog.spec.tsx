@@ -167,7 +167,15 @@ describe("PublishDialog", () => {
       more_waiting: false,
       left_out: null,
       updated_at: null,
+      trouble: null,
       ...over,
+    });
+    const trouble = (kind: api.TriggerTrouble["kind"], fix: api.TriggerTrouble["fix"] = "trigger"): api.TriggerTrouble => ({
+      kind,
+      fix,
+      since: null,
+      since_at_least: false,
+      lasting: false,
     });
     const publish = async (triggers: api.TriggerActivationHealth[] | null, warnings: api.SaveWarning[] = []) => {
       vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings, triggers } as Published);
@@ -175,7 +183,7 @@ describe("PublishDialog", () => {
       await user.keyboard("{Enter}");
     };
     const reason = "HTTP 404: the address answered with a web page, not with data";
-    const deaf = activation({ listening: false, status: "error", last_error: reason });
+    const deaf = activation({ listening: false, status: "error", last_error: reason, trouble: trouble("not_listening") });
 
     it("warns with the reason, and never says that triggers use it, when it isn't listening", async () => {
       await publish([deaf]);
@@ -187,11 +195,16 @@ describe("PublishDialog", () => {
     });
 
     it("gives the reason its environment's account holds it back for as it stands", async () => {
-      await publish([activation({ listening: false, held_back_by_slot: true, last_error: "production has no slack account" })]);
+      await publish([activation({ listening: false, held_back_by_slot: true, last_error: "production has no slack account", trouble: trouble("not_listening", "account") })]);
       expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
         "v3 is live, but its trigger isn't listening",
         "production has no slack account",
       );
+    });
+
+    it("warns when its last check failed, whichever version was live then", async () => {
+      await publish([activation({ status: "error", last_error: reason, trouble: trouble("failing") })]);
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith("v3 is live, but its trigger is failing", reason);
     });
 
     it("says both when the service warned too", async () => {
@@ -202,7 +215,7 @@ describe("PublishDialog", () => {
 
     it.each([
       ["uses it too when it listens", [activation({})], "Runs and triggers now use this version."],
-      ["uses it too when it only waits for room", [activation({ status: "at_run_limit", last_error: "full" })], "Runs and triggers now use this version."],
+      ["uses it too when it only waits for room", [activation({ status: "at_run_limit", last_error: "full", trouble: trouble("waiting", null) })], "Runs and triggers now use this version."],
       ["is left out when there is none to set up", [], "Runs use this version now."],
       ["is still being set up", null, "Runs use this version now. Its trigger is still being set up."],
     ])("%s", async (_, triggers, note) => {

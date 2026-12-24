@@ -1,13 +1,14 @@
 import { redactSecrets } from '@sarati/actions-sdk';
 
 import { DomainError } from '../common/domain-error';
+import { cutText } from '../common/whole-json';
 
 const ADDRESS = /[^\s<>()[\]",;:]+@[^\s<>()[\]"',;:]+/g;
 const MAX_PROVIDER_TEXT = 200;
 
 /** Provider text fit for a log or an answer: every address and secret taken out, at most 200 characters. */
 export function cleanProviderText(text: string): string {
-  return redactSecrets(text.replace(ADDRESS, '[address]')).slice(0, MAX_PROVIDER_TEXT);
+  return cutText(redactSecrets(text.replace(ADDRESS, '[address]')), MAX_PROVIDER_TEXT);
 }
 
 /** Whom a provider's answer is about: this one `message`, `everybody`'s, or `unclear` until another message has been tried. */

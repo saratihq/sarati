@@ -1,5 +1,6 @@
 import { Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
+import type { ActivationFault } from '../../triggers/activation-fault';
 import type { ActivationKind, MaterializedActivation } from '../../triggers/canvas/trigger-activation';
 
 /**
@@ -63,6 +64,10 @@ export class RuntimeTriggerActivationEntity {
 
   @Column({ name: 'last_error', type: 'text', nullable: true })
   lastError!: string | null;
+
+  /** What `last_error` is of and since when, read through `faultOf`; `null` with no error, or beside one an earlier release wrote. */
+  @Column({ type: 'jsonb', nullable: true })
+  fault!: ActivationFault | null;
 
   @Column({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

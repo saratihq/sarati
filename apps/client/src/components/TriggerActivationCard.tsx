@@ -1,6 +1,9 @@
 "use client";
 
 import { Clock, MessageCircle, Webhook, Zap } from "lucide-react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useRef } from "react";
 import type { TriggerActivationHealth } from "@/api/client";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
@@ -26,13 +29,16 @@ function statusOf(
 }
 
 // What its state means for the runs it starts, one line each.
-function notesOf({ troubles, moreWaiting, leftOut }: HealthView): string[] {
+function notesOf({ troubles, untilChecked, untilSetUp, untilPublished, moreWaiting, leftOut }: HealthView): string[] {
   const notes: string[] = [];
-  if (troubles.failing.environments.length > 0) {
-    notes.push(`${scoped("No runs start", troubles.failing)} until a check works.`);
+  if (untilChecked.environments.length > 0) {
+    notes.push(`${scoped("No runs start", untilChecked)} until a check works.`);
   }
-  if (troubles.refusing.environments.length > 0) {
-    notes.push(`${scoped("No runs start", troubles.refusing)} until a version that can run is live.`);
+  if (untilSetUp.environments.length > 0) {
+    notes.push(`${scoped("No runs start", untilSetUp)} until it can be set up at its app again.`);
+  }
+  if (untilPublished.environments.length > 0) {
+    notes.push(`${scoped("No runs start", untilPublished)} until a version that can run is live.`);
   }
   if (troubles.waiting.environments.length > 0) {
     notes.push(`${scoped("What is waiting", troubles.waiting)} starts by itself once there is room.`);
@@ -49,7 +55,10 @@ function notesOf({ troubles, moreWaiting, leftOut }: HealthView): string[] {
   return notes;
 }
 
-/** Read-only trigger indicator for the overview — the trigger is configured on the canvas. */
+/** What `focus` in the link of an email about a trigger names; a query, as a sign-in on the way keeps no `#`. */
+const SPOT = "trigger";
+
+/** Read-only trigger indicator for the overview — the trigger is configured on the canvas. Opened from an email's link, it takes focus. */
 export default function TriggerActivationCard({
   nodes,
   liveVersion,
@@ -62,6 +71,14 @@ export default function TriggerActivationCard({
   health?: TriggerActivationHealth[] | null;
 }) {
   const trigger = findTriggerNode(nodes);
+  const place = useRef<HTMLElement>(null);
+  const asked = useSearchParams()?.get("focus") === SPOT;
+  const shown = trigger !== null;
+
+  useEffect(() => {
+    if (shown && asked) place.current?.focus();
+  }, [shown, asked]);
+
   if (!trigger) return null;
 
   const nodeType = typeof trigger.node_type === "string" ? trigger.node_type : undefined;
@@ -83,6 +100,8 @@ export default function TriggerActivationCard({
 
   return (
     <section
+      ref={place}
+      tabIndex={-1}
       className="rounded-xl p-4"
       style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
       aria-label="Trigger"
@@ -131,6 +150,15 @@ export default function TriggerActivationCard({
               {h.reason}
             </span>
           ))}
+          {runtime.wantsAccount && (
+            <Link
+              href="/integrations?picker=0"
+              className="text-[11px] self-start underline underline-offset-2"
+              style={{ color: "var(--orchestr-ink)" }}
+            >
+              Open Environments
+            </Link>
+          )}
           {runtime.checked && (
             <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {runtime.checked}

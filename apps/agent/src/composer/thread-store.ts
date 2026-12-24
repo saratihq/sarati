@@ -5,6 +5,7 @@ import { Inject, Injectable, Logger, Optional, type OnApplicationShutdown } from
 import { Pool } from 'pg';
 
 import { settlesWithin, ShutdownDeadline } from '../common/shutdown-deadline';
+import { wholeJson } from '../common/whole-json';
 import type { SequencedComposerEvent } from './protocol';
 import { SDK_HOME, transcriptsIn } from './sdk-home';
 
@@ -130,7 +131,7 @@ export class ThreadStore implements OnApplicationShutdown {
            UPDATE composer_threads
               SET last_seq = GREATEST(last_seq, $2), updated_at = now()
             WHERE id = $1`,
-          [threadId, seq, JSON.stringify(wire)],
+          [threadId, seq, wholeJson(wire)],
         );
       })
       .catch((err: unknown) => {

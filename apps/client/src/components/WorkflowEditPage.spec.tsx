@@ -661,6 +661,20 @@ describe("WorkflowEditPage with a required field emptied", () => {
     await waitFor(() => expect(line).not.toBeInTheDocument());
   });
 
+  it("holds Save for a step's name that is too long once anything is edited, and names the step", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(api.runAsAccounts).toHaveBeenCalled());
+    const long = "Report ".repeat(30);
+    act(() => useWorkflow.getState().updateIrNode("send_report", { name: long }));
+
+    await userEvent.click(await screen.findByRole("button", { name: `Fill in to save: ${long}: shorter name` }));
+    expect(openStep.mock.calls).toEqual([["send_report"]]);
+    expect(screen.getByRole("button", { name: "Save new version" })).toHaveAttribute("aria-disabled", "true");
+
+    act(() => useWorkflow.getState().updateIrNode("send_report", { name: "Report" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save new version" })).not.toHaveAttribute("aria-disabled", "true"));
+  });
+
   it.each([
     [390, true],
     [1440, false],

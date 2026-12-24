@@ -85,6 +85,36 @@ describe("deploy: what the service flagged about the document it saved", () => {
     expect(warnings()).toMatchObject([{ description: `${unchecked.message} (+1 more)` }]);
   });
 
+  it.each([
+    ["all of a list that isn't cut", 100, null, "(+99 more)"],
+    ["what a cut one left out too", 100, "And 1 more.", "(+100 more)"],
+    ["thousands of them", 100, "And 24,900 more.", "(+24,999 more)"],
+    ["a million", 100, "And 1,234,567 more.", "(+1,234,666 more)"],
+  ])("counts %s, of warnings and of broken references", async (_, told, leftOut, more) => {
+    const refs = Array.from({ length: told }, (_, i) => `"Step ${i}" references {{gone.x}}, but no step "gone" exists`);
+    const flagged = refs.map((message) => ({ ...unchecked, message }));
+    deployWorkflow.mockResolvedValue(
+      result({
+        warnings: leftOut ? [...flagged, { code: "and_more", message: leftOut }] : flagged,
+        ref_warnings: leftOut ? [...refs, leftOut] : refs,
+      }),
+    );
+    await useWorkflow.getState().deploy();
+
+    expect(warnings().map(({ title, description }) => [title, description]).sort()).toEqual([
+      ["Saved, but a data reference looks broken", `${refs[0]} ${more}`],
+      ["Saved, with a warning", `${refs[0]} ${more}`],
+    ]);
+  });
+
+  it("counts what comes after a cut list as well", async () => {
+    deployWorkflow.mockResolvedValue(
+      result({ warnings: [unchecked, unchecked, { code: "and_more", message: "And 1,500 more." }, unchecked] }),
+    );
+    await useWorkflow.getState().deploy();
+    expect(warnings()).toMatchObject([{ description: `${unchecked.message} (+1,502 more)` }]);
+  });
+
   it("stays quiet when it flagged nothing", async () => {
     deployWorkflow.mockResolvedValue(result({ warnings: [] }));
     await useWorkflow.getState().deploy();

@@ -13,16 +13,23 @@ import {
   type AgentToolCatalog,
 } from './agent';
 import type { Lane } from '../providers/durable-step';
-import { BasePlanInterpreter, type RunContext, type RunOptions } from './base-plan-interpreter';
+import {
+  BasePlanInterpreter,
+  type FailureRoute,
+  type RunContext,
+  type RunOptions,
+} from './base-plan-interpreter';
 import { BLOB_STORE, type BlobStore } from './blob-store';
 import { CodeRunner } from './code-runner';
+import { failureReader } from './failed-reads';
 import { routedPort } from './conditions';
-import type { DagIfNode, DagNode, DagPlan, DagSwitchNode, Guard } from './dag-plan';
+import { type DagIfNode, type DagNode, type DagPlan, type DagSwitchNode, failureOf } from './dag-plan';
 import { everyWait, waitsRoutedByStep } from './event-wait';
 import { HeldData } from './held-data';
 import { planRefusal } from './plan-size';
 import { whyStepFails } from './run-names';
 import type { RunResult } from './run-plan';
+import { ScopeRoutes } from './scope-routes';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES, STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 
 /** Default bound on how many READY-and-live nodes run at once (slice 5); no user-facing knob. */
@@ -79,6 +86,7 @@ export class DagInterpreter extends BasePlanInterpreter {
       (nodes, scope, path, ctx) => this.schedule(nodes, scope, path, ctx),
       opts.everyWaitByStep ? everyWait(plan) : waitsRoutedByStep(plan),
       (id) => whyStepFails(plan, id),
+      (step, within) => failureReader(plan, step, within),
     );
   }
 
@@ -103,30 +111,19 @@ export class DagInterpreter extends BasePlanInterpreter {
     }
 
     const byId = new Map(nodes.map((n) => [n.id, n]));
-    // In `ran` once EXECUTED (not skipped); absent ⇒ skipped or not yet settled.
-    const ran = new Set<string>();
-    const ifLivePort = new Map<string, number>();
-    const switchLivePort = new Map<string, number>();
+    const routes = new ScopeRoutes();
+    // The steps whose failure is a path of this scope.
+    const handled = new Set(nodes.flatMap((n) => n.guards.map((g) => failureOf(g.source))));
     // Routing settles inside a SYNCHRONOUS pump, so a decision that could not resolve its condition
     // is collected here and recorded once the wave is done — the scheduler stays untouched.
     const undecided: Array<{ node: DagNode; kind: 'if' | 'switch'; port: number; refs: Set<string> }> = [];
 
-    const guardLive = (guard: Guard): boolean => {
-      if (!ran.has(guard.source)) return false; // source skipped/absent → its ports are dead
-      const source = byId.get(guard.source);
-      // Only an IF/SWITCH's SELECTED port is live; every other source's single output
-      // (port 0) is live once it ran.
-      if (source && source.kind === 'if') return ifLivePort.get(guard.source) === guard.port;
-      if (source && source.kind === 'switch') return switchLivePort.get(guard.source) === guard.port;
-      return true;
-    };
-
     // ── Worklist state ───────────────────────────────────────────────────────
     // A node is READY once every guard source that lives in THIS plan has settled. An external
-    // source can never settle — it is permanently dead, as `guardLive` treats it — so it must NOT
-    // be counted, else the node would hang forever.
+    // source can never settle — it is permanently dead — so it must NOT be counted, else the node
+    // would hang forever.
     const inPlanSources = (n: DagNode): Set<string> =>
-      new Set(n.guards.map((g) => g.source).filter((s) => byId.has(s)));
+      new Set(n.guards.map((g) => failureOf(g.source) ?? g.source).filter((s) => byId.has(s)));
     const pending = nodes.map((n) => inPlanSources(n).size);
     // source id → distinct dependent indices (once per source, even across two ports).
     const dependents = new Map<string, number[]>();
@@ -146,6 +143,7 @@ export class DagInterpreter extends BasePlanInterpreter {
     let halted = false; // once a node fails / error-lane-halts: launch no NEW work
     let haltError: unknown = null; // the first outcome to propagate after draining
     const active = new Map<Lane, string>();
+    const failed = new Set<string>();
 
     // Unblock a settled node's dependents; enqueue any that are now ready.
     const settle = (id: string): void => {
@@ -165,7 +163,7 @@ export class DagInterpreter extends BasePlanInterpreter {
     const route = (node: DagIfNode | DagSwitchNode, unresolved: Set<string>): number | null => {
       try {
         const budget = this.conditionBudget(ctx, `${node.kind} "${node.id}"`);
-        return routedPort(node, scope, (ref) => unresolved.add(ref), budget);
+        return routedPort(node, scope, (ref) => unresolved.add(ref), budget, ctx.failures(node));
       } catch (err) {
         halted = true;
         haltError = err;
@@ -179,8 +177,7 @@ export class DagInterpreter extends BasePlanInterpreter {
       while (!halted && active.size < this.concurrency && ready.length > 0) {
         const idx = takeLowest();
         const node = nodes[idx]!;
-        const live = node.guards.length === 0 || node.guards.some(guardLive);
-        if (!live) {
+        if (!routes.takes(node)) {
           // Skipped: record the id as `undefined` so a downstream OR-join referencing it
           // resolves to `undefined` instead of tripping the resolver's fail-fast "unknown
           // step" throw. A truly-unknown id stays absent, so typo protection holds.
@@ -194,9 +191,8 @@ export class DagInterpreter extends BasePlanInterpreter {
           const unresolved = new Set<string>();
           const port = route(node, unresolved);
           if (port === null) continue;
-          ifLivePort.set(node.id, port);
+          routes.ran(node.id, port);
           if (unresolved.size > 0) undecided.push({ node, kind: 'if', port, refs: unresolved });
-          ran.add(node.id);
           settle(node.id);
           continue;
         }
@@ -206,16 +202,18 @@ export class DagInterpreter extends BasePlanInterpreter {
           const unresolved = new Set<string>();
           const selected = route(node, unresolved);
           if (selected === null) continue;
-          switchLivePort.set(node.id, selected);
+          routes.ran(node.id, selected);
           if (unresolved.size > 0) {
             undecided.push({ node, kind: 'switch', port: selected, refs: unresolved });
           }
-          ran.add(node.id);
           settle(node.id);
           continue;
         }
         active.set(
-          ctx.durable.spawn(() => this.executeLiveNode(node, scope, path, ctx)),
+          ctx.durable.spawn(() => {
+            const onHandled = handled.has(node.id) ? () => void failed.add(node.id) : null;
+            return this.executeLiveNode(node, scope, path, ctx, onHandled);
+          }),
           node.id,
         );
       }
@@ -229,7 +227,7 @@ export class DagInterpreter extends BasePlanInterpreter {
       const id = active.get(lane)!;
       active.delete(lane);
       if (outcome.ok) {
-        ran.add(id);
+        routes.ran(id, failed.has(id) ? 'error' : 'any');
         settle(id);
       } else if (!halted || (ctx.durable.isFatal(outcome.error) && !ctx.durable.isFatal(haltError))) {
         // A failure or an ErrorLaneHalt stops NEW work; the first fatal outcome wins, else the first outcome.
@@ -252,17 +250,18 @@ export class DagInterpreter extends BasePlanInterpreter {
     if (halted) throw haltError instanceof Error ? haltError : new Error(String(haltError));
   }
 
-  // A nested plan run in place under its source's own path; a lane that runs throws ErrorLaneHalt.
-  private errorLane(
+  // What a step's failure leads to: a nested plan run in place under the step's own path, which then ends the run, or a path of its scope.
+  private onFailure(
     node: { id: string; onErrorBranch?: DagPlan },
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
-  ): (() => Promise<void>) | null {
+    onHandled: (() => void) | null,
+  ): FailureRoute | null {
     const lane = node.onErrorBranch;
-    if (!lane || lane.nodes.length === 0) return null;
+    if (!lane || lane.nodes.length === 0) return onHandled && { endsRun: false, take: onHandled };
     const lanePath = ctx.ownErrorLanePaths ? `${path}${node.id}#error/` : path;
-    return () => this.schedule(lane.nodes, scope, lanePath, ctx);
+    return { endsRun: true, take: () => this.schedule(lane.nodes, scope, lanePath, ctx) };
   }
 
   /**
@@ -274,13 +273,14 @@ export class DagInterpreter extends BasePlanInterpreter {
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
+    onHandled: (() => void) | null,
   ): Promise<void> {
     switch (node.kind) {
       case 'action':
-        return this.executeAction(node, scope, path, ctx, this.errorLane(node, scope, path, ctx));
+        return this.executeAction(node, scope, path, ctx, this.onFailure(node, scope, path, ctx, onHandled));
       case 'code':
         // The snippet runs in the WASM sandbox, honouring the same error lane as an action.
-        return this.executeCode(node, scope, path, ctx, this.errorLane(node, scope, path, ctx));
+        return this.executeCode(node, scope, path, ctx, this.onFailure(node, scope, path, ctx, onHandled));
       case 'forEach':
         return this.executeForEach(node, scope, path, ctx, (childScope, childPath) =>
           this.schedule(node.body.nodes, childScope, childPath, ctx),
@@ -302,11 +302,17 @@ export class DagInterpreter extends BasePlanInterpreter {
       case 'agent':
         // The durable tool-calling loop runs in the base executor, routing a
         // max_steps exhaustion into the same error lane as an action failure.
-        return this.executeAgent(node, scope, path, ctx, this.errorLane(node, scope, path, ctx));
+        return this.executeAgent(node, scope, path, ctx, this.onFailure(node, scope, path, ctx, onHandled));
       case 'callWorkflow':
         // The child runs nested through the same seam an agent's sub-workflow tool uses,
         // and a failure inside it routes into this node's error lane like any other.
-        return this.executeCallWorkflow(node, scope, path, ctx, this.errorLane(node, scope, path, ctx));
+        return this.executeCallWorkflow(
+          node,
+          scope,
+          path,
+          ctx,
+          this.onFailure(node, scope, path, ctx, onHandled),
+        );
       case 'delay':
         return this.executeDelay(node, scope, path, ctx);
       case 'waitForEvent':

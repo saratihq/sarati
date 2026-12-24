@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { TriggerActivationHealth, WorkflowSummary } from "@/api/client";
+import type { TriggerActivationHealth, TriggerTrouble, WorkflowSummary } from "@/api/client";
 import WorkflowCard from "@/components/WorkflowCard";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -20,8 +20,11 @@ const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHe
   more_waiting: false,
   left_out: null,
   updated_at: null,
+  trouble: null,
   ...over,
 });
+
+const trouble = (kind: TriggerTrouble["kind"]): TriggerTrouble => ({ kind, fix: "trigger", since: null, since_at_least: false, lasting: false });
 
 const list = (over: Partial<WorkflowSummary>) =>
   render(
@@ -32,11 +35,17 @@ const list = (over: Partial<WorkflowSummary>) =>
 
 describe("WorkflowCard", () => {
   it.each([
-    ["Not listening", { listening: false, status: "error", last_error: "HTTP 404" }],
-    ["Live, but its trigger is failing", { status: "error", last_error: "HTTP 500" }],
+    ["Not listening", { listening: false, status: "error", last_error: "HTTP 404", trouble: trouble("not_listening") }],
+    ["Live, but its trigger is failing", { status: "error", last_error: "HTTP 500", trouble: trouble("failing") }],
     [
       "Live, but its calls are refused",
-      { kind: "webhook", status: "error", last_error: "Workflow can't run", last_refused_at: "2026-12-23T05:00:00.000Z" },
+      {
+        kind: "webhook",
+        status: "error",
+        last_error: "Workflow can't run",
+        last_refused_at: "2026-12-23T05:00:00.000Z",
+        trouble: trouble("refusing"),
+      },
     ],
   ] as Array<[string, Partial<TriggerActivationHealth>]>)("says %s in the trigger card's words, never Active", (words, over) => {
     list({ triggers: [activation(over)] });

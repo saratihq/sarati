@@ -195,6 +195,18 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
       .expect(404);
   });
 
+  it('the inbox calls a step by the first 80 characters of its name', async () => {
+    const ir = approvalIr('long', 15_000, false);
+    Object.assign((ir.nodes as Array<Record<string, unknown>>)[0]!, { name: 'A'.repeat(200) });
+    const pending = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: ir, run_id: 'appr-long' })
+      .then((r) => r);
+    expect((await awaitWaiting('appr-long')).step_name).toBe(`${'A'.repeat(79)}…`);
+    await http().post('/api/runs/appr-long/events').send({ topic: 'long', payload: {} }).expect(200);
+    expect((await pending).status).toBe(201);
+  });
+
   it('approval cycle: pause on wait_for_event → waiting list → event delivers → run completes with the payload', async () => {
     // Kick the run off WITHOUT awaiting — it parks on the wait node.
     const pending = http()
@@ -259,23 +271,6 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
       .send({ topic: 'orchestr:timer:pause', payload: {} })
       .expect(409);
     expect(toTimer.body.code).toBe('timer_wait');
-  });
-
-  it('a waiting step whose name holds half an emoji or a NUL is listed, read and decided like any other', async () => {
-    const workflow = approvalIr('approve', 15_000);
-    (workflow.nodes as Array<{ name: string }>)[0]!.name = 'cut \ud83d a\0b';
-    const pending = http()
-      .post('/api/runs/from-ir')
-      .send({ workflow_ir: workflow, workflow_id: wfId, run_id: 'appr-cut' })
-      .then((r) => r);
-
-    expect(await awaitWaiting('appr-cut')).toMatchObject({ step_key: 'approval', step_name: 'cut � a�b' });
-    await http().get('/api/runs/appr-cut').expect(200);
-    await http()
-      .post('/api/runs/appr-cut/events')
-      .send({ topic: 'approve', payload: { decision: 'approved' } })
-      .expect(200);
-    expect((await pending).body.outputs.announce).toBe('decision: approved');
   });
 
   it('shows a run its decision wakes as one moment, still waiting on that wait, never waiting on nothing', async () => {
@@ -396,4 +391,21 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
     expect((detail.body.steps as Array<{ waiting: unknown }>).every((s) => s.waiting === null)).toBe(true);
     await pending;
   }, 30_000);
+
+  it('a waiting step whose name holds half an emoji or a NUL is listed, read and decided like any other', async () => {
+    const workflow = approvalIr('approve', 15_000);
+    (workflow.nodes as Array<{ name: string }>)[0]!.name = 'cut \ud83d a\0b';
+    const pending = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: workflow, workflow_id: wfId, run_id: 'appr-cut' })
+      .then((r) => r);
+
+    expect(await awaitWaiting('appr-cut')).toMatchObject({ step_key: 'approval', step_name: 'cut � a�b' });
+    await http().get('/api/runs/appr-cut').expect(200);
+    await http()
+      .post('/api/runs/appr-cut/events')
+      .send({ topic: 'approve', payload: { decision: 'approved' } })
+      .expect(200);
+    expect((await pending).body.outputs.announce).toBe('decision: approved');
+  });
 });

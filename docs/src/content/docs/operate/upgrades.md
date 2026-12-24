@@ -64,18 +64,46 @@ not yet stopped, which stays as it ended. A run can still move on between the re
 restart, so each is judged again as it resumes. On a five-container install it is
 `docker compose exec service` instead; running it by hand, `docker exec sarati`.
 
+### Error outputs in a coming version
+
+Today a run stops once the error output of a step has handled its failure: a step that runs beside the
+failed one can be cut off, and a loop doesn't go on with its next round. In a coming version the run
+goes on after that, as after any other step, so a run that ends as completed today can then end as
+failed. Nothing changes until that version. This lists what it will change for the workflows that are
+live now:
+
+```bash
+cd sarati && docker compose exec sarati sarati-failure-report
+```
+
+It only reads, and needs nothing but the database. For most installs the answer is
+`Nothing changes for your workflows.` Otherwise it names each such workflow with the environments that
+run it, what will be different after which step, and what to change now so that it does the same in
+both versions. Publishing, promoting or restoring a workflow tells you the worst of it for each error
+output. [What a coming version changes](/build/canvas/#what-a-coming-version-changes) shows each kind with
+a drawing. On a five-container install it is `docker compose exec service` instead; running it by hand,
+`docker exec sarati`.
+
 ### Going back
 
 Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by hand, name the version
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28,
-v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
-engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
+**Before you go back, change two things in your live workflows**, if you use them:
+
+- **To v0.2.40 or earlier**, take out [what a reference names after `??`](/build/data/#when-there-is-no-value).
+  There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
+  keeps its own: let it finish first, or cancel it. [This lists both](#a-reference-can-name-what-to-use-instead).
+- **To v0.2.39 or earlier**, take out the [variables](#variables). v0.2.38 and earlier don't fill them in: a
+  step sends the text `{{$vars.channel}}` itself.
+
+**To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
+v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this
+version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
-A run that has been through more than a hundred starts of the service is given up there: it stays listed,
-takes no decision, and goes on once you come back to this version.
+On v0.2.39 and earlier, a run that has been through more than a hundred starts of the service is given up: it
+stays listed, takes no decision, and goes on once you come back to this version.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -141,8 +169,8 @@ create. Every start there makes one for each name a
 have, one you deleted or renamed here included, and puts the connection in that environment's slot
 for its app when the slot is empty. Listing a workspace's environments there makes `staging` again
 where you deleted or renamed it, and a promote to a name the workspace doesn't have creates it.
-Coming back keeps what they made: delete those environments, or empty those slots, under
-**Integrations → Environments**.
+Coming back keeps what they made: delete those environments, or remove those accounts from them,
+under **Integrations → Environments**.
 
 **Sign-in, going back to v0.2.26 or earlier.** Those versions have no single sign-on in the browser,
 and they turn email and password on unless `CLERK_ISSUER` is set or `LOCAL_AUTH_ENABLED=false`.
@@ -166,8 +194,8 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
-**Going back to v0.2.39 or earlier**, first take the [variables](#variables) out of your live workflows.
-v0.2.38 and earlier don't fill them in: a step sends the text `{{$vars.channel}}` itself.
+**Going back to v0.2.40 or v0.2.39**, nobody is emailed about a trigger that stopped, and on v0.2.39 nobody about
+a failed run either. Coming forward again, a workflow that failed there in the last 24 hours is emailed about.
 
 **Going back to v0.2.38** undoes what [v0.2.39 changed](#v0239).
 
@@ -356,35 +384,217 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+The newest version comes first, and in each version the notes that ask something of you. From v0.2.39 on,
+a command that looks something up is written for one container. On [five](/start/install/#the-pieces-apart),
+write `exec -T db psql` in place of `exec -T sarati psql -h 127.0.0.1`. Running it by hand, write
+`docker exec sarati` in place of `cd sarati && docker compose exec -T sarati`.
+
+### Coming from v0.2.38 or earlier
+
+You can go straight to v0.2.41. You then get what v0.2.39, v0.2.40 and v0.2.41 changed at once, so see
+which of these are about you.
+
+Before you upgrade:
+
+- **You have a public chat that ends in a loop.** Visitors can now
+  [read what each round returned](#a-public-chat-that-ends-in-a-loop-now-answers), without anybody saving the
+  workflow. If they shouldn't, put a step after the loop first.
+- **You use *New Email* on a one-click Gmail connection, for mail that a Gmail filter keeps out of the inbox.**
+  That mail [starts no more runs, and nothing tells you](#new-email-on-a-one-click-gmail-connection-watches-the-inbox).
+  Choose its label in the trigger first.
+- **You use *New record* in Salesforce, *New contact* in HubSpot or *New conversation* in Intercom.** One that
+  had stopped [starts a run for everything it missed](#a-trigger-that-had-stopped-goes-on-from-where-it-stood).
+- **You use If or Switch.** [Some steps they skipped run every time](#a-steps-first-wire-always-counts).
+- **You use *New task* in Asana to hear of edits.** [It starts for new tasks only](#new-task-in-asana-starts-for-new-tasks-only).
+- **Sarati sends email.** People are now emailed [when a workflow fails](#youre-emailed-when-a-workflow-fails) and
+  [when its trigger stops](#youre-emailed-when-a-trigger-stops-working).
+- **You run a second install made from the same database,** or made triggers at Composio yourself.
+  [Sarati could delete them](#unused-one-click-triggers-at-composio-are-removed).
+- **Your `.env` names an address for traces, or `ANTHROPIC_BASE_URL`.** Sarati now sends
+  [requests](#requests-can-be-traced-with-opentelemetry), [runs](#runs-are-traced-too) and
+  [the composer's conversations](#the-ai-composer-follows-anthropic_base_url) there.
+- **You have scripts or agents that use the API.** [Answering a merge's conflicts takes two version
+  ids](#scripts-and-agents-that-read-changes-or-merge), [an `Idempotency-Key` answers only whoever sent
+  it](#an-idempotency-key-answers-only-whoever-sent-it), [`author` in a commit is
+  ignored](#author-in-a-commit-is-ignored), and [a failed Code step says it in other
+  words](#what-a-failed-code-step-says).
+- **You show Sarati inside another page.** [It no longer opens there](#sarati-no-longer-shows-inside-another-sites-page).
+
+As you upgrade:
+
+- **You run five containers.** [Re-run the installer](#five-containers-re-run-the-installer); `docker compose pull`
+  isn't enough.
+- **You run the container by hand.** [Give it 30 seconds to stop](#one-container-has-30-seconds-to-stop).
+
+Right after it:
+
+- **You use *New email* in Outlook for another folder than the inbox.**
+  [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
+
+### v0.2.41
+
+#### Unused one-click triggers at Composio are removed
+
+This is about you if you run a second install made from the same database, or made triggers at Composio
+yourself. Within about half an hour, Sarati now removes every one-click trigger at Composio that sits on an
+account connected in Sarati and that no live workflow here uses.
+
+Before you upgrade, give the second install a Composio key of its own. Move triggers you made yourself to an
+account you connect at Composio, not in Sarati.
+
+#### You're emailed when a trigger stops working
+
+Where [email](/operate/configuration/#email) is set up, whoever made a workflow is now also emailed when its trigger
+stops working ([when, and what is wrong](/run/runs/#when-its-trigger-stops-working)). A trigger already broken at the
+upgrade is told of an hour or a day after it.
+
+What turns off [the emails about failed runs](#youre-emailed-when-a-workflow-fails) turns these off too. The
+triggers already broken at the upgrade take at most half of a day's emails, so if you have many of them, the last
+are told of on a later day.
+
+#### Error outputs: a coming version changes what runs after them
+
+This is about workflows with an error output. Nothing changes yet. In a coming version a run goes on once an
+error output has handled a failure, where it ends today. Publish, promote and restore now say what that
+changes for the workflow, and [one command lists it](#error-outputs-in-a-coming-version) for every live one.
+
+#### A reference can name what to use instead
+
+`{{get_price.price ?? "none"}}` gives `none` when there is no price, or when the step before it failed and the
+run went on. [How to write it](/build/data/#when-there-is-no-value). References you have work as before.
+
+**Before you go back to v0.2.40 or earlier, take the `??` out of every live workflow.** There such a reference is
+always empty. The run doesn't fail, and somebody gets a mail that says *Price: .* A run already under way, one that
+waits for an approval for example, keeps the references it started with: let it finish first, or cancel it. This
+lists the live workflows and the runs under way that use one:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, u.name) AS workflow, coalesce(u.environment, 'Default') AS environment, u.used_by FROM (SELECT p.workflow_id, NULL AS name, p.environment, 'live version' AS used_by, coalesce(v.workflow_ir, v.workflow_json)::text AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id UNION ALL SELECT workflow_id, plan_id, environment, status || ' run of ' || to_char(started_at, 'YYYY-MM-DD HH24:MI'), plan::text FROM runtime_runs WHERE status IN ('running', 'waiting')) u LEFT JOIN workflows w ON w.id = u.workflow_id WHERE u.doc ~ '[{][{][^{}]*[?][?]' ORDER BY 1, 2, 3"
+```
+
+#### History says which key or agent acted for you
+
+This is about you if you use API keys or connected agents. A version, a review, a comment and a run one of them
+made now name it after you, for example *by Ada via Agent Cursor*. The name stays after the key is revoked, and
+goes when your account is deleted. What was made before the upgrade says nothing extra.
+
+#### `author` in a commit is ignored
+
+This is about scripts that call `POST /api/workflows/<id>/commit`. A version now names the person whose key or
+session saved it, whatever `author` says. The script goes on working. To say more about a change, use
+`commit_message`.
+
+#### A step's name and the keys in it have a maximum length
+
+This is about scripts, and about names you pasted. A step's name may have 200 characters, and the keys that lead
+to one value in a step 1,000. A saved workflow with longer ones still opens, runs and goes live, and the next
+save asks you to shorten them. A script gets `422` with the step's name
+([all maximums](/operate/configuration/#workflow-size)).
+
+#### A trigger's error stays until a check works
+
+Publishing a change that leaves the trigger as it was no longer hides its error for up to a minute, and the
+publish says that the trigger is still failing. An app's trigger whose live version can't run now reads
+**Live, but its trigger is failing** too.
+
 ### v0.2.40
 
-**An instance that sends [traces](/operate/configuration/#tracing) now also sends one of each run of a
-workflow:** its id, how long it took, and what each step does and whether it failed, never what a step
-was given or returned, nor the names of workflows and steps. Expect more entries at your receiver: one
-for each run and one for each of its steps. With no address set nothing changes and nothing is sent.
+#### New email in Outlook watches the inbox only
 
-Saving now warns of a tool wire from a step that is no **AI Agent**. No run ever followed one, and the
-step it leads to runs as if the wire weren't there. The composer and connected agents can no longer
-draw one.
+This is about workflows that start with *New email* in Outlook and need mail from another folder. That mail starts
+no more runs until you choose the folder, so do it right after the upgrade: pick it in the trigger's *Folder* field
+and publish. In an environment other than production, promote it too. Only mail that comes from then on starts
+a run.
 
-**Whoever made a workflow is now emailed when it fails**, where [email](/operate/configuration/#email) is set up:
-at most once a day for each workflow and environment, and 20 a day from the whole instance. It is on for
-everybody from this version on. To send none, set `FAILURE_EMAILS_PER_DAY=0` before you upgrade; each person can
-also turn them off for one workflow or for all
-([what is sent, and when](/run/runs/#when-a-workflow-fails-youre-emailed)). Runs that failed before the upgrade email nobody.
-Going back, none is sent; coming forward again, a workflow that failed there in the last 24 hours is emailed about.
+This lists every live workflow on that trigger with no folder chosen, before the upgrade and after it:
 
-A workspace's name in an invite email no longer turns into a link when it looks like a web address.
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id WHERE a.trigger_type = 'outlook.new_email' AND COALESCE(a.props->>'folder', '') = '' ORDER BY w.name, e.name"
+```
 
-The composer and connected agents now hear, with each edit, what saving would newly warn of, such as a
-Wait longer than a chat waits for its reply. The composer is told to put right what its own change got
-wrong, and to tell you the rest and leave it alone.
+- **Sent mail, drafts and mail in other folders start nothing any more,** nor does mail that a rule in Outlook
+  moves out of the inbox before the next check. A mail you move soon after it came no longer starts a second
+  run.
+- **In a folder you choose,** mail counts when it is put there within five minutes after it came, as a rule in
+  Outlook does. Mail you move there later starts nothing.
 
-**In one container, a part that ends right after its start is now tried again for 75 days.** Until now the
-database could stay down after it was killed, until you restarted the container. A stop also no longer
-waits for a query left behind. If you run it by hand, the `docker run` line now gives the container 30
-seconds to stop (`--stop-timeout 30`). The one you have keeps Docker's 10 until you make it anew, so stop
-it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade) do.
+#### You're emailed when a workflow fails
+
+This is about every install where [email](/operate/configuration/#email) is set up. Whoever made a workflow is now
+emailed when it fails ([what is sent, and when](/run/runs/#when-a-workflow-fails-youre-emailed)): at most once a day
+for each workflow and environment, and 20 a day from the whole instance. Runs that failed before the upgrade
+email nobody.
+
+It is on for everybody. To send none, set `FAILURE_EMAILS_PER_DAY=0` in `.env` before you upgrade. Each person can
+turn them off for one workflow or for all.
+
+#### Runs are traced too
+
+This is about you if Sarati sends [traces](/operate/configuration/#tracing). It now also sends one for each run and
+one for each of its steps: the run's id, how long it took, what each step does and whether it failed. Never what
+a step was given or returned, nor the names of workflows and steps. Expect more entries at your receiver.
+
+#### The AI composer follows `ANTHROPIC_BASE_URL`
+
+This is about you if `.env` has a line of that name. It did nothing for the composer's conversations. Now they go
+to the address it names, with the composer's key. Take the line out if they should go to Anthropic.
+
+#### One container has 30 seconds to stop
+
+This is about you if you run the container by hand. The `docker run` line now gives it 30 seconds to stop
+(`--stop-timeout 30`). The one you have keeps Docker's 10 until you make it anew, so stop it with
+`docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade) do.
+
+However you run it, one container now goes on trying to start a part that ends right after its start, for 75 days.
+Until now the database could stay down after it was killed, until you restarted the container.
+
+#### An `Idempotency-Key` answers only whoever sent it
+
+This is about scripts and agents that send one. Each now gets back only its own kept answers. If you change your
+API key, or reconnect an agent, between a request and its retry, the retry is refused with `422` and the code
+`idempotency_key_taken`. The first request may have gone through: check before you send it again.
+
+#### A review's test no longer takes a run a key or an agent started
+
+This is about you if an API key or a connected agent starts your runs. **Test this branch** on the latest run now
+takes your newest finished one that you or a trigger started. To test with the other, paste its trigger data as
+JSON. See [Reviews](/version-control/reviews/).
+
+#### What a failed Code step says
+
+This is about workflows and scripts that look for the words of its error. `Code node threw:` is now
+`The code stopped with an error:`, and `Code node timed out after 5000ms` is
+`The Code step timed out after 5000ms`. What a save says of a Code step it refuses changed alike. Runs that
+failed before keep the old words, so look for both.
+
+#### A workflow that others call has a maximum size
+
+This is about workflows with tens of thousands of steps. One that others call may come to at most
+[50,000 steps and 20 MB](/operate/configuration/#workflow-size); there was no maximum before. A larger one no
+longer goes live, and a call of it fails and says so. Let fewer steps in it share a long error path, or split it.
+
+In return it is read and prepared once for each version, not for each call. A very large one took up to half a
+minute a time, and the service answered nobody meanwhile.
+
+#### A pasted key is checked with its app
+
+This is about connections to Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion and Stripe with a
+pasted key. Sarati now asks the app whether it takes the key, when you paste it and on each **Test** under
+**Integrations**. Until now a test said only that the key was stored.
+
+- **A key the app refuses is marked Failed,** and nothing runs as that connection until it works again. The
+  upgrade checks no key by itself, so test the ones you have. [What each answer means](/build/connections/#is-the-key-right).
+- **Reconnect asks for the new key** there, and signs in again through the same app on a connection made through an
+  OAuth app of your own or the operator's. Until now both opened one-click sign-in.
+- **Every Reconnect keeps the old connection** if the new one doesn't work, or if the old one works again by then, and
+  names the environments that still use it.
+
+#### Two steps at once no longer end a sign-in
+
+This is about connections made through an OAuth app of your own, or one the operator set up. Two steps that needed
+a renewal at the same moment each asked for one, and the connection could end as **Expired** though it still
+worked. Now they share one. If a connection says *The provider declined to renew access*, press **Test** once
+before you reconnect it.
 
 #### Variables
 
@@ -402,280 +612,159 @@ there. If you leave a variable in:
   trigger shows it.
 - **A Code step that reads `$vars` fails** on all of them.
 
-This lists the live workflows that use one. (On one container, use `exec sarati psql -h 127.0.0.1` in
-place of `exec db psql`; running it by hand, `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
+This lists the live workflows that use one:
 
 ```bash
-cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text LIKE '%\$vars%' ORDER BY 1, 2"
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text LIKE '%\$vars%' ORDER BY 1, 2"
 ```
 
 A run already under way finishes there with the values it was given. The variables stay, and workflows
 that use them run again once you come back.
 
-#### New email in Outlook watches the inbox only
-
-- **If a workflow needs mail from another folder, choose that folder after the upgrade.** Until you do, that
-  mail starts no more runs. Choose it in the trigger's *Folder* field and publish; in an environment other
-  than production, promote it too. Only mail that comes from then on starts a run.
-- **See which ones that could be.** This lists every live workflow that starts with *New email* in Outlook and
-  has no folder chosen, before the upgrade and after it. (On one container, use
-  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
-  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
-
-  ```bash
-  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id WHERE a.trigger_type = 'outlook.new_email' AND COALESCE(a.props->>'folder', '') = '' ORDER BY w.name, e.name"
-  ```
-
-- **Sent mail, drafts and mail in other folders start nothing any more,** nor does mail that a rule in Outlook
-  moves out of the inbox before the next check. A mail you move soon after it came no longer starts a second
-  run.
-- **In a folder you choose,** mail counts when it is put there within five minutes after it came, as a rule in
-  Outlook does. Mail you move there later starts nothing.
-
-#### Triggers find what their app lists late
-
-- **Up to five minutes late** instead of two, in Google Drive, Notion, Outlook and on a Gmail connection with
-  your own credentials. The first check after the upgrade still looks two minutes back, so nothing older starts.
-- **On a Gmail connection with your own credentials,** *New email* with a label and no search text now also
-  starts for mail you send to yourself. What you send to others still starts nothing.
-
-#### A pasted key is checked with its app
-
-- **For Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion and Stripe,** Sarati now asks the app
-  whether it takes a key, when you paste it and on each **Test** under **Integrations**. Until now a test said
-  only that the key was stored.
-- **A key the app refuses is marked Failed,** and nothing runs as that connection until it works again. The
-  upgrade checks no key by itself: one you connected before is asked about when you test it.
-- **Reconnect on a connection with a pasted key** now asks for the new key. Until now it opened one-click
-  sign-in. A new key the app refuses isn't kept, and the old connection stays as it was.
-- **Reconnect on a connection made through an OAuth app of your own, or one the operator set up,** now signs in
-  through that app again, with nothing to enter. Until now it opened one-click sign-in, which connected through
-  a different app or, without a Composio key, failed.
-- **Every Reconnect** now keeps the old connection if it works again by then, and names the environments that
-  still use it. Until now the first was removed, and the second stayed without a word.
-
-[What each answer means](/build/connections/#is-the-key-right).
-
-#### Two steps at once no longer end a sign-in
-
-Some apps take each renewal of a sign-in only once. On a connection made through an OAuth app of your own, or
-one the operator set up, two steps that needed a renewal at the same moment each asked for one. One of them
-failed, and the connection could end as **Expired** though it still worked. Now they share one renewal, a
-**Test** at the same moment included.
-
-If a connection says *The provider declined to renew access*, press **Test** once before you reconnect it.
-
-- **The step that finds a sign-in ended** now says that its account isn't active, as every later one does. The
-  app's own words are in the service's log.
-- **An authorization URL with a `?` in it** now works for an OAuth app of your own.
-
-#### An API key is told less of other workspaces
-
-A connection can be assigned to environments in several workspaces. To an API key,
-`GET /api/connections/<id>/references` and a refused `DELETE /api/connections/<id>` now name only those in the
-workspace the key is for. `unlisted` says how many more there are.
-
-#### An `Idempotency-Key` answers only whoever sent it
-
-A key or agent now gets back only its own kept answers. If you change your API key, or reconnect an
-agent, between a request and its retry, the retry is refused with `422` and the code
-`idempotency_key_taken`. The first request may have gone through: check before you send it again.
-
-#### An API key ends with its owner's place in the workspace
-
-A key whose owner isn't a member of the workspace it acts in was refused already. The upgrade deletes it, and
-from now on a key goes when its owner's membership goes, as a connected agent does. No release has made such a
-key: each is for its owner's own workspace. So you have one only if someone changed the database by hand.
-
-To see before the upgrade whether you do, run this. No rows means nothing is deleted:
-
-```bash
-cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT k.name AS key, k.prefix AS starts_with, u.email AS owner, o.name AS workspace FROM api_keys k JOIN users u ON u.id = k.user_id JOIN organizations o ON o.id = k.org_id WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at >= now()) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = k.org_id AND m.user_id = k.user_id)"
-```
-
-Its owner makes a new key under **Settings → Keys** for whatever used it. Afterwards the log names each one the
-upgrade deleted, except those already revoked or expired:
-
-```bash
-cd sarati && docker compose logs sarati | grep '080 '
-```
-
-On a five-container install it is `docker compose logs service`; running it by hand, `docker logs sarati`.
-
-#### A review's test no longer takes a run a key or an agent started
-
-**Test this branch** on the latest run now takes your newest finished one that you or a trigger started. If
-you tested with runs that an API key or a connected agent starts, paste that run's trigger data as JSON
-instead. See [Reviews](/version-control/reviews/).
-
-#### The AI composer follows `ANTHROPIC_BASE_URL`
-
-A line of that name in your `.env` did nothing for the composer's conversations. Now they go to the address it
-names, with the composer's key. Take the line out if they should go to Anthropic.
-
-#### What a failed Code step says
-
-Its error now starts with `The Code step` or `The code stopped`, where it was `Code node`: `Code node threw:`
-is now `The code stopped with an error:`, and `Code node timed out after 5000ms` is
-`The Code step timed out after 5000ms`. What a save says of a Code step it refuses changed alike. Runs that
-failed before keep the old words, so a workflow or a script that looks for them should look for both.
-
 #### Runs that wait no longer hold up a stop
 
 A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval
-or on a **Wait** step. Until now one of them was enough to hold the service until Docker killed it. While
-it stops, the service finishes the steps it is working on and begins no others, and every run goes on
-where it was at the next start, except for what the stop cuts off:
+or on a **Wait** step. Until now one of them was enough to hold the service until Docker killed it, and this
+upgrade still stops the version you have, so it can take longer one last time. Every run goes on where it was at
+the next start, except for what the stop cuts off:
 
 - **A step that needs more than the 8 seconds** runs again at the next start, as before. The log names it.
-- **A step that waits for its next retry** isn't waited for. It goes on at the next start with the tries it has
-  left: a step's tries now count over a restart too.
+- **A step that waits for its next retry** goes on at the next start with the tries it has left: a step's tries now
+  count over a restart too.
 - **A workflow that a run was calling** starts over from its first step, if the call takes longer than the stop
   waits.
 
-This upgrade still stops the version you have now, so it can take longer one last time.
-
 #### A step that takes the service down is given up after three times
 
-Until now a step that ended the whole service, by filling its memory for example, was run again at every
-start, and took it down each time until the run was given up after about a hundred. Now such a step fails
-after the third, with a message, and the runs beside it go on. Only a step that was running beside it all
-three times fails with it. In a loop it is five times at most for the whole run, or twelve if it happens
-only in some rounds. A loop that runs beside such a step can lose the rounds that were running then. Its
-other rounds go on, unless three stops cost it rounds with none ending in between, or ten did in all:
-[A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down). A service that stands
-still for about three minutes now ends itself, so that it is started again.
+A step that ended the whole service, by filling its memory for example, was run again at every start, about a
+hundred times. Now it fails after the third, with a message, and the runs beside it go on. In a loop it is five
+times at most for the whole run, or twelve if it happens only in some rounds, and a loop beside such a step can
+lose rounds: [A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down). A service that stands still
+for about three minutes now ends itself, so that it is started again.
 
-**A run that waits is no longer given up after about a hundred restarts.** One an earlier version had
-given up, and that is still listed as running or waiting, goes on once you upgrade.
+A run that only waits is no longer given up after about a hundred restarts. One an earlier version had given up,
+and that is still listed as running or waiting, goes on once you upgrade.
 
-#### A large workflow that others call is prepared once
+#### Smaller changes
 
-A workflow called in a loop was read and prepared again for each call. For a very large one that took up to
-half a minute a time, and the service answered nobody meanwhile. Now it takes about half a second at most, and
-is done once for each version while there is memory to keep it. A workflow others call may come to at most
-[50,000 steps and 20 MB](/operate/configuration/#workflow-size); there was no maximum before. A larger one,
-which only an older version can have saved, no longer goes live, and a call of it fails and says so. Let fewer
-steps in it share a long error path, or split it.
+- **Google Drive, Notion, Outlook and Gmail with your own credentials** find what their app lists up to five
+  minutes late, instead of two. The first check after the upgrade still looks two minutes back, so nothing
+  older starts.
+- **On a Gmail connection with your own credentials,** *New email* with a label and no search text also starts for
+  mail you send to yourself.
+- **Saving warns of a tool wire from a step that is no AI Agent.** No run ever followed one. The composer and
+  connected agents can no longer draw one, and they hear with each edit what saving would newly warn of.
+- **An API key is told less of other workspaces.** `GET /api/connections/<id>/references` and a refused
+  `DELETE /api/connections/<id>` name only the environments in the key's own workspace, and `unlisted` says how many
+  more there are.
+- **An API key whose owner isn't a member of its workspace is deleted.** It was refused already, and no release has
+  made one, so you have one only if somebody changed the database by hand. The log names each:
+  `docker compose logs sarati | grep '080 '`.
+- **An authorization URL with a `?` in it** works for an OAuth app of your own.
+- **A workspace's name in an invite email** no longer turns into a link when it looks like a web address.
 
 ### v0.2.39
 
-#### Before you upgrade: a trigger that had stopped goes on from where it stood
+#### A trigger that had stopped goes on from where it stood
 
-**New record** (Salesforce), **New contact** (HubSpot) and **New conversation** (Intercom) could stop
-for good after a large import, for example of more than 200 Salesforce records within two seconds.
-They started no more runs, while Sarati still showed them as working. After the upgrade such a
-trigger goes on: it starts a run for everything created since, oldest first and 100 a minute, even if
-that is months ago. If the workflow sends emails, those go out too.
+This is about workflows that start with **New record** (Salesforce), **New contact** (HubSpot) or **New
+conversation** (Intercom). Such a trigger could stop for good after a large import, for example of more than 200
+Salesforce records within two seconds, while Sarati still showed it as working. After the upgrade it goes on: it
+starts a run for everything created since, oldest first and 100 a minute, even if that is months ago. If the
+workflow sends emails, those go out too.
 
 - **See which ones that could be.** This lists every workflow on one of the three, with the time its
   trigger last moved: when the newest item it started a run for was created. If your app holds newer
-  items than that, the trigger had stopped. Without a time, it hasn't checked its app yet. (On one
-  container, use `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
-  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
+  items than that, the trigger had stopped. Without a time, it hasn't checked its app yet.
 
   ```bash
-  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment, a.trigger_type, CASE WHEN s.value #>> '{}' ~ '^[0-9]{10,13}([.][0-9]+)?$' THEN to_timestamp(left(s.value #>> '{}', 10)::numeric) END AS last_moved FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id LEFT JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = 'cursor' WHERE a.trigger_type IN ('salesforce.new_record', 'hubspot.new_contact', 'intercom.new_conversation') ORDER BY last_moved"
+  cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment, a.trigger_type, CASE WHEN s.value #>> '{}' ~ '^[0-9]{10,13}([.][0-9]+)?$' THEN to_timestamp(left(s.value #>> '{}', 10)::numeric) END AS last_moved FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id LEFT JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = 'cursor' WHERE a.trigger_type IN ('salesforce.new_record', 'hubspot.new_contact', 'intercom.new_conversation') ORDER BY last_moved"
   ```
 
 - **To skip what a trigger missed,** publish a version with another trigger before you upgrade, for
   example a schedule, and publish the version you want after it. In an environment other than
   production, promote both instead. A new trigger only looks at what is created from then on.
 
-Before you upgrade, also list [the steps whose first wire now counts](#a-steps-first-wire-always-counts):
-after it they run every time, in live workflows too.
-
-#### Five containers: re-run the installer
-
-`docker-compose.yaml` changed, and only the installer
-refreshes it, so `docker compose pull` alone is not enough this time. With the new file the AI
-composer keeps its chats over a restart or an upgrade; until now, on five containers, each one
-emptied them. Chats from before the upgrade are gone. One container has always kept them.
-
 #### A step's first wire always counts
 
-A step can have a wire from where things start, which is the trigger, a **Loop** or an error output, and
-a second one from behind an **If** or a **Switch**. Until now only the second counted: when the If went
-the other way, the step was skipped. Now it runs every time, in live workflows too, once what is before
-it is done. What it reads from a step that was skipped is empty. If it should run on that side only,
-remove its first wire and publish again. A run already waiting when you upgrade still ends the old way.
+This is about a step behind an **If** or a **Switch** that also has a wire from where things start: the trigger, a
+**Loop** or an error output. Until now only the wire from the If counted: when it went the other way, the step
+was skipped. Now the step runs every time, in live workflows too, once what is before it is done. What it reads
+from a step that was skipped is empty.
 
-To list these steps in your live workflows, before you upgrade (on one container,
-`exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
-`docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+If it should run on that side only, remove the wire from the start and publish again. A run already waiting when
+you upgrade still ends the old way. This lists these steps in your live workflows, before you upgrade:
 
 ```bash
-cd sarati && docker compose exec -T db psql -U sarati sarati -c "WITH live AS (SELECT w.name, p.environment, coalesce(v.workflow_ir, v.workflow_json) AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id) SELECT DISTINCT live.name AS workflow, environment, found.name AS step FROM live CROSS JOIN LATERAL (WITH RECURSIVE step AS (SELECT n->>'id' AS at, n->>'name' AS name, n->>'node_type' AS type, n->>'node_type' ~* '^orchestr:(webhook|schedule|chat)\$|trigger\$' OR coalesce(n->'metadata'->>'trigger', '') = 'true' AS trig FROM json_array_elements(doc->'nodes') n), wire AS (SELECT a.at AS a, a.type, e->>'target_node_id' AS b, CASE WHEN coalesce(e->>'port_type', 'main') = 'main' THEN CASE WHEN trig THEN 'trigger' WHEN a.type = 'orchestr:loop' AND coalesce(e->>'source_port', '0') = '0' THEN 'first' ELSE 'on' END WHEN e->>'port_type' = 'error' AND NOT trig THEN 'first' ELSE 'tool' END AS kind FROM json_array_elements(doc->'edges') e JOIN step a ON a.at = e->>'source_node_id'), inside AS (SELECT DISTINCT a AS scope, b AS at FROM wire WHERE kind = 'first' UNION SELECT '', at FROM step WHERE NOT trig AND at NOT IN (SELECT b FROM wire WHERE kind <> 'trigger') UNION SELECT scope, b FROM inside JOIN wire ON a = at WHERE kind = 'on'), way AS (SELECT scope, at, true AS always FROM inside i WHERE NOT EXISTS (SELECT 1 FROM wire JOIN inside f ON f.at = a WHERE b = i.at AND kind = 'on' AND f.scope = i.scope) UNION SELECT scope, b, always AND type NOT IN ('orchestr:if', 'orchestr:switch') FROM way JOIN wire ON a = at WHERE kind = 'on') SELECT step.name FROM way JOIN step USING (at) JOIN wire ON b = at AND (kind = 'first' AND a = scope OR kind = 'trigger' AND scope = '') GROUP BY scope, at, step.name HAVING NOT bool_or(always)) found ORDER BY 1, 2, 3"
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "WITH live AS (SELECT w.name, p.environment, coalesce(v.workflow_ir, v.workflow_json) AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id) SELECT DISTINCT live.name AS workflow, environment, found.name AS step FROM live CROSS JOIN LATERAL (WITH RECURSIVE step AS (SELECT n->>'id' AS at, n->>'name' AS name, n->>'node_type' AS type, n->>'node_type' ~* '^orchestr:(webhook|schedule|chat)\$|trigger\$' OR coalesce(n->'metadata'->>'trigger', '') = 'true' AS trig FROM json_array_elements(doc->'nodes') n), wire AS (SELECT a.at AS a, a.type, e->>'target_node_id' AS b, CASE WHEN coalesce(e->>'port_type', 'main') = 'main' THEN CASE WHEN trig THEN 'trigger' WHEN a.type = 'orchestr:loop' AND coalesce(e->>'source_port', '0') = '0' THEN 'first' ELSE 'on' END WHEN e->>'port_type' = 'error' AND NOT trig THEN 'first' ELSE 'tool' END AS kind FROM json_array_elements(doc->'edges') e JOIN step a ON a.at = e->>'source_node_id'), inside AS (SELECT DISTINCT a AS scope, b AS at FROM wire WHERE kind = 'first' UNION SELECT '', at FROM step WHERE NOT trig AND at NOT IN (SELECT b FROM wire WHERE kind <> 'trigger') UNION SELECT scope, b FROM inside JOIN wire ON a = at WHERE kind = 'on'), way AS (SELECT scope, at, true AS always FROM inside i WHERE NOT EXISTS (SELECT 1 FROM wire JOIN inside f ON f.at = a WHERE b = i.at AND kind = 'on' AND f.scope = i.scope) UNION SELECT scope, b, always AND type NOT IN ('orchestr:if', 'orchestr:switch') FROM way JOIN wire ON a = at WHERE kind = 'on') SELECT step.name FROM way JOIN step USING (at) JOIN wire ON b = at AND (kind = 'first' AND a = scope OR kind = 'trigger' AND scope = '') GROUP BY scope, at, step.name HAVING NOT bool_or(always)) found ORDER BY 1, 2, 3"
 ```
 
 `(0 rows)` means there is none. A step that both sides of an If lead to is listed as well; it ran every
 time already.
 
-#### Runs and chats
+#### Five containers: re-run the installer
 
-- **A public chat that ends in a loop used to answer with nothing.** It now answers with what the last
-  step of each round returned, so visitors can read that, also where nobody has saved the workflow since.
-  If they shouldn't, put a step after the loop that says what they may read.
-- **A Loop goes through a list typed into its *Items* as JSON.** Until now the run failed there. Saving warns
-  when *Items* can never be a list.
-- **An AI Agent step follows its failure settings.** Set to *Continue*, it lets the run go on. Set to retry, it
-  asks the model again when that can help, not for a wrong key.
-- **A step waiting to try again stops** when its run is cancelled or out of time.
-- **An answer of more than 16,000 characters is stored shortened,** and its step now counts as not tested in the
-  editor. If you tested a branch with *Latest run* and the trigger's data was longer than that, test it again:
-  both versions ran on a shortened stand-in.
+This is about installs with five containers. `docker-compose.yaml` changed, and only the installer refreshes it,
+so `docker compose pull` alone is not enough this time. With the new file the AI composer keeps its chats over a
+restart or an upgrade. Chats from before the upgrade are gone.
 
-#### Many new items at once start a run each, 100 a check
+#### Requests can be traced with OpenTelemetry
 
-- **They no longer go missing.** A trigger that checks an app could leave some of them out, for example
-  *New Email* on a managed Gmail connection when more than 20 came in a minute.
-- **One check starts at most 100 runs,** for the oldest items first. The rest start at the next
-  checks, a minute apart.
-- **Publishing asks the app once.** Airtable, Mailchimp, Google Calendar, Gmail, Google Drive, Notion
-  and Outlook now look at what is there when their trigger goes live and start nothing for it. Before,
-  something created in the two minutes before could start a run.
-
-#### Schedules no longer wait for an app
-
-- **A schedule starts on time while an app answers slowly** or a trigger works through a large import.
-  Before, all triggers were checked one after another.
+This is about you if `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is already set. Sarati
+starts sending traces there with this version: each request's route, status and time, its slow and failed
+database queries without their values, and the model, time and tokens of each answer of the AI composer, never
+what was written or answered. `OTEL_SDK_DISABLED=true` keeps it off. With no address set, nothing is ever sent.
+[Tracing](/operate/configuration/#tracing) lists the settings and what it costs.
 
 #### New Email on a one-click Gmail connection watches the inbox
+
+This is about workflows that start with *New Email* on a managed Gmail connection.
 
 - **It no longer starts for mail you sent yourself,** meaning mail to others. A workflow that answers new mail
   could start itself with its own answers.
 - **Nor for mail that a Gmail filter keeps out of the inbox,** unless you choose its label in the
-  trigger. With a label chosen, all mail that arrives with the label counts, except what you only sent.
+  trigger. With a label chosen, all mail that arrives with the label counts, except what you only sent, and mail
+  without it doesn't. You can choose the label before you upgrade.
 - **Nor, without a label, for mail that is archived or deleted before the next check,** or while Sarati is down.
-- **On a Gmail connection with your own credentials,** *New email* with a label and no search text now
-  starts for all mail that arrives with that label too, except what you sent. Until now that mail also had
-  to be in the inbox.
+
+On a Gmail connection with your own credentials, *New email* with a label and no search text now starts for all
+mail that arrives with that label too. Until now that mail also had to be in the inbox.
 
 #### New task in Asana starts for new tasks only
 
-- **Editing an old task starts nothing.** Before, a task that was already in the project started a run
-  when somebody edited it for the first time. A workflow that relied on that no longer runs for edits.
-- **A task moved in from another project still starts a run.** In a project of more than 5,000 tasks only
-  one created there does.
+This is about workflows that relied on edits. Before, a task that was already in the project started a run when
+somebody edited it for the first time. Now editing an old task starts nothing. A task moved in from another
+project still does, but in a project of more than 5,000 tasks only one created there does.
 
-#### Publishing says when a trigger isn't listening
+#### A public chat that ends in a loop now answers
 
-- **Publish, restore and promote wait for the version's trigger to be set up**, for up to ten seconds, and
-  the message says when it isn't listening, and why. Until now it said that triggers use the version.
-- **The workflow list says it too**, in the words of the workflow overview, in place of *Active*.
-- **A webhook whose live version can't run shows why on the overview**, with the time of the last refused
-  call. It answered `422` before and still does, but nothing in Sarati showed it.
-- **Over the API**, `POST /api/workflows/:id/publish`, `/restore` and `/promote` also answer `triggers`:
-  how each trigger in that environment stands, `[]` without one, and `null` while that isn't known yet. Each
-  workflow in `GET /api/workflows` has them for all its environments. The entries are those of
-  `GET /api/triggers/activations`, which now also have `last_refused_at`, `more_waiting` and `left_out`.
+This is about public chats. One that ends in a loop answered with nothing. It now answers with what the last step
+of each round returned, so visitors can read that, also where nobody has saved the workflow since. If they
+shouldn't, put a step after the loop that says what they may read. That works before the upgrade too.
 
-#### A step whose id a run fills in itself
+#### Sarati no longer shows inside another site's page
 
-A run keeps the trigger's data under the name `trigger`, and a **Loop** its item under the one you give it. A step
-with such an id fails with *Duplicate node id* when a run reaches it. Only the composer, an agent, the API or an
-import could give one. Now saving names the step and what to do, and a version that would fail there on every run
-can't go live. What is live already stays live.
+This is about dashboards that show Sarati in a frame. Every page now refuses that, so nobody can lay a page of
+their own over Sarati's buttons. Use a link instead.
+
+#### Sign-ins, agents and API keys are recorded
+
+This is about you if you run Sarati for other people: your own privacy policy, the page you set as
+`PRIVACY_POLICY_URL`, may have to say so. Sarati now keeps [a record](/operate/users/#what-is-recorded) of what happens to
+an account's access: sign-ins, devices signed out and pauses for 90 days, agents and API keys until the account
+is deleted. None holds an IP address, the device, or any part of a password, code or key.
+
+#### Scripts and agents that read changes or merge
+
+- **A script that answers conflicts** must send `source_version_id` and `target_version_id` with its
+  `resolutions`, or it gets `400` `merge_versions_required`. The answer that lists the conflicts carries both. When
+  a branch has moved since, it gets `409` `review_moved`.
+- **In diffs and conflict answers from the API and MCP,** a side that has no such key leaves its value out; `null`
+  means that the value is null. A key with a dot in its name is written in brackets:
+  `parameters.data['user.name']`.
+- **In a comparison,** `renames` also holds `old_id` and `new_id`, and each entry `name_shared`: another step has
+  the same name.
+- **The message Sarati writes for a version saved without one** tells steps of the same name apart.
 
 #### Merges and reviews
 
@@ -691,57 +780,51 @@ can't go live. What is live already stays live.
 
 #### Wrong tries on a signed-in device pause that device only
 
-Ten wrong passwords or two-step codes given on a device that's signed in — confirming it's you,
-changing the password, new backup codes, turning two-step off — used to pause the whole account for an
-hour, sign-in and your other devices included. Now they
-[pause that device alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in), and wrong
-ones at sign-in no longer pause a device that's signed in. Wrong passwords on devices signed in with
-Google, GitHub or single sign-on are counted together and pause on all of those. The account is
-emailed which device it was and when, once a day at most.
+Ten wrong passwords or two-step codes given on a device that's signed in, to confirm it's you or to change the
+password for example, paused the whole account for an hour. Now they
+[pause that device alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in), and wrong ones at sign-in no
+longer pause a device that's signed in. Devices signed in with Google, GitHub or single sign-on share the pause
+for wrong passwords. The account is emailed which device it was and when, once a day at most.
 
-- **A script that confirms with a session's token** gets `429` `confirm_paused` with `retry_after_s`
-  for the tenth wrong password or code within an hour, and for every one in the hour after it. That was
-  `401` `invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays
-  what a sign-in answers. `issuer` names the provider where its sessions share the pause.
+A script that confirms with a session's token now gets `429` `confirm_paused` with `retry_after_s` for the tenth
+wrong password or code within an hour, and for every one in the hour after it. That was `401`
+`invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays what a sign-in
+answers. `issuer` names the provider where its sessions share the pause.
 
-#### Sign-ins, agents and API keys are recorded
+#### Triggers
 
-Sarati now keeps [a record](/operate/users/#what-is-recorded) of what happens to an account's access:
-sign-ins, devices signed out and pauses for 90 days, agents and API keys until the account is deleted.
-None holds an IP address, the device, or any part of a password, code or key. If you run Sarati for other
-people, your own privacy policy, the page you set as `PRIVACY_POLICY_URL`, may have to say so.
+- **Many new items at once no longer go missing,** for example when more than 20 emails came in a minute on a
+  managed Gmail connection. One check starts at most 100 runs, for the oldest items first, and the rest start at
+  the next checks, a minute apart.
+- **A trigger that goes live starts nothing for what is there already.** On Airtable, Mailchimp, Google Calendar,
+  Gmail, Google Drive, Notion and Outlook, something created in the two minutes before could start a run.
+- **A schedule starts on time** while an app answers slowly or a trigger works through a large import.
+- **Publish, restore and promote say when a trigger isn't listening, and why.** They wait for it for up to ten
+  seconds. The workflow list says it too, in place of *Active*.
+- **A webhook whose live version can't run shows why on the overview**, with the time of the last refused
+  call. It answered `422` before and still does, but nothing in Sarati showed it.
+- **Over the API**, `POST /api/workflows/:id/publish`, `/restore` and `/promote` also answer `triggers`:
+  how each trigger in that environment stands, `[]` without one, and `null` while that isn't known yet. Each
+  workflow in `GET /api/workflows` has them for all its environments. The entries are those of
+  `GET /api/triggers/activations`, which now also have `last_refused_at`, `more_waiting` and `left_out`.
 
-#### Sarati no longer shows inside another site's page
+#### Steps and runs
 
-Every page now refuses to be put in a frame, so nobody can lay a page of their own over Sarati's
-buttons. A dashboard that showed Sarati in a frame needs a link instead.
-
-#### Every output of a Switch can be wired by the composer and by agents
-
-The composer and connected agents can now wire every output of a **Switch**. Before, they couldn't get
-past the second. Saving also warns of a wire from an output an **If** or a **Switch** doesn't have,
-such as one left over from a case that is gone: no run follows it.
-
-#### Requests can be traced with OpenTelemetry
-
-**An instance that already has `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
-set starts sending traces there with this version:** each request's route, status and time, its slow
-and failed database queries without their values, and the model, time and tokens of each answer of the
-AI composer, never what was written or answered. `OTEL_SDK_DISABLED=true` keeps it off. With no
-address set nothing changes and nothing is sent. [Tracing](/operate/configuration/#tracing) lists the
-settings, what is never sent, and what it costs.
-
-#### Scripts and agents that read changes or merge
-
-- **In diffs and conflict answers from the API and MCP,** a side that has no such key leaves its value out; `null`
-  means that the value is null. A key with a dot in its name is written in brackets:
-  `parameters.data['user.name']`.
-- **A script that answers conflicts** must send `source_version_id` and `target_version_id` with its
-  `resolutions`, or it gets `400` `merge_versions_required`. The answer that lists the conflicts carries both. When
-  a branch has moved since, it gets `409` `review_moved`.
-- **In a comparison,** `renames` also holds `old_id` and `new_id`, and each entry `name_shared`: another step has
-  the same name.
-- **The message Sarati writes for a version saved without one** tells steps of the same name apart.
+- **A Loop goes through a list typed into its *Items* as JSON.** Until now the run failed there. Saving warns
+  when *Items* can never be a list.
+- **An AI Agent step follows its failure settings.** Set to *Continue*, it lets the run go on. Set to retry, it
+  asks the model again when that can help, not for a wrong key.
+- **A step waiting to try again stops** when its run is cancelled or out of time.
+- **An answer of more than 16,000 characters is stored shortened,** and its step now counts as not tested in the
+  editor. If you tested a branch with *Latest run* and the trigger's data was longer than that, test it again:
+  both versions ran on a shortened stand-in.
+- **A step whose id a run fills in itself can't go live.** A run keeps the trigger's data under the name
+  `trigger`, and a **Loop** its item under the one you give it, so a step with such an id failed with *Duplicate
+  node id*. Only the composer, an agent, the API or an import could give one. Saving now names the step and what
+  to do. What is live already stays live.
+- **The composer and connected agents can wire every output of a Switch.** Before, they couldn't get past the
+  second. Saving also warns of a wire from an output an **If** or a **Switch** doesn't have, such as one left
+  over from a case that is gone: no run follows it.
 
 ### v0.2.38
 
@@ -2254,7 +2337,7 @@ What changes:
   `GET /api/orgs/<id>/clusters`, still run from any environment slot that holds them, and can still
   be deleted with
   `DELETE /api/orgs/<id>/clusters/connections/<connection-id>`. To give an environment an account,
-  connect it under **Integrations** and assign it to the environment's slot under
+  connect it under **Integrations** and assign it to the environment under
   **Integrations → Environments**.
 - **A restart no longer brings back an environment a cluster connection still names, nor refills a
   slot an owner emptied.** Earlier versions read the environment name on each cluster connection at
@@ -2266,12 +2349,12 @@ After upgrading:
 
 - **What an earlier version made by mistake stays:** a deleted `staging` that a list, a restart or a
   promote brought back, a `default` or a typo that a promote or a restart made, and a slot a restart
-  filled again after an owner emptied it. Delete the environment, or empty the slot, under
-  Integrations → Environments.
+  filled again after an owner emptied it. Delete the environment, or remove the account from it,
+  under Integrations → Environments.
 - **A cluster connection made since the instance last started on an earlier version is not put in
   its environment's slot** by this upgrade, as the next restart there would have done, and no
   environment is made for a name it gives that the workspace doesn't have. Add the environment if
-  the workspace lacks it, then assign its slot an account under Integrations → Environments.
+  the workspace lacks it, then assign it an account under Integrations → Environments.
 
 #### A branch test acts in its workflow's workspace
 
@@ -2656,6 +2739,10 @@ runs for `RUN_HISTORY_MAX_AGE_HOURS` after they finish (14 days unless you set i
 count and leaves connected accounts `active`, because the `FERNET_KEY` it already had still decrypts
 them.
 
+**Upgrading from v0.2.19 or earlier**, an approved review into a protected branch needs approving
+[once more](/version-control/reviews/#approve): since v0.2.20 an approval covers one exact version, and
+those given before name none.
+
 **Upgrading from v0.2.22 or earlier** starts every live trigger over once, as the upgraded service
 starts: webhooks registered with an app are deleted and registered again, subscriptions are renewed,
 polled triggers start from that moment, and schedules restart their interval. An item that arrives
@@ -2683,6 +2770,9 @@ error that repeated them.
 
 Your install is one container or five — `docker compose ps` in the `sarati` directory tells you
 which. It matters here and almost nowhere else.
+
+**Never run two installs made from one database on the same Composio key: they delete each other's
+one-click triggers.** Turn the first off before the copy starts, or give the copy a key of its own.
 
 ### One container
 

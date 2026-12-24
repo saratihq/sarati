@@ -3,16 +3,16 @@ title: Connections
 description: Give a step an account — one-click, or your own key.
 ---
 
-Many steps need no account at all. The catalog says which: **No account needed** or **One-click
-managed sign-in available**.
+Many steps need no account at all. Hover a step in the catalog to see which: *No account needed* or
+*One-click managed sign-in available*.
 
 When a step does need one, the workflow never holds the credential. It names the app; the
 [environment](/run/environments/) supplies the account.
 
 Connected accounts and the environments that use them live under **Integrations**:
 
-<img class="shot shot-dark" src="/shots/integrations-dark.webp" alt="The integrations screen listing connected accounts and per-environment assignments." />
-<img class="shot shot-light" src="/shots/integrations-light.webp" alt="The integrations screen listing connected accounts and per-environment assignments." />
+<img class="shot shot-dark" src="/shots/integrations-dark.webp" alt="The integrations screen: how many accounts are connected, and which one each environment uses for each app." />
+<img class="shot shot-light" src="/shots/integrations-light.webp" alt="The integrations screen: how many accounts are connected, and which one each environment uses for each app." />
 
 ## One-click sign-in
 
@@ -86,19 +86,19 @@ you save.
 When there is no account to run as, the step stops before it calls the app, naming itself:
 
 ```json
-{"detail":"Step \"List channels\" has no slack account to run as — connect one"}
+{"detail":"Step \"List channels\" has no Slack account to run as — connect one"}
 ```
 
 It never guesses between two accounts, never swaps one you picked for another, and never runs as
 one you picked that has stopped working or is for another app:
 
 ```
-Step "Email me the report" has no gmail account chosen and you have 2 active gmail accounts — pick one on the step
-Step "Email me the report" runs as a gmail account that no longer exists or isn't yours — pick one of your gmail accounts on the step
-Step "Email me the report" runs as a gmail account that isn't active — pick another of your gmail accounts on the step
-Step "Email me the report" runs as an account for slack, not gmail — pick one of your gmail accounts on the step
-Step "Remind me" runs only on a one-click (managed) slack account, and you have none — connect one under Integrations
-Step "Remind me" runs as an account that uses its own credentials, and it runs only on a one-click (managed) slack account — pick one on the step, or connect one under Integrations
+Step "Email me the report" has no Gmail account chosen and you have 2 active Gmail accounts — pick one on the step
+Step "Email me the report" runs as a Gmail account that no longer exists or isn't yours — pick one of your Gmail accounts on the step
+Step "Email me the report" runs as a Gmail account that isn't active — pick another of your Gmail accounts on the step
+Step "Email me the report" runs as an account for Slack, not Gmail — pick one of your Gmail accounts on the step
+Step "Remind me" runs only on a one-click (managed) Slack account, and you have none — connect one under Integrations
+Step "Remind me" runs as an account that uses its own credentials, and it runs only on a one-click (managed) Slack account — pick one on the step, or connect one under Integrations
 ```
 
 With an account to run as, the step runs against it and returns real data — a Slack
@@ -120,7 +120,7 @@ An **AI Agent** step calls a model, and that model call is a connection like any
 Claude (or OpenAI, Gemini, Mistral) under **Integrations → Use your own credentials**. The model runs
 as that account exactly as any step does — your only active one for the provider, or the one you
 pick on the step's model. An [environment](/run/environments/) run resolves it from that
-environment's slot for the provider instead.
+environment's account for the provider instead.
 
 The Anthropic key under **Provider keys** in Settings is a different credential: it powers the
 [AI composer](/agents/ai-composer/) — the thing that builds workflows for you — and is never used to

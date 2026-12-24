@@ -1,7 +1,7 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeParamSchema, NodeTypeEntry } from "@/api/client";
-import { collectMissingRequired, useMissingRequired } from "@/lib/workflow-validation";
+import { collectMissingRequired, useMissingRequired, useMissingToSave } from "@/lib/workflow-validation";
 
 // The catalog is fetched over HTTP by the panel module; the gate only needs its schema lookup.
 // Hoisted alongside the mock, which vitest lifts above every import.
@@ -325,5 +325,20 @@ describe("the live gate the editor's Save button reads", () => {
     rerender({ doc: ir(node({ node_type: "gmail.send_message", parameters: { to: "a", subject: "b" } })) });
     await waitFor(() => expect(result.current).toEqual([]));
     expect(lookups.count).toBeGreaterThan(afterFirstWalk);
+  });
+});
+
+describe("what a save waits for beyond the required fields", () => {
+  const long = "n".repeat(201);
+  const doc = ir(
+    node({ id: "start", name: long, node_type: "orchestr:trigger" }),
+    node({ id: "fits", name: "n".repeat(200), node_type: "orchestr:trigger" }),
+    node({ node_type: "gmail.send_message", parameters: { to: "a" } }),
+  );
+
+  it("is a shorter name for a step whose name is too long, the trigger's too, and no run waits for that", async () => {
+    const { result } = renderHook(() => ({ save: useMissingToSave(doc), run: useMissingRequired(doc) }));
+    await waitFor(() => expect(result.current.run.map((m) => m.field)).toEqual(["subject"]));
+    expect(result.current.save.map(({ nodeId, label }) => [nodeId, label])).toEqual([["start", "shorter name"], ["n1", expect.any(String)]]);
   });
 });

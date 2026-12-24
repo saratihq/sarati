@@ -1,5 +1,6 @@
 import { createServer, type AddressInfo } from 'node:net';
 
+import { Logger } from '@nestjs/common';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
 
@@ -197,8 +198,10 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
 
     for (let down = 1; down <= 3; down++) {
       await Promise.all(['/bad', '/round-2', '/inner'].map((path) => fixture.untilHit(path, down)));
-      // The step that calls begins again a moment before the one asleep: a crash between the two is one at work in the call.
+      // The step that calls begins again a moment before the one asleep, and the second crash comes in between.
       await until(asleep, 'the called run asleep again');
+      if (down === 2)
+        await db.query(`UPDATE runtime_run_steps SET begun_in = begun_in - 1 WHERE step_key = 'nap'`);
       await service.crash();
       await boot();
     }
@@ -764,4 +767,191 @@ describe('the rounds of a step given up (e2e)', () => {
     expect(await refusal('calls')).toBeNull();
     expect(await refusal('calls on', called, 'calls on next')).toBeNull();
   });
+});
+
+describe('a step that calls a workflow in which one sleeps (e2e)', () => {
+  let database: DataSource;
+  let user = '';
+
+  beforeAll(async () => {
+    database = await new DataSource({
+      type: 'postgres',
+      url: await createE2eDatabase(ADMIN_URL),
+    }).initialize();
+    user = newId();
+    await database.query(`INSERT INTO users (id, email, name) VALUES ($1, 'calls@example.com', 'Calls')`, [
+      user,
+    ]);
+  }, 120_000);
+
+  afterAll(() => database.destroy());
+
+  /** Where a crash finds the call: before the called run's step has begun again, or with that asleep. */
+  type Crash = 'before' | 'asleep';
+  const [before, asleep] = ['before', 'asleep'] as const;
+
+  /** The strikes of a call in a run of its own after `crashes`, one start each, and whether it was given up. */
+  const after = async (
+    crashes: readonly Crash[],
+    kind = 'callWorkflow',
+    depth = 1,
+  ): Promise<[number, boolean]> => {
+    const root = newId();
+    const calls = Array.from({ length: depth }, (_, i) => (i === 0 ? root : `${root}-${i}`));
+    const called = `${root}-${depth}`;
+    const calledBy = kind === 'agent' ? 'call#1:tool:toolu_1' : 'call';
+    for (const [i, id] of [...calls, called].entries()) {
+      await database.query(
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, parent_run_id, parent_step_key)
+         VALUES ($1, $1, $2, 'p', 'running', $3, $4)`,
+        [id, user, i === 0 ? null : calls[i - 1], i === 0 ? null : calledBy],
+      );
+    }
+    const begins = (run: string, step: string, itsKind: string) =>
+      database.query(
+        `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, begun_in)
+         SELECT $1, $2, $3, $3, $4, 'running', starts FROM instance_state
+         ON CONFLICT (run_id, step_key) DO UPDATE SET begun_in = EXCLUDED.begun_in`,
+        [newId(), run, step, itsKind],
+      );
+    await new UncleanEnds(database).begin(5_000);
+    for (const crash of crashes) {
+      await begins(calls.at(-1)!, 'call', kind);
+      for (const id of calls.slice(0, -1)) await begins(id, 'call', kind);
+      if (crash === 'asleep') await begins(called, 'nap', 'waitForDuration');
+      await new UncleanEnds(database).begin(5_000);
+    }
+    const rows = await database.query<Array<{ strikes: number; given_up: boolean }>>(
+      `SELECT strikes, given_up FROM runtime_run_steps WHERE run_id = $1 AND step_key = 'call'`,
+      [calls.at(-1)],
+    );
+    return [rows[0]!.strikes, rows[0]!.given_up];
+  };
+
+  it.each<[string, Crash[], number]>([
+    ['none from a crash before that one has begun again', [asleep, before], 0],
+    [
+      'none from any number of them, with that one asleep in between',
+      Array(8).fill([asleep, before]).flat(),
+      0,
+    ],
+    ['one from a second in a row', [asleep, before, before], 1],
+    ['none any more once that one is asleep again', [asleep, before, before, before, asleep], 0],
+    ['one from a crash before anything began inside', [before], 1],
+  ])('gets %s', async (_, crashes, strikes) => {
+    expect(await after(crashes)).toEqual([strikes, false]);
+    expect(await after(crashes, 'agent')).toEqual([strikes, false]);
+    expect(await after(crashes, 'callWorkflow', 2)).toEqual([strikes, false]);
+  });
+
+  it('is given up where the service goes down each time it takes the called run up again', async () => {
+    expect(await after([before, before, before])).toEqual([3, true]);
+    expect(await after([asleep, before, before, before])).toEqual([2, false]);
+    expect(await after([asleep, before, before, before, before])).toEqual([3, true]);
+  });
+});
+
+describe('counting the steps at work in a full workspace (e2e)', () => {
+  const [CALLS, ASLEEP, WAITING] = [10_000, 1_000, 1_000] as const;
+  const LIMIT_MS = 3_000;
+  let database: DataSource;
+  let user = '';
+
+  beforeEach(async () => {
+    database = await new DataSource({
+      type: 'postgres',
+      url: await createE2eDatabase(ADMIN_URL),
+    }).initialize();
+    user = newId();
+    await database.query(`INSERT INTO users (id, email, name) VALUES ($1, 'full@example.com', 'Full')`, [
+      user,
+    ]);
+    for (const table of ['runtime_runs', 'runtime_run_steps']) {
+      await database.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+    }
+  }, 60_000);
+
+  afterEach(() => database.destroy());
+
+  /** `count` runs, each called by its own of `calledBy` when given, with one step each. */
+  const insertRuns = async (
+    name: string,
+    count: number,
+    step: { key: string; kind: string; rows?: number },
+    { status = 'running', calledBy = null as string | null } = {},
+  ) => {
+    await database.query(
+      `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, parent_run_id, parent_step_key)
+       SELECT $1 || n, $1 || n, $2, 'p', $3, $4 || n, CASE WHEN $4::text IS NULL THEN NULL ELSE 'call' END
+         FROM generate_series(1, $5::int) n`,
+      [name, user, status, calledBy, count],
+    );
+    await database.query(
+      `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, begun_in)
+       SELECT gen_random_uuid(), $1 || n, $2, $2, $3, $4, 1 FROM generate_series(1, $5::int) n`,
+      [name, step.key, step.kind, status, step.rows ?? count],
+    );
+  };
+
+  const analyze = () => database.query('ANALYZE runtime_runs, runtime_run_steps');
+
+  it.each(['none', 'from when nearly every run had ended', 'up to date'])(
+    'is done in a moment, with statistics that are: %s',
+    async (statistics) => {
+      await insertRuns('ended', 5_000, { key: 'done', kind: 'action' }, { status: 'completed' });
+      if (statistics.startsWith('from')) await analyze();
+      await insertRuns('waits', WAITING, { key: 'ok', kind: 'waitForEvent' });
+      await insertRuns('calls', CALLS, { key: 'call', kind: 'callWorkflow' });
+      const nap = { key: 'nap', kind: 'waitForDuration', rows: ASLEEP };
+      await insertRuns('called', CALLS, nap, { calledBy: 'calls' });
+      if (statistics.startsWith('up')) await analyze();
+      await database.query(`UPDATE instance_state SET starts = 1`);
+
+      for (let crash = 1; crash <= 3; crash++) {
+        await new UncleanEnds(database).begin(5_000, LIMIT_MS);
+        await database.query(
+          `UPDATE runtime_run_steps SET begun_in = (SELECT starts FROM instance_state) WHERE status = 'running'`,
+        );
+      }
+      expect(
+        await database.query(
+          `SELECT step_key, strikes, given_up, count(*)::int AS steps FROM runtime_run_steps
+            WHERE status = 'running' GROUP BY 1, 2, 3 ORDER BY 1, 2`,
+        ),
+      ).toEqual([
+        { step_key: 'call', strikes: 0, given_up: false, steps: ASLEEP },
+        { step_key: 'call', strikes: 3, given_up: true, steps: CALLS - ASLEEP },
+        { step_key: 'nap', strikes: 0, given_up: false, steps: ASLEEP },
+        { step_key: 'ok', strikes: 0, given_up: false, steps: WAITING },
+      ]);
+    },
+    60_000,
+  );
+
+  it('is cut off when it takes too long, and the start goes on without it and says so', async () => {
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await insertRuns('asks', 1, { key: 'asks', kind: 'action' });
+    await database.query(`UPDATE instance_state SET starts = 1`);
+    const strikes = async () =>
+      (await database.query<Array<{ strikes: number }>>(`SELECT strikes FROM runtime_run_steps`))[0]!.strikes;
+    const holder = database.createQueryRunner();
+    await holder.startTransaction();
+    try {
+      await holder.query('LOCK TABLE runtime_run_steps IN SHARE MODE');
+      const cutOff = new UncleanEnds(database);
+      await cutOff.begin(60_000, 300);
+      expect(cutOff.thisStart).toBe('2');
+      expect(warned.mock.calls.flat()).toContain(
+        "Couldn't count the steps that were running when the service ended: canceling statement due to statement timeout",
+      );
+    } finally {
+      await holder.rollbackTransaction();
+      await holder.release();
+      warned.mockRestore();
+    }
+    expect(await strikes()).toBe(0);
+    await database.query(`UPDATE runtime_run_steps SET begun_in = 2`);
+    await new UncleanEnds(database).begin(5_000);
+    expect(await strikes()).toBe(1);
+  }, 60_000);
 });

@@ -1,5 +1,5 @@
 import type { AgentProvider, DagAgentTool } from './agent';
-import type { Condition } from './conditions';
+import type { Condition } from './condition';
 import type { ActionNode, CodeNode, DelayNode, WaitForEventNode } from './run-plan';
 import type { VariableUse } from './variable-rules';
 
@@ -21,9 +21,10 @@ export interface Guard {
   source: string;
   /**
    * the upstream's output port — main = 0; IF then = 0, else = 1; a SWITCH's
-   * ports are 0..N-1 for its N cases (in order) and N for the default/fallback.
+   * ports are 0..N-1 for its N cases (in order) and N for the default/fallback. Absent where the
+   * document's wire doesn't say it: that is no output of an IF or a SWITCH.
    */
-  port: number;
+  port?: number;
 }
 
 /** Run a provider action — `ActionNode`'s payload, with the error lane as a nested `DagPlan`. */
@@ -194,3 +195,19 @@ export const scopeStart = (): DagSwitchNode => ({ kind: 'switch', id: SCOPE_STAR
 
 /** Whether a node or guard's source is {@link scopeStart}, which nobody drew. */
 export const isScopeStart = (id: string): boolean => id === SCOPE_START;
+
+/** Whether a run can go on from `node` by its output `port`: an If and a Switch have only their own, any other step has one whatever its number. */
+export function hasOutput(node: DagNode, port: number | undefined): boolean {
+  if (node.kind !== 'if' && node.kind !== 'switch') return true;
+  const last = node.kind === 'if' ? 1 : node.cases.length;
+  return port !== undefined && Number.isInteger(port) && port >= 0 && port <= last;
+}
+
+const ERROR_PORT = '#error';
+
+/** What a guard names as its source when it waits for `id` to fail; persisted in the plan of every run. */
+export const errorPortOf = (id: string): string => `${id}${ERROR_PORT}`;
+
+/** The step whose failure a guard's `source` waits for; null for a guard on anything else. */
+export const failureOf = (source: string): string | null =>
+  source.endsWith(ERROR_PORT) ? source.slice(0, -ERROR_PORT.length) : null;

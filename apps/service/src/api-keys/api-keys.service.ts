@@ -147,10 +147,10 @@ export class ApiKeysService {
     });
   }
 
-  /** Verify a key → owner, scopes, and issuing org. All three are needed to limit it. */
+  /** Verify a key → its row: owner, scopes and issuing org limit it, its name says what it is. */
   async verify(
     plaintext: string,
-  ): Promise<{ id: string; userId: string; scopes: string[] | null; orgId: string } | null> {
+  ): Promise<Pick<ApiKeyEntity, 'id' | 'name' | 'userId' | 'scopes' | 'orgId'> | null> {
     if (!plaintext.startsWith(PREFIX)) return null;
     const row = await this.dataSource.manager.findOne(ApiKeyEntity, {
       where: { keyHash: hashKey(plaintext) },
@@ -164,6 +164,6 @@ export class ApiKeysService {
       { lastUsedAt: now() },
     );
     if (!res.affected) return null;
-    return { id: row.id, userId: row.userId, scopes: row.scopes, orgId: row.orgId };
+    return row;
   }
 }

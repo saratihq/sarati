@@ -7,6 +7,9 @@ const EVENTS = {
   api_key: { made: 'api_key.created', ended: 'api_key.revoked' },
 } as const;
 
+/** Every event a key or an agent is made or ended by; each names it. */
+export const CREDENTIAL_EVENTS: readonly string[] = Object.values(EVENTS).flatMap((of) => Object.values(of));
+
 /** What acts as a person without a session: an agent they connected, or an API key they made. */
 export type CredentialKind = keyof typeof EVENTS;
 

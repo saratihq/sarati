@@ -81,28 +81,33 @@ therefore never shares a credential.
 **From v0.2.38 on**, a version that can't run at all, because its steps form a circle or it is [too
 large](/operate/configuration/#workflow-size), is refused with the reason, and nothing goes live.
 
-An environment's slot for an app takes only an account for that app — assigning another app's is
-refused. Promoting or publishing to an environment that has no account for a step's app, whose
-account can't run the step, or whose account for it isn't active, is refused up front, naming the
-step:
+An environment takes only an account for the app it is picked for — another app's is refused.
+Promoting or publishing to an environment that has no account for a step's app, whose
+account can't run the step, or whose account for it no longer works, is refused up front:
 
-> staging has no gmail account assigned, so "Email me the report" can't run there — assign one
-> under Integrations → Environments before promoting here
+> staging has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of the
+> workspace picks one of their own under Integrations → Environments.
 
-A step whose action runs only through one-click sign-in can't run on a slot account connected with
-its own key:
+It names up to three steps and counts the rest: "and 2 more". The refusal lists every one under
+`steps`, each with its reason. In a personal workspace the message says it to you: "Pick one of yours
+under Integrations → Environments."
 
-> staging's slack account uses its own credentials, and "Remind me" runs only on a one-click
-> (managed) one, so it can't run there — reassign it under Integrations → Environments before
-> promoting here
+A step whose action runs only through one-click sign-in can't run on an account connected with its
+own key:
 
-An account that isn't active is refused the same way. It is active again once its owner's **Test**
-under Integrations finds it working, or it renews itself. **Reconnect** connects a new account
-instead, which the slot holds only once an owner assigns it:
+> The Slack account for staging uses its own credentials, and "Remind me" runs only on a one-click
+> (managed) one, so it can't run there. An owner or admin of the workspace picks a one-click Slack
+> account of their own under Integrations → Environments.
 
-> staging's gmail account isn't active, so "Email me the report" can't run there — its owner tests it
-> under Integrations once it works again, or an owner reassigns the slot under Integrations →
-> Environments before promoting here
+An account that no longer works is refused the same way:
+
+> The Gmail account for staging no longer works, so "Email me the report" can't run there. An owner or
+> admin of the workspace connects Gmail again and picks that account under Integrations →
+> Environments.
+
+**Reconnect** connects a new account, which the environment uses only once an owner or admin picks it
+there. If the old account works again by itself, for example after the app was down, its owner's
+**Test** under Integrations is enough.
 
 A run already there stops before that step calls the app, naming the step and the environment as it
 is called now.
@@ -117,13 +122,7 @@ every step and app trigger has an account to run as there.
 An app trigger — a GitHub or Stripe webhook, a polled Slack or Gmail feed, a one-click (Composio)
 subscription — listens as its environment's account for its app, whether or not it names an account
 of its own. Promoting, publishing or restoring a version whose trigger that account can't serve is
-refused the same way, naming the trigger:
-
-> staging has no gmail account assigned, so "New email" can't run there — assign one under
-> Integrations → Environments before promoting here
-
-An account for another app, or one that isn't active, is refused in the words a step's is. The
-refusal lists the triggers apart from the steps, under `triggers`, with the same reasons:
+refused in the same words. The refusal lists the triggers apart from the steps, under `triggers`, with the same reasons:
 
 ```
 {"code":"environment_slots_inactive","environment":"staging","apps":["gmail"],"steps":[],
@@ -131,20 +130,20 @@ refusal lists the triggers apart from the steps, under `triggers`, with the same
 ```
 
 A one-click (Composio) trigger — a subscription, or Gmail's polled new-mail trigger — runs only on a
-one-click account, so a slot account connected with its own key is refused as it is for a step that
-runs only on one:
+one-click account, so an account connected with its own key is refused as it is for a step that runs
+only on one:
 
-> staging's gmail account uses its own credentials, and "New email" runs only on a one-click
-> (managed) one, so it can't run there — reassign it under Integrations → Environments before
-> promoting here
+> The Gmail account for staging uses its own credentials, and "New email" runs only on a one-click
+> (managed) one, so it can't run there. An owner or admin of the workspace picks a one-click Gmail
+> account of their own under Integrations → Environments.
 
 Any other app trigger — a GitHub or Stripe webhook, a polled Slack feed — signs in with the account's
-own credentials, which a one-click account never hands over, so a one-click slot account is refused
-for it, with the reason `needs_own_credentials_slot`:
+own credentials, which a one-click account never hands over, so a one-click account is refused for
+it, with the reason `needs_own_credentials_slot`:
 
-> staging's stripe account is one-click (managed), and "New customer" runs only on one that uses its
-> own credentials, so it can't run there — reassign it under Integrations → Environments before
-> promoting here
+> The Stripe account for staging is one-click (managed), and "New customer" runs only on one that uses
+> its own credentials, so it can't run there. An owner or admin of the workspace picks a Stripe account
+> of their own that uses its own credentials under Integrations → Environments.
 
 A live trigger whose own account stops being active is **held**, not taken down. What it set up at
 the app stays — a GitHub or Stripe webhook, a Composio subscription — and so does how far its feed
@@ -154,7 +153,8 @@ had read:
   listening**. Once the account is active again it picks up from where it stopped, including what
   arrived while it was held.
 - A webhook or a subscription still receives what its app sends, and each delivery still starts a
-  run, so the overview shows it as **Held**. A GitHub, Stripe or other webhook the service verifies
+  run, so the overview shows it as **Held**. Composio may stop sending for an account that has
+  expired, so for a one-click trigger the overview says that new events may not start runs. A GitHub, Stripe or other webhook the service verifies
   itself checks each delivery with the webhook's signing secret alone, never with the account, so a
   delivery fires however the account stopped working, and none renews its token. A trigger that reads
   more from the app to describe the event, as ClickUp's reads the task, reads with no credential while
@@ -176,29 +176,63 @@ had read:
   reason saying the move waits. An old address that no longer reaches the service, such as a
   replaced tunnel's, delivers nothing. Once the account is active again the webhook moves to the new
   URL.
-- A webhook taken down meanwhile — its trigger removed or replaced, its slot given another account,
+- A webhook taken down meanwhile — its trigger removed or replaced, its environment given another account,
   its workflow or environment deleted — is deleted at the app once that account is active again; if
   the account is removed first, the log names the webhook to delete in the app. An app that keeps one
-  webhook per address, such as GitHub, refuses the trigger registered anew as the slot's new account
+  webhook per address, such as GitHub, refuses the trigger registered anew as the environment's new account
   while the old webhook is there, so the old one is deleted with the new account first, once the app
   answers that it deleted it. If the new account can't reach it — GitHub answers an account that
   can't administer the repository as if the webhook weren't there — the delete waits for the
   account that registered it, and the trigger's reason gives the app's refusal.
 
-The overview gives the reason, and what makes the account active again. A trigger whose stand-up
-never finished had nothing live to hold, so it waits as a new one does, saying it can't run there.
+The overview gives the reason, and who puts it right: an owner or admin connects the app again and
+picks that account. If the old account works again by itself, its owner's **Test** under Integrations is
+enough. A trigger whose stand-up
+never finished had nothing live to hold, so it waits as a new one does, saying it starts no runs.
 Until a stand-up finishes, the overview shows a trigger as **Not listening**, with the app's error.
 
-A live trigger is taken down when its slot is emptied, given another account, given another app's,
-or given one of the wrong kind: one that uses its own credentials for a one-click trigger, or a
-one-click one for any other. It starts fresh once the slot serves it. These changes, and any change
+A live trigger is taken down when its environment's account for the app is removed or replaced, or is
+one of the wrong kind: one that uses its own credentials for a one-click trigger, or a
+one-click one for any other. It starts fresh once the account serves it. These changes, and any change
 to an account — it stops or starts being active, or is removed — reconcile the triggers that listen
 as it straight away, not at the fifteen-minute sweep. An account that keeps flipping queues at most
-one more reconcile for each workflow while one runs, not one per change. If the slot changes again
+one more reconcile for each workflow while one runs, not one per change. If the account changes again
 before it serves the trigger, or the environment is renamed, the reason changes with it. Creating a
 workflow is not refused this way: when its first version goes live, a trigger the account can't
 serve waits in the same way, with the reason on the overview. A trigger that signs in to nothing — a
 schedule, an incoming webhook or chat, an RSS or HTTP feed — needs no account.
+
+## Variables
+
+**From v0.2.40 on**, a value that differs between environments, such as the Slack channel to post to, can be
+a variable: one name, with a value of its own in each environment. A step reads it as
+`{{$vars.channel}}`, a Code step as `$vars.channel`.
+
+There is no screen for them yet: an owner or admin sets them through the API, for the active workspace. An
+API key needs the `workflow:deploy` scope:
+
+```bash
+curl -X POST http://localhost:8080/api/variables \
+  -H "Authorization: Bearer ork_…" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"channel","type":"text","default_value":"#test","values":{"<environment id>":"#news"}}'
+```
+
+- **`type`** is `text`, `number` or `boolean`, the same in every environment.
+- **`default_value`** is what a run on Default gets, such as one you start in the editor. An environment
+  never falls back to it.
+- **`values`** go by the environment's `id`, from `GET /api/environments`.
+
+A name starts with a small letter and has only small letters, digits and `_`. A workspace can have 100
+variables, and a text up to 1,000 characters. `PATCH /api/variables/<name>` changes the values you name,
+`null` takes one away, and `DELETE` removes the variable.
+
+A version goes live in an environment only if every variable it reads has a value there:
+
+> staging has no value for the variable "channel", which "Say" uses
+
+A value that a live version reads can't be taken away. A run keeps the values it started with, and its
+history shows them, so a variable is no place for a password. Use a [connection](/build/connections/) for that.
 
 ## Rename and delete
 
@@ -228,9 +262,9 @@ sends would be lost until the account is active again. The refusal names each su
 workflow and the account, and lists them under `held_webhooks`:
 
 > Renaming 'staging' would leave "New customer" in "Billing" registered at its old URL, which serves
-> nothing, because the stripe account it was registered with (Billing Stripe) isn't active — before
-> renaming, its owner tests it under Integrations once it works again, or an owner reassigns the slot
-> under Integrations → Environments
+> nothing, because the Stripe account it was registered with (Billing Stripe) no longer works. An owner
+> or admin of the workspace connects Stripe again and picks that account under Integrations →
+> Environments. Then it can be renamed.
 
 A webhook already taken down, waiting for its account to come back so it can be deleted, does not
 hold up a rename.
@@ -246,8 +280,8 @@ If a workflow is promoted or published while one of these deletes is running, th
 environment or workflow and answers `409`; send it again. A promote that lands just before an
 environment's delete doesn't hold it up: its trigger is either never set up there, or set up and
 removed with the others. A change that reaches a workflow as its delete is finishing waits for the
-delete, then answers `404`. So does assigning an account to one of an environment's slots as its
-delete is finishing; an assignment made before then lands, and the delete removes that slot with the
+delete, then answers `404`. So does picking an account for an environment as its
+delete is finishing; one picked before then lands, and the delete removes it with the
 environment.
 
 A promote that reaches an environment as a rename or a delete of it is finishing waits for it. One

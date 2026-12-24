@@ -178,7 +178,7 @@ export class ConnectionsController {
       if (held && held.references.length + held.unlisted > 0) {
         throw new HttpException(
           {
-            detail: 'This connection is assigned to environment slots — those runs will fail on it',
+            detail: 'At least one environment uses this account, so what runs there would fail without it',
             code: 'CONNECTION_IN_USE',
             ...held,
           },

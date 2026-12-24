@@ -7,6 +7,7 @@ import { where } from '../../common/bounded-request';
 import { errorMessage } from '../../common/error-message';
 import { isRecord } from '../../common/json-util';
 import { pkceChallenge } from '../../common/pkce';
+import { cutText } from '../../common/whole-json';
 import { isLoopbackHost } from '../../config/env.config';
 import { isGoogleIssuer, type SignInProviderConfig } from '../../config/sign-in-providers';
 import {
@@ -322,7 +323,7 @@ export class OidcRelyingParty implements IdentityConnector {
           ? answer.json.error
           : '(no error code)';
       throw new OidcRejectedError(
-        `the token endpoint refused the code (${answer.status}): ${redactSecrets(said).slice(0, 200)}`,
+        `the token endpoint refused the code (${answer.status}): ${cutText(redactSecrets(said), 200)}`,
       );
     }
     if (answer.status !== 200) {

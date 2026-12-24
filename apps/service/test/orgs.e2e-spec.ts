@@ -1251,7 +1251,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       [active, userB, orgId],
     );
     const blocked = await asA(http().delete(`/api/orgs/${orgId}/members/${userB}`)).expect(409);
-    expect(blocked.body.detail).toMatch(/connection/i);
+    expect(blocked.body.detail).toMatch(/environments use an account of this person/);
 
     await db.query(`DELETE FROM connections WHERE id = ANY($1)`, [[dead, active]]);
   });
@@ -1285,23 +1285,39 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
 
     // LEAVE is now blocked — the personal connection strands the org's staging env.
     const blockedLeave = await asB(http().delete(`/api/orgs/${slotOrgId}/members/${userB}`)).expect(409);
-    expect(blockedLeave.body.detail).toMatch(/environments rely on/i);
-    expect(blockedLeave.body.detail).toMatch(/reassign the slot/i);
+    expect(blockedLeave.body.detail).toBe(
+      "This workspace's environments use an account of yours. Before you can leave, an owner or admin replaces or removes it under Integrations → Environments, or you disconnect it under Integrations.",
+    );
+    const blockedRemoval = await asA(http().delete(`/api/orgs/${slotOrgId}/members/${userB}`)).expect(409);
+    expect(blockedRemoval.body.detail).toBe(
+      "This workspace's environments use an account of this person. Replace or remove that account under Integrations → Environments first.",
+    );
     // The guard aborted the delete — B is still a member.
     const roster = await asA(http().get(`/api/orgs/${slotOrgId}/members`)).expect(200);
     expect(roster.body.members.map((m: { user_id: string }) => m.user_id)).toContain(userB);
 
     // DEMOTE is guarded the same way (block-parity).
+    const slack = await asB(
+      http().post('/api/connections').send({ provider: 'slack', credential: 'b-personal' }),
+    ).expect(201);
+    await db.query(
+      `INSERT INTO environment_connections (environment_id, app, connection_id, created_at)
+       VALUES ($1, 'slack', $2, now())`,
+      [staging.id, slack.body.id],
+    );
     await asA(http().patch(`/api/orgs/${slotOrgId}/members/${userB}`).send({ role: 'admin' })).expect(200);
     const blockedDemote = await asA(
       http().patch(`/api/orgs/${slotOrgId}/members/${userB}`).send({ role: 'member' }),
     ).expect(409);
-    expect(blockedDemote.body.detail).toMatch(/reassign the slot/i);
+    expect(blockedDemote.body.detail).toBe(
+      "This workspace's environments use 2 accounts of this person. Replace or remove those accounts under Integrations → Environments first.",
+    );
 
     // Free the slot (owner reassigns/empties it) → the guard clears for BOTH sites.
-    await db.query(`DELETE FROM environment_connections WHERE environment_id = $1 AND app = 'gmail'`, [
-      staging.id,
-    ]);
+    await db.query(
+      `DELETE FROM environment_connections WHERE environment_id = $1 AND app IN ('gmail', 'slack')`,
+      [staging.id],
+    );
 
     // An un-slotted personal connection must never false-block a demote or leave.
     await asA(http().patch(`/api/orgs/${slotOrgId}/members/${userB}`).send({ role: 'member' })).expect(200);
@@ -1381,7 +1397,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       if (!errRow || errRow.status === 'running') await new Promise((r) => setTimeout(r, 50));
     }
     expect(errRow?.status).toBe('error');
-    expect(errRow?.error).toMatch(/^staging has no slack account assigned/);
+    expect(errRow?.error).toMatch(/^staging has no Slack account yet, so /);
   }, 30_000);
 
   it('delete org: owner-only; personal + non-empty refused; an empty org is removed', async () => {

@@ -4,8 +4,10 @@ import * as conditions from '../runtime/conditions';
 import type { DagNode } from '../runtime/dag-plan';
 
 import {
+  FAILURE_PATHS_MIX,
   FEATURES,
   FUZZ_ACTION,
+  FUZZ_MIX,
   FUZZ_WORKFLOW,
   ROUTED_MIX,
   randomDagPlan,
@@ -102,7 +104,7 @@ const REASONS: Array<[RegExp, string]> = [
 ];
 
 /** Every plan, uninterrupted, then killed and replayed on `engine`, summed; on the legacy engine, judged by its recovery guard too. */
-async function fuzz(engine: Engine): Promise<Totals> {
+async function fuzz(engine: Engine, mix = FUZZ_MIX): Promise<Totals> {
   const totals: Totals = {
     loud: 0,
     silent: 0,
@@ -127,7 +129,7 @@ async function fuzz(engine: Engine): Promise<Totals> {
     reasons: {},
   };
   for (let seed = 1; seed <= SEEDS; seed++) {
-    const plan = randomDagPlan(seeded(seed));
+    const plan = randomDagPlan(seeded(seed), 'fuzz', mix);
     const verdict = await crashAndReplay(plan, seed, engine);
     if (!verdict.firstSettled) totals.hanging.push(seed);
     const diverged = verdict.loud + verdict.silent + verdict.reruns + verdict.misdelivered > 0;
@@ -171,6 +173,31 @@ async function fuzz(engine: Engine): Promise<Totals> {
   return totals;
 }
 
+/** What a tally holds when no replay went wrong. */
+const CLEAN = {
+  loud: 0,
+  silent: 0,
+  reruns: 0,
+  misdelivered: 0,
+  fatalLost: 0,
+  stuck: 0,
+  budgetRefusals: 0,
+  inFlightAtEnd: 0,
+  inFlightAtHealthyEnd: 0,
+  diverged: 0,
+  wrongLane: 0,
+  drifted: 0,
+  answeredNull: 0,
+  stepsInFlightAtEnd: 0,
+  writesAfterEnd: 0,
+  hanging: [],
+  badLogs: [],
+  anyBadLog: 0,
+  mispaired: [],
+  refused: [],
+  reasons: {},
+};
+
 let legacy: Promise<Totals> | undefined;
 const fuzzOnce = (): Promise<Totals> => (legacy ??= fuzz('legacy'));
 
@@ -196,7 +223,7 @@ describe('crash-and-replay fuzz over SimDBOS', () => {
       for (const feature of randomDagPlan(seeded(seed)).features)
         seen.set(feature, (seen.get(feature) ?? 0) + 1);
     }
-    expect(FEATURES.filter((feature) => (seen.get(feature) ?? 0) < 10)).toEqual([]);
+    expect(FEATURES.filter((feature) => (seen.get(feature) ?? 0) < 10)).toEqual(['failure-path']);
   });
 
   it("still mis-pairs on today's engine in every way DBOS lets through, but never past a fatal error or with an op in flight", async () => {
@@ -216,29 +243,7 @@ describe('crash-and-replay fuzz over SimDBOS', () => {
 
   it('replays every plan through the sequencer with no mis-pair of any kind, where the same lanes without it mis-pair', async () => {
     const sequenced = await fuzz('sequenced');
-    expect({ ...sequenced, budgetRefusals: 0, inFlightAtEnd: 0 }).toEqual({
-      loud: 0,
-      silent: 0,
-      reruns: 0,
-      misdelivered: 0,
-      fatalLost: 0,
-      stuck: 0,
-      budgetRefusals: 0,
-      inFlightAtEnd: 0,
-      inFlightAtHealthyEnd: 0,
-      diverged: 0,
-      wrongLane: 0,
-      drifted: 0,
-      answeredNull: 0,
-      stepsInFlightAtEnd: 0,
-      writesAfterEnd: 0,
-      hanging: [],
-      badLogs: [],
-      anyBadLog: 0,
-      mispaired: [],
-      refused: [],
-      reasons: {},
-    });
+    expect({ ...sequenced, budgetRefusals: 0, inFlightAtEnd: 0 }).toEqual(CLEAN);
     expect(sequenced.budgetRefusals).toBeGreaterThan(0);
 
     const unsequenced = await fuzz('unsequenced');
@@ -290,6 +295,17 @@ describe('crash-and-replay fuzz over SimDBOS', () => {
     },
     240_000,
   );
+
+  it('replays every plan whose error outputs are paths through the sequencer with no mis-pair of any kind', async () => {
+    let paths = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const { features } = randomDagPlan(seeded(seed), 'fuzz', FAILURE_PATHS_MIX);
+      if (features.has('failure-path') && features.has('fails')) paths += 1;
+    }
+    expect(paths).toBeGreaterThan(SEEDS / 2);
+    const sequenced = await fuzz('sequenced', FAILURE_PATHS_MIX);
+    expect({ ...sequenced, budgetRefusals: 0, inFlightAtEnd: 0 }).toEqual(CLEAN);
+  }, 240_000);
 
   it('still breaks a sequenced replay on the shared in-memory sub-workflow budget that the charged one replaces', async () => {
     const shared = await fuzz('sequenced-shared');

@@ -469,9 +469,9 @@ In your personal workspace you are the owner, so none of this applies.
 
 ## Reviews need someone else
 
-An author cannot approve their own review while there is anyone else in the workspace — so a second
-member is what turns [protected branches](/version-control/branches/#protect-a-branch) into a real
-gate rather than a formality. Working alone, you can approve your own, otherwise nothing could ever
+An author can't approve their own review while somebody else in the workspace could, which is anyone but a
+viewer. So a second member is what turns
+[protected branches](/version-control/branches/#protect-a-branch) into a real gate rather than a formality. Working alone, you can approve your own, otherwise nothing could ever
 merge.
 
 ## Sessions
@@ -556,7 +556,7 @@ The first four are deleted after 90 days. In one day (UTC) an account's first 20
 20 times devices were signed out, and the first 20 pauses on signed-in devices (passwords and codes
 apart) each have a record; the rest of that day share one with a count. The pauses of signing in of a
 day share one too. Records of agents and API keys are kept until the account
-is deleted, which deletes them all.
+is deleted. It takes them with it, except those of a team workspace, which stay there without the name.
 
 None holds an IP address, the device, or any part of a password, code or key. An agent chooses its
 own name, so its name proves nothing. A record that can't be written never stops a sign-in or a
@@ -861,8 +861,8 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 
 - is the last owner of a workspace that has other members — they make another member an owner
   first;
-- owns connections a workspace's environments use — they remove them, or an owner or admin
-  reconnects or reassigns those slots;
+- has a connected account that a workspace's environments use — an owner or admin replaces or removes
+  it under **Integrations → Environments**, or they disconnect it under **Integrations**;
 - is the only account on the instance.
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,
@@ -886,7 +886,8 @@ minute after, the service:
 - removes it from every other workspace. A workflow it created there passes to that workspace's
   earliest-joined owner and keeps running on its triggers;
 - keeps what it did in shared workspaces — versions, reviews, comments, approvals and run history —
-  shown as **Deleted user**, with no email. A version saved before v0.2.30 that the upgrade could not
+  shown as **Deleted user**, with no email and without the names of its API keys and connected agents.
+  A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
   (see [v0.2.30](/operate/upgrades/#v0230));
 - takes each address it had out of the workspaces' records made while the address was its own, and

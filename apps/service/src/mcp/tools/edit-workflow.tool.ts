@@ -32,6 +32,7 @@ const OPS_DOC = [
   '- disconnect {source_node_id, target_node_id, source_port?, target_port?, port_type?} — remove ONE edge. An edge is identified by BOTH endpoints AND its lane and ports, so a "main" and an "error" edge between the same two nodes are different edges: name the port_type of the one you mean.',
   '- remove_node {node_id} — drops the node and every edge touching it. To REWIRE, use disconnect + connect: removing and re-adding a node destroys its identity, so the change reviews as an unrelated add and delete instead of a rewire.',
   "- set_meta {name?, description?} — names the DOCUMENT. It does NOT rename the workflow: committing this leaves the title in the user's workflow list unchanged.",
+  `In a parameter, {{step_id.path}} reads what an earlier step gave. A step after an "error" edge that reads what the failed step may not have given says what to use instead, inside the same braces: {{get_price.price ?? "none"}}. After ?? comes another step's value (quote.price) or, as the last one, a number, a text in double quotes or a variable ($vars.price), with a space on each side of ??.`,
   `The batch is atomic — one bad op rejects all of them and names its index. Max ${MAX_OPS_PER_BATCH} ops per call.`,
 ].join('\n');
 

@@ -1,8 +1,10 @@
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
+import { appName } from '../connections/app-name';
+import { type AccountProblem, accountProblemText, whoStops } from '../connections/environment-account-texts';
+import type { EnvironmentPlace } from '../connections/environment-place';
 import {
   planRunAs,
-  REVIVES_SLOT,
   type RunAsAccounts,
   type SlotRefusalReason,
   type StepRunAs,
@@ -31,10 +33,12 @@ export async function stepsRefusedIn(
 async function triggersRefusedIn(
   document: unknown,
   environment: NamedEnvironment,
-  accounts: Pick<RunAsAccounts, 'resolveSlotConnection'>,
+  accounts: Pick<RunAsAccounts, 'resolveSlotConnection' | 'environmentPlaceOf'>,
 ): Promise<StepRunAs[]> {
-  const decided = await decideTriggerSlots(triggerNodesOf(document), environment.name, (app) =>
-    accounts.resolveSlotConnection(environment.id, app),
+  const decided = await decideTriggerSlots(
+    triggerNodesOf(document),
+    () => placeOf(environment, accounts),
+    (app) => accounts.resolveSlotConnection(environment.id, app),
   );
   return decided
     .filter((trigger) => trigger.decision.kind === 'refused')
@@ -64,62 +68,63 @@ function triggerNodesOf(document: unknown): TriggerNode[] {
   });
 }
 
-// A clause may name a model provider beside an app, so every clause names each by its slug.
-type Clause = (environment: string, steps: StepRunAs[]) => string;
-
-const CLAUSES: ReadonlyArray<[SlotRefusalReason, Clause]> = [
-  [
-    'empty_slot',
-    (env, steps) =>
-      `${env} has no ${listed(appsOf(steps), 'or')} account assigned, so ${namesOf(steps)} can't run there`,
-  ],
-  [
-    'wrong_app_slot',
-    (env, steps) =>
-      `${env}'s ${accountsOf(steps, 'account is', 'accounts are')} for another app, so ${namesOf(steps)} can't run there`,
-  ],
-  [
-    'needs_managed_slot',
-    (env, steps) =>
-      `${env}'s ${accountsOf(steps, 'account uses its', 'accounts use their')} own credentials, and ${namesOf(steps)} ${
-        steps.length === 1 ? 'runs' : 'run'
-      } only on a one-click (managed) one, so ${steps.length === 1 ? 'it' : 'they'} can't run there`,
-  ],
-  [
-    'needs_own_credentials_slot',
-    (env, steps) =>
-      `${env}'s ${accountsOf(steps, 'account is', 'accounts are')} one-click (managed), and ${namesOf(steps)} ${
-        steps.length === 1 ? 'runs only on one that uses its' : 'run only on ones that use their'
-      } own credentials, so ${steps.length === 1 ? 'it' : 'they'} can't run there`,
-  ],
-  [
-    'inactive_slot',
-    (env, steps) =>
-      `${env}'s ${accountsOf(steps, "account isn't", "accounts aren't")} active, so ${namesOf(steps)} can't run there`,
-  ],
+// The order a refusal names them in.
+const REASONS: readonly SlotRefusalReason[] = [
+  'empty_slot',
+  'wrong_app_slot',
+  'needs_managed_slot',
+  'needs_own_credentials_slot',
+  'inactive_slot',
 ];
 
-/** The 428 a check refuses with, naming the environment, the apps its slots can't run and the triggers and steps that need them. */
+/** The 428 a check refuses `environment`'s version with, naming the apps its slots can't run there; `instead`, a sentence, is what else the caller could do. */
 export function slotRefusalError(
-  environment: NamedEnvironment,
+  place: EnvironmentPlace,
   steps: StepRunAs[],
-  fix: string,
   triggers: StepRunAs[] = [],
+  instead?: string,
 ): DomainError {
   const refused = [...triggers, ...steps];
-  const present = new Set(
-    CLAUSES.map(([reason]) => reason).filter((reason) => withReason(refused, reason).length > 0),
-  );
-  const clauses = CLAUSES.filter(([reason]) => present.has(reason)).map(([reason, clause]) =>
-    clause(environment.name, withReason(refused, reason)),
-  );
-  return new DomainError(`${clauses.join('; ')} — ${remedyFor(present, refused)}${fix}`, 428, {
-    code: codeOf(present),
-    environment: environment.name,
+  const present = REASONS.filter((reason) => withReason(refused, reason).length > 0);
+  const problems = present.map((reason) => problemOf(reason, withReason(refused, reason)));
+  const who = whoStops(problems, refused.map(quotedName));
+  const message = accountProblemText(place, problems, `${who} can't run there`);
+  return new DomainError(instead ? `${message} ${instead}` : message, 428, {
+    code: codeOf(new Set(present)),
+    environment: place.name,
     apps: appsOf(refused),
     steps: steps.map(refusedNode),
     ...(triggers.length > 0 ? { triggers: triggers.map(refusedNode) } : {}),
   });
+}
+
+function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem {
+  const apps = appsOf(steps).map(appName);
+  const runsOnly = steps.map(quotedName);
+  switch (reason) {
+    case 'empty_slot':
+      return { kind: 'missing', apps };
+    case 'wrong_app_slot':
+      return { kind: 'other_app', apps };
+    case 'needs_managed_slot':
+      return { kind: 'needs_one_click', apps, runsOnly };
+    case 'needs_own_credentials_slot':
+      return { kind: 'needs_own_credentials', apps, runsOnly };
+    case 'inactive_slot':
+      return { kind: 'ended', apps };
+  }
+}
+
+function quotedName(node: StepRunAs): string {
+  return `"${node.node_name}"`;
+}
+
+/** `environment` as a message names it. */
+export async function placeOf(
+  environment: NamedEnvironment,
+  accounts: Pick<RunAsAccounts, 'environmentPlaceOf'>,
+): Promise<EnvironmentPlace> {
+  return (await accounts.environmentPlaceOf(environment.id)) ?? { name: environment.name, personal: false };
 }
 
 function refusedNode(node: StepRunAs): Record<string, unknown> {
@@ -136,31 +141,6 @@ function codeOf(present: ReadonlySet<SlotRefusalReason>): string {
   return present.has('inactive_slot') ? 'environment_slots_inactive' : 'environment_slots_unfit';
 }
 
-// A slot is assigned or reassigned under Environments; an account that only isn't active also comes back once a test finds it working.
-function remedyFor(present: ReadonlySet<SlotRefusalReason>, steps: StepRunAs[]): string {
-  if (present.size === 1 && present.has('inactive_slot')) {
-    return appsOf(steps).length > 1
-      ? 'their owners test them under Integrations once they work again, or an owner reassigns the slots under Integrations → Environments'
-      : `its owner ${REVIVES_SLOT}`;
-  }
-  const empty = present.has('empty_slot');
-  const held = [...present].some((reason) => reason !== 'empty_slot');
-  const actions = [...(empty ? ['assign'] : []), ...(held ? ['reassign'] : [])];
-  const object = appsOf(steps).length > 1 ? 'them' : actions.length === 1 && empty ? 'one' : 'it';
-  return `${actions.join(' or ')} ${object} under Integrations → Environments`;
-}
-
-function accountsOf(steps: StepRunAs[], one: string, many: string): string {
-  const apps = appsOf(steps);
-  return `${listed(apps, 'and')} ${apps.length === 1 ? one : many}`;
-}
-
-function listed(items: string[], conjunction: 'and' | 'or'): string {
-  return items.length < 2
-    ? items.join('')
-    : `${items.slice(0, -1).join(', ')} ${conjunction} ${items.at(-1)}`;
-}
-
 function withReason(steps: StepRunAs[], reason: SlotRefusalReason): StepRunAs[] {
   return steps.filter((step) => step.decision.kind === 'refused' && step.decision.reason === reason);
 }
@@ -169,17 +149,12 @@ function appsOf(steps: StepRunAs[]): string[] {
   return [...new Set(steps.map((step) => step.app))].sort();
 }
 
-function namesOf(steps: StepRunAs[]): string {
-  return listed(
-    steps.map((step) => `"${step.node_name}"`),
-    'and',
-  );
-}
-
 /** What an environment's slots can't serve in a document: the app triggers and the steps a run there would refuse. */
 export interface EnvSlotGaps {
   triggers: StepRunAs[];
   steps: StepRunAs[];
+  /** The environment as the refusal names it; null without gaps. */
+  place: EnvironmentPlace | null;
 }
 
 /** The app triggers whose slot can't serve them and the steps whose slots can't run them, under `environment`. */
@@ -190,13 +165,13 @@ export async function envSlotGaps(
 ): Promise<EnvSlotGaps> {
   const triggers = await triggersRefusedIn(document, environment, accounts);
   const steps = await stepsRefusedIn(document, environment, accounts);
-  return { triggers, steps };
+  const place = triggers.length + steps.length > 0 ? await placeOf(environment, accounts) : null;
+  return { triggers, steps, place };
 }
 
-/** The refusal a promote into `environment` gives for these gaps, or null when there are none. */
-export function slotGapsRefusal(environment: NamedEnvironment, gaps: EnvSlotGaps): DomainError | null {
-  if (gaps.triggers.length + gaps.steps.length === 0) return null;
-  return slotRefusalError(environment, gaps.steps, ' before promoting here', gaps.triggers);
+/** The refusal a promote gives for these gaps, or null when there are none. */
+export function slotGapsRefusal({ place, steps, triggers }: EnvSlotGaps): DomainError | null {
+  return place && slotRefusalError(place, steps, triggers);
 }
 
 /** Refuse to point an environment at a version it cannot run — an app trigger its slot can't serve, or a step its slots can't run. */
@@ -205,6 +180,6 @@ export async function assertEnvSlotsCover(
   environment: NamedEnvironment,
   accounts: RunAsAccounts,
 ): Promise<void> {
-  const refusal = slotGapsRefusal(environment, await envSlotGaps(document, environment, accounts));
+  const refusal = slotGapsRefusal(await envSlotGaps(document, environment, accounts));
   if (refusal) throw refusal;
 }

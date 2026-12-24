@@ -104,6 +104,31 @@ describe('DagInterpreter (gating scheduler)', () => {
     expect(result.outputs.alive).toEqual({ ran: 'act.alive', props: {} });
   });
 
+  it.each<[string, DagNode]>([
+    ['If', { kind: 'if', id: 'check', condition: { left: false, op: 'truthy' }, guards: [] }],
+    [
+      'Switch',
+      { kind: 'switch', id: 'check', cases: [{ condition: { left: false, op: 'truthy' } }], guards: [] },
+    ],
+  ])(
+    'a wire saved without the number of its output follows a step that ran, never one that was skipped or an %s',
+    async (_kind, router) => {
+      const unsaid = (source: string): Guard => ({ source });
+      const { outputs } = await interpreter.run(
+        plan([
+          router,
+          action('skipped', {}, [guard(router.id, 5)]),
+          action('behind', {}, [unsaid('skipped')]),
+          action('straight', {}, [unsaid(router.id)]),
+          action('ran'),
+          action('next', {}, [unsaid('ran')]),
+        ]),
+        { externalUserId: 'u' },
+      );
+      expect(Object.keys(outputs).filter((id) => outputs[id] !== undefined)).toEqual(['ran', 'next']);
+    },
+  );
+
   it('fan-in OR-join: a node with N guards runs ONCE when ANY live path reaches it', async () => {
     // split → m1, split → m2, m1 → join, m2 → join (diamond) — join has 2 guards.
     const result = await interpreter.run(

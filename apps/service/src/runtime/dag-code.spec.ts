@@ -3,6 +3,7 @@ import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import type { RunOptions } from './base-plan-interpreter';
+import { defaultCodeRunner } from './code-runner';
 import { DagInterpreter } from './dag-interpreter';
 import type { RunResult } from './run-plan';
 
@@ -55,6 +56,12 @@ function run(workflow: WorkflowIR, opts: Partial<RunOptions> = {}): Promise<RunR
 }
 
 describe('code node execution (live sandbox)', () => {
+  // A sandbox can take seconds to start on a busy machine; every test here is about what runs in one.
+  beforeAll(
+    () => defaultCodeRunner().run({ code: 'return 1;', input: { steps: {}, trigger: undefined } }),
+    60_000,
+  );
+
   it('transforms an upstream step output and downstream refs read the result', async () => {
     const { outputs } = await run(
       ir(

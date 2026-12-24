@@ -1714,14 +1714,17 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         expect((await left).status).toBe(200);
         expect((await taken).status).toBe(200);
         expect((await mark).blockers).toEqual([]);
+        // Read before it commits: from then on the service's own sweep may finish the deletion.
+        const marked = await marker.query(`SELECT email, email_held_at_mark FROM users WHERE id = $1`, [
+          dee.id,
+        ]);
+        expect(marked.rows).toEqual([{ email: address, email_held_at_mark: true }]);
         await marker.query('COMMIT');
       } finally {
         parked.restore();
         await marker.end();
       }
       expect(await probes.deadlocksSince(before)).toBe(0);
-      const marked = await db.query(`SELECT email, email_held_at_mark FROM users WHERE id = $1`, [dee.id]);
-      expect(marked.rows).toEqual([{ email: address, email_held_at_mark: true }]);
       expect(await leavings(eve.id)).toEqual([address]);
 
       expect(await app.get(AccountDeletionService).finish(dee.id)).toBe(true);

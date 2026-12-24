@@ -1,18 +1,24 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import type { TriggerActivationHealth } from "@/api/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import TriggerActivationCard from "@/components/TriggerActivationCard";
+
+let query = "";
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query) }));
+beforeEach(() => {
+  query = "";
+});
 
 const nodes = [{ id: "watch", node_type: "slack.new_channel", metadata: { trigger: true } }];
 
 const REFUSAL =
-  "production has no slack account assigned, so \"When a channel is created\" can't run there — an owner assigns one under Integrations → Environments";
+  "production has no Slack account yet, so this trigger starts no runs. An owner or admin of the workspace picks one of their own under Integrations → Environments.";
 
 const HELD_POLL =
-  "production's slack account isn't active, so \"When a channel is created\" is held: it isn't polled, and picks up from where it stopped once the account is active again — the account's owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments";
+  "The Slack account for production no longer works, so this trigger starts no runs. An owner or admin of the workspace connects Slack again and picks that account under Integrations → Environments.";
 
 const HELD_WEBHOOK =
-  "production's stripe account isn't active, so \"When a customer signs up\" is held: what stripe sends still starts runs, and nothing is changed at stripe until the account is active again — the account's owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments";
+  "The Stripe account for production no longer works. New events still start runs, but Sarati can't change this trigger until that is fixed. An owner or admin of the workspace connects Stripe again and picks that account under Integrations → Environments.";
 
 const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHealth => ({
   environment: "production",
@@ -29,7 +35,16 @@ const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHe
   more_waiting: false,
   left_out: null,
   updated_at: null,
+  trouble: null,
   ...over,
+});
+
+const trouble = (kind: TriggerTrouble["kind"], fix: TriggerTrouble["fix"] = null): TriggerTrouble => ({
+  kind,
+  fix,
+  since: null,
+  since_at_least: false,
+  lasting: false,
 });
 
 const card = (health: TriggerActivationHealth[]) =>
@@ -37,7 +52,7 @@ const card = (health: TriggerActivationHealth[]) =>
 
 describe("TriggerActivationCard", () => {
   it("shows a trigger its environment's account holds back as not listening, giving the reason and its fix, never as a failed run", () => {
-    card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL })]);
+    card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL, trouble: trouble("not_listening", "account") })]);
 
     expect(screen.getByText("Not listening")).toBeTruthy();
     expect(screen.getByText(REFUSAL)).toBeTruthy();
@@ -57,6 +72,7 @@ describe("TriggerActivationCard", () => {
         listening: false,
         status: "error",
         last_error: staging,
+        trouble: trouble("not_listening", "account"),
       }),
     ]);
 
@@ -67,7 +83,7 @@ describe("TriggerActivationCard", () => {
   });
 
   it("shows a held poll as not listening, saying it picks up from where it stopped", () => {
-    card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: HELD_POLL })]);
+    card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: HELD_POLL, trouble: trouble("not_listening", "account") })]);
 
     expect(screen.getByText("Not listening")).toBeTruthy();
     expect(screen.getByText(HELD_POLL)).toBeTruthy();
@@ -89,6 +105,7 @@ describe("TriggerActivationCard", () => {
             listening: true,
             status: "error",
             last_error: HELD_WEBHOOK,
+            trouble: trouble("held", "account"),
           }),
         ]}
       />,
@@ -112,6 +129,7 @@ describe("TriggerActivationCard", () => {
         listening: true,
         status: "error",
         last_error: HELD_WEBHOOK,
+        trouble: trouble("held", "account"),
       }),
     ]);
 
@@ -120,7 +138,7 @@ describe("TriggerActivationCard", () => {
   });
 
   it("shows a trigger whose stand-up failed as not listening, with the app's error, never as live", () => {
-    card([activation({ status: "error", listening: false, last_error: "slack refused the stand-up" })]);
+    card([activation({ status: "error", listening: false, last_error: "slack refused the stand-up", trouble: trouble("not_listening", "trigger") })]);
 
     expect(screen.getByText("Not listening")).toBeTruthy();
     expect(screen.queryByText("Live")).toBeNull();
@@ -128,7 +146,12 @@ describe("TriggerActivationCard", () => {
   });
 
   describe("when its checks fail", () => {
-    const failed = { status: "error", last_polled_at: new Date().toISOString(), last_error: "Slack answered 500" } as const;
+    const failed = {
+      status: "error",
+      last_polled_at: new Date().toISOString(),
+      last_error: "Slack answered 500",
+      trouble: trouble("failing", "trigger"),
+    } as const;
     const dot = (text: string) => (screen.getByText(text).previousElementSibling as HTMLElement).style.background;
 
     it.each(["polling", "schedule"] as const)("says a trigger of kind %s is failing, with the whole error and that nothing starts", (kind) => {
@@ -142,7 +165,7 @@ describe("TriggerActivationCard", () => {
     });
 
     it("reads live again after a check that works", () => {
-      card([activation({ ...failed, status: "ok", last_error: null })]);
+      card([activation({ ...failed, status: "ok", last_error: null, trouble: null })]);
 
       expect(dot("Live")).toBe("var(--orchestr-success)");
       expect(screen.queryByText(/failing|No runs start|Trigger error/)).toBeNull();
@@ -162,7 +185,7 @@ describe("TriggerActivationCard", () => {
     });
 
     it("says it waits, not that nothing starts, while its workspace runs as many as it may", () => {
-      card([activation({ ...failed, status: "at_run_limit", last_error: "This workspace already has 3 runs running" })]);
+      card([activation({ ...failed, status: "at_run_limit", last_error: "This workspace already has 3 runs running", trouble: trouble("waiting") })]);
 
       expect(dot("Live, waiting for other runs to finish")).toBe("var(--orchestr-warning)");
       expect(screen.getByText("Trigger error: This workspace already has 3 runs running")).toBeTruthy();
@@ -170,16 +193,38 @@ describe("TriggerActivationCard", () => {
       expect(screen.queryByText(/failing|No runs start/)).toBeNull();
     });
 
+    it("says one its app no longer lets renew starts nothing until it can be set up there again, beside a poll that starts nothing until a check works", () => {
+      card([
+        activation({ ...failed, kind: "composio_subscription", last_error: "The account has expired" }),
+        activation({ ...failed, environment: "staging", environment_id: "env-staging" }),
+      ]);
+
+      expect(dot("Live, but its trigger is failing")).toBe("var(--orchestr-warning)");
+      expect(screen.getByText("No runs start in production until it can be set up at its app again.")).toBeTruthy();
+      expect(screen.getByText("No runs start in staging until a check works.")).toBeTruthy();
+    });
+
     it("leaves an app's event that couldn't start a run live, since the next one may", () => {
-      card([activation({ ...failed, kind: "composio_subscription", last_error: "This version can't run" })]);
+      card([activation({ ...failed, kind: "composio_subscription", last_error: "This event can't run", trouble: null })]);
 
       expect(dot("Live")).toBe("var(--orchestr-success)");
-      expect(screen.getByText("Trigger error: This version can't run")).toBeTruthy();
+      expect(screen.getByText("Trigger error: This event can't run")).toBeTruthy();
       expect(screen.queryByText(/No runs start/)).toBeNull();
     });
 
+    it.each(["polling", "composio_subscription"] as const)(
+      "says one of kind %s is failing until a version that can run is live, where the live one can't",
+      (kind) => {
+        card([activation({ ...failed, kind, last_error: "Workflow can't run", trouble: trouble("failing", "version") })]);
+
+        expect(dot("Live, but its trigger is failing")).toBe("var(--orchestr-warning)");
+        expect(screen.getByText("No runs start until a version that can run is live.")).toBeTruthy();
+        expect(screen.queryByText(/until a check works/)).toBeNull();
+      },
+    );
+
     it("says not listening, never failing, for one that couldn't be set up", () => {
-      card([activation({ ...failed, listening: false })]);
+      card([activation({ ...failed, listening: false, trouble: trouble("not_listening", "trigger") })]);
 
       expect(screen.getByText("Not listening")).toBeTruthy();
       expect(screen.queryByText(/failing|No runs start/)).toBeNull();
@@ -226,6 +271,7 @@ describe("TriggerActivationCard", () => {
         status: "error",
         last_error: REASON,
         last_refused_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+        trouble: trouble("refusing", "version"),
         ...over,
       });
 
@@ -246,11 +292,51 @@ describe("TriggerActivationCard", () => {
     });
 
     it("reads live once a call is accepted", () => {
-      card([refused({ status: "idle", last_error: null, last_refused_at: null })]);
+      card([refused({ status: "idle", last_error: null, last_refused_at: null, trouble: null })]);
 
       expect(screen.getByText("Live")).toBeTruthy();
       expect(screen.queryByText(/refused/)).toBeNull();
     });
+  });
+
+  it("links to the environments only where an account there puts it right", () => {
+    const link = () => screen.queryByRole("link", { name: "Open Environments" });
+    const lost = card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL, trouble: trouble("not_listening", "account") })]);
+    expect(link()?.getAttribute("href")).toBe("/integrations?picker=0");
+    lost.unmount();
+    card([activation({ status: "error", last_error: "Slack answered 500", trouble: trouble("failing", "trigger") })]);
+    expect(link()).toBeNull();
+  });
+
+  it("takes focus when opened from an email's link, and only then", () => {
+    const opened = (search: string) => {
+      query = search;
+      const { container, unmount } = card([activation({})]);
+      const focused = document.activeElement === container.querySelector("section");
+      unmount();
+      return focused;
+    };
+    expect(["focus=trigger", "", "focus=failure-emails"].map(opened)).toEqual([true, false, false]);
+  });
+
+  it("takes that focus once its trigger is there, when the workflow comes later than the page", () => {
+    query = "focus=trigger";
+    const at = (steps: typeof nodes) => <TriggerActivationCard nodes={steps} liveVersion={1} hasUnpublished={false} health={[]} />;
+    const { container, rerender } = render(at([]));
+    rerender(at(nodes));
+    expect(document.activeElement).toBe(container.querySelector("section"));
+  });
+
+  it("says whether it listens and is held, and shows the error, where a service from before says nothing of its trouble", () => {
+    const old = (over: Partial<TriggerActivationHealth>) => card([activation({ status: "error", trouble: undefined, ...over })]);
+    const deaf = old({ listening: false, last_error: "HTTP 404" });
+    expect(screen.getByText("Not listening")).toBeTruthy();
+    deaf.unmount();
+    const held = old({ held_back_by_slot: true, last_error: HELD_WEBHOOK });
+    expect(screen.getByText("Held")).toBeTruthy();
+    held.unmount();
+    old({ last_error: "HTTP 500" });
+    expect(screen.getByText("Trigger error: HTTP 500")).toBeTruthy();
   });
 
   it("says that more are waiting, and stays live", () => {

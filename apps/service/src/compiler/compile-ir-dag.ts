@@ -9,12 +9,15 @@ import {
   type DagPlan,
   type DagSwitchNode,
   type DagWhileNode,
+  errorPortOf,
   type Guard,
   scopeStart,
 } from '../runtime/dag-plan';
 import { PlanRoom, PlanTooLarge } from '../runtime/plan-size';
 import { itemVarOf, VARS_NAME } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
+import { nameSaid } from '../common/said';
+import { cutText } from '../common/whole-json';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
 import { readFromRun } from './vars-ref';
@@ -119,14 +122,19 @@ export function isSwitchNode(node: IRNode): boolean {
  * @param enclosingWorkflowId Id of the workflow being compiled — a `orchestr:call_workflow` tool
  *   pointing at it is a hard error; undefined skips the check.
  * @param room What the plan may come to, past which it is refused before its copies are made; null for any size.
+ * @param errorOutputs `paths` is what a coming version compiles to; until then only the report on it and tests ask for it.
  */
 export function compileWorkflowIrDag(
   ir: WorkflowIR,
   enclosingWorkflowId?: string,
   room: PlanRoom | null = new PlanRoom(),
+  errorOutputs: ErrorOutputs = 'lanes',
 ): DagPlan {
-  return compileFilling(ir, enclosingWorkflowId, room);
+  return compileFilling(ir, enclosingWorkflowId, room, undefined, errorOutputs);
 }
+
+/** What an error output becomes: a plan of its own inside the step that fails, after which the run ends (`lanes`), or a path of the flow like any other. */
+export type ErrorOutputs = 'lanes' | 'paths';
 
 /** What hands on a step's values: the compiler's own translator, or whoever wants to see them. */
 type FillerFor = (node: IRNode) => (value: unknown) => unknown;
@@ -136,6 +144,7 @@ function compileFilling(
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
   seenBy?: FillerFor,
+  errorOutputs: ErrorOutputs = 'lanes',
 ): DagPlan {
   for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -179,7 +188,7 @@ function compileFilling(
   const toolEdges = ir.edges.filter((e) => bindsTool(e, byId));
   const translatorFor: FillerFor = ({ id, name }) =>
     makeTranslator(nameToId, triggerIds, jsonReferent(id), (text) => readFromRun(text, { id, name }));
-  const lowering = lowerOnce(seenBy ?? translatorFor, enclosingWorkflowId, room);
+  const lowering = lowerOnce(seenBy ?? translatorFor, enclosingWorkflowId, room, errorOutputs);
 
   return buildScopedDag(
     ir.name || 'workflow',
@@ -248,11 +257,22 @@ function lowers(lower: () => unknown): boolean {
   }
 }
 
+/** `node`, refused in words when a hand-written document left out the settings every step is read from. */
+function withSettings(node: IRNode): IRNode {
+  if ((node.parameters ?? null) !== null) return node;
+  throw new DomainError(
+    `The step "${nameSaid(node.name || node.id)}" has no "parameters". Add its settings there, or {} if it has none.`,
+    400,
+    { node_id: node.id },
+  );
+}
+
 /** What each step and agent tool compiles to, wherever in the plan it stands. */
 interface Lowering {
   step(node: IRNode, guards: Guard[]): DagNode;
   tool(node: IRNode): DagAgentTool;
   room: PlanRoom | null;
+  errorOutputs: ErrorOutputs;
 }
 
 // Error lanes repeat every step they share, so each is worked out once and only its own guards, body, tools and lane differ.
@@ -260,24 +280,27 @@ function lowerOnce(
   translatorFor: FillerFor,
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
+  errorOutputs: ErrorOutputs = 'lanes',
 ): Lowering {
   const steps = new Map<IRNode, DagNode>();
   const tools = new Map<IRNode, DagAgentTool>();
   return {
     step(node, guards) {
       const known = steps.get(node) ?? {
-        ...buildDagNode(node, translatorFor(node), [], enclosingWorkflowId),
+        ...buildDagNode(withSettings(node), translatorFor(node), [], enclosingWorkflowId),
         ...(node.name ? { name: node.name } : {}),
       };
       steps.set(node, known);
       return { ...known, guards };
     },
     tool(node) {
-      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node), enclosingWorkflowId);
+      const known =
+        tools.get(node) ?? buildAgentTool(withSettings(node), translatorFor(node), enclosingWorkflowId);
       tools.set(node, known);
       return { ...known };
     },
     room,
+    errorOutputs,
   };
 }
 
@@ -392,6 +415,56 @@ interface Lane {
   wires: number;
 }
 
+/** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none. */
+function withinTheirLoops(
+  scopeErr: IREdge[],
+  nodes: IRNode[],
+  mainOnly: IREdge[],
+  bodyStartsByLoop: Map<string, string[]>,
+  fullSucc: Map<string, string[]>,
+): IREdge[] {
+  const led = new Set([...mainOnly, ...scopeErr].map((e) => e.target_node_id));
+  const starts = new Set([...bodyStartsByLoop.values()].flat());
+  const roots = nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
+  const outside = reachable(roots, successorsOf(mainOnly));
+  const bodies = [...bodyStartsByLoop].map(
+    ([loopId, first]) =>
+      new Set([...reachable(first, fullSucc)].filter((id) => id !== loopId && !outside.has(id))),
+  );
+  return scopeErr.filter((e) =>
+    bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id)),
+  );
+}
+
+/** Refuses an error output that leads back to its own step; `elsewhere` are the steps judged with another scope. */
+function assertNoFailureCycle(
+  errorEdges: IREdge[],
+  scopeErr: IREdge[],
+  elsewhere: (id: string) => boolean,
+  bodyEdges: IREdge[],
+  fullSucc: Map<string, string[]>,
+  byId: Map<string, IRNode>,
+): void {
+  for (const [srcId, starts] of successorsOf(errorEdges)) {
+    if (elsewhere(srcId)) continue;
+    const way = wayTo(srcId, starts, fullSucc);
+    if (way.length === 0) continue;
+    const back = [srcId, ...way];
+    const intoBody = back.findIndex((from, i) =>
+      bodyEdges.some((e) => e.source_node_id === from && e.target_node_id === back[i + 1]),
+    );
+    const failing = intoBody === -1 ? null : lastFailureOn(back.slice(0, intoBody + 1), scopeErr);
+    throw new DomainError(
+      `The error output of ${wayText([srcId], byId)} leads back to it, which makes a cycle: ${wayText(back, byId)}. ` +
+        (failing === null
+          ? 'To try a step again, set its Retry on failure instead.'
+          : nextItemAdvice(failing, byId)),
+      400,
+      { node_id: srcId },
+    );
+  }
+}
+
 /**
  * Compile ONE scope (the top-level flow, or a peeled sub-graph) into a `DagPlan`, recursing into
  * each nested sub-graph so lanes and bodies may nest arbitrarily. A sub-graph is what its entry
@@ -427,13 +500,16 @@ function buildScopedDag(
 
   // ── The parent (structural) flow: everything reachable WITHOUT descending a loop
   //    body port or an error edge. ─────────────────────────────────────────────────
-  const structuralMain = scopeMain.filter((e) => !startsBody(e));
-  const structuralSucc = successorsOf(structuralMain);
+  const mainOnly = scopeMain.filter((e) => !startsBody(e));
   // Sub-graph gathering follows main + error + tool edges, so a nested lane/agent inside a
   // body is pulled into that body and peeled by the recursion rather than orphaned.
   // `structuralSucc` stays main-only — the parent flow never descends an error edge.
   const fullSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
-  const errorTargets = new Set(scopeErr.map((e) => e.target_node_id));
+  const asPaths = lowering.errorOutputs === 'paths';
+  const paths = asPaths ? withinTheirLoops(scopeErr, nodes, mainOnly, bodyStartsByLoop, fullSucc) : [];
+  const structuralMain = [...mainOnly, ...paths];
+  const structuralSucc = successorsOf(structuralMain);
+  const errorTargets = new Set((asPaths ? [] : scopeErr).map((e) => e.target_node_id));
   const hasStructPred = new Set(structuralMain.map((e) => e.target_node_id));
   // A body-start / error target / tool target belongs to its sub-graph, never a structural root.
   const mainRoots = nodes
@@ -493,9 +569,13 @@ function buildScopedDag(
     }
   }
 
+  if (asPaths) {
+    assertNoFailureCycle(paths, scopeErr, (srcId) => allBodyLaneIds.has(srcId), bodyEdges, fullSucc, byId);
+  }
+
   // ── Peel error lanes (only edges whose SOURCE is a structural node of THIS scope —
   //    an error edge from inside a body is compiled with that body). ───────────────
-  const structErrorEdges = scopeErr.filter((e) => !allBodyLaneIds.has(e.source_node_id));
+  const structErrorEdges = asPaths ? [] : scopeErr.filter((e) => !allBodyLaneIds.has(e.source_node_id));
   const structErrorTargets = [...new Set(structErrorEdges.map((e) => e.target_node_id))];
   for (const t of structErrorTargets) {
     if (mainReachable.has(t)) {
@@ -514,14 +594,22 @@ function buildScopedDag(
   //    a tool target must be dedicated, like a loop body / error lane. ──────────────
   const toolTargetsByAgent = new Map<string, string[]>();
   const allToolLaneIds = new Set<string>();
+  const refuseTool = (id: string): never => {
+    throw new Error(
+      `Agent tool "${byId.get(id)?.name ?? id}" must be a dedicated node, not one already in the main flow or another branch`,
+    );
+  };
   for (const e of scopeTool) {
-    if (!mainReachable.has(e.source_node_id)) continue; // nested agent — peeled in its own scope
-    const target = e.target_node_id;
-    if (mainReachable.has(target) || allBodyLaneIds.has(target) || errorLaneIds.has(target)) {
-      throw new Error(
-        `Agent tool "${byId.get(target)?.name ?? target}" must be a dedicated node, not one already in the main flow or another branch`,
-      );
+    const [agent, target] = [e.source_node_id, e.target_node_id];
+    if (!mainReachable.has(agent)) {
+      // Nested, and peeled in its own scope; or behind a tool the flow begins with, where as lanes it runs without its tools.
+      if (asPaths && !allBodyLaneIds.has(agent)) {
+        refuseTool([...toolTargets].find((id) => reachable([id], fullSucc).has(agent)) ?? target);
+      }
+      continue;
     }
+    if (mainReachable.has(target) || allBodyLaneIds.has(target) || errorLaneIds.has(target))
+      refuseTool(target);
     addTarget(toolTargetsByAgent, e);
     allToolLaneIds.add(target);
   }
@@ -584,25 +672,9 @@ function buildScopedDag(
   // ── Attach each source's error lane (recursively compiled; its roots ungated) ───
   const laneStartsBySource = successorsOf(structErrorEdges);
   // A lane holding its own source would peel the same lane again without end.
-  for (const [srcId, starts] of laneStartsBySource) {
-    if (nodeById.has(srcId)) continue;
-    const way = wayTo(srcId, starts, fullSucc);
-    if (way.length === 0) continue;
-    const back = [srcId, ...way];
-    const intoBody = back.findIndex((from, i) =>
-      bodyEdges.some((e) => e.source_node_id === from && e.target_node_id === back[i + 1]),
-    );
-    const failing = intoBody === -1 ? null : lastFailureOn(back.slice(0, intoBody + 1), scopeErr);
-    throw new DomainError(
-      `The error output of ${wayText([srcId], byId)} leads back to it, which makes a cycle: ${wayText(back, byId)}. ` +
-        (failing === null
-          ? 'To try a step again, set its Retry on failure instead.'
-          : nextItemAdvice(failing, byId)),
-      400,
-      { node_id: srcId },
-    );
-  }
-  const errorSources = [...laneStartsBySource.keys()].map((srcId) => {
+  assertNoFailureCycle(structErrorEdges, scopeErr, (srcId) => nodeById.has(srcId), bodyEdges, fullSucc, byId);
+  const failing = asPaths ? paths.filter((e) => nodeById.has(e.source_node_id)) : structErrorEdges;
+  const canFail = [...successorsOf(failing).keys()].map((srcId) => {
     const source = nodeById.get(srcId);
     if (
       !source ||
@@ -617,6 +689,7 @@ function buildScopedDag(
     }
     return source;
   });
+  const errorSources = asPaths ? [] : canFail;
   // Sources wired to the same first steps share one lane: what is in it is gathered once.
   const lanes = new Map<string, Lane>();
   const laneOf = (starts: string[]): Lane => {
@@ -680,10 +753,15 @@ function flattenDag(
   const guardsByTarget = new Map<string, Guard[]>();
   const indegree = new Map<string, number>(nodes.map((n) => [n.id, 0]));
   const adjacency = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
+  const normal = new Map<string, string[]>();
 
   for (const e of edges) {
     if (!present.has(e.source_node_id) || !present.has(e.target_node_id)) continue;
-    const guard: Guard = { source: e.source_node_id, port: e.source_port };
+    const isError = edgePortType(e) === ERROR_PORT_TYPE;
+    const guard: Guard = isError
+      ? { source: errorPortOf(e.source_node_id), port: 0 }
+      : { source: e.source_node_id, port: e.source_port };
+    if (!isError) addTarget(normal, e);
     const existing = guardsByTarget.get(e.target_node_id);
     if (existing) existing.push(guard);
     else guardsByTarget.set(e.target_node_id, [guard]);
@@ -694,6 +772,8 @@ function flattenDag(
   // Always pop the ready node with the smallest IR index: the same IR must always yield
   // the same order (determinism is load-bearing).
   const ready = nodes.filter((n) => (indegree.get(n.id) ?? 0) === 0).map((n) => n.id);
+  // A step only error outputs lead to waits for one of them, whatever else begins it.
+  const begun = reachable(ready, normal);
   const order: IRNode[] = [];
   while (ready.length > 0) {
     let pick = 0;
@@ -710,7 +790,7 @@ function flattenDag(
     }
   }
   const start = scopeStart();
-  const joined = [...new Set(entries)].filter((nodeId) => guardsByTarget.has(nodeId));
+  const joined = [...new Set(entries)].filter((nodeId) => guardsByTarget.has(nodeId) && begun.has(nodeId));
   for (const nodeId of joined) guardsByTarget.get(nodeId)!.push({ source: start.id, port: 0 });
   const dagNodes = order.map((node) => lowering.step(node, guardsByTarget.get(node.id) ?? []));
   return { id, nodes: joined.length > 0 ? [start, ...dagNodes] : dagNodes };
@@ -927,9 +1007,8 @@ const MODEL_TOOL_NAME_MAX = 64;
 function sanitizeToolName(raw: string): string {
   const cleaned = raw
     .replace(/[^a-zA-Z0-9_-]/g, '_') // illegal chars → `_`
-    .replace(/_+/g, '_') // collapse repeats
-    .slice(0, MODEL_TOOL_NAME_MAX); // truncate to the strictest provider cap
-  return cleaned || 'tool'; // never empty (e.g. a name of only illegal chars)
+    .replace(/_+/g, '_'); // collapse repeats
+  return cutText(cleaned, MODEL_TOOL_NAME_MAX) || 'tool'; // never empty (e.g. a name of only illegal chars)
 }
 
 // Two tools sanitizing to the same identifier would mis-resolve in the loop's by-name find and be

@@ -2,13 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { makerOf } from '../auth/made-by';
 import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
-import { starterOf } from '../runs/run-access';
 import { toldFailure, withoutStepLog } from '../runs/run-failure';
 import { cannotPollNote, mayReadRuns } from '../runs/run-read-access';
 import { RunsService } from '../runs/runs.service';
@@ -91,7 +91,7 @@ export class WorkflowInvokeService {
       workflowVersionId: target.versionId,
       source: 'mcp',
       initialScope: { trigger: args },
-      startedBy: starterOf(principal),
+      startedBy: makerOf(principal),
       ...(target.environmentId
         ? { environment: target.environment, environmentId: target.environmentId, orgId: wf.orgId }
         : {}),

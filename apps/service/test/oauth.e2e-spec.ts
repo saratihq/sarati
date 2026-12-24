@@ -423,7 +423,7 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
     const me = await request(app.getHttpServer()).get('/api/auth/me').expect(200);
     // Credential resolution (what every run does) both throws AND records why.
     await expect(app.get(ConnectionsService).getCredential(me.body.user.id, id)).rejects.toThrow(
-      "This acme account isn't active — its owner tests it under Integrations once it works again, or reconnects it there",
+      "This Acme account isn't active — its owner tests it under Integrations once it works again, or reconnects it there",
     );
     refreshReply = 'ok';
     expect(await listedRow(id)).toMatchObject({
@@ -488,7 +488,7 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       await end(id);
       const first = await profileAs(id);
       expect(first).toBe(
-        'Step "s0" runs as a asana account that isn\'t active — pick another of your asana accounts on the step',
+        'Step "s0" runs as an Asana account that isn\'t active — pick another of your Asana accounts on the step',
       );
       expect(await profileAs(id)).toBe(first);
       expect(await listedRow(id)).toMatchObject({ status: 'expired' });

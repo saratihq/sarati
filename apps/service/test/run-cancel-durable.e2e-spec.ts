@@ -374,14 +374,20 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
     ]);
     await untilHit('/flaky');
     await cancel('retrying').expect(200);
+    // A slow machine may have made the second attempt before the cancel came.
+    const made = hitsOn('/flaky');
     const res = await answer;
+    const step = async () => stepsOf((await http().get('/api/runs/retrying')).body).get('flaky');
+    for (let i = 0; i < 400 && (await step())?.status === 'running'; i++) await pause(25);
+    const { status, error } = (await step())!;
     await pause(2_000);
 
-    expect({ answer: res.body.code, flakyCalls: hitsOn('/flaky'), afterCalls: hitsOn('/after') }).toEqual({
+    expect({ answer: res.body.code, step: { status, error }, made: hitsOn('/flaky') }).toEqual({
       answer: 'run_cancelled',
-      flakyCalls: 1,
-      afterCalls: 0,
+      step: { status: 'error', error: 'Cancelled before it finished' },
+      made,
     });
+    expect(hitsOn('/after')).toBe(0);
   }, 60_000);
 
   it('a step waiting a minute for its next try ends within a poll of the cancel', async () => {
@@ -943,13 +949,14 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
       ).rows.length;
     const hold = holdEngineCancel();
     try {
+      await pause(1_500);
+      const before = await deadlocks();
+      // Only the cancel has to come before this wait runs out.
       const answer = start('crowded', [
-        { kind: 'waitForEvent', id: 'approve', topic: 'approval', timeoutMs: 4_000 },
+        { kind: 'waitForEvent', id: 'approve', topic: 'approval', timeoutMs: 8_000 },
         post('after', '/after'),
       ]);
       await until('crowded', 'waiting');
-      await pause(1_500);
-      const before = await deadlocks();
       const cancelling = cancel('crowded').then((res) => res);
       await hold.untilEntered();
       // Behind the run's lock: a decision's claim, a reaper pass, and the run's own unpark when its wait runs out.
@@ -962,7 +969,7 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
            FROM runtime_runs r WHERE r.id = s.run_id AND r.run_id = 'crowded' AND s.waiting_topic IS NOT NULL`,
       );
       const reaping = app.get(RunReaperService).reapStale();
-      for (let i = 0; i < 400 && (await lockQueue()) < 3; i++) await pause(25);
+      for (let i = 0; i < 800 && (await lockQueue()) < 3; i++) await pause(25);
       const queued = await lockQueue();
       hold.release();
       const [cancelled, decided, reaped, res] = await Promise.all([cancelling, deciding, reaping, answer]);

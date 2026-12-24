@@ -35,12 +35,12 @@ export async function insertAgent(
   db: Pick<Client, 'query'>,
   userId: string,
   orgId: string,
-  opts: { scopes?: string[]; name?: string; resource?: string; redeemed?: boolean } = {},
+  opts: { scopes?: string[]; name?: string; clientId?: string; resource?: string; redeemed?: boolean } = {},
 ): Promise<{ id: string; token: string }> {
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO agent_grants (id, user_id, org_id, client_id, client_name, scopes, resource, redirect_uri,
                                code_challenge, code_hash, code_expires_at, code_redeemed_at)
-     VALUES (gen_random_uuid(), $1, $2, 'e2e-client', $3, $4::json, $5, 'http://127.0.0.1/cb', 'c', $6, now(),
+     VALUES (gen_random_uuid(), $1, $2, $8, $3, $4::json, $5, 'http://127.0.0.1/cb', 'c', $6, now(),
              CASE WHEN $7::boolean THEN now() END)
      RETURNING id`,
     [
@@ -51,6 +51,7 @@ export async function insertAgent(
       opts.resource ?? 'http://127.0.0.1/mcp',
       secretHash(mintSecret(SECRET_PREFIX.code)),
       opts.redeemed ?? true,
+      opts.clientId ?? 'e2e-client',
     ],
   );
   return { id: rows[0]!.id, token: await insertAgentToken(db, rows[0]!.id) };

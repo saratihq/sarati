@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import type { Connection, NodeTypeEntry, StepAccount } from "@/api/client";
+import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import ConnectCaptureBanner from "@/components/ConnectCaptureBanner";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
@@ -17,6 +18,11 @@ vi.mock("@/api/client", async (importOriginal) => ({
   runAsAccounts: vi.fn(),
   connectionAccount: vi.fn(),
   loadNodeTypeOptions: vi.fn(),
+  listTriggerCatalog: vi.fn(),
+}));
+vi.mock("@/api/environments", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  listEnvironments: vi.fn(),
 }));
 
 const { catalogEntryFor } = await import("./NodeCatalogPanel");
@@ -346,7 +352,7 @@ describe("the step's account, as the run would decide it", () => {
     );
   });
 
-  it("an AI Agent's help line says a promoted run always uses its slot, and a pick pins only a Default run", async () => {
+  it("an AI Agent's help line says a promoted run always uses its environment's account, and a pick pins only a Default run", async () => {
     const claude: Connection = { ...mine, id: "conn-claude", provider: "claude", auth_type: "byo", account: null };
     listConnections.mockResolvedValue({ connections: [claude] });
     runAsAccounts.mockResolvedValue({
@@ -379,8 +385,11 @@ describe("the step's account, as the run would decide it", () => {
     });
     render(<IrNodeInspector nodeId="think" onClose={() => {}} />);
 
+    expect(screen.getByText(/^Runs on the/)).toHaveTextContent(
+      "Runs on the Claude account — the environment's on a promoted run, or the one you pick below.",
+    );
     expect(await screen.findByTestId("connection-field")).toHaveTextContent(
-      "Optional — with none chosen the model runs on your only active Claude account, and a promoted run always on its environment's claude slot (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in Integrations.",
+      "Optional — with none chosen the model runs on your only active Claude account, and a promoted run always on its environment's Claude account (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in Integrations.",
     );
   });
 
@@ -450,5 +459,57 @@ describe("the step's account, as the run would decide it", () => {
     expect(runAsAccounts.mock.calls[1]![0]).toMatchObject({
       nodes: [{ id: "send_report", parameters: { connectionId: work.id } }],
     });
+  });
+});
+
+describe("an app trigger's account", () => {
+  const openTrigger = (slots: EnvironmentSlot[]) => {
+    vi.mocked(listEnvironments).mockResolvedValue({
+      environments: [{ id: "prod", name: "production", is_prod: true, slots, pointer_count: 0, trigger_count: 0 }],
+    });
+    vi.mocked(api.listTriggerCatalog).mockResolvedValue({
+      triggers: [
+        {
+          name: "New message",
+          type: "slack.new_message",
+          category: "Slack",
+          description: "",
+          parameters: { channel: { type: "DROPDOWN", label: "Channel" } },
+          auth: "connection",
+        },
+      ],
+    });
+    listConnections.mockResolvedValue({ connections: [] });
+    const node = { id: "start", name: "New message", node_type: "slack.new_message", parameters: {}, metadata: { trigger: true } };
+    useWorkflow.getState().resumeDraftIr({ name: "digest", nodes: [node], edges: [] });
+    render(<IrNodeInspector nodeId="start" onClose={() => {}} />);
+  };
+
+  it("is production's for that app, by name", async () => {
+    openTrigger([
+      {
+        app: "slack",
+        connection_id: "c-1",
+        account_label: "Acme Slack",
+        owner_user_id: "u1",
+        owner_label: "nina@e2e.local",
+        status: "active",
+        status_reason: null,
+        connected_at: null,
+      },
+    ]);
+    expect(await screen.findByTestId("trigger-slot-connection")).toHaveTextContent(
+      /^Runs as Acme Slack — the Slack account for production\. Change it under Integrations\.$/,
+    );
+  });
+
+  it("is asked for where production has none, and for the list of choices", async () => {
+    openTrigger([]);
+    expect(await screen.findByTestId("trigger-slot-missing")).toHaveTextContent(
+      /^Production has no Slack account yet — this trigger can't go live until one is assigned under Integrations\.$/,
+    );
+    expect(
+      await screen.findByText("Assign an account for Slack to production (or connect one) to pick from a list instead of typing an id."),
+    ).toBeInTheDocument();
   });
 });

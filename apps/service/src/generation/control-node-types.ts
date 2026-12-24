@@ -176,7 +176,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     type: 'orchestr:agent',
     category: 'control',
     description:
-      'A durable tool-calling agent: it runs a model in a loop, calling the tools wired to its "tools" handle (port_type "tool") until it produces a final answer — that answer becomes this node\'s output. Give it tools by wiring action nodes (or an orchestr:call_workflow node) to its tools port. Parameters: system_prompt (how it should behave), input (the task/user message it works on — defaults to the whole trigger payload if empty), model ({ provider, model }, provider one of openai|claude|gemini|mistral), connectionId (OPTIONAL — with none chosen the model runs as the runner\'s only active account for the provider on a Default run, and a promoted run always runs as that environment\'s slot for it; set it only to pin a Default run to an account the person picked), max_steps (the hard cap on model + tool rounds before it must answer).',
+      'A durable tool-calling agent: it runs a model in a loop, calling the tools wired to its "tools" handle (port_type "tool") until it produces a final answer — that answer becomes this node\'s output. Give it tools by wiring action nodes (or an orchestr:call_workflow node) to its tools port. Parameters: system_prompt (how it should behave), input (the task/user message it works on — defaults to the whole trigger payload if empty), model ({ provider, model }, provider one of openai|claude|gemini|mistral), connectionId (OPTIONAL — with none chosen the model runs as the runner\'s only active account for the provider on a Default run, and a promoted run always runs as that environment\'s account for it; set it only to pin a Default run to an account the person picked), max_steps (the hard cap on model + tool rounds before it must answer).',
     auth: 'none',
     parameters: {
       system_prompt: {
@@ -200,7 +200,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
       connectionId: {
         type: 'string',
         description:
-          "Optional — the model's account. With none chosen the model runs as the runner's only active account for the provider on a Default run, and a promoted run always runs as that environment's slot for the provider (the same slot the <provider>.generate_text LLM nodes use), chosen or not. Set it only to pin a Default run to an account the person picked.",
+          "Optional — the model's account. With none chosen the model runs as the runner's only active account for the provider on a Default run, and a promoted run always runs as that environment's account for the provider (the same account the <provider>.generate_text LLM nodes use), chosen or not. Set it only to pin a Default run to an account the person picked.",
         required: false,
       },
       max_steps: {

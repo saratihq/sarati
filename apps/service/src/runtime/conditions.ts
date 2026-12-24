@@ -1,21 +1,8 @@
+import type { FailureReader } from './failed-reads';
+import type { Condition } from './condition';
 import { CHARS_PER_KEY, ConditionBudget } from './condition-budget';
 import { resolveReference, type UnresolvedRefSink } from './reference-resolver';
 import { isLongSearch, textIncludes } from './text-search';
-
-/**
- * Conditions for `if` routers. Structured (not an eval'd
- * expression string) so they're safe and serializable. Both operands may be
- * `{{ref}}` strings resolved against the run scope, or literals.
- */
-export type CompareOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'truthy' | 'falsy';
-
-export interface Condition {
-  /** Left operand: a literal, or a `{{ref}}` string resolved against scope. */
-  left: unknown;
-  op: CompareOp;
-  /** Right operand (resolved like `left`); unused for `truthy`/`falsy`. */
-  right?: unknown;
-}
 
 /** A router: an `if` with one condition, or a `switch` with cases in order. */
 export type Router =
@@ -27,9 +14,12 @@ export function routedPort(
   scope: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
   budget = new ConditionBudget(),
+  failures?: FailureReader,
 ): number {
-  if (router.kind === 'if') return evaluateCondition(router.condition, scope, onUnresolved, budget) ? 0 : 1;
-  const matched = router.cases.findIndex((c) => evaluateCondition(c.condition, scope, onUnresolved, budget));
+  const holds = (condition: Condition): boolean =>
+    evaluateCondition(condition, scope, onUnresolved, budget, failures);
+  if (router.kind === 'if') return holds(router.condition) ? 0 : 1;
+  const matched = router.cases.findIndex((c) => holds(c.condition));
   return matched === -1 ? router.cases.length : matched;
 }
 
@@ -38,15 +28,16 @@ export function evaluateCondition(
   scope: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
   budget = new ConditionBudget(),
+  failures?: FailureReader,
 ): boolean {
   budget.begin();
   // `truthy`/`falsy` ARE the test for absence, so a missing value there is the answer, not a problem.
   const sink = condition.op === 'truthy' || condition.op === 'falsy' ? undefined : onUnresolved;
-  const left = resolveReference(condition.left, scope, sink, budget);
+  const left = resolveReference(condition.left, scope, sink, budget, undefined, failures);
   if (condition.op === 'truthy') return isTruthy(left, budget);
   if (condition.op === 'falsy') return !isTruthy(left, budget);
 
-  const right = resolveReference(condition.right, scope, sink, budget);
+  const right = resolveReference(condition.right, scope, sink, budget, undefined, failures);
   switch (condition.op) {
     case 'eq':
       return equalTo(right, budget)(left);

@@ -268,7 +268,7 @@ describe("OrganizationSettingsPage: the organization you're working in", () => {
       "href",
       "/integrations?picker=0",
     );
-    expect(api.listPlatformKeys).toHaveBeenCalledWith("org-a");
+    await waitFor(() => expect(api.listPlatformKeys).toHaveBeenCalledWith("org-a"));
   });
 
   it("never lists or offers to switch to your other organizations", async () => {
@@ -364,7 +364,9 @@ describe("OrganizationSettingsPage: the organization you're working in", () => {
     const zone = await screen.findByRole("region", { name: "Danger zone" });
     const leave = await within(zone).findByRole("button", { name: "Leave" });
     await waitFor(() => expect(leave).toHaveAttribute("aria-disabled", "true"));
-    expect(leave).toHaveAccessibleDescription("You're the only owner. Make someone else the owner before you leave.");
+    await waitFor(() =>
+      expect(leave).toHaveAccessibleDescription("You're the only owner. Make someone else the owner before you leave."),
+    );
     await user.click(leave);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(within(zone).getByRole("button", { name: "Delete" })).toBeInTheDocument();
@@ -700,8 +702,8 @@ describe("OrganizationSettingsPage: a Retry in Members", () => {
     await waitFor(() => expect(listOrgInvites).toHaveBeenCalledTimes(2));
     await user.keyboard("{Enter}");
     expect(api.createOrgInvite).not.toHaveBeenCalled();
+    await waitFor(() => expect(membersRegion()).toHaveFocus());
     expect(screen.queryByText("Pending invites")).not.toBeInTheDocument();
-    expect(membersRegion()).toHaveFocus();
 
     await user.tab();
     expect(email).toHaveFocus();
