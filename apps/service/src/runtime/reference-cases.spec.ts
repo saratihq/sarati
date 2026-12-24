@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lintDataRefs } from '../compiler/ref-lint';
+import { readFromRun } from '../compiler/vars-ref';
 import type { DagNode, DagPlan } from './dag-plan';
 import { failureReader } from './failed-reads';
 import { stepsNamedIn } from './reference-grammar';
 import { resolveReference } from './reference-resolver';
 import { findReferences } from './reference-scan';
-import { itemRound } from './run-names';
+import { itemRound, withVariables } from './run-names';
+import { VARS_ROOT } from './variable-rules';
 
 interface Case {
   says: string;
@@ -32,7 +34,11 @@ const { scope, skipped, loops, items, cases } = JSON.parse(
   readFileSync(join(__dirname, 'reference-cases.json'), 'utf8'),
 ) as Cases;
 
-const outputs = { ...scope, ...Object.fromEntries(skipped.map((id) => [id, undefined])) };
+const { [VARS_ROOT]: variables, ...steps } = scope;
+const outputs = withVariables(
+  { ...steps, ...Object.fromEntries(skipped.map((id) => [id, undefined])) },
+  variables as Record<string, unknown>,
+);
 
 describe('the shared list of references: the steps each names', () => {
   const names = {
@@ -65,9 +71,10 @@ const plan = {
 describe('the shared list of references: what a step reads', () => {
   it.each(cases.map((row) => [row.says, row.text, row] as const))('%s: %s', (_says, text, row) => {
     const missed: string[] = [];
+    const planned = readFromRun(text, { id: 'C', name: 'C' });
     const reader = failureReader(plan, { id: 'C' }, row.by === 'handler' ? 'H' : 'C');
     const read = (): unknown =>
-      resolveReference(text, outputs, (ref) => missed.push(ref), undefined, undefined, reader);
+      resolveReference(planned, outputs, (ref) => missed.push(ref), undefined, undefined, reader);
     if (row.refused !== undefined) {
       expect(read).toThrow(new Error(row.refused));
       return;

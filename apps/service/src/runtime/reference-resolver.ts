@@ -10,7 +10,7 @@
 import { accountRefIn } from './account-ref';
 import { isFileHandle } from './blob-store';
 import { type FailedRead, type FailureReader, valueAt } from './failed-reads';
-import { type Alternative, readingOf } from './reference-grammar';
+import { type Alternative, asWritten, readingInPlan } from './reference-grammar';
 import { findReferences, replaceReferences, wholeReference, type FoundReference } from './reference-scan';
 import { StepInputBudget } from './step-input-budget';
 
@@ -68,7 +68,7 @@ function resolveString(
 ): unknown {
   const whole = wholeReference(str);
   if (whole) {
-    const { alternatives } = readingOf(whole.content);
+    const { alternatives } = readingInPlan(whole.content);
     if (!isReserved(alternatives)) {
       const value = read(whole, alternatives, outputs, failures); // whole string is one ref → keep the value's type
       // `null` is a real value, not a miss.
@@ -77,7 +77,7 @@ function resolveString(
     }
   }
   return replaceReferences(str, findReferences(str), (found) => {
-    const { alternatives } = readingOf(found.content);
+    const { alternatives } = readingInPlan(found.content);
     if (!isReserved(alternatives)) return interpolate(read(found, alternatives, outputs, failures), budget);
     const account = readAccount ? accountRefIn(found) : null;
     if (!readAccount || !account) return str.slice(found.start, found.end);
@@ -86,7 +86,7 @@ function resolveString(
 }
 
 // Braces around nothing but spaces keep one, so the error quotes them as written: `{{ }}`.
-const refOf = ({ content }: FoundReference): string => content.trim() || content.slice(-1);
+const refOf = ({ content }: FoundReference): string => asWritten(content).trim() || content.slice(-1);
 
 /** The first of `alternatives` that has a value; of several, null is none, and so is a step the workflow doesn't have, but for the first. */
 function read(

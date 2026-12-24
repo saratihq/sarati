@@ -63,6 +63,9 @@ describe('{{$vars.<name>}} in a step', () => {
     ['{{$vars.constructor}}', '{{vars$.constructor}}'],
     ['{{trigger.city ?? $vars.city}}', '{{trigger.city ?? vars$.city}}'],
     ['{{trigger.city ??  trigger.town ?? "$vars.c" }}', '{{trigger.city ??  trigger.town ?? "$vars.c" }}'],
+    ['{{trigger.city ?? vars$.city}}', '{{trigger.city ?? vars$ .city}}'],
+    ['{{trigger.city ?? vars$}}', '{{trigger.city ?? vars$}}'],
+    ['{{$other.city ?? vars$.city}}', '{{$other.city ?? vars$.city}}'],
   ])('is read from what the run keeps: %s', (text, read) => {
     expect(compile([step({ blocks: [{ text }] })]).nodes[0]).toMatchObject({
       props: { blocks: [{ text: read }] },

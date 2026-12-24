@@ -1,13 +1,14 @@
 {
   "about": [
     "What stands inside {{…}} and what it means: every reader in the service, the editor and the assistant is held to this one list.",
-    "text: what a person wrote, in a field of step C, which also runs when nothing fails; by: \"handler\" where a step that only runs after a failure reads it. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, K failed and is set to Continue, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, and order what a loop calls its item.",
+    "text: what a person wrote, in a field of step C, which also runs when nothing fails; by: \"handler\" where a step that only runs after a failure reads it. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, K failed and is set to Continue, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, order what a loop calls its item, and $vars the workspace's variables.",
     "names: the steps it names, in order; only what can be a step's id counts.",
     "value: what C gets. missing: it gets nothing, and the run notes it. refused: C fails with this sentence. None of the three: the text stays as it is.",
     "warns: what saving says about it; it is saved all the same.",
     "new: from the release that knows ??; the others are read this way today."
   ],
   "scope": {
+    "$vars": { "city": "Dubai", "limit": 3 },
     "trigger": {
       "email": "me@example.com",
       "Any more??": "no"
@@ -311,6 +312,70 @@
         },
         "__errored": true
       }
+    },
+    {
+      "says": "a variable",
+      "text": "{{$vars.city}}",
+      "names": [],
+      "value": "Dubai"
+    },
+    {
+      "says": "a variable behind a ??, where there is no such value",
+      "text": "{{A.nothing ?? $vars.city}}",
+      "new": true,
+      "names": ["A"],
+      "value": "Dubai"
+    },
+    {
+      "says": "a variable behind a ??, with its type",
+      "text": "{{A.other ?? $vars.limit}}",
+      "new": true,
+      "names": ["A"],
+      "value": 3
+    },
+    {
+      "says": "a variable behind two ??",
+      "text": "{{A.other ?? F.other ?? $vars.city}}",
+      "new": true,
+      "names": ["A", "F"],
+      "value": "Dubai"
+    },
+    {
+      "says": "a variable behind a ??, not needed",
+      "text": "{{A.text ?? $vars.city}}",
+      "new": true,
+      "names": ["A"],
+      "value": "hello"
+    },
+    {
+      "says": "a variable behind a ??, inside a text",
+      "text": "To {{A.other ?? $vars.city}}!",
+      "new": true,
+      "names": ["A"],
+      "value": "To Dubai!"
+    },
+    {
+      "says": "a variable in place of a value of a step that failed",
+      "text": "{{X.text ?? $vars.city}}",
+      "new": true,
+      "names": ["X"],
+      "value": "Dubai"
+    },
+    {
+      "says": "the name a run keeps its variables under, behind a ??",
+      "text": "{{A.other ?? vars$.city}}",
+      "new": true,
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.other ?? vars$.city}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "all of what a run keeps under it, behind a ??",
+      "text": "{{A.other ?? vars$}}",
+      "new": true,
+      "names": ["A"],
+      "missing": true,
+      "warns": "\"C\" uses {{A.other ?? vars$}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "?? without spaces, before a step",

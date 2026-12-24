@@ -91,6 +91,14 @@ describe('the report over live versions', () => {
     expect(report(['T>A; A>C'], ['T>A; A>C; A!H'])).toEqual(['Nothing changes for your workflows.']);
   });
 
+  it('names no step for a value a variable stands in for, and shows one it can’t read as it was written', () => {
+    const reading = (text: string) => report(['T>A; A>D; A!H; H>D', { D: text }]).join('\n');
+    expect(reading('{{A.email ?? $vars.city}}')).not.toContain('which failed');
+    expect(reading('{{A.email ?? vars$.city}}')).toContain(
+      '"Log" reads "email ?? vars$.city" from "Get price", which failed. After ?? comes another reference',
+    );
+  });
+
   it('says what is the same for all once, with the workflows below it, those that fail first', () => {
     expect(
       report(

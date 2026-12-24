@@ -54,6 +54,12 @@ const says = (trigger: string, parameters: Record<string, unknown> = {}) => ({
   name: `says ${trigger}`,
 });
 
+/** {@link says} `ref` first, and the variable where that has no value. */
+const saysOr = (ref: string) => {
+  const doc = JSON.stringify(says('orchestr:webhook'));
+  return JSON.parse(doc.replace('$vars.channel', `${ref} ?? $vars.channel`)) as ReturnType<typeof says>;
+};
+
 const TOOL = {
   tool_name: 'say_where',
   description: 'Says where.',
@@ -281,6 +287,26 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       expect((await ended(tool)).map(kept)).toEqual([
         { environment: 'production', vars: { channel: '#sales' }, status: 'completed' },
       ]);
+    });
+
+    it('one named behind a ??: the same, where nothing before it has a value', async () => {
+      const wf = await deploy(t, saysOr('trigger.body.channel'));
+      const sent = `/api/hooks/${wf}/production`;
+      await http().post(sent).send({}).expect(202);
+      await ended(wf);
+      await http().post(sent).send({ channel: '#asked' }).expect(202);
+      const runs = await ended(wf, 2);
+      expect(runs.map(({ outputs }) => (outputs as { say: unknown }).say)).toEqual([
+        'to #sales',
+        'to #asked',
+      ]);
+      expect(runs.map(({ vars }) => vars)).toEqual([{ channel: '#sales' }, { channel: '#sales' }]);
+
+      const step = await post(t, '/api/runs/test-step', {
+        node: irNode('say', 'text.concat', { ...SAYS, texts: ['to ', '{{trigger.none ?? $vars.channel}}'] }),
+        sample_scope: { trigger: {} },
+      }).expect(201);
+      expect(step.body.outputs.say).toBe('to #test');
     });
 
     it('the editor, and a test of a step: Default, whatever values the sample brings', async () => {
@@ -534,6 +560,8 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
         variables: ['channel'],
         detail: NOT_SET('Default'),
       });
+      const behind = await post(without, '/api/runs/from-ir', { workflow_ir: saysOr('trigger.none') });
+      expect([behind.status, behind.body.detail]).toEqual([409, NOT_SET('Default')]);
       const step = await post(without, '/api/runs/test-step', {
         node: { id: 'say', node_type: 'text.concat', name: 'say', parameters: SAYS },
       }).expect(409);

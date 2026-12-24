@@ -15,12 +15,12 @@ import {
 } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { type FailedReading, failureReader } from '../runtime/failed-reads';
-import type { PathPart } from '../runtime/reference-grammar';
 import { calledPlanRefusal, OF_A_CALLED_RUN, PlanRoom } from '../runtime/plan-size';
+import { asWritten, type PathPart, readingInPlan } from '../runtime/reference-grammar';
+import { referencesIn } from '../runtime/reference-scan';
 import { ScopeRoutes } from '../runtime/scope-routes';
 import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, type ErrorOutputs } from './compile-ir-dag';
 import { ignoredErrorWires } from './ignored-wires';
-import { writtenIn } from './ref-lint';
 
 /** What a run does differently from before error outputs were paths of the flow, after one step has failed and its error output has handled it; steps by id. */
 export interface FailureChange {
@@ -611,7 +611,7 @@ class Flow {
         this.effort.spend(path.length);
         return reader.failedOn(path, whereFailed(path, failing, naming), paths.length === 1) ?? [];
       });
-      if (failed.length === paths.length) return reader.refusal(failed, content.trim());
+      if (failed.length === paths.length) return reader.refusal(failed, asWritten(content).trim());
     }
     return null;
   }
@@ -705,7 +705,8 @@ type ReadsByName = ReadonlyMap<string, readonly Read[]>;
 
 function readsByName(values: unknown[]): ReadsByName {
   const reads = new Map<string, Read[]>();
-  for (const { content, alternatives } of writtenIn(values)) {
+  for (const { content } of referencesIn(values)) {
+    const { alternatives } = readingInPlan(content);
     const paths = alternatives.flatMap((one) => ('fixed' in one ? [] : [one.path]));
     if (paths.length < alternatives.length) continue;
     const named = paths
