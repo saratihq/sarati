@@ -101,6 +101,13 @@ describe('the note of an error output on publishing', () => {
     );
   });
 
+  it('says of no step that it fails for a value a variable stands in for', () => {
+    expect(notes('T>A; A>D; A!H; H>D', { D: '{{A.email ?? $vars.city}}' }).join()).not.toContain('fail too');
+    expect(notes('T>A; A>D; A!H; H>D', { D: '{{A.email ?? vars$.city}}' })[0]).toContain(
+      '{{A.email ?? vars$.city ?? "none"}}',
+    );
+  });
+
   it('tells of the step that fails before a handler that is lost', () => {
     expect(notes('T>A; A>C; A!B; B>C; C!H; C>E', { E: '{{A.email}}' })).toEqual([
       expect.stringMatching(

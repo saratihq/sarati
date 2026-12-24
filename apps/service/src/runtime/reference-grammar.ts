@@ -72,12 +72,44 @@ export interface Reading {
   unreadable?: string;
 }
 
-/** What a `{{…}}` holding `content` stands for. */
-export function readingOf(content: string): Reading {
+/** What a `{{…}}` holding `content` stands for, as a person wrote it. */
+export const readingOf = (content: string): Reading => read(content, (piece) => piece);
+
+/** {@link readingOf} one a plan holds, as the compiler wrote it. */
+export const readingInPlan = (content: string): Reading => read(content, pieceAsWritten);
+
+/** A variable as the compiler writes it into a plan. */
+export const variableInPlan = (name: string): string => `${VARS_NAME}.${name}`;
+
+/** `content`, which names no variable, as the compiler writes it: a person's own `vars$.` gets a space, so that no run takes it for {@link variableInPlan}. One that begins with `$` is sent as text, so it stays. */
+export const textInPlan = (content: string): string =>
+  content.trimStart().startsWith('$')
+    ? content
+    : eachPiece(content, (piece) => respelled(piece, `${VARS_NAME}.`, `${VARS_NAME} .`));
+
+/** What a `{{…}}` of a plan holds, as a person wrote it. */
+export const asWritten = (content: string): string => eachPiece(content, pieceAsWritten);
+
+const pieceAsWritten = (piece: string): string =>
+  respelled(respelled(piece, `${VARS_NAME}.`, `${VARS_ROOT}.`), `${VARS_NAME} .`, `${VARS_NAME}.`);
+
+function eachPiece(content: string, change: (piece: string) => string): string {
+  if (!content.includes(VARS_NAME)) return content;
+  return pieces(content)
+    .map(({ text }) => change(text))
+    .join('??');
+}
+
+function respelled(piece: string, from: string, to: string): string {
+  const at = piece.length - piece.trimStart().length;
+  return piece.startsWith(from, at) ? piece.slice(0, at) + to + piece.slice(at + from.length) : piece;
+}
+
+function read(content: string, written: (piece: string) => string): Reading {
   const parts = pieces(content);
   const whole = { path: pathOf({ text: content, start: 0 }), text: content.trim() };
   if (parts.length === 1) return { alternatives: [whole] };
-  const unreadable = whyUnreadable(parts.map(({ text }) => text.trim()));
+  const unreadable = whyUnreadable(parts.map(({ text }) => written(text).trim()));
   if (unreadable) return { alternatives: [whole], unreadable };
   return {
     alternatives: parts.map((part, i) => {

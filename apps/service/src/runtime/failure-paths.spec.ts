@@ -6,6 +6,7 @@ import type { AgentModelPort } from './agent';
 import { DagInterpreter } from './dag-interpreter';
 import type { DagPlan } from './dag-plan';
 import { planAncestors, waitsRoutedByStep } from './event-wait';
+import { withVariables } from './run-names';
 
 /** What a step reads after a failure an error output handled, on the real compiler and engine, in memory. */
 
@@ -62,7 +63,8 @@ async function run(
   const plan = compileWorkflowIrDag(document(steps, wires), undefined, undefined, errorOutputs);
   const interpreter = new DagInterpreter(provider, undefined, undefined, undefined, model);
   try {
-    const { outputs } = await interpreter.run(plan, { externalUserId: 'u', initialScope: { trigger: {} } });
+    const initialScope = withVariables({ trigger: {} }, { city: 'Dubai', limit: 3 });
+    const { outputs } = await interpreter.run(plan, { externalUserId: 'u', initialScope });
     return { given, outputs, error: null };
   } catch (err) {
     return { given, outputs: {}, error: (err as Error).message };
@@ -111,6 +113,71 @@ describe('what a step reads after a failure its error output handled', () => {
     );
     expect(given.Send).toBeUndefined();
   });
+
+  describe.each(['paths', 'lanes'] as const)(
+    'takes a variable behind a ??, error outputs being %s',
+    (rule) => {
+      const START = step('s', 'Start', '');
+
+      it.each<[string, unknown, unknown]>([
+        ['where a step gave no such value', '{{s.none ?? $vars.city}}', 'Dubai'],
+        ['with its type', '{{s.none ?? $vars.limit}}', 3],
+        ['inside a text', 'To {{s.none ?? $vars.city}}!', 'To Dubai!'],
+        ['behind two in a row', '{{s.none ?? trigger.none ?? $vars.city}}', 'Dubai'],
+        ['in a list', ['{{s.none ?? $vars.city}}', '{{$vars.city}}'], ['Dubai', 'Dubai']],
+        ['in an object', { to: { city: '{{s.none ?? $vars.city}}' } }, { to: { city: 'Dubai' } }],
+        ['only where there is no value', '{{s.text ?? $vars.city}}', "Start's"],
+      ])('%s', async (_says, text, value) => {
+        const { given, error } = await run([START, step('c', 'Send', text)], 's>c', rule);
+        expect(error).toBeNull();
+        expect(given.Send).toEqual([value]);
+      });
+
+      it('where the step it reads failed', async () => {
+        const { given } = await run([FETCH, step('h', 'Tell', '{{a.text ?? $vars.city}}')], 'a!h', rule);
+        expect(given.Tell).toEqual(['Dubai']);
+      });
+
+      it.each(['$vars.city', 'vars$.city'])('and quotes %s as it was written', async (name) => {
+        const unknown = `{{ghost.x ?? ${name}}}`;
+        expect((await run([START, step('c', 'Send', unknown)], 's>c', rule)).error).toBe(
+          `Reference ${unknown} points at unknown step "ghost"`,
+        );
+      });
+
+      it.each(['vars$.city', 'vars$'])('and never one written as %s', async (name) => {
+        const { given, error } = await run(
+          [START, step('c', 'Send', `To {{s.none ?? ${name}}}`)],
+          's>c',
+          rule,
+        );
+        expect([given.Send, error]).toEqual([['To '], null]);
+      });
+
+      it('in an If, a Switch and a loop’s list', async () => {
+        const read = { left: '{{s.none ?? $vars.city}}', op: 'eq', right: 'Dubai' };
+        const { given, error } = await run(
+          [
+            START,
+            ['i', 'Is it Dubai', 'orchestr:if', read],
+            ['w', 'Which', 'orchestr:switch', { cases: [read] }],
+            ['l', 'Each', 'orchestr:loop', { items: '["{{s.none ?? $vars.city}}"]' }],
+            step('y', 'Yes', 'if'),
+            step('n', 'No', 'if'),
+            step('c', 'Case', 'switch'),
+            step('o', 'Other', 'switch'),
+            step('b', 'Round', '{{item}}'),
+          ],
+          's>i i>y i>1>n s>w w>c w>1>o s>l l>b',
+          rule,
+        );
+        expect(given).toMatchObject({ Yes: ['if'], Case: ['switch'], Round: ['Dubai'] });
+        expect(given).not.toHaveProperty('No');
+        expect(given).not.toHaveProperty('Other');
+        expect(error).toBeNull();
+      });
+    },
+  );
 
   it('gives a step that only runs after the failure all of what failed', async () => {
     const { given } = await run([FETCH, step('f', 'Tell', '{{a}}')], 'a!f');

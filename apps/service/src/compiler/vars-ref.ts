@@ -1,6 +1,13 @@
 import { DomainError } from '../common/domain-error';
 import { cutText } from '../common/whole-json';
-import { pieces, readingOf, unreadableText, variableNamed } from '../runtime/reference-grammar';
+import {
+  pieces,
+  readingOf,
+  textInPlan,
+  unreadableText,
+  variableInPlan,
+  variableNamed,
+} from '../runtime/reference-grammar';
 import { findReferences, referencesIn, replaceReferences } from '../runtime/reference-scan';
 import { VARS_NAME } from '../runtime/run-names';
 import { VARS_ROOT } from '../runtime/variable-rules';
@@ -38,10 +45,10 @@ export function variablesIn(value: unknown): string[] {
 
 /** `text` of `step` with each `{{$vars.<name>}}` as the run reads it; one that names no variable is refused. */
 export function readFromRun(text: string, step: { id: string; name: string }): string {
-  return replaceReferences(text, findReferences(text), ({ start, end, content }) => {
+  return replaceReferences(text, findReferences(text), ({ content }) => {
     const alternatives = pieces(content).map((piece) => piece.text.trim());
     const names = variablesOf(content);
-    if (names.every((name) => name === null)) return text.slice(start, end);
+    if (names.every((name) => name === null)) return `{{${textInPlan(content)}}}`;
     const { unreadable } = readingOf(content);
     if (unreadable && !names.includes('')) {
       throw new DomainError(unreadableText(step.name || step.id, content, unreadable), 400, {
@@ -50,7 +57,7 @@ export function readFromRun(text: string, step: { id: string; name: string }): s
       });
     }
     if (!names.includes('')) {
-      return `{{${names.map((name, i) => (name === null ? alternatives[i] : `${VARS_NAME}.${name}`)).join(' ?? ')}}}`;
+      return `{{${names.map((name, i) => (name === null ? alternatives[i] : variableInPlan(name))).join(' ?? ')}}}`;
     }
     const written = content.trim();
     const shown = written.length > LONGEST_SHOWN ? `${cutText(written, LONGEST_SHOWN)}…` : written;

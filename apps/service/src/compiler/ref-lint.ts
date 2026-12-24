@@ -155,7 +155,7 @@ const spacedOut = (text: string): string =>
     .join(' ?? ');
 
 /** Every reference in the values a run fills in for a step, in order. */
-export function writtenIn(values: unknown): Array<Reading & { content: string }> {
+function writtenIn(values: unknown): Array<Reading & { content: string }> {
   return [...referencesIn(values)].map(({ content }) => ({ content, ...readingOf(content) }));
 }
 
