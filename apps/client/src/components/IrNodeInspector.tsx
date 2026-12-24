@@ -4396,6 +4396,23 @@ function AgentTestPanel({
   );
 }
 
+/** The name of workflow `id`, or that it is gone; null while it is asked for, or without an id. Neither when it can't be told. */
+function useWorkflowNamed(id: string | null): { name?: string; gone?: boolean } | null {
+  const [found, setFound] = useState<{ id: string; name?: string; gone?: boolean } | null>(null);
+  useEffect(() => {
+    if (id === null) return;
+    let current = true;
+    api.getWorkflow(id).then(
+      ({ name }) => current && setFound({ id, name }),
+      (e) => current && setFound({ id, gone: api.isWorkflowGone(e, id) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [id]);
+  return found?.id === id ? found : null;
+}
+
 /**
  * Call-workflow node editor: a picker committing `workflow_id`, excluding the current
  * workflow because a workflow can't call itself. Its tool name/description live in the shared
@@ -4439,8 +4456,9 @@ function CallWorkflowEditor({
 
   // Every callable workflow EXCEPT this one — a workflow can't call itself.
   const options = (callable ?? []).filter((w) => w.workflow_id !== currentWorkflowId);
-  // An unknown current id stays selectable, shown raw, rather than being silently dropped.
+  // One that isn't callable stays selectable rather than being silently dropped.
   const known = value === "" || options.some((w) => w.workflow_id === value);
+  const uncallable = useWorkflowNamed(callable === null || known ? null : value);
   const target = options.find((w) => w.workflow_id === value) ?? null;
   const calls = target && stepCallability(target.environments);
 
@@ -4461,7 +4479,7 @@ function CallWorkflowEditor({
             data-testid="call-workflow-picker"
           >
             <option value="">{callable === null ? "Loading workflows…" : "Select a workflow…"}</option>
-            {!known && value !== "" && <option value={value}>{value}</option>}
+            {!known && <option value={value}>{uncallable?.name ?? value}</option>}
             {options.map((w) => {
               const { callable: pickable, note } = stepCallability(w.environments);
               return (
@@ -4486,19 +4504,28 @@ function CallWorkflowEditor({
               {calls.notLive}
             </p>
           )}
-          {!known && value !== "" && callable !== null && (
+          {uncallable && (
             <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
-              This workflow isn&apos;t callable: its live version needs a &quot;Called by another
-              workflow&quot; trigger with a name and description.
+              {uncallable.gone ? (
+                "This workflow was deleted, or you don't have access to it. Select another one."
+              ) : (
+                <>
+                  This workflow can&apos;t be called yet: its live version needs a &quot;Called by another
+                  workflow&quot; trigger with a name and description.{" "}
+                  <Link href={`/workflows/${value}/edit`} target="_blank" className="underline" style={{ color: "inherit" }}>
+                    Open it
+                  </Link>
+                </>
+              )}
             </p>
           )}
         </RetryRegion>
       </div>
 
-      {!error && callable !== null && options.length === 0 && (
+      {!error && callable !== null && options.length === 0 && value === "" && (
         <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          No workflow has declared itself callable yet. Open one, set its trigger to &quot;Called by
-          another workflow&quot;, then publish it.
+          No workflow can be called yet. Open one, set its trigger to &quot;Called by another
+          workflow&quot;, give it a name and description, then publish it.
         </p>
       )}
 

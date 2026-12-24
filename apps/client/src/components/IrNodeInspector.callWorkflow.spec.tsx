@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
@@ -11,6 +11,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listConnections: vi.fn(),
   listTriggerCatalog: vi.fn(),
   listWorkflowsCallableBySteps: vi.fn(),
+  getWorkflow: vi.fn(),
 }));
 
 const { catalogEntryFor } = await import("./NodeCatalogPanel");
@@ -69,6 +70,31 @@ describe("IrNodeInspector: where a step can call a workflow", () => {
     await openCalling("mixed");
     expect(await screen.findByText(/^This step will fail in staging: that workflow's live version there has a Wait for event step/)).toBeInTheDocument();
     expect(screen.getByText("Not live in uat yet, so a run there fails at this step.")).toBeInTheDocument();
+  });
+
+  it("names one that isn't callable, says what it needs and leads to it", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Send receipt" } as api.WorkflowDetailResponse);
+    const picker = await openCalling("lost");
+    expect(await screen.findByRole("option", { name: "Send receipt" })).toBeInTheDocument();
+    expect(picker).toHaveValue("lost");
+    expect(screen.getByText(/^This workflow can't be called yet: its live version needs/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open it" })).toHaveAttribute("href", "/workflows/lost/edit");
+  });
+
+  it("says when the one it calls is gone, and leaves it chosen", async () => {
+    vi.mocked(api.getWorkflow).mockRejectedValue(new api.ApiError("Workflow lost not found", 404));
+    const picker = await openCalling("lost");
+    expect(await screen.findByText("This workflow was deleted, or you don't have access to it. Select another one.")).toBeInTheDocument();
+    expect(picker).toHaveValue("lost");
+    expect(screen.queryByRole("link", { name: "Open it" })).not.toBeInTheDocument();
+  });
+
+  it("says how to make one callable only while none is chosen", async () => {
+    vi.mocked(api.listWorkflowsCallableBySteps).mockResolvedValue({ workflows: [] });
+    await openCalling("");
+    expect(screen.getByText(/^No workflow can be called yet\. Open one/)).toBeInTheDocument();
+    act(() => useWorkflow.getState().updateIrNode("call", { parameters: { workflow_id: "lost" } }));
+    expect(screen.queryByText(/^No workflow can be called yet/)).not.toBeInTheDocument();
   });
 
   it("stays shown on a step that already calls one no environment can call, which says it will fail and why", async () => {
