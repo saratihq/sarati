@@ -90,18 +90,20 @@ describe('app frame (e2e)', () => {
   it('reads many keys in one object about as fast as the same keys in many objects', async () => {
     const keys = (from: number, count: number) =>
       Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${from + i}`, 0]));
+    // In CPU time, the cheapest of three: what a busy machine adds to a request doesn't count.
     const readIn = async (more: object): Promise<number> => {
-      const times: number[] = [];
+      const costs: number[] = [];
       for (let round = 0; round < 3; round += 1) {
-        const start = performance.now();
+        const before = process.cpuUsage();
         const res = await request(app.getHttpServer())
           .post('/api/_test/validated')
           .send({ name: 'x', ...more })
           .expect(201);
-        times.push(performance.now() - start);
+        const { user, system } = process.cpuUsage(before);
+        costs.push(user + system);
         expect(res.body).toEqual({ name: 'x' });
       }
-      return Math.min(...times);
+      return Math.min(...costs);
     };
     const spread = await readIn({ parts: Array.from({ length: 70 }, (_, i) => keys(i * 1000, 1000)) });
     expect(await readIn(keys(0, 70_000))).toBeLessThan(spread * 5);
