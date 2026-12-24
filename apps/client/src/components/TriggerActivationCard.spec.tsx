@@ -51,6 +51,11 @@ const card = (health: TriggerActivationHealth[]) =>
   render(<TriggerActivationCard nodes={nodes} liveVersion={1} hasUnpublished={false} health={health} />);
 
 describe("TriggerActivationCard", () => {
+  it("says when the newest version isn't what is live", () => {
+    render(<TriggerActivationCard nodes={nodes} liveVersion={1} hasUnpublished health={[activation({})]} />);
+    expect(screen.getByText("Live — the newest version isn't published yet")).toBeInTheDocument();
+  });
+
   it("shows a trigger its environment's account holds back as not listening, giving the reason and its fix, never as a failed run", () => {
     card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL, trouble: trouble("not_listening", "account") })]);
 

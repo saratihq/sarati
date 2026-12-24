@@ -24,7 +24,7 @@ function statusOf(
   if (trouble) return { dot: "var(--orchestr-warning)", text: trouble };
   return {
     dot: "var(--orchestr-success)",
-    text: hasUnpublished ? "Live — head has unpublished changes" : "Live",
+    text: hasUnpublished ? "Live — the newest version isn't published yet" : "Live",
   };
 }
 

@@ -1423,7 +1423,7 @@ export default function ActivityFeed({
             );
           })}
           {mainHead && (
-            <Tooltip content="The newest saved version — promote it when it should go live">
+            <Tooltip content="The newest saved version — publish it when it should go live">
               <span
                 className="text-[9px] py-[1px] px-1.5 rounded font-medium uppercase"
                 style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-subtle)" }}
