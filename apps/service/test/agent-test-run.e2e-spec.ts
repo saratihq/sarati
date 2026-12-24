@@ -218,8 +218,8 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     expect(app.get(AgentStepBus).openSessionCount).toBe(0);
   }, 20_000);
 
-  /** Saves and runs the steps `wires` names, each a source, a target and a kind: what the save says, the model is offered and the run does. */
-  const savedAndRun = async (more: object, wires: Array<[string, string, string]>) => {
+  /** The steps `wires` names, each wire a source, a target and a kind. */
+  const documentOf = (more: object, wires: Array<[string, string, string]>) => {
     const { nodes, ...rest } = draftAgentDoc() as { nodes: Array<{ id: string }> };
     const edges = wires.map(([source_node_id, target_node_id, port_type]) => ({
       id: `${source_node_id}-${target_node_id}-${port_type}`,
@@ -231,8 +231,12 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     }));
     const wired = new Set(wires.flatMap(([source, target]) => [source, target]));
     const drawn = [...nodes, { ...nodes.find(({ id }) => id === 'hook')!, ...more }];
-    const workflow_ir = { ...rest, nodes: drawn.filter(({ id }) => wired.has(id)), edges };
-    const saved = await asA(http().post('/api/deploy').send({ workflow_json: workflow_ir })).expect(201);
+    return { ...rest, nodes: drawn.filter(({ id }) => wired.has(id)), edges };
+  };
+  const save = (workflow_json: object) => asA(http().post('/api/deploy').send({ workflow_json }));
+
+  /** What the model is offered in a run of `workflow_ir`, and the steps the run ran. */
+  const runOf = async (workflow_ir: object) => {
     const before = model.requests.length;
     const run = await asA(
       http()
@@ -240,10 +244,17 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
         .send({ workflow_ir, trigger_payload: { message: 'hi' } }),
     ).expect(201);
     return {
-      warnings: saved.body.warnings.map((w: { message: string }) => w.message),
       offered: model.requests.slice(before).map(({ tools }) => tools.map(({ name }) => name)),
       ran: run.body.trace.map(({ node }: { node: string }) => node),
     };
+  };
+
+  /** Saves and runs {@link documentOf}: what the save says and what the run does. */
+  const savedAndRun = async (more: object, wires: Array<[string, string, string]>) => {
+    const workflow_ir = documentOf(more, wires);
+    const saved = await save(workflow_ir).expect(201);
+    const warnings: string[] = saved.body.warnings.map((w: { message: string }) => w.message);
+    return { warnings, ...(await runOf(workflow_ir)) };
   };
 
   it('saves an agent on an error output whose tool is a step of the flow too, and says that a run gives it none', async () => {
@@ -260,7 +271,10 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
       ['agent', 'tool', 'tool'],
     ];
     expect(await savedAndRun(price, wires('tool'))).toEqual({
-      warnings: ['"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.'],
+      warnings: [
+        'When "Get price" fails and its error output has handled it, the run ends there: no other step runs any more. The same goes for every error output here, because of how this workflow is drawn: Agent tool "tool" must be a dedicated node, not one already in the main flow or another branch. Change that, and runs go on.',
+        '"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.',
+      ],
       offered: [[]],
       ran: ['price', 'agent'],
     });
@@ -268,21 +282,18 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     expect([warnings, offered]).toEqual([[], [['lookup']]]);
   }, 20_000);
 
-  it('says of an agent whose tool is the first step that its other tool runs without being asked, as it does', async () => {
+  it('refuses to save an agent whose tool is the first step, whose other tool runs without being asked where it was saved before', async () => {
     const list = { id: 'list', name: 'List', node_type: 'text.concat', parameters: { texts: ['a'] } };
     const flow: Array<[string, string, string]> = [
       ['hook', 'list', 'main'],
       ['list', 'agent', 'main'],
       ['agent', 'tool', 'tool'],
     ];
-    const lost = await savedAndRun(list, [...flow, ['agent', 'list', 'tool']]);
-    expect({ ...lost, ran: lost.ran.sort() }).toEqual({
-      warnings: [
-        '"agent" can\'t use "List": it is a step of the flow too. Give "agent" its own copy. Until then the agent gets none of its tools and "tool" runs without being asked.',
-      ],
-      offered: [[]],
-      ran: ['agent', 'list', 'tool'],
-    });
+    const lost = documentOf(list, [...flow, ['agent', 'list', 'tool']]);
+    const { body } = await save(lost).expect(422);
+    expect(JSON.stringify(body)).toContain('must be a dedicated node');
+    const { offered, ran } = await runOf(lost);
+    expect([offered, ran.sort()]).toEqual([[[]], ['agent', 'list', 'tool']]);
     expect(await savedAndRun(list, flow)).toEqual({
       warnings: [],
       offered: [['lookup']],
