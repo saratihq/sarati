@@ -742,7 +742,7 @@ describe("WorkflowEditPage on a workflow never published", () => {
     render(<WorkflowEditPage />);
 
     expect(
-      await screen.findByText("Editing a draft · saves commit a new version, and it runs on its own once published"),
+      await screen.findByText("Editing a draft · saving makes a new version, which runs on its own once published"),
     ).toBeInTheDocument();
   });
 });

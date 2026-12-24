@@ -294,9 +294,9 @@ export default function WorkflowEditPage() {
               : effectiveFromVersion
               ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
               : !onMain
-              ? `Editing branch ${branchInText} · saves commit to this branch, the live workflow is untouched`
+              ? `Editing branch ${branchInText} · what you save stays on this branch, and what is live doesn't change`
               : liveVersion === null
-              ? "Editing a draft · saves commit a new version, and it runs on its own once published"
+              ? "Editing a draft · saving makes a new version, which runs on its own once published"
               : `Editing main · v${liveVersion} stays live until a newer version is published on the Overview page`}
           </p>
         </div>

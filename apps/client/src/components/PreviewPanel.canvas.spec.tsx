@@ -415,7 +415,7 @@ describe("a step's settings by keyboard", () => {
     await openEditor();
     act(() => step("shape").focus());
     await userEvent.keyboard("{Enter}");
-    act(() => screen.getByRole("button", { name: "Close inspector" }).focus());
+    act(() => screen.getByRole("button", { name: "Close step settings" }).focus());
     await userEvent.keyboard("{Enter}");
 
     await waitFor(() => expect(step("shape")).toHaveFocus());

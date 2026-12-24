@@ -1213,7 +1213,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     if (!onMain) {
       toast.success(
         `${saved} on "${editBranch}"`,
-        "Committed to this branch — merge into main when it's ready to release.",
+        "It stays on this branch until you merge it into main",
       );
     } else {
       toast.success(

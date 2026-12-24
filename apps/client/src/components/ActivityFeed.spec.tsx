@@ -1703,7 +1703,8 @@ describe("ActivityFeed says why a press was refused", () => {
     const dialog = await screen.findByRole("dialog");
 
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(dialog).toHaveTextContent('"lane" merges into "main" as one new version.');
+    expect(dialog).toHaveTextContent('"lane" merges into "main" as one new version. Nothing goes live until a version is published.');
+    expect(dialog).toHaveTextContent("There is no undo. To go back, open the version of main before it and save that again.");
   });
 });
 

@@ -1199,9 +1199,9 @@ export default function ActivityFeed({
       {
         title: "Merge into main?",
         message: branchProtected
-          ? `"${branch}" merges into "main" as one new version. "${branch}" is protected, so it is kept.`
-          : `"${branch}" merges into "main" as one new version. Then "${branch}" is deleted along with its reviews — unless a review of it into "main" is still under way; that review is marked merged and the branch is kept.`,
-        consequence: "Merges cannot be undone — recovery means manually reverting on main.",
+          ? `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. "${branch}" is protected, so it is kept.`
+          : `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. Then "${branch}" is deleted along with its reviews — unless a review of it into "main" is still under way; that review is marked merged and the branch is kept.`,
+        consequence: "There is no undo. To go back, open the version of main before it and save that again.",
         confirmLabel: "Merge",
         landOnCancel: true,
       },
@@ -1213,8 +1213,8 @@ export default function ActivityFeed({
     showConfirm(
       {
         title: "Merge this review?",
-        message: `"${review.source_branch}" merges into "${review.target_branch}" as one new version.`,
-        consequence: "Merges cannot be undone — recovery means manually reverting on the target branch.",
+        message: `"${review.source_branch}" merges into "${review.target_branch}" as one new version. Nothing goes live until a version is published.`,
+        consequence: `There is no undo. To go back, open the version of ${review.target_branch} before it and save that again.`,
         confirmLabel: "Merge",
         landOnCancel: true,
       },
@@ -1377,6 +1377,7 @@ export default function ActivityFeed({
     const displayTags = (v.tags || []).filter((t) => t !== "latest");
     // Every env pointing at this version renders as its own chip, prod included.
     const pointedEnvs = envPointers.filter((p) => p.version_id === v.id);
+    const isLive = pointedEnvs.some((p) => environments?.some((env) => env.is_prod && env.name === p.environment));
     const mainHead = isMain && v.version_number === headVersionNumber;
     const diffOpen = openDiffIds.has(v.id);
     // A branch's first version DOES have a parent — its fork point on the parent branch. The header
@@ -1423,7 +1424,7 @@ export default function ActivityFeed({
             );
           })}
           {mainHead && (
-            <Tooltip content="The newest saved version — publish it when it should go live">
+            <Tooltip content={isLive ? "The newest saved version" : "The newest saved version — publish it when it should go live"}>
               <span
                 className="text-[9px] py-[1px] px-1.5 rounded font-medium uppercase"
                 style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-subtle)" }}

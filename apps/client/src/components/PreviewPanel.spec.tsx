@@ -85,7 +85,7 @@ function openDoc(): void {
   useWorkflow.setState({ workflowId: null, workflowJson: doc, workflowIr: structuredClone(doc) });
 }
 
-const inspector = () => screen.queryByRole("button", { name: "Close inspector" });
+const inspector = () => screen.queryByRole("button", { name: "Close step settings" });
 const catalog = () => screen.queryByRole("textbox", { name: "Search the step catalog" });
 
 async function openInspector(): Promise<void> {
@@ -287,7 +287,7 @@ describe("PreviewPanel side panel", () => {
     expect(inspector()).toBeNull();
 
     await openInspector();
-    await userEvent.click(screen.getByRole("button", { name: "Close inspector" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close step settings" }));
     expect(inspector()).toBeNull();
     expect(screen.getByRole("button", { name: "+ Add step" })).toBeInTheDocument();
   });

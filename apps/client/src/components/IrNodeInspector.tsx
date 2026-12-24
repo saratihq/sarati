@@ -5195,7 +5195,7 @@ export default function IrNodeInspector({
         </div>
         <button
           onClick={onClose}
-          aria-label="Close inspector"
+          aria-label="Close step settings"
           className="bg-transparent border-none p-0 cursor-pointer"
           style={{ color: "var(--orchestr-ink-subtle)" }}
         >
