@@ -441,6 +441,23 @@ wired to fails. Saving still tells you of a wire that isn't followed.
 There is nothing to do. Runs under way finish the old way; a called workflow that the upgrade cuts off starts again
 the new way.
 
+#### One-click Google Calendar and Sheets steps: what changes
+
+This is about you if a workflow uses Google Calendar or Google Sheets through one-click sign-in. With your own Google
+credentials nothing changes.
+
+- **Create event emails nobody** when *Notify guests* is *No one*. *External guests only* isn't possible for a new
+  event there: with guests, the step now fails and says so, instead of emailing all of them. Saving tells you too. And
+  the account's owner is no longer added as a guest.
+- **Create event fails when End is before Start.** It made an event of 30 minutes.
+- **Delete event can't email the guests there,** whatever *Notify guests* says. That hasn't changed, but the run now
+  tells you, unless you chose *No one*.
+- **Update row needs a cell in its range**, such as `Sheet1!A2`. With only a tab's name it added rows at the end; now it
+  fails and says so, and saving tells you. The same goes for whole columns or rows, such as `Sheet1!A:C`. To add rows,
+  use *Add row*.
+- **List calendars gives up to 100 calendars,** not 10.
+- **Update event** still doesn't pass *Notify guests* on. That hasn't changed.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure

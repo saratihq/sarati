@@ -1,4 +1,4 @@
-import { actions } from '@sarati/actions-sdk';
+import { actions, type JsonValue } from '@sarati/actions-sdk';
 
 import { DomainError } from '../common/domain-error';
 
@@ -14,6 +14,10 @@ export interface DirectToolOverride {
   toolSlug: string;
   /** OUR props → the tool's arguments. Pure; nullish props are omitted, and one it can't read is refused with a 400. */
   toArguments(props: Record<string, unknown>): Record<string, unknown>;
+  /** Our props the tool has no argument for, each with what a run says of a value that is lost that way. */
+  lost?: Readonly<Record<string, (value: unknown) => string | null>>;
+  /** How the step fails by what its settings say as written, for whoever saves it; a setting the run fills in is left to the run. */
+  failsAsWritten?(settings: Record<string, unknown>, filledByRun: (value: unknown) => boolean): string | null;
 }
 
 /** Drop nullish values so optional props never reach the tool as null. */
@@ -65,17 +69,57 @@ function emailList(value: unknown): string[] | undefined {
     .filter(Boolean);
 }
 
+/** The value a JSON text stands for, `undefined` when it isn't JSON. */
+function fromJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `attendees` as the SDK action reads them, one address each; text is a JSON list or addresses parted by commas. */
+function guestEmails(value: unknown): string[] | undefined {
+  let guests = value;
+  if (typeof guests === 'string') {
+    const parsed = fromJson(guests);
+    guests = Array.isArray(parsed) ? parsed : emailList(guests);
+  }
+  if (guests === undefined || guests === null) return undefined;
+  try {
+    const emails = actions.calendar.toAttendees(guests as JsonValue).map((guest) => guest.email);
+    return emails.length > 0 ? emails : undefined;
+  } catch {
+    throw new DomainError('Attendees must be a list of email addresses, such as ["ann@example.com"]', 400);
+  }
+}
+
+const SOME_GUESTS_ONLY =
+  'Set Notify guests to "All guests" or "No one": a managed connection can\'t email only some of the guests of a new event';
+
+/** Whether `sendUpdates` is a choice CREATE_EVENT's yes or no can't carry. */
+const emailsSomeOnly = (choice: unknown): boolean =>
+  !['all', 'none'].includes((given(choice) ?? 'all') as string);
+
+/** Whether `attendees` as written names anybody, one it can't read included. */
+function namesGuests(attendees: unknown): boolean {
+  try {
+    return guestEmails(attendees) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+/** `sendUpdates` as CREATE_EVENT's yes or no: a choice of some guests is refused, never widened to all of them. */
+function emailsGuests(choice: unknown, guests: string[] | undefined): boolean {
+  if (guests && emailsSomeOnly(choice)) throw new DomainError(SOME_GUESTS_ONLY, 400);
+  return choice !== 'none';
+}
+
 /** `values` as rows: a flat row (array of cells) becomes one-row 2D; 2D passes through; anything else is refused. */
 function rows2d(value: unknown): unknown[][] | undefined {
   if (value === undefined || value === null) return undefined;
-  let parsed: unknown = value;
-  if (typeof parsed === 'string') {
-    try {
-      parsed = JSON.parse(parsed) as unknown;
-    } catch {
-      parsed = undefined;
-    }
-  }
+  const parsed: unknown = typeof value === 'string' ? fromJson(value) : value;
   if (!Array.isArray(parsed)) {
     throw new DomainError('Values must be a list of rows, such as [["Ann", 3], ["Ben", 5]]', 400);
   }
@@ -83,23 +127,34 @@ function rows2d(value: unknown): unknown[][] | undefined {
   return Array.isArray(parsed[0]) ? (parsed as unknown[][]) : [parsed];
 }
 
-/** `Sheet1!A2:C2` → the BATCH_UPDATE shape: sheet name + first cell (quotes stripped). */
+const NO_FIRST_CELL = 'Range must name the sheet and its first cell, such as Sheet1!A2';
+
+const A_CELL = /^\$?[a-z]+\$?\d+$/i;
+
+/** `Sheet1!A2:C2` → the BATCH_UPDATE shape: sheet name (as Google quotes it) + first cell. Without a cell the tool would add rows, so that is refused. */
 function parseA1(range: unknown): { sheetName?: string; firstCell?: string } {
   if (typeof range !== 'string' || !range) return {};
-  const bang = range.indexOf('!');
-  if (bang < 0) return { sheetName: range.replace(/^'|'$/g, '') };
-  const sheetName = range.slice(0, bang).replace(/^'|'$/g, '');
-  const cells = range.slice(bang + 1);
-  const firstCell = cells.split(':')[0];
-  return { sheetName, ...(firstCell ? { firstCell } : {}) };
+  const bang = range.lastIndexOf('!'); // a tab's name may hold one, a cell can't
+  const written = bang < 0 ? '' : range.slice(0, bang);
+  const quoted = /^'(.+)'$/.exec(written);
+  const sheetName = quoted ? quoted[1]!.replaceAll("''", "'") : written;
+  const firstCell = range
+    .slice(bang + 1)
+    .split(':')[0]!
+    .trim();
+  if (!sheetName || !A_CELL.test(firstCell)) throw new DomainError(NO_FIRST_CELL, 400);
+  return { sheetName, firstCell };
 }
 
-/** RFC3339 start/end → CREATE_EVENT's duration args (omitted when underivable). */
+/** RFC3339 start/end → CREATE_EVENT's duration args: left out without an end, and refused where the tool would make up a length. */
 function eventDuration(start: unknown, end: unknown): Record<string, unknown> {
   if (typeof start !== 'string' || typeof end !== 'string') return {};
   const startMs = Date.parse(start);
   const endMs = Date.parse(end);
-  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return {};
+  if (Number.isNaN(startMs)) return {};
+  if (Number.isNaN(endMs))
+    throw new DomainError('End must be a date and time, such as 2027-03-01T10:00:00Z', 400);
+  if (endMs < startMs) throw new DomainError('End must not be before Start', 400);
   const minutes = Math.round((endMs - startMs) / 60_000);
   return { event_duration_hour: Math.floor(minutes / 60), event_duration_minutes: minutes % 60 };
 }
@@ -203,6 +258,15 @@ const OVERRIDES = new Map<string, DirectToolOverride | null>([
           valueInputOption: p.valueInputOption ?? 'USER_ENTERED',
         });
       },
+      failsAsWritten: ({ range }, filledByRun) => {
+        if (filledByRun(range)) return null;
+        try {
+          parseA1(given(range));
+          return null;
+        } catch {
+          return `fails. ${NO_FIRST_CELL}`;
+        }
+      },
     },
   ],
   [
@@ -238,16 +302,24 @@ const OVERRIDES = new Map<string, DirectToolOverride | null>([
     'calendar.create_google_calendar_event',
     {
       toolSlug: 'GOOGLECALENDAR_CREATE_EVENT',
-      toArguments: (p) =>
-        compact({
+      toArguments: (p) => {
+        const guests = guestEmails(p.attendees);
+        return compact({
           calendar_id: p.calendarId,
           summary: p.title,
           start_datetime: p.start,
           description: p.description,
           location: p.location,
-          attendees: p.attendees,
+          attendees: guests,
+          exclude_organizer: true, // the tool would add the account's owner as a guest
+          send_updates: emailsGuests(p.sendUpdates, guests),
           ...eventDuration(p.start, p.end), // the tool takes a duration, not an end time
-        }),
+        });
+      },
+      failsAsWritten: ({ sendUpdates, attendees }, filledByRun) =>
+        !filledByRun(sendUpdates) && emailsSomeOnly(sendUpdates) && namesGuests(attendees)
+          ? `fails when the event has guests. ${SOME_GUESTS_ONLY}`
+          : null,
     },
   ],
   [
@@ -285,6 +357,28 @@ const OVERRIDES = new Map<string, DirectToolOverride | null>([
           location: p.location,
           description: p.description,
         }),
+    },
+  ],
+  [
+    // The name matcher finds this tool too; listed for the choice it can't be given.
+    'calendar.delete_event',
+    {
+      toolSlug: 'GOOGLECALENDAR_DELETE_EVENT',
+      toArguments: (p) => compact({ calendar_id: p.calendarId, event_id: p.eventId }),
+      lost: {
+        sendUpdates: (choice) =>
+          choice === 'none'
+            ? null
+            : "Notify guests was not passed on: a managed connection can't ask Google to email the guests of a deleted event, so they may not hear of it.",
+      },
+    },
+  ],
+  [
+    'calendar.list_calendars',
+    {
+      toolSlug: 'GOOGLECALENDAR_LIST_CALENDARS',
+      // Google's own page, which the SDK action gets by sending none; the tool's is 10.
+      toArguments: () => ({ max_results: 100 }),
     },
   ],
   [

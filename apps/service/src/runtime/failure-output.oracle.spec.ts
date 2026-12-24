@@ -203,6 +203,7 @@ const FACTS: AuthoringFacts = {
   isTriggerType: () => false,
   offersTrigger: () => true,
   variables: new Set(),
+  oneClick: false,
 };
 
 /** What saving refuses whatever a drawing's error outputs do: a second trigger, and what may not be a tool. */

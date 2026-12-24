@@ -48,6 +48,7 @@ const FACTS: AuthoringFacts = {
   isTriggerType: (type) => type === 'rss.new_item',
   offersTrigger: (type) => OFFERED.has(type),
   variables: new Set(['channel']),
+  oneClick: true,
 };
 
 /** One whose Composio listing failed or ran late: only what is offered without it is decided. */
@@ -59,6 +60,7 @@ const UNLISTED: AuthoringFacts = {
 /** One with no Composio key: likewise, for another reason. */
 const KEYLESS: AuthoringFacts = {
   ...FACTS,
+  oneClick: false,
   offersTrigger: (type) => (OFFERED.has(type) && type !== 'gmail.new_email' ? true : 'no_composio_key'),
 };
 
@@ -2510,5 +2512,68 @@ describe('what a report says of a large document', () => {
       FACTS,
     );
     expect(ref_warnings).toHaveLength(1);
+  });
+});
+
+describe('a setting that a one-click account cannot carry out', () => {
+  const event = { calendarId: 'primary', title: 'S', start: '2027-01-04T10:00:00Z' };
+  const invite = (settings: Record<string, unknown>) =>
+    node({
+      id: 'invite',
+      name: 'Invite',
+      node_type: 'calendar.create_google_calendar_event',
+      parameters: { ...event, ...settings },
+    });
+  const change = (range: unknown) =>
+    node({
+      id: 'fix',
+      name: 'Fix',
+      node_type: 'sheets.update_row',
+      parameters: { spreadsheetId: 'S', range, values: [['x']] },
+    });
+  const said = (step: Record<string, unknown>, facts = FACTS): string[] => {
+    const { errors, warnings } = validateForSave(doc({ nodes: [step] }), facts);
+    expect(errors).toEqual([]);
+    return warnings.filter(({ code }) => code === 'fails_on_one_click').map(({ message }) => message);
+  };
+  const SOME_GUESTS =
+    'On a one-click account, "Invite" fails when the event has guests. Set Notify guests to "All guests" or "No one": a managed connection can\'t email only some of the guests of a new event.';
+  const NO_CELL =
+    'On a one-click account, "Fix" fails. Range must name the sheet and its first cell, such as Sheet1!A2.';
+
+  it.each([[['ann@example.com']], ['ann@example.com'], ['{{trigger.guests}}'], [['{{trigger.guest}}']]])(
+    'is told when a new event for %j is to email only guests from outside',
+    (attendees) => {
+      expect(said(invite({ sendUpdates: 'externalOnly', attendees }))).toEqual([SOME_GUESTS]);
+    },
+  );
+
+  it('is not told of an event without guests, another choice, or one a reference makes', () => {
+    for (const attendees of [undefined, null, '', [], '[]']) {
+      expect(said(invite({ sendUpdates: 'externalOnly', attendees }))).toEqual([]);
+    }
+    for (const sendUpdates of [undefined, null, '', 'all', 'none', '{{trigger.notify}}']) {
+      expect(said(invite({ sendUpdates, attendees: ['ann@example.com'] }))).toEqual([]);
+    }
+  });
+
+  it('is told when a row to update is given without a cell, and not when a reference fills in the range', () => {
+    for (const range of ['Sheet1', 'Sheet1!', 'A2:C2']) expect(said(change(range))).toEqual([NO_CELL]);
+    for (const range of ['Sheet1!A2', "'My tab'!A2:C2", '{{trigger.tab}}', 'Sheet1!{{trigger.cell}}', '']) {
+      expect(said(change(range))).toEqual([]);
+    }
+  });
+
+  it('is not told in a workspace where one-click accounts do not work', () => {
+    expect(said(change('Sheet1'), KEYLESS)).toEqual([]);
+    expect(said(invite({ sendUpdates: 'externalOnly', attendees: ['ann@example.com'] }), KEYLESS)).toEqual(
+      [],
+    );
+  });
+
+  it('is told once while the workflow is edited, whatever the step is called then', () => {
+    const known = warnedOf(doc({ nodes: [change('Sheet1')] }), FACTS);
+    const renamed = verdictSince(known, doc({ nodes: [{ ...change('Sheet1'), name: 'Row' }] }), FACTS);
+    expect(renamed).toMatchObject({ warnings: [], older_warnings: 1 });
   });
 });

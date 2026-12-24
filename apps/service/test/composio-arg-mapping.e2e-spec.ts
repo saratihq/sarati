@@ -237,6 +237,158 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     expect(entry?.warnings?.some((w) => w.includes('totally_unknown_field'))).toBe(true);
   });
 
+  it('(v) a calendar step emails the guests its Notify guests names, and a choice the tool cannot keep creates no event', async () => {
+    const event = {
+      connectionId: calendarConnId,
+      calendarId: 'team',
+      title: 'Review',
+      start: '2027-01-04T10:00:00Z',
+      attendees: ['ann@example.com'],
+    };
+    const create = (sendUpdates?: string) =>
+      testStep('calendar.create_google_calendar_event', {
+        ...event,
+        ...(sendUpdates ? { sendUpdates } : {}),
+      });
+
+    await create().expect(201);
+    await create('none').expect(201);
+    expect(toolCalls.map((call) => call.args)).toEqual([
+      expect.objectContaining({
+        send_updates: true,
+        exclude_organizer: true,
+        attendees: ['ann@example.com'],
+      }),
+      expect.objectContaining({
+        send_updates: false,
+        exclude_organizer: true,
+        attendees: ['ann@example.com'],
+      }),
+    ]);
+
+    toolCalls = [];
+    const res = await create('externalOnly').expect(400);
+    expect(res.body.detail).toContain('Set Notify guests to "All guests" or "No one"');
+    expect(toolCalls).toEqual([]);
+
+    await testStep('calendar.list_calendars', { connectionId: calendarConnId }).expect(201);
+    expect(toolCalls).toEqual([{ tool: 'GOOGLECALENDAR_LIST_CALENDARS', args: { max_results: 100 } }]);
+  });
+
+  it("(vi) a deleted event's guests may not hear of it, and the run says so unless nobody was to", async () => {
+    const event = { connectionId: calendarConnId, calendarId: 'team', eventId: 'e1' };
+    const warned = async (settings: object) => {
+      const { body } = await testStep('calendar.delete_event', { ...event, ...settings }).expect(201);
+      return (body.trace as Array<{ warnings?: string[] }>).flatMap(({ warnings }) => warnings ?? []);
+    };
+    expect(await warned({})).toEqual([expect.stringContaining('Notify guests was not passed on')]);
+    expect(await warned({ sendUpdates: 'none' })).toEqual([]);
+    expect(toolCalls).toEqual(
+      Array(2).fill({
+        tool: 'GOOGLECALENDAR_DELETE_EVENT',
+        args: { calendar_id: 'team', event_id: 'e1' },
+      }),
+    );
+  });
+
+  it('(vii) saving a workflow tells of a setting its step would fail by on a one-click account', async () => {
+    const step = (id: string, name: string, node_type: string, parameters: object, x: number) => ({
+      id,
+      name,
+      node_type,
+      type_version: 1,
+      parameters,
+      position: { x, y: 0 },
+      metadata: {},
+    });
+    const wire = (source_node_id: string, target_node_id: string) => ({
+      id: `${source_node_id}->${target_node_id}`,
+      source_node_id,
+      source_port: 0,
+      target_node_id,
+      target_port: 0,
+      port_type: 'main',
+    });
+    const event = { calendarId: 'team', title: 'Review', start: '2027-01-04T10:00:00Z' };
+    const invite = { ...event, attendees: '{{trigger.guests}}', sendUpdates: 'externalOnly' };
+    const row = { spreadsheetId: 'S', range: 'Sheet1', values: [['x']] };
+    const start = step('start', 'Start', 'orchestr:trigger', {}, 0);
+    const workflow_json = {
+      version: '1.0',
+      name: 'one-click settings',
+      nodes: [
+        { ...start, metadata: { trigger: true } },
+        step('invite', 'Invite', 'calendar.create_google_calendar_event', invite, 200),
+        step('fix', 'Fix', 'sheets.update_row', row, 400),
+      ],
+      edges: [wire('start', 'invite'), wire('invite', 'fix')],
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: {},
+    };
+    const saved = await asA(http().post('/api/deploy').send({ workflow_json })).expect(201);
+    expect(saved.body.warnings).toEqual([
+      expect.objectContaining({
+        code: 'fails_on_one_click',
+        node_id: 'invite',
+        message: expect.stringContaining('"Invite" fails when the event has guests. Set Notify guests to'),
+      }),
+      expect.objectContaining({
+        code: 'fails_on_one_click',
+        node_id: 'fix',
+        message: expect.stringContaining('"Fix" fails. Range must name the sheet and its first cell'),
+      }),
+    ]);
+  });
+
+  it('(ix) a stored Composio key this instance cannot decrypt stops no save, no test run and no page', async () => {
+    const say = (text: string) => ({
+      version: '1.0',
+      name: 'no one-click step',
+      nodes: [
+        {
+          id: 'say',
+          name: 'Say',
+          node_type: 'text.concat',
+          type_version: 1,
+          parameters: { texts: [text], separator: '' },
+          position: { x: 0, y: 0 },
+          metadata: {},
+        },
+      ],
+      edges: [],
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: {},
+    });
+    const ofA = `name = 'composio_api_key' AND user_id = '${userA}'`;
+    const { rows } = await db.query<{ secret: string }>(`SELECT secret FROM platform_secrets WHERE ${ofA}`);
+    const store = (secret: string) =>
+      db.query(`UPDATE platform_secrets SET secret = $1 WHERE ${ofA}`, [secret]);
+    await store(`${rows[0]!.secret.slice(0, -12)}AAAAAAAAAAA=`);
+    try {
+      const made = await asA(
+        http()
+          .post('/api/deploy')
+          .send({ workflow_json: say('one') }),
+      ).expect(201);
+      const at = `/api/workflows/${made.body.workflow_id as string}`;
+      const send = (path: string, body: object) => asA(http().post(path).send(body)).expect(201);
+      await send(`${at}/branches`, { name: 'lane' });
+      const { body: lane } = await asA(http().get(`${at}/branches/lane/head`)).expect(200);
+      await send(`${at}/commit`, {
+        workflow_ir: say('two'),
+        branch: 'lane',
+        base_version_id: lane.head.version_id,
+      });
+      const merged = await send(`${at}/branches/lane/merge`, { target_branch: 'main' });
+      expect(merged.body.status).toBe('merged');
+      const run = await send('/api/runs/from-ir', { workflow_ir: say('three') });
+      expect(run.body.outputs.say).toBe('three');
+      await asA(http().get('/api/templates')).expect(200);
+    } finally {
+      await store(rows[0]!.secret);
+    }
+  });
+
   describe('an emptied field', () => {
     const milestone = { owner: 'acme', repo: 'web', title: 'v2' };
 

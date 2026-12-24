@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
+import { FernetError } from '../common/crypto/fernet';
 import { DomainError } from '../common/domain-error';
+import { ComposioProvider } from '../connections/composio.provider';
 import { type AuthoringFacts, type CatalogFacts, triggerTypesOf } from './author-validation';
 import { variableNames } from '../environments/run-values';
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
@@ -98,6 +100,7 @@ export class ComposeCatalogService {
     private readonly vectorStore: VectorStore,
     private readonly triggerCatalog: TriggerCatalogService,
     private readonly platformKeys: PlatformKeysService,
+    private readonly composio: ComposioProvider,
     @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
@@ -129,19 +132,34 @@ export class ComposeCatalogService {
   async authoringFactsFor(triggerTypes: readonly string[], at: AuthoringScope): Promise<AuthoringFacts> {
     const decided = (type: string): boolean | null => this.triggerCatalog.offeredWithoutComposio(type);
     const asksComposio = triggerTypes.some((type) => decided(type) === null && isAppTriggerType(type));
-    const [live, variables] = await Promise.all([
-      asksComposio ? this.liveTriggerTypes(at) : ('listing_unavailable' as const),
+    const scope = await this.scopeOf(at);
+    const [live, variables, oneClick] = await Promise.all([
+      asksComposio ? this.liveTriggerTypes(scope) : ('listing_unavailable' as const),
       variableNames(this.dataSource.manager, at),
+      this.oneClickWorks(scope),
     ]);
     return {
       ...this.facts(),
       variables,
+      oneClick,
       offersTrigger: (type) => decided(type) ?? (typeof live === 'string' ? live : live.has(type)),
     };
   }
 
-  private async liveTriggerTypes(at: AuthoringScope): Promise<ReadonlySet<string> | UnreadListing> {
-    const scope = await this.scopeOf(at);
+  /** No, too, with a stored key this instance can't decrypt: nothing runs on that one, and it never stops a save. */
+  private async oneClickWorks(scope: PlatformKeyScope | null): Promise<boolean> {
+    if (!scope) return false;
+    try {
+      return await this.composio.isConfigured(scope);
+    } catch (err) {
+      if (err instanceof FernetError) return false;
+      throw err;
+    }
+  }
+
+  private async liveTriggerTypes(
+    scope: PlatformKeyScope | null,
+  ): Promise<ReadonlySet<string> | UnreadListing> {
     return scope ? this.triggerCatalog.liveTypes(scope, TRIGGER_LISTING_WAIT_MS) : 'no_composio_key';
   }
 

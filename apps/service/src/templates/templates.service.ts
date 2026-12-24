@@ -7,7 +7,6 @@ import { isRecord } from '../common/json-util';
 import { admitsTrigger } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import type { EnvConfig } from '../config/env.config';
-import { ConnectionsService } from '../connections/connections.service';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import { ComposioTriggerProvider } from '../providers/composio-trigger.provider';
 import type { UnreadListing } from '../triggers/trigger-catalog.service';
@@ -70,7 +69,6 @@ export class TemplatesService {
   constructor(
     @Inject(TEMPLATES_ROOT) root: string | null,
     private readonly catalog: ComposeCatalogService,
-    private readonly connections: ConnectionsService,
     private readonly platformKeys: PlatformKeysService,
     private readonly composioTriggers: ComposioTriggerProvider,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
@@ -101,7 +99,7 @@ export class TemplatesService {
     };
   }
 
-  // What the caller's workspace offers, asking Composio and the keys only for what some template needs.
+  // What the caller's workspace offers, asking Composio, and for a webhook secret, only where some template needs it.
   private async offerFor(principal: Principal, templates: Template[]): Promise<Offer> {
     const at = { userId: principal.user.id, orgId: principal.activeOrgId };
     const triggerTypes = templates.flatMap((template) =>
@@ -113,7 +111,7 @@ export class TemplatesService {
       templates.some((template) => need(template.needs));
     return {
       offersTrigger: facts.offersTrigger,
-      oneClick: asks((n) => n.needs_one_click) ? await this.connections.managedConfigured(scope) : true,
+      oneClick: facts.oneClick,
       reach: webhookReach(this.config.get('env', { infer: true })),
       verifiesDeliveries: asks((n) => n.needs_webhook_secret)
         ? await this.composioTriggers.verifiesDeliveries(scope)

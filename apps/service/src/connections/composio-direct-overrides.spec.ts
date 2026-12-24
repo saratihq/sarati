@@ -4,8 +4,14 @@ import { actions, createDirectAuth, HttpClient } from '@sarati/actions-sdk';
 import type { HttpMethod, HttpResponse, RequestOptions } from '@sarati/actions-sdk';
 
 import { dataFile } from '../generation/data-dir';
-import { frozenClockArguments, sdkAction } from '../providers/sdk-actions.registry';
+import {
+  composioToolFor,
+  declaredProps,
+  frozenClockArguments,
+  sdkAction,
+} from '../providers/sdk-actions.registry';
 import { directOverride, directOverrideTypes } from './composio-direct-overrides';
+import { fillDeclared } from './composio-tool-mapping';
 import { COMPOSIO_DIRECT_APPS } from './managed-app-rails';
 import { toComposioSlug } from './managed-connections.service';
 
@@ -37,6 +43,7 @@ function sampleValue(type: string, name: string): unknown {
   if (type === 'DATE_TIME') return '2026-07-12T10:00:00Z';
   if (type === 'JSON') return name === 'values' ? [['a', 'b']] : ['a@example.com'];
   if (name === 'range') return 'Sheet1!A2:C2';
+  if (name === 'sendUpdates') return 'all';
   return 'x';
 }
 
@@ -90,14 +97,67 @@ describe('composio-direct-overrides — catalog consistency', () => {
     }
   });
 
-  it("the tool defaults an override relies on are the SDK action's own values", () => {
-    const recorded = (slug: string, name: string): unknown =>
-      (tools.get(slug)!.params[name] as { default?: unknown } | undefined)?.default;
-    // No end time → the tool's default length; the SDK action's is start + 30 minutes.
-    expect(recorded('GOOGLECALENDAR_CREATE_EVENT', 'event_duration_hour')).toBe(0);
-    expect(recorded('GOOGLECALENDAR_CREATE_EVENT', 'event_duration_minutes')).toBe(30);
-    // Gmail's own default, which the SDK action never overrides.
-    expect(recorded('GMAIL_FETCH_EMAILS', 'include_spam_trash')).toBe(false);
+  // Each was compared with the SDK action's request; a new or changed one here is sent by us, or compared too.
+  it("leaves to the tools only the defaults that are the SDK action's own values", () => {
+    const leftToTool: Record<string, Record<string, unknown>> = {};
+    for (const { type } of actions.catalogActions) {
+      const override = directOverride(type);
+      if (!COMPOSIO_DIRECT_APPS.has(type.slice(0, type.indexOf('.'))) || override === null) continue;
+      const slug = override?.toolSlug ?? composioToolFor(type)!.slug;
+      const sent = override?.toArguments(fillDeclared({}, declaredProps(type)).props) ?? {};
+      const defaults = Object.entries(tools.get(slug)!.params as Record<string, { default?: unknown }>)
+        .filter(([name, param]) => !(name in sent) && (param.default ?? null) !== null)
+        .map(([name, param]) => [name, param.default]);
+      if (defaults.length > 0) leftToTool[type] = Object.fromEntries(defaults);
+    }
+    const me = { user_id: 'me' };
+    const plainMail = { ...me, is_html: false, extra_recipients: [], cc: [], bcc: [] };
+    // The last two say how much of a message to fetch, and we ask for ids only.
+    const listing = { ...me, include_spam_trash: false, include_payload: true, verbose: true };
+    expect(leftToTool).toEqual({
+      'gmail.get_profile': me,
+      'gmail.list_messages': listing,
+      'gmail.gmail_search_mail': listing,
+      'gmail.gmail_get_mail': me,
+      'gmail.send_email': plainMail,
+      'gmail.list_labels': me,
+      'gmail.create_draft': plainMail,
+      'sheets.update_row': { includeValuesInResponse: false },
+      'calendar.create_google_calendar_event': {
+        calendar_id: 'primary', // our field is required
+        eventType: 'default',
+        event_duration_hour: 0,
+        event_duration_minutes: 30, // no end: the SDK action ends the event 30 minutes after its start
+        guests_can_modify: false,
+        transparency: 'opaque',
+        visibility: 'default',
+      },
+      'calendar.delete_event': { calendar_id: 'primary' }, // our field is required
+      'calendar.list_calendars': { show_deleted: false, show_hidden: false },
+    });
+  });
+
+  // Known and different: a field listed here does nothing on a managed connection.
+  it('leaves out only these fields of ours', () => {
+    const leftOut: Record<string, string[]> = {};
+    for (const type of directOverrideTypes()) {
+      const override = directOverride(type);
+      if (!override) continue;
+      const { props } = actions.catalogActions.find((a) => a.type === type)!.toManifest();
+      const filled = Object.fromEntries(
+        Object.entries(props).map(([name, prop]) => [name, sampleValue(prop.type, name)]),
+      );
+      const sent = (settings: object): string => JSON.stringify(override.toArguments({ ...settings }));
+      const names = Object.keys(props).filter((name) => {
+        const set = name === 'sendUpdates' ? { ...filled, sendUpdates: 'none' } : filled;
+        return sent(set) === sent({ ...set, [name]: undefined });
+      });
+      if (names.length > 0) leftOut[type] = names;
+    }
+    expect(leftOut).toEqual({
+      'calendar.delete_event': ['sendUpdates'], // the tool has no argument for it; the run says so
+      'calendar.update_event': ['sendUpdates'],
+    });
   });
 
   it('marks the known-unmappable actions as unsupported (never a silently wrong tool)', () => {
@@ -178,6 +238,8 @@ describe('composio-direct-overrides — argument mapping', () => {
       start_datetime: '2026-07-12T10:00:00Z',
       event_duration_hour: 1,
       event_duration_minutes: 30,
+      exclude_organizer: true,
+      send_updates: true,
     });
     // No end → no duration args (the tool's default applies).
     const noEnd = directOverride('calendar.create_google_calendar_event')!.toArguments({
@@ -186,6 +248,109 @@ describe('composio-direct-overrides — argument mapping', () => {
       start: '2026-07-12T10:00:00Z',
     });
     expect(noEnd).not.toHaveProperty('event_duration_hour');
+  });
+
+  it('calendar.create_google_calendar_event refuses an end the tool would replace with a length of its own', () => {
+    const lasting = (end: string) =>
+      directOverride('calendar.create_google_calendar_event')!.toArguments({
+        calendarId: 'primary',
+        title: 'S',
+        start: '2026-07-12T10:00:00Z',
+        end,
+      });
+    expect(lasting('2026-07-12T10:00:00Z')).toMatchObject({
+      event_duration_hour: 0,
+      event_duration_minutes: 0,
+    });
+    expect(() => lasting('2026-07-12T09:00:00Z')).toThrow('End must not be before Start');
+    expect(() => lasting('tomorrow')).toThrow('End must be a date and time');
+  });
+
+  it('calendar.create_google_calendar_event invites and emails whom the SDK action would', async () => {
+    const type = 'calendar.create_google_calendar_event';
+    const event = { calendarId: 'primary', title: 'S', start: '2026-07-12T10:00:00Z' };
+    const guests = ['ann@example.com', { email: 'ben@example.com' }];
+    for (const [sendUpdates, emailed] of [
+      ['all', true],
+      ['none', false],
+    ] as const) {
+      const sdk = await sdkRequest(type, { ...event, attendees: guests, sendUpdates });
+      expect(sdk.query).toEqual({ sendUpdates });
+      expect(sdk.body).toMatchObject({
+        attendees: [{ email: 'ann@example.com' }, { email: 'ben@example.com' }],
+      });
+      expect(directOverride(type)!.toArguments({ ...event, attendees: guests, sendUpdates })).toMatchObject({
+        attendees: ['ann@example.com', 'ben@example.com'],
+        exclude_organizer: true,
+        send_updates: emailed,
+      });
+    }
+  });
+
+  it('calendar.create_google_calendar_event refuses to email only some guests, which the tool cannot, unless there are none', () => {
+    const create = (props: Record<string, unknown>) =>
+      directOverride('calendar.create_google_calendar_event')!.toArguments({
+        calendarId: 'primary',
+        title: 'S',
+        start: '2026-07-12T10:00:00Z',
+        sendUpdates: 'externalOnly',
+        ...props,
+      });
+    expect(() => create({ attendees: ['ann@example.com'] })).toThrow('Set Notify guests to');
+    for (const attendees of [undefined, null, [], '', '[]']) {
+      expect(create({ attendees })).not.toHaveProperty('attendees');
+    }
+  });
+
+  it('calendar.create_google_calendar_event takes guests written as text, and refuses what is no list of addresses', () => {
+    const guestsOf = (attendees: unknown) =>
+      directOverride('calendar.create_google_calendar_event')!.toArguments({ attendees }).attendees;
+    expect(guestsOf('["ann@example.com", {"email": "ben@example.com"}]')).toEqual([
+      'ann@example.com',
+      'ben@example.com',
+    ]);
+    expect(guestsOf('ann@example.com, ben@example.com')).toEqual(['ann@example.com', 'ben@example.com']);
+    for (const wrong of [{ email: 'ann@example.com' }, [7], [{ name: 'Ann' }]]) {
+      expect(() => guestsOf(wrong)).toThrow('Attendees must be a list of email addresses');
+    }
+  });
+
+  it("calendar.list_calendars asks for Google's own page of 100, not the tool's 10", async () => {
+    expect((await sdkRequest('calendar.list_calendars', {})).query).toBeUndefined();
+    expect(directOverride('calendar.list_calendars')!.toArguments({})).toEqual({ max_results: 100 });
+  });
+
+  it('sheets.update_row refuses a range without a cell, where the tool would add rows instead of overwriting', () => {
+    const update = (range: string) =>
+      directOverride('sheets.update_row')!.toArguments({ spreadsheetId: 'S', range, values: [['x']] });
+    for (const range of [
+      'Sheet1',
+      'Sheet1!',
+      'A2:C2',
+      '!A2',
+      'Sheet1!A:C',
+      'Sheet1!2:2',
+      'Sheet1!$A:$C',
+      "'Hey!'",
+    ]) {
+      expect(() => update(range)).toThrow('Range must name the sheet and its first cell');
+    }
+    expect(update('Sheet1!A2')).toMatchObject({ sheet_name: 'Sheet1', first_cell_location: 'A2' });
+  });
+
+  it("sheets.update_row reads a tab's name the way Google writes it into a range", () => {
+    for (const [range, sheet_name, first_cell_location] of [
+      ["'My tab'!A2:C2", 'My tab', 'A2'],
+      ["'Ann''s'!b3", "Ann's", 'b3'],
+      ["Ann's!A2", "Ann's", 'A2'],
+      ["'Hey!'!$A$2:$C$2", 'Hey!', '$A$2'],
+    ]) {
+      const update = directOverride('sheets.update_row')!;
+      expect(update.toArguments({ spreadsheetId: 'S', range, values: [['x']] })).toMatchObject({
+        sheet_name,
+        first_cell_location,
+      });
+    }
   });
 
   it('calendar.google_calendar_get_events sends the SDK request and never leaves a bound to the tool', () => {

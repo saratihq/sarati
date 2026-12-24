@@ -4,13 +4,14 @@ import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compi
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs } from '../compiler/ref-lint';
+import { lintDataRefs, writtenIn } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { cut, nameSaid } from '../common/said';
+import { directOverride } from '../connections/composio-direct-overrides';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
@@ -130,6 +131,8 @@ export interface AuthoringFacts extends CatalogFacts {
   offersTrigger: (nodeType: string) => boolean | UnreadListing;
   /** The names of the variables the workspace has. */
   variables: ReadonlySet<string>;
+  /** Whether one-click (managed) accounts work there: it has a Composio key. */
+  oneClick: boolean;
 }
 
 interface DocNode {
@@ -843,6 +846,19 @@ function timeLimitsNotUsed(nodes: DocNode[]): ValidationError[] {
   });
 }
 
+/** Each step whose settings a one-click account can't carry out, wherever the workspace has those: which account runs it is decided when it runs. */
+function failingOnOneClick(nodes: DocNode[], facts: AuthoringFacts): ValidationError[] {
+  if (!facts.oneClick) return [];
+  return nodes.flatMap((node) => {
+    const fails = directOverride(node.node_type)?.failsAsWritten?.(
+      node.parameters,
+      (setting) => writtenIn(setting).length > 0,
+    );
+    if (!fails) return [];
+    return warnAt([node], 'fails_on_one_click', (name) => `On a one-click account, "${name}" ${fails}.`);
+  });
+}
+
 function warnAt(nodes: DocNode[], code: string, message: (name: string) => string): ValidationError[] {
   return nodes.map((node) => ({
     code,
@@ -1135,7 +1151,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   } else {
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
-    warnings.push(...timeLimitsNotUsed(nodes));
+    warnings.push(...timeLimitsNotUsed(nodes), ...failingOnOneClick(nodes, facts));
     warnings.push(...told.keys());
   }
 
