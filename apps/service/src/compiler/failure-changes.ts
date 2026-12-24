@@ -218,6 +218,25 @@ function handlersIn(today: DagPlan): Map<string, Set<string>> {
   return handlers;
 }
 
+/** A step that fails as well once the failure of `failing` has been handled, reading what that never gave. */
+export interface ReadOfFailed {
+  failing: string;
+  step: string;
+  why: FailedReading;
+}
+
+/**
+ * The steps of `plan` that fail so, its error outputs being paths.
+ * @throws {TooManyWays} as {@link failureChanges} does.
+ */
+export function readsOfFailed(plan: DagPlan, most: number): ReadOfFailed[] {
+  const flow = new Flow(plan, new Effort(most));
+  return flow.steps().flatMap((failing) => {
+    const { fail } = flow.after(failing, new Set(), []) ?? { fail: [] };
+    return fail.map((read) => ({ failing, ...read }));
+  });
+}
+
 /** The wires of an error output that no run of `plan` follows, its error outputs being paths. */
 export function wiresLeftOut(ir: WorkflowIR, plan: DagPlan): LeftOutWire[] {
   if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return [];

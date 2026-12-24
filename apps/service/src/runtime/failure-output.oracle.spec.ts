@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { compileWorkflowIrDag, type ErrorOutputs } from '../compiler/compile-ir-dag';
 import { validateForSave, type AuthoringFacts } from '../compose/author-validation';
 import { drawingFor, drawn, sketch, soundDrawingFor } from './failure-output.drawings.testkit';
@@ -10,7 +11,14 @@ import {
   type Failing,
   type Setting,
 } from './failure-output.engine.testkit';
-import { faultsOf, storyOf, type Drawing, type Story } from './failure-output.oracle.testkit';
+import {
+  type Drawing,
+  type Fault,
+  faultsOf,
+  type Story,
+  storyOf,
+  type Wire,
+} from './failure-output.oracle.testkit';
 
 /**
  * The failure-output rule over drawings written by hand and generated ones: `failure-output.oracle.testkit.ts` says from the
@@ -184,6 +192,8 @@ const REFUSED: [says: string, shape: string, why: string][] = [
   ['an error wire out of a tool', 'T>g:G; g~s; s!h', 'tool'],
   ['an error wire into a tool', 'T>a; a!s; T>g:G; g~s', 'tool'],
   ['a tool wired into its own agent', 'T>g:G; g~s; s>g', 'tool'],
+  ['a tool the flow to its agent begins with', 's:x>g:G; g~s; g~t:x; g!h', 'tool'],
+  ['a tool the round to its agent begins with', 'T>L:L; L*s; s>g:G; g~s; g~t; g!h', 'tool'],
 ];
 
 const FACTS: AuthoringFacts = {
@@ -244,21 +254,57 @@ describe('failure output: what the engine does', () => {
   });
 });
 
+/** Whether a drawing is refused for an agent's tool even without its error outputs and what only they lead to. */
+function toolsTakenAnyway({ steps, wires }: Drawing): boolean {
+  const kinds = new Map(steps.map(({ id, kind }) => [id, kind]));
+  const flow = wires.filter(({ from, output }) =>
+    output === 'tool' ? kinds.get(from) === 'agent' : output === 'normal' && kinds.get(from) !== 'trigger',
+  );
+  const into = (output: Wire['output']): Set<string> =>
+    new Set(
+      [...flow, ...wires.filter((w) => w.output === 'error')]
+        .filter((w) => w.output === output)
+        .map((w) => w.to),
+    );
+  const [ledTo, handlers, tools] = [into('normal'), into('error'), into('tool')];
+  const from = (first: Iterable<string>, not: ReadonlySet<string> = new Set()): Set<string> => {
+    const reached = new Set([...first].filter((id) => !not.has(id)));
+    for (const id of reached)
+      for (const wire of flow) if (wire.from === id && !not.has(wire.to)) reached.add(wire.to);
+    return reached;
+  };
+  const first = steps.map(({ id }) => id).filter((id) => !ledTo.has(id) && !handlers.has(id));
+  const main = from(first.filter((id) => !tools.has(id)));
+  const kept = new Set([...main, ...from(first, from(handlers, main))]);
+  const rest: Drawing = {
+    steps: steps.filter(({ id }) => kept.has(id)),
+    wires: flow.filter(({ from, to }) => kept.has(from) && kept.has(to)),
+  };
+  try {
+    compileWorkflowIrDag(documentOf(rest, settingFor(0, rest, 'nothing')));
+    return false;
+  } catch (err) {
+    return String(err).includes('must be a dedicated node');
+  }
+}
+
 /** Generated drawings that compile with each error output a plan of its own. */
 function* asLanes(taken: (drawing: Drawing) => boolean = () => true): Iterable<[number, Drawing]> {
-  for (const [seed, drawing] of generated()) {
-    if (!taken(drawing)) continue;
-    try {
-      compileWorkflowIrDag(
-        documentOf(drawing, settingFor(seed, drawing, 'nothing')),
-        undefined,
-        undefined,
-        'lanes',
-      );
-    } catch {
-      continue;
-    }
-    yield [seed, drawing];
+  for (const [seed, drawing] of generated())
+    if (taken(drawing) && compilesAsLanes(seed, drawing)) yield [seed, drawing];
+}
+
+function compilesAsLanes(seed: number, drawing: Drawing): boolean {
+  try {
+    compileWorkflowIrDag(
+      documentOf(drawing, settingFor(seed, drawing, 'nothing')),
+      undefined,
+      undefined,
+      'lanes',
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -269,6 +315,20 @@ describe('the plan of a run an earlier version started, and of a drawing whose e
     expect(await brokenOver(asLanes(), 'nothing', 'lanes')).toBe('');
   }, 120_000);
 
+  it('is what a drawing gets whose error outputs can’t be paths, and every drawing that had a plan has one', () => {
+    let kept = 0;
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!compilesAsLanes(seed, drawing)) continue;
+      const document = documentOf(drawing, settingFor(seed, drawing, 'nothing'));
+      const plan = compileForRun(document);
+      const refused = whyNotAsPaths(plan) !== undefined;
+      if (refused) kept += 1;
+      expect(plan).toEqual(compileWorkflowIrDag(document, undefined, undefined, refused ? 'lanes' : 'paths'));
+    }
+    expect(kept).toBeGreaterThan(500);
+  }, 120_000);
+
   it('goes on after a step set to Continue, and hands a tool’s failure to its agent', async () => {
     expect(await brokenOver(asLanes(withoutHandler), 'handled', 'lanes')).toBe('');
   }, 120_000);
@@ -277,6 +337,12 @@ describe('the plan of a run an earlier version started, and of a drawing whose e
     expect(await brokenOver(asLanes(withoutHandler), 'anything', 'lanes')).toBe('');
   }, 120_000);
 });
+
+/** A loop's wire to a step of a loop inside it, which has nothing to do with an error output. */
+const intoALoopInside = ({ steps }: Drawing, { why, wire }: Fault): boolean =>
+  why === 'loop edge' &&
+  wire.output === 'normal' &&
+  ['each', 'while'].includes(steps.find(({ id }) => id === wire.from)!.kind);
 
 describe('failure output: what saving says', () => {
   const OF_AN_ERROR_OUTPUT = /^error_/;
@@ -298,19 +364,32 @@ describe('failure output: what saving says', () => {
     expect([...refused, ...warned]).not.toEqual([]);
   });
 
-  it.failing(
-    'says something of every generated drawing with something wrong',
-    () => {
-      const silent: string[] = [];
-      for (let seed = 0; seed < FEWER; seed++) {
-        const drawing = drawingFor(seed, seed % 2 === 1);
-        const faults = faultsOf(drawing);
-        const { refused, warned } = saved(drawing);
-        if (faults.length > 0 && refused.length + warned.length === 0)
-          silent.push(`seed ${seed} (${faults[0]!.why}): ${sketch(drawing)}`);
-      }
-      expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
-    },
-    180_000,
-  );
+  it('says something of every generated drawing with something wrong', () => {
+    const silent: string[] = [];
+    for (let seed = 0; seed < FEWER; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      const faults = faultsOf(drawing).filter((fault) => !intoALoopInside(drawing, fault));
+      const { refused, warned } = saved(drawing);
+      if (faults.length > 0 && refused.length + warned.length === 0)
+        silent.push(`seed ${seed} (${faults[0]!.why}): ${sketch(drawing)}`);
+    }
+    expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+  }, 180_000);
+
+  it('refuses of the drawings that run only the ones that run without an agent’s tools whatever happens', () => {
+    const wrong: string[] = [];
+    let seen = 0;
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!compilesAsLanes(seed, drawing)) continue;
+      const { refused } = saved(drawing);
+      const isRefused = refused.length > 0;
+      if (isRefused) seen += 1;
+      const others = refused.filter((words) => !words.includes('must be a dedicated node'));
+      if (isRefused !== toolsTakenAnyway(drawing) || others.length > 0)
+        wrong.push(`seed ${seed}: ${sketch(drawing)}: ${refused.join(' ') || 'saved'}`);
+    }
+    expect(wrong.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+    expect(seen).toBeGreaterThan(500);
+  }, 300_000);
 });

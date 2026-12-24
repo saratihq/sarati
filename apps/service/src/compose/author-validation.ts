@@ -1,7 +1,7 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
-import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
-import { wiresLeftOut } from '../compiler/failure-changes';
+import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, toolInTheFlow } from '../compiler/compile-ir-dag';
+import { type ReadOfFailed, readsOfFailed, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
@@ -34,7 +34,7 @@ import {
   NATIVE_TRIGGER_TYPES,
   type UnreadListing,
 } from '../triggers/trigger-catalog.service';
-import { type Astray, type LostTools, lostTools, onlyTools } from './lost-tools';
+import { type Astray, type LostTools, lostTools, onlyTools, toolNoAgentMayHave } from './lost-tools';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
 export const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/;
@@ -511,6 +511,52 @@ function wireWarning(
   return warnAt([source], code, message).map((warning) => [warning, wire]);
 }
 
+/** That a run ends once an error output has handled a failure, where that can't be a path of the flow. */
+function endsOnError(plan: DagPlan, nodes: DocNode[]): Told[] {
+  const reason = whyNotAsPaths(plan);
+  if (reason === undefined) return [];
+  const failing = handledInside(plan);
+  return warnAt(
+    nodes.filter(({ id }) => failing.has(id)).slice(0, 1),
+    'error_outputs_end_the_run',
+    (name) =>
+      `When "${name}" fails and its error output has handled it, the run ends there: no other step runs any more. The same goes for every error output here, because of how this workflow is drawn: ${sentence(errorMessage(reason))} Change that, and runs go on.`,
+  ).map((warning) => [warning, null]);
+}
+
+const sentence = (text: string): string => (text.endsWith('.') ? text : `${text}.`);
+
+/** The steps of a plan that hold the plan of their error output. */
+function handledInside({ nodes }: DagPlan, into = new Set<string>()): Set<string> {
+  for (const node of nodes) {
+    if ('onErrorBranch' in node && node.onErrorBranch) into.add(node.id);
+    for (const child of childPlans(node)) handledInside(child, into);
+  }
+  return into;
+}
+
+const MOST_FOR_A_SAVE = 500_000;
+
+/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave; none where a workflow has too many ways to run to say. */
+function failedReads(plan: DagPlan, nodes: DocNode[]): Told[] {
+  if (whyNotAsPaths(plan) !== undefined) return [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  let reads: ReadOfFailed[];
+  try {
+    reads = readsOfFailed(plan, MOST_FOR_A_SAVE);
+  } catch (err) {
+    if (err instanceof TooManyWays) return [];
+    throw err;
+  }
+  return reads.flatMap(({ failing, step, why }) =>
+    warnAt(
+      [byId.get(step)!],
+      'reads_failed_step',
+      () => `If "${stepName(byId.get(failing)!)}" fails, "${why.by}" fails too. ${why.message}`,
+    ).map((warning): Told => [warning, [failing, why.withFallback]]),
+  );
+}
+
 /** Each wire of an error output that crosses the edge of a loop or leaves a step that has none, which no run follows. */
 function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return wiresOutOfLanes(ir, plan, nodes);
@@ -930,7 +976,7 @@ export function assertSavableSize(ir: Record<string, unknown>): void {
   if (problem) throw refusalOf([problem]);
 }
 
-/** Whether a document may be SAVED: {@link validateAuthoredIr}, the maximum size, and a plan a run can store. A saved version over the maximum size still opens, runs and goes live. */
+/** Whether a document may be SAVED: {@link validateAuthoredIr}, the maximum size, a plan a run can store, and no agent's tool its flow begins with. A saved version past any of these but the first still opens, runs and goes live. */
 export function validateForSave(
   ir: Record<string, unknown>,
   facts: AuthoringFacts,
@@ -944,10 +990,16 @@ function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workf
   // Nothing past the count reads the document.
   if (tooLarge) {
     const unread = { warnings: [], ref_warnings: [], unconfigured_connections: [] };
-    return { report: { valid: false, errors: [tooLarge], ...unread }, plan: null, tooLarge, told: new Map() };
+    return {
+      report: { valid: false, errors: [tooLarge], ...unread },
+      plan: null,
+      tooLarge,
+      toolOfNone: null,
+      told: new Map(),
+    };
   }
   const judged = gate(ir, facts, workflowId);
-  const error = judged.tooLarge ?? (judged.plan && planSizeProblem(judged.plan));
+  const error = judged.tooLarge ?? judged.toolOfNone ?? (judged.plan && planSizeProblem(judged.plan));
   if (!error) return judged;
   const errors = [...judged.report.errors, error];
   return { ...judged, report: { ...judged.report, valid: false, errors } };
@@ -967,6 +1019,8 @@ interface Judged {
   plan: DagPlan | null;
   /** Why it has no plan, when it is only that it came to more than a run may start on: no fault of the document itself. */
   tooLarge: ValidationError | null;
+  /** An agent's tool no new version may have, while a live one runs on without it. */
+  toolOfNone: ValidationError | null;
   told: ReadonlyMap<ValidationError, unknown>;
 }
 
@@ -982,16 +1036,19 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   if (wrongIdIn(ir)) {
     warnings.push(...withoutPosition(nodes));
     const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
-    return { report, plan: null, tooLarge: null, told: new Map() };
+    return { report, plan: null, tooLarge: null, toolOfNone: null, told: new Map() };
   }
   const outcome = compiled(document, workflowId, compileForRun);
   const { plan, problem } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
+  const keptOut = plan && whyNotAsPaths(plan) !== undefined ? toolNoAgentMayHave(plan, lost) : null;
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
+          ...endsOnError(plan, nodes),
           ...wiresNotFollowed(ir, plan, nodes),
+          ...failedReads(plan, nodes),
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
@@ -1019,7 +1076,12 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     ref_warnings: everyRefWarning(ir, facts),
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
-  return { report, plan, tooLarge, told };
+  const [toolOfNone = null] = warnAt(
+    nodes.filter(({ id }) => id === keptOut),
+    'invalid_workflow_structure',
+    toolInTheFlow,
+  );
+  return { report, plan, tooLarge, toolOfNone, told };
 }
 
 /** What each warning a save of a document gives is about, however it is worded: what later edits of the document are judged against. */
