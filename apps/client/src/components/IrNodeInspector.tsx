@@ -1169,8 +1169,13 @@ function ReferencePicker({
   );
 }
 
-function comeIntoView(box: HTMLElement | null): () => void {
+/** The ref of a test's result, which stands below the button and often below the panel's edge. */
+function showResult(box: HTMLElement | null): void {
   box?.scrollIntoView?.({ block: "nearest" });
+}
+
+function comeIntoView(box: HTMLElement | null): () => void {
+  showResult(box);
   return leaveFocusAround(box);
 }
 
@@ -4367,7 +4372,7 @@ function AgentTestPanel({
         </div>
       )}
       {state.phase === "done" && (
-        <div className="mt-1.5">
+        <div ref={showResult} className="mt-1.5">
           <div className="text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
             Answer
           </div>
@@ -4388,6 +4393,8 @@ function AgentTestPanel({
       )}
       {state.phase === "error" && (
         <p
+          ref={showResult}
+          role="alert"
           className="text-[10.5px] m-0 mt-2 p-2 rounded-lg leading-snug break-words"
           style={{
             background: "var(--orchestr-field)",
@@ -5749,7 +5756,7 @@ export default function IrNodeInspector({
             )}
 
             {test.phase === "done" && (
-              <div className="mt-2">
+              <div ref={showResult} className="mt-2">
                 {test.missing.length > 0 && (
                   <p className="text-[10px] m-0 mb-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
                     Empty values were used for {test.missing.map(missingLabel).join(", ")} — test{" "}
@@ -5823,7 +5830,7 @@ export default function IrNodeInspector({
             )}
 
             {test.phase === "error" && (
-              <div className="mt-2">
+              <div ref={showResult} role="alert" className="mt-2">
                 {test.missing.length > 0 && (
                   <p
                     className="text-[10px] m-0 mb-1 leading-snug"

@@ -259,4 +259,27 @@ describe("the Test button while its test runs", () => {
     await waitFor(() => expect(testButton()).not.toHaveAttribute("aria-disabled"));
     expect(testButton()).toHaveFocus();
   });
+
+  it.each([
+    ["result", () => screen.getByTestId("test-step-output")],
+    ["error", () => screen.getByRole("alert")],
+  ])("brings its %s into view", async (kind, box) => {
+    const seen: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this);
+    };
+    try {
+      const service = vi.mocked(fetch).getMockImplementation()!;
+      if (kind === "error")
+        vi.mocked(fetch).mockImplementation((url, init) =>
+          String(url).endsWith("/test-step") ? Promise.resolve(new Response(JSON.stringify({ detail: "No such channel" }), { status: 400 })) : service(url, init),
+        );
+      await open([send("hello")]);
+      await userEvent.click(testButton());
+      await waitFor(() => expect(box()).toBeInTheDocument());
+      expect(seen.some((el) => el.contains(box()))).toBe(true);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
 });
