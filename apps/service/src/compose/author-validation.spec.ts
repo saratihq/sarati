@@ -130,7 +130,12 @@ describe('the one author-time gate', () => {
       expect(report(read)).toMatchObject({ valid: true, ref_warnings: [] });
     }
     const inCode = { node_type: 'orchestr:code', parameters: { code: `return "${single}";` } };
-    expect(report('', inCode)).toMatchObject({ valid: true, ref_warnings: [] });
+    expect(report('', inCode)).toMatchObject({
+      valid: true,
+      ref_warnings: [
+        `"Say" has ${single} in its code, where references are not filled in — write trigger… instead`,
+      ],
+    });
   });
 
   it('refuses a variable with a ?? behind it, as every version has', () => {

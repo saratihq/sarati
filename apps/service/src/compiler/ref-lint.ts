@@ -32,14 +32,17 @@ interface LintNode {
   name: string;
   node_type: string;
   parameters: Record<string, unknown>;
+  /** The values in which a run fills references in. */
+  filled: unknown[];
 }
 
-function lintableNodes(irDoc: Record<string, unknown>): LintNode[] {
+function lintableNodes(irDoc: Record<string, unknown>, steps: ReturnType<typeof valuesFilledIn>): LintNode[] {
   const nodes = irDoc.nodes;
   if (!Array.isArray(nodes)) return [];
+  const filled = new Map<unknown, unknown[]>(steps.map(({ node, values }) => [node, values]));
   return nodes
     .filter(
-      (n): n is Omit<LintNode, 'name'> & { name?: unknown } =>
+      (n): n is Omit<LintNode, 'name' | 'filled'> & { name?: unknown } =>
         n !== null &&
         typeof n === 'object' &&
         typeof (n as LintNode).id === 'string' &&
@@ -47,7 +50,11 @@ function lintableNodes(irDoc: Record<string, unknown>): LintNode[] {
         typeof (n as LintNode).parameters === 'object' &&
         (n as LintNode).parameters !== null,
     )
-    .map((n) => ({ ...n, name: nameSaid(typeof n.name === 'string' && n.name ? n.name : n.id) }));
+    .map((n) => ({
+      ...n,
+      name: nameSaid(typeof n.name === 'string' && n.name ? n.name : n.id),
+      filled: filled.get(n) ?? [],
+    }));
 }
 
 /**
@@ -69,7 +76,8 @@ export function lintDataRefs(
   irDoc: Record<string, unknown>,
   accountRefsWarnedElsewhere: (node: LintNode) => boolean = () => false,
 ): string[] {
-  const nodes = lintableNodes(irDoc);
+  const steps = valuesFilledIn(irDoc);
+  const nodes = lintableNodes(irDoc, steps);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const loopBindings = collectLoopBindings(nodes);
   const leftAsText = varsLeftAsText(irDoc);
@@ -84,9 +92,8 @@ export function lintDataRefs(
     // Trigger parameters configure the trigger; they are never resolved against the run scope.
     if (isTriggerNode(node)) continue;
 
-    const { filled, instructions } = fieldsOf(node);
-    warnings.push(...lintSpacing(node.name, filled, (root) => root !== node.id && isKnown(root)));
-    for (const { ref, root, isFallback } of rootsIn(filled)) {
+    warnings.push(...lintSpacing(node.name, node.filled, (root) => root !== node.id && isKnown(root)));
+    for (const { ref, root, isFallback } of rootsIn(node.filled)) {
       if (!root || root.startsWith('$') || root === TRIGGER_NAME) continue;
       // A root that can be no step's id is not our syntax, but for one behind a `??`.
       if (!isFallback && !ID_SHAPE.test(root)) continue;
@@ -114,9 +121,9 @@ export function lintDataRefs(
       }
     }
 
-    warnings.push(...lintInstructions(node.name, instructions, (root) => root !== node.id && isKnown(root)));
+    warnings.push(...lintAsWritten(node, byId, (root) => root !== node.id && isKnown(root)));
   }
-  return [...warnings, ...lintUnreadable(irDoc)];
+  return [...warnings, ...lintUnreadable(steps)];
 }
 
 /** What each alternative of each reference starts with; a fixed value names nothing. */
@@ -160,8 +167,8 @@ export function writtenIn(values: unknown): Array<Reading & { content: string }>
 }
 
 /** The references whose `??` no run can read, where one fills them in. */
-function lintUnreadable(irDoc: Record<string, unknown>): string[] {
-  return valuesFilledIn(irDoc).flatMap(({ node, values }) => {
+function lintUnreadable(steps: ReturnType<typeof valuesFilledIn>): string[] {
+  return steps.flatMap(({ node, values }) => {
     const found = writtenIn(values).flatMap(({ content, unreadable }) =>
       unreadable ? [unreadableText(nameSaid(node.name || node.id), content, unreadable)] : [],
     );
@@ -169,15 +176,39 @@ function lintUnreadable(irDoc: Record<string, unknown>): string[] {
   });
 }
 
-// Braces around no known name are the author's own text, such as a template the instructions talk about.
-function lintInstructions(name: string, instructions: unknown, isKnown: (root: string) => boolean): string[] {
-  for (const { content } of referencesIn(instructions)) {
-    if (!isKnown(rootOf(content))) continue;
-    return [
-      `"${name}" has {{${content.trim()}}} in its system prompt, where references are not filled in — put it in "Task / user message" instead`,
-    ];
-  }
-  return [];
+/** A step's text that a run takes exactly as it is written, and what to do about a reference in it. */
+const AS_WRITTEN: Record<
+  string,
+  { field: string; called: string; instead: (root: string, step: LintNode | undefined) => string } | undefined
+> = {
+  'orchestr:agent': {
+    field: 'system_prompt',
+    called: 'system prompt',
+    instead: () => 'put it in "Task / user message" instead',
+  },
+  'orchestr:code': { field: 'code', called: 'code', instead: insteadInCode },
+};
+
+// Braces around no known name are the author's own text, such as a template the text talks about.
+function lintAsWritten(
+  node: LintNode,
+  byId: ReadonlyMap<string, LintNode>,
+  isKnown: (root: string) => boolean,
+): string[] {
+  const text = AS_WRITTEN[node.node_type];
+  const meant = text && rootsIn(node.parameters[text.field]).find(({ root }) => isKnown(root));
+  if (!meant) return [];
+  return [
+    `"${node.name}" has {{${cut(meant.ref)}}} in its ${text.called}, where references are not filled in — ${text.instead(meant.root, byId.get(meant.root))}`,
+  ];
+}
+
+function insteadInCode(root: string, step: LintNode | undefined): string {
+  if (step && NO_OUTPUT_TYPES.has(step.node_type))
+    return `"${step.name}" produces no output, so read a step before it`;
+  if (root === TRIGGER_NAME || (step && isTriggerNode(step))) return `write ${TRIGGER_NAME}… instead`;
+  if (root === VARS_ROOT) return `write ${VARS_ROOT}… instead`;
+  return `write steps${/^[A-Za-z_]\w*$/.test(root) ? `.${root}` : `[${JSON.stringify(root)}]`}… instead`;
 }
 
 /** `{{$vars…}}` where a step fills nothing in; an AI step's instructions have a warning of their own. */
@@ -188,13 +219,6 @@ function lintVarsLeft(node: LintNode, ref: string | undefined): string[] {
 }
 
 const rootOf = (ref: string): string => ref.split('.')[0]?.trim() ?? '';
-
-/** A step's fields apart from an AI step's instructions, which go to its model exactly as they are written. */
-function fieldsOf(node: LintNode): { filled: unknown; instructions?: unknown } {
-  if (node.node_type !== 'orchestr:agent') return { filled: node.parameters };
-  const { system_prompt: instructions, ...filled } = node.parameters;
-  return { filled, instructions };
-}
 
 // What to do instead, by step type.
 const ACCOUNT_REF_ELSEWHERE: Record<string, string | undefined> = {

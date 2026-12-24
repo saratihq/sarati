@@ -92,6 +92,33 @@ describe('code node over /api/runs/from-ir (e2e, isolated DB)', () => {
     expect(saved.status).toBe(201);
   });
 
+  it('braces in code stay as written: saving says what to write for a name the workflow has, and only then', async () => {
+    const trigger = irNode('trigger', 'orchestr:trigger', {});
+    const withCode = (code: string) =>
+      ir([trigger, codeNode('calc', { language: 'js', code })], [irEdge('trigger', 'calc')]);
+    const save = async (code: string): Promise<unknown> => {
+      const res = await request(app.getHttpServer())
+        .post('/api/deploy')
+        .send({ workflow_json: withCode(code) })
+        .expect(201);
+      return res.body.ref_warnings;
+    };
+    const ran = async (code: string): Promise<unknown> =>
+      (await runIr(withCode(code), { name: 'ada' }).expect(201)).body.outputs.calc;
+
+    const own = 'return "{{gone.x}}";';
+    expect([await ran(own), await save(own)]).toEqual(['{{gone.x}}', []]);
+    const meant = 'return "{{trigger.name}}";';
+    expect([await ran(meant), await save(meant)]).toEqual([
+      '{{trigger.name}}',
+      [
+        '"calc" has {{trigger.name}} in its code, where references are not filled in — write trigger… instead',
+      ],
+    ]);
+    const asSaid = 'return [trigger.name, steps.trigger.name];';
+    expect([await ran(asSaid), await save(asSaid)]).toEqual([['ada', 'ada'], []]);
+  });
+
   it('TypeScript is type-stripped, not type-checked: a type error compiles and runs as JS', async () => {
     const res = await runTs('loose', 'const n: number = "y"; return { n, kind: typeof n };').expect(201);
     expect(res.body.outputs.loose).toEqual({ n: 'y', kind: 'string' });
