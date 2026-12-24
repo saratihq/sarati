@@ -426,7 +426,8 @@ CREATE TABLE public.runtime_run_steps (
     strikes integer DEFAULT 0 NOT NULL,
     given_up boolean DEFAULT false NOT NULL,
     failed_tries integer DEFAULT 0 NOT NULL,
-    next_try_at timestamp with time zone
+    next_try_at timestamp with time zone,
+    handed_on json
 );
 
 

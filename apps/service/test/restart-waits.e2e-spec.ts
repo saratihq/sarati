@@ -165,76 +165,94 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
     expect((await fetch(url('/api/health'))).ok).toBe(true);
   }, 120_000);
 
-  it('parks the two copies of a handler two failing steps share each on its own step’s topic, and keeps them apart across a crash', async () => {
-    const runKey = `${MOCK_USER_ID}:shared-handler`;
-    const node = (id: string, node_type: string, parameters: Record<string, unknown>) => ({
-      id,
-      name: id,
-      node_type,
-      type_version: 1,
-      parameters,
-      position: { x: 0, y: 0 },
-      metadata: {},
-    });
-    const failing = (id: string) =>
-      node(id, 'orchestr:code', { language: 'js', code: `throw new Error("${id} failed")` });
-    const toHandler = (source: string) => ({
-      id: `${source}->approve`,
-      source_node_id: source,
-      source_port: 0,
-      target_node_id: 'approve',
-      target_port: 0,
-      port_type: 'error',
-    });
-    const workflow_ir = {
-      version: '1.0',
-      name: 'shared handler',
-      description: '',
-      nodes: [
-        failing('a'),
-        failing('b'),
-        node('approve', 'orchestr:wait_for_event', { topic: 'approval', timeout_ms: WINDOW_MS }),
-      ],
-      edges: [toHandler('a'), toHandler('b')],
-      settings: { execution_order: 'v1', extra: {} },
-      metadata: {},
-    };
-    expect((await post('/api/runs/async', { run_id: 'shared-handler', workflow_ir })).status).toBe(201);
-    const routed = [
-      { step_key: 'a#error/approve', delivery_topic: 'orchestr:wait:a#error/approve' },
-      { step_key: 'b#error/approve', delivery_topic: 'orchestr:wait:b#error/approve' },
-    ];
-    const parked = async () =>
-      (
-        await db.query<{ step_key: string; delivery_topic: string }>(
-          `SELECT step_key, delivery_topic FROM runtime_run_steps
-            WHERE run_id = $1 AND waiting_topic = 'approval' AND finished_at IS NULL ORDER BY step_key`,
-          [runKey],
-        )
-      ).rows;
-    await eventually(parked, (rows) => rows.length === 2, 'both copies parked');
-    expect(await parked()).toEqual(routed);
-
-    await crash();
-    await boot();
-    await eventually(parked, (rows) => rows.length === 2, 'both copies parked again');
-    expect(await parked()).toEqual(routed);
-
-    for (const { step_key } of routed) {
-      const decided = await post('/api/runs/shared-handler/events', {
-        topic: 'approval',
-        step_key,
-        payload: { for: step_key },
+  it.each([
+    ['once a handler that two failing steps share', 'shared-handler', ['approve'], []],
+    [
+      'the two copies of it each on its own step’s topic, where the drawing still ends a run once a failure is handled',
+      'copied-handler',
+      ['a#error/approve', 'b#error/approve'],
+      ['approve'],
+    ],
+  ])(
+    'parks %s, and keeps it so across a crash',
+    async (_, runId, stepKeys, leadingBack) => {
+      const runKey = `${MOCK_USER_ID}:${runId}`;
+      const node = (id: string, node_type: string, parameters: Record<string, unknown>) => ({
+        id,
+        name: id,
+        node_type,
+        type_version: 1,
+        parameters,
+        position: { x: 0, y: 0 },
+        metadata: {},
       });
-      expect(decided.status).toBe(200);
-    }
-    await eventually(parked, (rows) => rows.length === 0, 'both copies answered');
-    const answered = await db.query<{ step_key: string; output: unknown }>(
-      `SELECT step_key, output FROM runtime_run_steps WHERE run_id = $1 AND node_id = 'approve' ORDER BY step_key`,
-      [runKey],
-    );
-    expect(answered.rows).toEqual(routed.map(({ step_key }) => ({ step_key, output: { for: step_key } })));
-  }, 120_000);
+      const failing = (id: string) =>
+        node(id, 'orchestr:code', { language: 'js', code: `throw new Error("${id} failed")` });
+      const wire = (source: string, target: string, port_type = 'main') => ({
+        id: `${source}->${target}`,
+        source_node_id: source,
+        source_port: 0,
+        target_node_id: target,
+        target_port: 0,
+        port_type,
+      });
+      const workflow_ir = {
+        version: '1.0',
+        name: 'shared handler',
+        description: '',
+        nodes: [
+          node('look', 'text.concat', { texts: ['x'] }),
+          failing('a'),
+          failing('b'),
+          node('approve', 'orchestr:wait_for_event', { topic: 'approval', timeout_ms: WINDOW_MS }),
+        ],
+        edges: [
+          wire('look', 'a'),
+          wire('a', 'approve', 'error'),
+          wire('b', 'approve', 'error'),
+          ...leadingBack.map((step) => wire(step, 'a')),
+        ],
+        settings: { execution_order: 'v1', extra: {} },
+        metadata: {},
+      };
+      expect((await post('/api/runs/async', { run_id: runId, workflow_ir })).status).toBe(201);
+      const routed = stepKeys.map((step_key) => ({
+        step_key,
+        delivery_topic: `orchestr:wait:${step_key}`,
+      }));
+      const parked = async () =>
+        (
+          await db.query<{ step_key: string; delivery_topic: string }>(
+            `SELECT step_key, delivery_topic FROM runtime_run_steps
+            WHERE run_id = $1 AND waiting_topic = 'approval' AND finished_at IS NULL ORDER BY step_key`,
+            [runKey],
+          )
+        ).rows;
+      await eventually(parked, (rows) => rows.length === stepKeys.length, 'parked');
+      expect(await parked()).toEqual(routed);
+
+      await crash();
+      await boot();
+      await eventually(parked, (rows) => rows.length === stepKeys.length, 'parked again');
+      expect(await parked()).toEqual(routed);
+
+      for (const { step_key } of routed) {
+        const decided = await post(`/api/runs/${runId}/events`, {
+          topic: 'approval',
+          step_key,
+          payload: { for: step_key },
+        });
+        expect(decided.status).toBe(200);
+      }
+      await eventually(parked, (rows) => rows.length === 0, 'answered');
+      const answered = await db.query<{ step_key: string; output: unknown }>(
+        `SELECT step_key, output FROM runtime_run_steps WHERE run_id = $1 AND node_id = 'approve' ORDER BY step_key`,
+        [runKey],
+      );
+      expect(answered.rows).toEqual(routed.map(({ step_key }) => ({ step_key, output: { for: step_key } })));
+    },
+    120_000,
+  );
 
   it('keeps when a wait ended across a crash and its replay, so recovery never restarts the run’s time in flight', async () => {
     const runKey = `${MOCK_USER_ID}:clock`;

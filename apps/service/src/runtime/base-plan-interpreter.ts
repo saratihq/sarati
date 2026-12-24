@@ -673,7 +673,7 @@ export abstract class BasePlanInterpreter {
       const captured = { ...(partial ?? {}), ...ctx.held.hold(stepKey, failure) };
       scope[node.id] = captured;
       this.traced(ctx, stepKey, node.id, captured);
-      if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
+      if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey, captured);
       // The error output WINS over `onError`: never both ways.
       await onFailure?.take();
       if (onFailure?.endsRun) throw new ErrorLaneHalt();

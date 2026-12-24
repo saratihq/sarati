@@ -198,8 +198,8 @@ export interface RunRecorder {
     pinned?: boolean,
   ): Promise<void>;
   stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
-  /** Flag an errored step as tolerated (continue-on-fail) — the run went on. */
-  stepContinued(scopedRunId: string, stepKey: string): Promise<void>;
+  /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
+  stepContinued(scopedRunId: string, stepKey: string, handedOn: unknown): Promise<void>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
   /** Record a failed try of a step: how long until its next one, or its error where it has none left. */
@@ -478,7 +478,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
        VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
-       DO UPDATE SET status = 'running', pinned = $6, continued = false, begun_in = CASE WHEN s.given_up THEN s.begun_in ELSE $7 END,
+       DO UPDATE SET status = 'running', pinned = $6, continued = false, handed_on = NULL, begun_in = CASE WHEN s.given_up THEN s.begun_in ELSE $7 END,
                      error = CASE WHEN s.status = 'running' THEN s.error END,
                      failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END,
                      next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END`,
@@ -518,12 +518,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
-  async stepContinued(scopedRunId: string, stepKey: string): Promise<void> {
+  async stepContinued(scopedRunId: string, stepKey: string, handedOn: unknown): Promise<void> {
     // The row already carries status='error' from stepFinished; this flags it as tolerated
     // so the runs panel shows "errored, continued" rather than a halt.
     await this.write('stepContinued', scopedRunId, [
-      `UPDATE runtime_run_steps SET continued = true WHERE run_id = $1 AND step_key = $2`,
-      [scopedRunId, stepKey],
+      `UPDATE runtime_run_steps SET continued = true, handed_on = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey, cappedJson(handedOn)],
     ]);
   }
 

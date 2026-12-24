@@ -82,16 +82,17 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     await recorder.stepWarnings('r-text', 'one', [sent]);
     await recorder.stepFinished('r-text', 'one', { [sent]: sent }, null);
     await recorder.stepFinished('r-text', 'two', null, sent);
+    await recorder.stepContinued('r-text', 'two', { text: sent, error: { message: sent } });
     await recorder.stepTryFailed('r-text', 'three', 1, { error: sent });
     await recorder.runFinished('r-text', { one: sent }, sent);
 
     const { rows: steps } = await db.query(
-      `SELECT step_key, output, warnings, error, output -> 'none' AS o, warnings -> 'none' AS w
+      `SELECT step_key, output, warnings, error, handed_on, output -> 'none' AS o, warnings -> 'none' AS w, handed_on -> 'none' AS h
          FROM runtime_run_steps WHERE run_id = 'r-text' ORDER BY started_at`,
     );
     expect(steps).toMatchObject([
       { step_key: 'one', output: { [kept]: kept }, warnings: [kept], error: null },
-      { step_key: 'two', error: kept },
+      { step_key: 'two', error: kept, handed_on: { text: kept, error: { message: kept } } },
       { step_key: 'three', error: kept },
     ]);
     const { rows: runs } = await db.query(
@@ -99,6 +100,13 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     );
     expect(runs).toMatchObject([{ status: 'error', outputs: { one: kept }, error: kept }]);
     expect(JSON.stringify(runs[0])).toContain(kept);
+
+    await recorder.stepStarted('r-text', 'two', 'two', 'action');
+    const again = await db.query(
+      `SELECT continued, handed_on FROM runtime_run_steps WHERE run_id = 'r-text' AND step_key = 'two'`,
+    );
+    expect(again.rows).toEqual([{ continued: false, handed_on: null }]);
+    await recorder.stepFinished('r-text', 'two', null, sent);
 
     await recorder.stepStarted('r-text', 'four', 'four', 'action');
     await recorder.stepFinished('r-text', 'four', null, sent);

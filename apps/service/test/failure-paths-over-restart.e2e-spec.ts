@@ -47,6 +47,15 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
     return Object.fromEntries(rows.map(({ step_key, status }) => [step_key, status]));
   };
 
+  /** What the steps after it read of each failed step its run went on from. */
+  const handedOn = async (runId: string): Promise<unknown[]> => {
+    const { rows } = await db.query<{ step_key: string; handed_on: unknown }>(
+      `SELECT step_key, handed_on FROM runtime_run_steps WHERE run_id = $1 AND handed_on IS NOT NULL ORDER BY step_key`,
+      [`${MOCK_USER_ID}:${runId}`],
+    );
+    return rows.map(({ step_key, handed_on }) => [step_key, handed_on]);
+  };
+
   const parked = (runId: string) =>
     until(async () => {
       const { rows } = await db.query(
@@ -184,7 +193,11 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       send: 'completed',
       say: 'completed',
     });
-    expect((await run('paths')).outputs).toMatchObject({ say: '200 ok' });
+    const { outputs } = await run('paths');
+    expect(outputs).toMatchObject({ say: '200 ok' });
+    expect(await handedOn('paths')).toEqual([
+      ['ask', { error: { message: expect.stringContaining('500') }, __errored: true }],
+    ]);
   }, 240_000);
 
   it('ends with the steps of its own that an error output has in a run an earlier release started', async () => {
