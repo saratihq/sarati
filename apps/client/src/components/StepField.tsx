@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
 /** What ties a control to its field: the visible name points at `id`, the notes under it are its description. */
@@ -107,11 +107,12 @@ export function FieldWords(props: ComponentProps<"label">) {
 }
 
 /** A hint or an error under a field, read with it. */
-export function FieldNote(props: ComponentProps<"p">) {
+export function FieldNote({ ref, ...props }: ComponentProps<"p">) {
   const id = useId();
   const note = useRef<HTMLParagraphElement>(null);
   const { belongs } = useContext(Field);
   useLayoutEffect(() => (note.current ? belongs(note.current) : undefined), [belongs]);
+  useImperativeHandle(ref, () => note.current!, []);
   return <p ref={note} id={id} {...props} />;
 }
 

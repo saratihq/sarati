@@ -165,6 +165,30 @@ describe("IrNodeInspector: what is said under a field is read with it", () => {
     expect(box).toHaveAccessibleDescription("Not valid JSON yet. The last valid value is still in use.");
   });
 
+  it("why a test of the agent failed, which comes into view too, but not what it answered", async () => {
+    const shown: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this);
+    };
+    const test = vi.spyOn(api, "testAgentStep").mockRejectedValueOnce(new Error("No key for Claude."));
+    try {
+      await open("orchestr:agent", { input: "Hi" });
+      const task = screen.getByRole("textbox", { name: "Test this agent" });
+      await userEvent.type(task, "{Enter}");
+      const failure = await screen.findByTestId("agent-test-error");
+
+      expect(task).toHaveAccessibleDescription(expect.stringMatching(/No key for Claude\.$/));
+      expect(shown).toContain(failure);
+
+      test.mockResolvedValueOnce({ outputs: { step: { text: "A long answer" } } } as unknown as Awaited<ReturnType<typeof api.testAgentStep>>);
+      await userEvent.type(task, "{Enter}");
+      expect(await screen.findByTestId("agent-test-answer")).toHaveTextContent("A long answer");
+      expect(task).toHaveAccessibleDescription(expect.not.stringMatching(/A long answer|No key/));
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
   it("a condition without a value to test, with that value and no other", async () => {
     await open("orchestr:if", { left: "", op: "eq", right: "b" });
 

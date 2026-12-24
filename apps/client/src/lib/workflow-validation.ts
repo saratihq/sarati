@@ -74,7 +74,7 @@ function nodeTypeMissing(node: IrNodeShape, nodeName: string): MissingField[] {
     if (params.mode === "while") {
       const condition = (params.condition ?? {}) as Record<string, unknown>;
       if (isEmpty(condition.left)) {
-        add("condition", "Condition", `${nodeName}: set the condition the loop repeats while true.`);
+        add("condition", "Left", `${nodeName}: set the condition the loop repeats while true.`);
       }
       // The infinite-loop guard: the service rejects a missing / ≤0 / non-integer cap.
       const cap = params.max_iterations;
@@ -94,7 +94,7 @@ function nodeTypeMissing(node: IrNodeShape, nodeName: string): MissingField[] {
         const which = `${nodeName}: case ${i + 1}`;
         if (isEmpty(c.left)) add(`cases.${i}.left`, `Case ${i + 1} left`, `${which} needs a value to test.`);
         // The engine drops `right` for the unary ops, so require it only for binary ones.
-        if (isEmpty(c.op)) add(`cases.${i}.op`, `Case ${i + 1} op`, `${which} needs an operator.`);
+        if (isEmpty(c.op)) add(`cases.${i}.op`, `Case ${i + 1} operator`, `${which} needs an operator.`);
         else if (!opDropsRight(String(c.op)) && isEmpty(c.right)) {
           add(`cases.${i}.right`, `Case ${i + 1} right`, `${which} needs a value to compare against.`);
         }

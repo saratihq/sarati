@@ -4233,7 +4233,7 @@ function AgentTestPanel({
           <div className="text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
             Answer
           </div>
-          <FieldNote
+          <p
             className="text-[11px] m-0 p-2 rounded-lg whitespace-pre-wrap break-words"
             style={{
               background: "var(--orchestr-field)",
@@ -4245,7 +4245,7 @@ function AgentTestPanel({
             data-testid="agent-test-answer"
           >
             {state.answer || "(the agent returned no text)"}
-          </FieldNote>
+          </p>
         </div>
       )}
       {state.phase === "error" && (
