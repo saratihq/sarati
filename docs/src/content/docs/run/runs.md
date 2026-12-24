@@ -326,6 +326,7 @@ there to fail then. The email says since when, and what puts it right:
 |---|---|
 | The environment's account is gone or no longer active, and the trigger starts nothing | After an hour |
 | The account of a one-click trigger is no longer active, and its app has sent nothing since | After an hour |
+| Composio has paused a one-click trigger whose account still works | After an hour |
 | The live version can't run | After an hour |
 | The app says no to the trigger, or it can't be set up as it is | After an hour of tries |
 | The app doesn't answer, is out of order or asks for fewer requests | Once no check has worked for 24 hours |

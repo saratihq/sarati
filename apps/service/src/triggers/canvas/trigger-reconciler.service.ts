@@ -1077,7 +1077,8 @@ export class TriggerReconcilerService {
         where: { id: activationId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!row) return;
+      // In a pause's place, a renewal's failure would be cleared by the next one that works, and the pause isn't over by that.
+      if (!row || (during === 'set_up' && faultOf(row)?.during === 'pause')) return;
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: activationId },
@@ -1229,16 +1230,18 @@ function describeRow(
     row.webhookUrl = desired.webhookUrl;
   }
   row.held = held;
-  if (refusal) Object.assign(row, failedAt(row, refusal));
+  const paused = held && faultOf(row)?.during === 'pause';
+  if (refusal) Object.assign(row, failedAt(row, paused ? { ...refusal, during: 'pause' } : refusal));
   else if (desired.paused || !outlivesUpdate(row, cursorAction === 'reset' && !held))
     Object.assign(row, WORKED);
   row.updatedAt = now();
 }
 
-// A failed set-up or check stands until another answers it, whatever version is live, and so does an earlier release's error where the trigger is now `setUp`; one put right by another version or account goes with it.
+// A failed set-up or check stands until another answers it, whatever version is live, and so does an earlier release's error where the trigger is now `setUp`; one put right by another version or account goes with it, and so does a pause of what is set up anew.
 function outlivesUpdate(row: RuntimeTriggerActivationEntity, setUp: boolean): boolean {
   const fault = faultOf(row);
   if (fault === null) return setUp;
+  if (fault.during === 'pause') return fault.cause === 'refused' && !setUp;
   return fault.cause !== 'version' && (fault.during === 'set_up' || fault.during === 'check');
 }
 

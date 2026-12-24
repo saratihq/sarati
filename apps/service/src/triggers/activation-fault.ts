@@ -2,8 +2,8 @@ import type { RuntimeTriggerActivationEntity } from '../database/entities/runtim
 import { now } from '../database/ids';
 import { recordedWorkspaceRunLimit } from '../entitlements/run-limits';
 
-/** What was under way when a trigger failed (persisted). */
-export type FaultMoment = 'slot' | 'set_up' | 'check' | 'call' | 'event' | 'delete';
+/** What was under way when a trigger failed (persisted); `pause` is Composio having paused it. */
+export type FaultMoment = 'slot' | 'set_up' | 'check' | 'call' | 'event' | 'delete' | 'pause';
 
 /** Why a trigger failed (persisted): it was never given an account, the one it had is gone or can't serve it, its live version can't run, the app or the trigger's own settings say no, something that may pass by itself, or no room for its runs. */
 export type FaultCause = 'unassigned' | 'account' | 'version' | 'refused' | 'passing' | 'no_room';
@@ -32,14 +32,15 @@ export interface Failure {
 }
 
 type FailingRow = Pick<RuntimeTriggerActivationEntity, 'lastError' | 'fault' | 'lastPolledAt' | 'updatedAt'>;
-type Outcome = Pick<RuntimeTriggerActivationEntity, 'lastError' | 'fault'>;
+/** What an activation holds of a failure, or of none. */
+export type ActivationOutcome = Pick<RuntimeTriggerActivationEntity, 'lastError' | 'fault'>;
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 /** Twice what lies between two tries of the slowest, a set-up the sweep makes again. */
 const LONGEST_GAP_MS = HOUR_MS / 2;
 /** What an activation holds once something of it worked. */
-export const WORKED: Readonly<Outcome> = { lastError: null, fault: null };
+export const WORKED: Readonly<ActivationOutcome> = { lastError: null, fault: null };
 
 /** What a row's error is of; null when it has none, or one an earlier release wrote. */
 export function faultOf(row: Pick<FailingRow, 'lastError' | 'fault'>): ActivationFault | null {
@@ -52,7 +53,7 @@ export function hasUnknownError(row: Pick<FailingRow, 'lastError' | 'fault'>): b
 }
 
 /** What an activation holds once it failed at `at`: the error, and what it is of, since when. */
-export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): Outcome {
+export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): ActivationOutcome {
   const { during, cause, reason } = failure;
   const known = faultOf(row);
   const before = known && startsNothing(known) && startsNothing(failure) ? known : null;
@@ -72,6 +73,15 @@ export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): O
     refused_ms: mayPass(cause) || !before || mayPass(before.cause) ? 0 : before.refused_ms + gap,
   };
   return { lastError: reason, fault };
+}
+
+/** What an activation holds once Composio runs its trigger again: one held for its account stays held. */
+export function pauseEnded(row: Pick<FailingRow, 'lastError' | 'fault'>): ActivationOutcome {
+  const fault = faultOf(row);
+  if (fault?.during !== 'pause') return { lastError: row.lastError, fault: row.fault };
+  return fault.cause === 'account'
+    ? { lastError: row.lastError, fault: { ...fault, during: 'slot' } }
+    : WORKED;
 }
 
 /** Whether the trigger starts no run while it holds: not so of a failed event, which says nothing of the next one, nor of a failed delete. */

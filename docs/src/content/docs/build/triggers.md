@@ -292,6 +292,12 @@ another version. A trigger that listens to an app and whose live version can't r
 trigger is failing** until another version is live. So does one from a one-click app that the app no longer lets Sarati
 renew, until it can be set up there again.
 
+Composio pauses a one-click trigger when its account expires. Sarati looks every fifteen minutes. If the account
+has expired, it reads as expired everywhere, and the overview reads **Not listening** until you connect it again
+and assign it. If the account still works, Sarati first tries to set the trigger up again. If that doesn't
+help, the overview reads **Live, but its trigger is failing** until Composio runs the trigger again. Events from
+the time in between are not caught up.
+
 Calls turned away for a wrong signature don't show here, as anybody who knows the address can send them.
 
 [You're emailed](/run/runs/#when-its-trigger-stops-working) when a trigger goes on not working.

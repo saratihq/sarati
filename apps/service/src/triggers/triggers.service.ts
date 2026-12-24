@@ -13,6 +13,7 @@ import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { ShuttingDown } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
+import type { ListedTriggerInstance } from '../connections/composio.provider';
 import { ConnectionsService } from '../connections/connections.service';
 import { isIdShape, nameBasedId, newId, now } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
@@ -29,7 +30,7 @@ import { isValueMissing } from '../environments/run-values';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
 import { failureOf, VersionCannotRun } from './activation-failure';
-import { failedAt, faultOf, WORKED } from './activation-fault';
+import { failedAt, faultOf, pauseEnded, WORKED } from './activation-fault';
 import {
   type ActivationHealth,
   LEFT_OUT_KEY,
@@ -43,6 +44,7 @@ import { ifActivationUnlocked, onLockConnection } from './activation-lock';
 import { heldByLiveActivation, ifNoneIsSetUp, inTurn, type LockConnection } from './composio-account-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore, HeldWritesStore } from './activation-store';
 import { actualOf, holdsTrigger, triggerOf } from './canvas/activation-row';
+import { afterFinding, ComposioPauseService } from './composio-pause.service';
 import { type ActivationKind, applyFinished, triggerPropsOf } from './canvas/trigger-activation';
 import { firesWhileHeld, heldBackBySlot } from './canvas/trigger-kind';
 import { servedWebhookUrl } from './canvas/webhook-url';
@@ -178,6 +180,7 @@ export class TriggersService implements OnModuleInit {
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly signals: TriggerSignalsService,
+    private readonly pauses: ComposioPauseService,
   ) {}
 
   onModuleInit(): void {
@@ -565,7 +568,7 @@ export class TriggersService implements OnModuleInit {
     try {
       await this.writeOverAsRead(row.id, (current) => {
         const outcome = failure ? failedAt(current, failure) : WORKED;
-        const { lastError, fault } = heldBack(current) ? current : outcome;
+        const { lastError, fault } = heldBack(current) ? pauseEnded(current) : outcome;
         return { lastPolledAt: now(), lastError, fault };
       });
     } catch (err) {
@@ -701,8 +704,9 @@ export class TriggersService implements OnModuleInit {
   }
 
   private async reapScope(scope: PlatformKeyScope, signal: AbortSignal | undefined): Promise<void> {
-    const live = await this.composioTriggers.listActiveInstances(scope);
-    if (live.length === 0) return;
+    const listedAt = now();
+    const live = await this.composioTriggers.listInstances(scope);
+    if (!live?.length) return;
     const held = await this.connections.heldComposioAccounts();
     const ours = live
       .filter((instance) => instance.connectedAccountId !== null && held.has(instance.connectedAccountId))
@@ -713,6 +717,7 @@ export class TriggersService implements OnModuleInit {
     });
     const referenced = new Set<string>();
     for (const row of rows) if (row.composioTriggerInstanceId) referenced.add(row.composioTriggerInstanceId);
+    await this.notePauses(scope, live, rows, listedAt, signal);
     const orphans = ours.filter((id) => !referenced.has(id));
     const priorCandidates = this.composioOrphanCandidates;
     for (const id of orphans) this.nextComposioOrphanCandidates.add(id);
@@ -735,6 +740,39 @@ export class TriggersService implements OnModuleInit {
       });
     });
     if (reaped > 0) this.logger.log(`composio orphan reaper: deleted ${reaped} orphaned trigger instance(s)`);
+  }
+
+  /** Record on each of `rows` whether Composio, by its list `live` read at `listedAt`, paused its trigger or runs it again. Never throws. */
+  private async notePauses(
+    scope: PlatformKeyScope,
+    live: readonly ListedTriggerInstance[],
+    rows: readonly RuntimeTriggerActivationEntity[],
+    listedAt: Date,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    try {
+      const project = this.platformKeys.composioPartition(scope);
+      const found = await this.pauses.findings(project, live, rows, signal);
+      const causes = new Map(live.map(({ id, pause }) => [id, pause?.cause]));
+      for (const { id, workflowId, held, composioTriggerInstanceId: instance } of rows) {
+        const finding = found.get(id);
+        if (signal?.aborted) return;
+        if (!finding || !instance) continue;
+        // The account's new state holds the trigger, by a queued reconcile that may not have run yet.
+        if (finding === 'account_ended' && !held) await this.signals.reconcileNow(workflowId);
+        const noted = await this.writeOverAsRead(id, (current) => {
+          if (current.paused || current.composioTriggerInstanceId !== instance) return null;
+          const outcome = afterFinding(current, finding, listedAt, heldBack(current));
+          return outcome && { lastPolledAt: current.lastPolledAt, ...outcome };
+        });
+        if (!noted) continue;
+        const said =
+          finding === 'running' ? 'runs again' : `is paused (${causes.get(instance) ?? 'no cause'})`;
+        this.logger.warn(`activation ${id}: its trigger ${instance} at Composio ${said}`);
+      }
+    } catch (err) {
+      this.logger.warn(`the triggers Composio paused were not looked at: ${errorMessage(err)}`);
+    }
   }
 
   /** Delete the orphans `ids` of one Composio account in turn, letting go of it in between, and answer how many; an account somebody is setting up on is left for the next pass. Never throws. */
@@ -1058,13 +1096,13 @@ export class TriggersService implements OnModuleInit {
     }
   }
 
-  // Writes what `outcomeOf` answers only over the row as read (its xmin), read again whenever another write lands first, so a hold's reason stands; null leaves the row as it is.
+  // Writes what `outcomeOf` answers only over the row as read (its xmin), read again whenever another write lands first, so a hold's reason stands; null leaves the row as it is, answered with false.
   private async writeOverAsRead(
     activationId: string,
     outcomeOf: (
       current: RuntimeTriggerActivationEntity,
     ) => Pick<RuntimeTriggerActivationEntity, 'lastPolledAt' | 'lastError' | 'fault'> | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const em = this.dataSource.manager;
     let written = 0;
     while (written === 0) {
@@ -1076,7 +1114,7 @@ export class TriggersService implements OnModuleInit {
       const current =
         read && (await em.findOne(RuntimeTriggerActivationEntity, { where: { id: activationId } }));
       const outcome = current && outcomeOf(current);
-      if (!outcome) return;
+      if (!outcome) return false;
       written = await rawMutate(
         em,
         `UPDATE runtime_trigger_activations SET last_polled_at = $3, last_error = $4, fault = CAST($5 AS jsonb)
@@ -1090,6 +1128,7 @@ export class TriggersService implements OnModuleInit {
         ],
       );
     }
+    return true;
   }
 
   // Admits a webhook delivery's run of an env-pinned version, env slots threaded when scoped; its outcome lands on the run.

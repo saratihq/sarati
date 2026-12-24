@@ -57,6 +57,13 @@ function activeTriggerAccountId(raw: unknown): string | null {
   return null;
 }
 
+/** What a `GET /trigger_instances/active` item says of its pause, or null while it runs. */
+function triggerPause(raw: unknown): ListedTriggerInstance['pause'] {
+  if (!isRecord(raw) || !(raw.disabled_at ?? raw.disabledAt)) return null;
+  const cause = raw.disabled_reason ?? raw.disabledReason;
+  return { cause: typeof cause === 'string' ? cause : null };
+}
+
 /** The Composio project a key opens, as far as Sarati can tell — a hash of the key, never the key. */
 function projectKeyOf(apiKey: string): string {
   return createHash('sha256').update(apiKey, 'utf8').digest('hex');
@@ -93,9 +100,12 @@ function extractAccountMetadata(body: unknown): Record<string, unknown> {
 
 /** A Composio toolkit that supports their shared (managed) OAuth app. */
 /** A live trigger instance, and the connected account it sits on — null when the listing names none. */
-export interface ActiveTriggerInstance {
+/** A trigger as Composio's list names it. */
+export interface ListedTriggerInstance {
   id: string;
   connectedAccountId: string | null;
+  /** That Composio paused it, and the cause it names; null while it runs. */
+  pause: { cause: string | null } | null;
 }
 
 export interface ComposioToolkit {
@@ -506,15 +516,15 @@ export class ComposioProvider {
     return body.trigger_id;
   }
 
-  /** Every LIVE Composio trigger instance on this project — the orphan reaper diffs its own against activation rows. */
-  async listActiveTriggerInstances(scope: PlatformKeyScope): Promise<ActiveTriggerInstance[]> {
-    const instances: ActiveTriggerInstance[] = [];
+  /** Every Composio trigger instance on this project, the paused ones too — the orphan reaper diffs its own against activation rows. */
+  async listTriggerInstances(scope: PlatformKeyScope): Promise<ListedTriggerInstance[]> {
+    const instances: ListedTriggerInstance[] = [];
     let cursor: string | null = null;
     do {
       const page = await this.request(
         scope,
         'GET',
-        `/api/v3/trigger_instances/active?limit=${TRIGGER_INSTANCE_PAGE_LIMIT}${
+        `/api/v3/trigger_instances/active?limit=${TRIGGER_INSTANCE_PAGE_LIMIT}&show_disabled=true${
           cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
         }`,
       );
@@ -525,7 +535,9 @@ export class ComposioProvider {
       }
       for (const raw of page.items) {
         const id = activeTriggerInstanceId(raw);
-        if (id) instances.push({ id, connectedAccountId: activeTriggerAccountId(raw) });
+        if (id) {
+          instances.push({ id, connectedAccountId: activeTriggerAccountId(raw), pause: triggerPause(raw) });
+        }
       }
       cursor = typeof page.next_cursor === 'string' && page.next_cursor ? page.next_cursor : null;
     } while (cursor);

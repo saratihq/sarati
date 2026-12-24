@@ -14,12 +14,25 @@ export interface ComposioMail {
   text?: string;
 }
 
+export interface ComposioFixtureTrigger {
+  id: string;
+  connected_account_id: string;
+  disabled_at?: string | null;
+  disabled_reason?: string | null;
+}
+
 /** A Composio stand-in on 127.0.0.1 that records every request and answers as Composio's v3 API does. */
 export interface ComposioFixture {
   origin: string;
   arrivals: ComposioArrival[];
-  /** The live trigger instances `GET /trigger_instances/active` lists, at most 50 a page. */
-  active: Array<{ id: string; connected_account_id: string }>;
+  /** The trigger instances `GET /trigger_instances/active` lists, at most 50 a page; one with `disabled_at` only when asked for those too. */
+  active: ComposioFixtureTrigger[];
+  /** The state of each account that isn't ACTIVE; `unreadable` answers 503. */
+  accounts: Map<string, string>;
+  /** Pages of the list, by their cursor (`0` the first), that answer 503. */
+  unreadablePages: Set<string>;
+  /** Whether setting a trigger up, or renewing it, is refused. */
+  refusesSetUp: boolean;
   /** The mailbox `GMAIL_FETCH_EMAILS` searches by time, a page at a time and the newest first. */
   mails: ComposioMail[];
   /** Tool executions, typed and proxied, in arrival order. */
@@ -57,13 +70,14 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
 const INSTANCE_PAGE_MAX = 50;
 
 function instancePage(
-  active: ComposioFixture['active'],
+  all: readonly ComposioFixtureTrigger[],
   query: URLSearchParams,
 ): { status: number; page: Record<string, unknown> } {
   const limit = Number(query.get('limit'));
   if (limit > INSTANCE_PAGE_MAX) {
     return { status: 400, page: { error: `limit is at most ${INSTANCE_PAGE_MAX}` } };
   }
+  const active = query.get('show_disabled') === 'true' ? all : all.filter((one) => !one.disabled_at);
   const from = Number(query.get('cursor') ?? 0);
   const next = from + limit;
   return {
@@ -113,7 +127,23 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
   const arrivals: ComposioArrival[] = [];
   const active: ComposioFixture['active'] = [];
   const mails: ComposioMail[] = [];
+  const accounts: ComposioFixture['accounts'] = new Map();
+  const unreadablePages: ComposioFixture['unreadablePages'] = new Set();
   let linked = 0;
+
+  const fixture: ComposioFixture = {
+    origin: '',
+    arrivals,
+    active,
+    accounts,
+    unreadablePages,
+    refusesSetUp: false,
+    mails,
+    executions: () => arrivals.filter((a) => a.call.startsWith('POST /api/v3/tools/execute/')),
+    listings: () => arrivals.filter((x) => x.call.startsWith('GET /api/v3/trigger_instances/active')),
+    deletes: () => arrivals.filter((x) => x.call.startsWith('DELETE /api/v3/trigger_instances/')),
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
 
   const answer = (call: string, body: Record<string, unknown>, res: ServerResponse): void => {
     const json = (status: number, payload: unknown): void => {
@@ -145,7 +175,10 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
         connected_account_id: `ca_${linked}`,
       });
     } else if (method === 'GET' && path.startsWith('/api/v3/connected_accounts/')) {
-      json(200, { id: path.split('/').pop(), status: 'ACTIVE', state: { val: { token_type: 'Bearer' } } });
+      const id = path.split('/').pop()!;
+      const status = accounts.get(id) ?? 'ACTIVE';
+      if (status === 'unreadable') json(503, { error: 'try later' });
+      else json(200, { id, status, state: { val: { token_type: 'Bearer' } } });
     } else if (method === 'DELETE' && path.startsWith('/api/v3/connected_accounts/')) {
       json(200, {});
     } else if (method === 'POST' && path === '/api/v3/tools/execute/proxy') {
@@ -163,15 +196,16 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     } else if (method === 'GET' && path === '/api/v3/triggers_types') {
       json(200, { items: TRIGGER_TYPES, next_cursor: null });
     } else if (method === 'GET' && path === '/api/v3/trigger_instances/active') {
-      const { status, page } = instancePage(
-        active,
-        new URL(call.slice(4), 'http://composio.test').searchParams,
-      );
+      const query = new URL(call.slice(4), 'http://composio.test').searchParams;
+      const { status, page } = unreadablePages.has(query.get('cursor') ?? '0')
+        ? { status: 503, page: { error: 'try later' } }
+        : instancePage(active, query);
       json(status, page);
     } else if (method === 'DELETE' && path.startsWith('/api/v3/trigger_instances/manage/')) {
       json(200, {});
     } else if (method === 'POST' && /^\/api\/v3\/trigger_instances\/[^/]+\/upsert$/.test(path)) {
-      json(200, { trigger_id: `ti_${String(body.connected_account_id)}` });
+      if (fixture.refusesSetUp) json(400, { error: 'no trigger can be set up on this account' });
+      else json(200, { trigger_id: `ti_${String(body.connected_account_id)}` });
     } else {
       json(404, { error: `unexpected ${call}` });
     }
@@ -185,14 +219,6 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    arrivals,
-    active,
-    mails,
-    executions: () => arrivals.filter((a) => a.call.startsWith('POST /api/v3/tools/execute/')),
-    listings: () => arrivals.filter((x) => x.call.startsWith('GET /api/v3/trigger_instances/active')),
-    deletes: () => arrivals.filter((x) => x.call.startsWith('DELETE /api/v3/trigger_instances/')),
-    close: () => new Promise((resolve) => server.close(() => resolve())),
-  };
+  Object.assign(fixture, { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+  return fixture;
 }

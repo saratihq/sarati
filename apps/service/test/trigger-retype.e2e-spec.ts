@@ -737,7 +737,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
         Promise.resolve(`ti_${input.slug.toLowerCase()}`),
       );
     deleteSpy = jest.spyOn(composio, 'deleteTriggerInstance').mockResolvedValue();
-    listSpy = jest.spyOn(composio, 'listActiveInstances').mockResolvedValue([]);
+    listSpy = jest.spyOn(composio, 'listInstances').mockResolvedValue([]);
 
     const production = await productionOf(orgId);
     // Registered webhooks and SDK polling run on the direct rail: a token connection per app slot.

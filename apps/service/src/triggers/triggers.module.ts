@@ -10,6 +10,7 @@ import { CatchController } from './catch.controller';
 import { CatchStore } from './catch-store';
 import { ChatController } from './chat.controller';
 import { ChatEventsController } from './chat-events.controller';
+import { ComposioPauseService } from './composio-pause.service';
 import { RunsModule } from '../runs/runs.module';
 import { WorkflowsModule } from '../workflows/workflows.module';
 import { HooksController } from './hooks.controller';
@@ -56,6 +57,7 @@ import { WebhookSampleController } from './webhook-sample.controller';
     TriggersService,
     TriggerPollerJob,
     CatchStore,
+    ComposioPauseService,
     TriggerReconcilerService,
     { provide: WEBHOOK_DELETE_WAIT_MS, useValue: 10_000 },
     TriggerReconcilerJob,

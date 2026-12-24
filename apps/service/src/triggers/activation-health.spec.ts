@@ -102,6 +102,18 @@ describe('what is wrong with a trigger', () => {
       ['failing', 'version', true],
     ],
     [
+      'its app no longer sends events for',
+      entry({ ...failed, kind: 'composio_subscription' }),
+      ['pause', 'refused'],
+      ['failing', 'trigger', true],
+    ],
+    [
+      'is held, and known to get no events',
+      entry({ ...heldBack, kind: 'composio_subscription', listening: true }),
+      ['pause', 'account'],
+      ['not_listening', 'account', true],
+    ],
+    [
       'is still at its app after a failed delete',
       entry({ ...failed, kind: 'registered_webhook' }),
       ['delete', 'refused'],

@@ -16,7 +16,7 @@ export function activationError(err: unknown): string {
   return storedReason(message);
 }
 
-/** A reason at the length a `last_error` keeps, and as text its column takes; one that quotes a step's name can be of any length. */
+/** A reason at the length a `last_error` keeps, and as text its column takes. */
 export function storedReason(message: string): string {
   return whole(cutText(message, MAX_LENGTH));
 }

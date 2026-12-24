@@ -461,6 +461,13 @@ Runs under way finish the old way.
 `charge#error/approval`. A script that sends such a `step_key` has to send the new one for runs started
 after the upgrade. `GET /api/runs/waiting` gives the key of each.
 
+#### A one-click trigger that Composio paused says so
+
+This is about you if you use one-click triggers. Composio pauses a trigger when its account expires, and until now
+Sarati went on showing both as working. It now notices within fifteen minutes: the account reads as expired, and the
+workflow as not listening. If you see that right after the upgrade, the trigger had been paused before it: connect
+the account again and assign it under **Integrations → Environments** ([more](/build/triggers/)).
+
 ### v0.2.41
 
 #### Unused one-click triggers at Composio are removed

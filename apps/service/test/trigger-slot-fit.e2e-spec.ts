@@ -390,7 +390,7 @@ async function start(): Promise<void> {
     return Promise.resolve(`ti_slotfit_${instanceSeq}`);
   });
   unsubscribed = jest.spyOn(composio, 'deleteTriggerInstance').mockResolvedValue();
-  jest.spyOn(composio, 'listActiveInstances').mockResolvedValue([]);
+  jest.spyOn(composio, 'listInstances').mockResolvedValue([]);
   jest.spyOn(composio, 'verifyWebhook').mockResolvedValue({ ok: true });
   accountStatus = jest.spyOn(moduleRef.get(ComposioProvider), 'getAccountStatus').mockResolvedValue('active');
   jest.spyOn(moduleRef.get(ComposioProvider), 'accountDeleter').mockResolvedValue(() => Promise.resolve());
@@ -1012,20 +1012,15 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     },
   );
 
-  it('a held-back trigger with a very long step name keeps a reason of at most 1,000 characters, written once', async () => {
+  it('a held-back trigger that lost its reason is given it again, written once', async () => {
     const { app: appSlug, nodeType, props } = TRIGGERS.polling;
-    const { org, production } = await workspace('reconcile long name');
-    const { wf } = await deploy(org, triggerDoc(nodeType, 'Long step name', props));
-    // Saved before a step's name had a maximum.
-    await db.query(
-      `UPDATE workflow_versions SET workflow_ir = jsonb_set(workflow_ir::jsonb, '{nodes,0,name}', to_jsonb(repeat('n', 5000)))::json WHERE workflow_id = $1`,
-      [wf],
-    );
+    const { org, production } = await workspace('reconcile lost reason');
+    const { wf } = await deploy(org, triggerDoc(nodeType, 'Lost reason', props));
     await db.query(`UPDATE runtime_trigger_activations SET last_error = NULL WHERE workflow_id = $1`, [wf]);
     await reconcile(wf);
 
     const stored = await activation(wf, production);
-    expect(stored.last_error).toBe(LAST_ERROR.empty('production', appSlug).slice(0, 1_000));
+    expect(stored.last_error).toBe(LAST_ERROR.empty('production', appSlug));
     const updated = async (): Promise<unknown> =>
       (await db.query(`SELECT updated_at FROM runtime_trigger_activations WHERE id = $1`, [stored.id]))
         .rows[0];

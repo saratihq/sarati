@@ -117,7 +117,8 @@ const STARTS_NOTHING: ReadonlySet<TroubleKind> = new Set(['not_listening', 'fail
 function kindOf(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): TroubleKind | null {
   if (!entry.active) return null;
   if (!entry.listening) return 'not_listening';
-  if (entry.held_back_by_slot) return pausedAtComposio(entry, fault) ? 'not_listening' : 'held';
+  if (entry.held_back_by_slot)
+    return fault?.during === 'pause' || pausedAtComposio(entry, fault) ? 'not_listening' : 'held';
   if (entry.last_error === null) return null;
   if (entry.last_refused_at) return 'refusing';
   // An app's event that couldn't start a run says nothing of the next one, unless no run of the live version can; a subscription that can't be renewed starts none either, once that isn't likely to pass.
@@ -128,7 +129,7 @@ function kindOf(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault
   return entry.status === 'at_run_limit' ? 'waiting' : 'failing';
 }
 
-// Composio pauses a trigger whose account has expired and tells nobody, so a held one that is sent nothing for as long as a trouble has to last is taken to start nothing.
+// Where Composio's list of paused triggers can't be read, a held one that is sent nothing for as long as a trouble has to last is taken to be paused.
 function pausedAtComposio(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): boolean {
   if (entry.kind !== 'composio_subscription' || !fault || !hasLasted(fault)) return false;
   return !entry.last_polled_at || Date.parse(entry.last_polled_at) <= Date.parse(fault.since);
