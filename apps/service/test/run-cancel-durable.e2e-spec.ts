@@ -374,12 +374,12 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
     ]);
     await untilHit('/flaky');
     await cancel('retrying').expect(200);
+    // A slow machine may have made the second attempt before the cancel came.
+    const made = hitsOn('/flaky');
     const res = await answer;
     const step = async () => stepsOf((await http().get('/api/runs/retrying')).body).get('flaky');
     for (let i = 0; i < 400 && (await step())?.status === 'running'; i++) await pause(25);
     const { status, error } = (await step())!;
-    // A slow machine may have made the second attempt before the cancel came.
-    const made = hitsOn('/flaky');
     await pause(2_000);
 
     expect({ answer: res.body.code, step: { status, error }, made: hitsOn('/flaky') }).toEqual({

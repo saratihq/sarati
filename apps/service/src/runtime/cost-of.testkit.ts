@@ -1,5 +1,8 @@
-/** How many times the CPU time of `few` it takes to do `many`, each by its cheapest round, so what a busy machine or another thread adds to a round doesn't count. Ends once that is under `enough`. */
-export function costRatio(few: () => void, many: () => void, enough: number): number {
+/**
+ * What `many` costs in CPU time, in `ms` and in `times` what `few` does, each by its cheapest round, so what a busy machine or
+ * another thread adds to a round doesn't count. What slows both alike shows in `ms` alone. Ends once `times` is under `enough`.
+ */
+export function costOf(few: () => void, many: () => void, enough: number): { times: number; ms: number } {
   const cost = (work: () => void): number => {
     const before = process.cpuUsage();
     work();
@@ -12,5 +15,5 @@ export function costRatio(few: () => void, many: () => void, enough: number): nu
     least = Math.max(1, Math.min(least, cost(few)));
     most = Math.min(most, cost(many));
   }
-  return most / least;
+  return { times: most / least, ms: most / 1000 };
 }
