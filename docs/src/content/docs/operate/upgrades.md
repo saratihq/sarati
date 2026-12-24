@@ -442,7 +442,7 @@ A step that then asks for a value the failed step never gave fails too. So a run
 end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
 
 1. **Be on v0.2.41.** From an earlier version, set `SARATI_VERSION=0.2.41` in `.env` and upgrade to it first. You can
-   also upgrade straight to this version and do steps 2 and 3 right after.
+   also upgrade straight to this version: do step 4 first, and steps 2 and 3 right after the upgrade.
 2. **List what changes for your live workflows.** This only reads, and needs nothing but the database:
 
    ```bash
@@ -455,12 +455,13 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
 3. **Change two of its groups:** *Change these first*, and the steps that no longer handle a failure. In the others,
    change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
    the list names. It works the same in both versions.
-4. **Upgrade, then run it once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only this
-   version also lists:
-   - **Workflows that may begin to run.** Every run of theirs failed at its start until now. They were *too large to
-     run*, or an error output led to a step of the normal path or left a step that itself handles a failure. If you
-     know of one and no longer want it, open **Promote** at its live version and choose **Remove from production**
-     before you upgrade.
+4. **Take off what must not begin to run.** Some live workflows failed at the start of every run until now, and may
+   begin to run: they were *too large to run*, or an error output led to a step of the normal path or left a step that
+   itself handles a failure. If you know of one and no longer want it, open **Promote** at its live version and choose
+   **Remove from production** now.
+5. **Upgrade, then run the command once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only
+   this version also lists:
+   - **Workflows that may begin to run,** the ones of step 4.
    - **Steps that now start later, although nothing fails.** A wire from a step that handles a failure used to be
      ignored, and now its target waits for it, through a long **Wait** too. To run the target without that, lead the
      wire to a copy of it.
