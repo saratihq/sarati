@@ -684,6 +684,7 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
       held.set(SAME, ACCOUNT).set(next, ACCOUNT);
       await cleanUp();
       deleteGate = closedGate();
+      setUpGate = closedGate(); // or a quick publish is over before the clean-up comes to the next one
       const cleaning = cleanUp();
       await until('the delete at Composio', () => deleteGate.reached() === 1);
 
@@ -691,6 +692,7 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
       await publishIsWaitingOrThrough();
       deleteGate.open();
       await cleaning;
+      setUpGate.open();
       const wf = await published;
 
       expect(await listensOn(wf)).toBe(SAME);
