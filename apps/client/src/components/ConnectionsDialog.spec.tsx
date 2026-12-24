@@ -94,7 +94,7 @@ describe("ConnectionsDialog: apps that failed to load", () => {
     expect(loadByoApps).toHaveBeenCalledTimes(3);
     await act(async () => last.resolve([GITHUB]));
 
-    expect(screen.getByLabelText("Search BYO apps")).toHaveFocus();
+    expect(screen.getByLabelText("Search apps")).toHaveFocus();
   });
 });
 

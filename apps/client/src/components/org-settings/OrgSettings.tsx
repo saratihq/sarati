@@ -25,7 +25,7 @@ export function OrgSettings({ org, myUserId }: { org: OrgSummary; myUserId: stri
           <SettingsRowHeader
             icon={<Layers size={16} />}
             label="Connections and environments"
-            detail={`Which account prod, staging and the rest run as in ${org.name}.`}
+            detail={`Which account each environment of ${org.name} uses.`}
           >
             <Button variant="secondary" size="sm" asChild>
               <Link href="/integrations?picker=0">Open</Link>

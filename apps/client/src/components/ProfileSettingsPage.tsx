@@ -429,7 +429,7 @@ function PersonalWorkspace() {
       <SettingsRowHeader
         icon={<SlidersHorizontal size={16} />}
         label="Connections and environments"
-        detail="Your connected accounts, and which account prod, staging and the rest run as."
+        detail="Your connected accounts, and which of them each environment uses."
       >
         <Button variant="secondary" size="sm" onClick={open}>
           {elsewhere ? "Switch and open" : "Open"}

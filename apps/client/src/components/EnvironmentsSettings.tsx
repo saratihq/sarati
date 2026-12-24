@@ -188,7 +188,7 @@ export default function EnvironmentsSettings() {
       </h2>
       <p className="text-[11px] m-0 mb-4" style={{ color: "var(--orchestr-ink-subtle)" }}>
         One account per app per environment — runs promoted to an environment use its accounts. Everything else
-        runs on Default, your own connections. Assigning references an account; it never leaves Default.
+        runs on Default, your own connections. An account you assign stays in Default as well.
       </p>
 
       <RetryRegion error={loadError} onRetry={load}>
@@ -590,7 +590,7 @@ function EnvironmentRow({
 function countsLabel(env: Environment): string {
   if (env.pointer_count === 0 && env.trigger_count === 0) return "not in use yet";
   const parts: string[] = [];
-  if (env.pointer_count > 0) parts.push(`${env.pointer_count} deployment${env.pointer_count === 1 ? "" : "s"}`);
+  if (env.pointer_count > 0) parts.push(`${env.pointer_count} workflow${env.pointer_count === 1 ? "" : "s"}`);
   if (env.trigger_count > 0) parts.push(`${env.trigger_count} trigger${env.trigger_count === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }

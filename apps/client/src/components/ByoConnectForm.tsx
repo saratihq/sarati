@@ -124,7 +124,7 @@ function AppPicker({
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search apps to connect with your own credentials…"
-          aria-label="Search BYO apps"
+          aria-label="Search apps"
           className="flex-1 bg-transparent border-none outline-none text-[12px]"
           style={{ color: "var(--orchestr-ink)" }}
         />

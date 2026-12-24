@@ -299,7 +299,7 @@ export default function ApprovalsInboxPage() {
               </div>
             ) : visible.length === 0 ? (
               <div
-                className="rounded-xl py-12 text-center"
+                className="rounded-xl py-12 px-4 text-center"
                 style={{
                   background: "var(--orchestr-surface-card)",
                   border: "1px solid var(--orchestr-line)",
