@@ -5,9 +5,9 @@ const TAG_COLORS: Record<string, { bg: string; text: string }> = {
   prod: { bg: "var(--orchestr-success-tint)", text: "var(--orchestr-success)" },
   production: { bg: "var(--orchestr-success-tint)", text: "var(--orchestr-success)" },
   uat: { bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)" },
-  staging: { bg: "rgba(33,150,243,0.15)", text: "#64b5f6" },
-  dev: { bg: "rgba(156,39,176,0.15)", text: "#ce93d8" },
-  latest: { bg: "rgba(255,255,255,0.06)", text: "rgba(255,255,255,0.45)" },
+  staging: { bg: "var(--orchestr-info-tint)", text: "var(--orchestr-info)" },
+  dev: { bg: "var(--orchestr-violet-tint)", text: "var(--orchestr-violet)" },
+  latest: { bg: "var(--orchestr-accent-tint)", text: "var(--orchestr-ink-subtle)" },
 };
 
 export function getTagColor(tag: string): { bg: string; text: string } {
