@@ -24,7 +24,7 @@ describe("adding a Code step from the catalog", () => {
     useWorkflow.getState().addIrNodeFromCatalog(codeEntry);
 
     const [node] = (useWorkflow.getState().workflowJson as { nodes: Array<{ parameters: Record<string, unknown> }> }).nodes;
-    expect(node?.parameters).toEqual({ code: "// steps holds earlier outputs, trigger the firing event\nreturn steps;" });
+    expect(node?.parameters).toEqual({ code: "// steps holds what earlier steps gave, trigger what started the run\nreturn steps;" });
   });
 });
 

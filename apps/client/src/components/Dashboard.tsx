@@ -255,7 +255,7 @@ export default function Dashboard() {
             className="text-[13px] mt-1 m-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
-            Manage, execute, and monitor your automations.
+            Build, run and monitor your workflows.
           </p>
         </div>
         {(workflows.length > 0 || failed) && (

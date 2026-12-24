@@ -760,7 +760,7 @@ function saveNote(outcome: Exclude<SaveOutcome, { kind: "moved" | "left" }>): st
     return `(canvas note) Nothing was saved — the canvas ${matched}, so no new version was made.`;
   }
   return outcome.branch === "main"
-    ? "Saved a new version. It won't go live until you publish it from the overview."
+    ? "Saved a new version. It won't go live until it is published on the Overview page."
     : `Saved a new version on ${outcome.branch}. It reaches what runs only after a merge into main and a publish, or a promotion.`;
 }
 

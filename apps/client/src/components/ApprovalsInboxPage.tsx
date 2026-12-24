@@ -257,7 +257,7 @@ export default function ApprovalsInboxPage() {
           )}
         </div>
         <p className="text-[12px] m-0 mb-5" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Every wait-for-event step paused in this workspace, and your own in your other workspaces. Approving or
+          Every <strong>Wait for event</strong> step paused in this workspace, and your own in your other workspaces. Approving or
           rejecting resumes what comes after it with your decision — you can act on a teammate&apos;s run, not just
           your own.
         </p>
@@ -311,7 +311,7 @@ export default function ApprovalsInboxPage() {
                 <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
                   {waiting.length > 0 && scope === "mine"
                     ? "Switch to All to see the rest of the organization's approvals."
-                    : "A run's wait-for-event step lands here while it waits."}
+                    : "A run lands here while it waits at a Wait for event step."}
                 </p>
               </div>
             ) : (

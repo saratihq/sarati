@@ -849,7 +849,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
               ? { items: "", item_var: "item" }
               : entry.type === "orchestr:code"
                 ? // A runnable starter, so the node isn't dropped with a blank required field; no language is the default one.
-                  { code: "// steps holds earlier outputs, trigger the firing event\nreturn steps;" }
+                  { code: "// steps holds what earlier steps gave, trigger what started the run\nreturn steps;" }
                 : // Seed schema-declared defaults, so a new action isn't dropped with an empty required field.
                   defaultParamsFromSchema(entry.parameters);
     const node = {
@@ -1218,7 +1218,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     } else {
       toast.success(
         `${saved} on Sarati`,
-        "Saved as the latest version — Publish it to make it live",
+        "It goes live once it is published on the Overview page",
       );
     }
     if (left()) return { kind: "left" };

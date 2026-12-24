@@ -304,7 +304,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
   it("says in the header which version already holds the canvas, until the next edit", async () => {
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     editRecipient();
     vi.mocked(api.commitVersion).mockResolvedValue({
       id: "v1",
@@ -323,7 +323,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
   it("says so after a rebase that lands on what the moved-on head already holds", async () => {
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     editRecipient();
     const mine = useWorkflow.getState().workflowJson!;
     act(() =>
@@ -351,7 +351,7 @@ describe("WorkflowEditPage when the branch moved on while you edited", () => {
   it("keeps focus on Save while it saves, so leaving the dialog with Escape gives it back there", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const saving = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
     vi.mocked(api.commitVersion).mockReturnValue(saving.promise);
@@ -388,7 +388,7 @@ describe("WorkflowEditPage when the branch moved on while you edited", () => {
   it.each(["Rebase onto latest", "Discard my changes"])("gives focus back to Save, held with nothing to save, once %s settles it", async (choice) => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const mine = useWorkflow.getState().workflowJson!;
     vi.mocked(api.commitVersion)
@@ -421,7 +421,7 @@ describe("WorkflowEditPage once a save goes through", () => {
   it("keeps focus on Save, held now there is nothing to save", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as Awaited<
       ReturnType<typeof api.commitVersion>
@@ -667,7 +667,7 @@ describe("WorkflowEditPage from an older version", () => {
     render(<WorkflowEditPage />);
     await waitFor(() => expect(recipient()).toBe("first@example.test"));
     await saveAnEdit();
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
 
     expect(recipient()).toBe("new@example.test");
     expect(api.listVersions).toHaveBeenCalledTimes(1);

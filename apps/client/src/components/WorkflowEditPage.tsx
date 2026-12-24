@@ -297,7 +297,7 @@ export default function WorkflowEditPage() {
               ? `Editing branch ${branchInText} · saves commit to this branch, the live workflow is untouched`
               : liveVersion === null
               ? "Editing a draft · saves commit a new version, and it runs on its own once published"
-              : `Editing main · v${liveVersion} stays live until you publish what you save`}
+              : `Editing main · v${liveVersion} stays live until a newer version is published on the Overview page`}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">

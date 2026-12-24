@@ -1901,7 +1901,7 @@ function TriggerTypeConfig({
 
   const label =
     kind === "manual"
-      ? "Manual"
+      ? "Manual start"
       : kind === "webhook"
         ? "Webhook"
         : kind === "schedule"
@@ -1987,7 +1987,7 @@ function TriggerTypeConfig({
                 {!query && (
                   <TriggerOption
                     nodeType={MANUAL_TRIGGER}
-                    name="Manual"
+                    name="Manual start"
                     desc="Run on demand — no automatic trigger"
                     active={kind === "manual"}
                     onClick={pickManual}
@@ -2035,7 +2035,7 @@ function TriggerTypeConfig({
       {/* Config for the current kind */}
       {kind === "manual" && (
         <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Runs on demand from the Run panel. Pick a trigger above to fire it automatically.
+          Runs when you press Run. Pick a trigger above to start it on its own.
         </p>
       )}
 
@@ -3450,7 +3450,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
                   {tokenFor(s)}
                 </span>
                 <span className="text-[9px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {copied === tokenFor(s) ? "copied" : s.isTrigger ? "the firing event" : s.name}
+                  {copied === tokenFor(s) ? "copied" : s.isTrigger ? "what started the run" : s.name}
                 </span>
               </button>
               {fields.length > 0 ? (
