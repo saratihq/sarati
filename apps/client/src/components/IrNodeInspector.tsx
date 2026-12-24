@@ -2063,7 +2063,7 @@ function TriggerTypeConfig({
                 {copied ? "Copied" : "Copy URL"}
               </button>
               <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                Stable forever. It goes live once you promote a version carrying this trigger to production.
+                This address never changes. It works once a version with this trigger is published.
               </p>
               {!API_URL_CONFIGURED && (
                 <p className="text-[10px] m-0" style={{ color: "var(--orchestr-warning)" }}>
@@ -2109,7 +2109,7 @@ function TriggerTypeConfig({
               </button>
               <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 POST <span className="font-mono">{`{ chatInput }`}</span> here to run this workflow and get its
-                reply. It goes live once you promote a version carrying this trigger to production.
+                reply. It works once a version with this trigger is published.
               </p>
               {!API_URL_CONFIGURED && (
                 <p className="text-[10px] m-0" style={{ color: "var(--orchestr-warning)" }}>
@@ -2155,7 +2155,7 @@ function TriggerTypeConfig({
                 />
               </div>
               <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                Presentational — shown by a chat surface, they don&apos;t affect how the workflow runs.
+                Only shown to the people who chat. They don&apos;t change how the workflow runs.
               </p>
             </div>
 
@@ -2965,7 +2965,7 @@ function AppTriggerConfig({
   if (!entry) {
     return (
       <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        This trigger is set — it fires once a version carrying it is promoted live.
+        This trigger is set. It starts runs once a version with it is published.
       </p>
     );
   }
@@ -2973,14 +2973,14 @@ function AppTriggerConfig({
   return (
     <div className="space-y-2">
       {entry.description && (
-        <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        <p className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {entry.description}
         </p>
       )}
       {needsConnection &&
         (slot ? (
           <p
-            className="text-[10.5px] m-0 rounded-md px-2 py-1.5"
+            className="text-[10.5px] rounded-md px-2 py-1.5"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             data-testid="trigger-slot-connection"
           >
@@ -2993,7 +2993,7 @@ function AppTriggerConfig({
           </p>
         ) : slot === null ? (
           <p
-            className="text-[10.5px] m-0 rounded-md px-2 py-1.5 flex items-start gap-1"
+            className="text-[10.5px] rounded-md px-2 py-1.5 flex items-start gap-1"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-warning)" }}
             data-testid="trigger-slot-missing"
           >
@@ -3020,7 +3020,7 @@ function AppTriggerConfig({
           return spec?.description ? (
             <p
               key={key}
-              className="text-[11px] m-0 p-2 rounded-lg leading-relaxed whitespace-pre-line"
+              className="text-[11px] p-2 rounded-lg leading-relaxed whitespace-pre-line"
               style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             >
               {spec.description.replace(/\*\*/g, "").trim()}
@@ -3122,7 +3122,7 @@ function AppTriggerConfig({
         );
       })}
       <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        Fires once a version carrying this trigger is promoted live.
+        Starts runs once a version with this trigger is published.
       </p>
     </div>
   );
