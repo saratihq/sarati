@@ -2,8 +2,8 @@ import { cut, nameSaid } from '../common/said';
 import { isRecord } from '../common/json-util';
 import { type DagNode, type DagPlan, failureOf, isScopeStart } from './dag-plan';
 import { childPlans } from './event-wait';
-import { type LoopNames, type PathPart, stepsOnPath } from './reference-grammar';
-import { itemRound } from './run-names';
+import { type LoopNames, meantWithSpaces, type PathPart, readingOf, stepsOnPath } from './reference-grammar';
+import { itemRound, TRIGGER_NAME } from './run-names';
 
 /** How many of a reference's alternatives a refusal names. */
 const MOST_READS = 5;
@@ -42,6 +42,7 @@ const isFailure = (output: unknown): boolean => isRecord(output) && output.__err
 class PlanFailures {
   private readonly handled = new Map<string, Handled>();
   private readonly handlers = new Set<string>();
+  private readonly ids = new Set<string>();
   private readonly nodeNames = new Map<string, string>();
   private readonly loops = new Set<string>();
   private readonly items = new Set<string>();
@@ -57,6 +58,7 @@ class PlanFailures {
   private note(nodes: readonly DagNode[], afterFailure: boolean): void {
     const fromStart = new Set<string>();
     for (const node of nodes) {
+      this.ids.add(node.id);
       if (node.name) this.nodeNames.set(node.id, node.name);
       if (node.kind === 'forEach' || node.kind === 'while') this.loops.add(node.id);
       if (node.kind === 'forEach')
@@ -104,18 +106,24 @@ class PlanFailures {
           )
           .concat(failed.length > MOST_READS ? [`${failed.length - MOST_READS} more`] : [])
           .join(' and ');
-        const instead =
-          failed.length === 1
-            ? `Write {{${read} ?? ...}} to say what to use then.`
-            : 'End with a fixed value, such as ?? "none", to say what to use then.';
         return {
           by,
           reads,
           withFallback: `{{${read} ?? "none"}}`,
-          message: `"${by}" reads ${reads}, which failed. ${instead}`,
+          message: `"${by}" reads ${reads}, which failed. ${this.instead(failed.length, written)}`,
         };
       },
     };
+  }
+
+  /** What to write in place of `written`, whose `alternatives` all failed. */
+  private instead(alternatives: number, written: string): string {
+    if (alternatives > 1) return 'End with a fixed value, such as ?? "none", to say what to use then.';
+    const isKnown = (root: string): boolean =>
+      root === TRIGGER_NAME || this.ids.has(root) || this.items.has(root);
+    const spaced = meantWithSpaces(written, isKnown);
+    if (spaced !== null) return `Put a space on each side of ??: {{${cut(spaced)}}}`;
+    return readingOf(written).unreadable ?? `Write {{${cut(written)} ?? ...}} to say what to use then.`;
   }
 }
 

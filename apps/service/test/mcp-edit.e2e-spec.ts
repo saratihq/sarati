@@ -516,11 +516,24 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
       expect(workflow_ir.nodes.find(({ id }) => id === 'fallback')!.parameters.text).toBe(text);
       return [...warnings, ...ref_warnings];
     };
-    for (const last of ['"none"', '0', 'notify.old', 'notify.old ?? 0']) {
+    for (const last of ['"none"', '0', 'notify.old ?? 0']) {
       expect(await write(shown.replace('"none"', last))).toEqual([]);
     }
+    const failsToo = (reads: string, instead: string) =>
+      expect.objectContaining({
+        code: 'reads_failed_step',
+        node_id: 'fallback',
+        message: `If "notify" fails, "fallback" fails too. "fallback" reads ${reads} from "notify", which failed. ${instead}`,
+      });
+    expect(await write(shown.replace('"none"', 'notify.old'))).toEqual([
+      failsToo(
+        '"price" from "notify" and "old"',
+        'End with a fixed value, such as ?? "none", to say what to use then.',
+      ),
+    ]);
     const tight = shown.replace(' ?? ', '??');
     expect(await write(tight)).toEqual([
+      failsToo('"price??"none""', `Put a space on each side of ??: ${shown}`),
       `"fallback" uses ${tight}. Put a space on each side of ??: ${shown}`,
     ]);
   });

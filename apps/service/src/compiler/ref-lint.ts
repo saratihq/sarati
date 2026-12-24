@@ -2,7 +2,7 @@ import { cut, nameSaid } from '../common/said';
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
 import {
   ID_SHAPE,
-  isFixed,
+  meantWithSpaces,
   pieces,
   type Reading,
   readingOf,
@@ -137,29 +137,13 @@ function rootsIn(filled: unknown): Array<{ ref: string; root: string; isFallback
 
 /** A `??` without a space on each side is a part of a name; said only where what follows shows that it was meant to be one. */
 function lintSpacing(name: string, filled: unknown, isKnown: (root: string) => boolean): string[] {
-  const written = new Set(
-    [...referencesIn(filled)].map(({ content }) => content).filter((content) => content.includes('??')),
-  );
-  return [...written].flatMap((content) => {
-    const spaced = pieces(content)
-      .map(({ text }, i) => (i > 0 && isFixed(text) ? text : spacedOut(text)).trim())
-      .join(' ?? ');
-    if (pieces(spaced).length === pieces(content).length) return [];
-    const { alternatives, unreadable } = readingOf(spaced);
-    const meant =
-      !unreadable && alternatives.slice(1).every((one) => 'fixed' in one || isKnown(rootOf(one.text)));
-    return meant
-      ? [`"${name}" uses {{${content.trim()}}}. Put a space on each side of ??: {{${spaced}}}`]
-      : [];
+  return [...new Set([...referencesIn(filled)].map(({ content }) => content))].flatMap((content) => {
+    const spaced = meantWithSpaces(content, isKnown);
+    return spaced === null
+      ? []
+      : [`"${name}" uses {{${content.trim()}}}. Put a space on each side of ??: {{${spaced}}}`];
   });
 }
-
-// No pattern: one that begins with the spaces takes a time that grows with the square of their number.
-const spacedOut = (text: string): string =>
-  text
-    .split('??')
-    .map((part) => part.trim())
-    .join(' ?? ');
 
 /** Every reference in the values a run fills in for a step, in order. */
 export function writtenIn(values: unknown): Array<Reading & { content: string }> {

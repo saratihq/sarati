@@ -112,6 +112,16 @@ describe('what a step reads after a failure its error output handled', () => {
     expect(given.Send).toBeUndefined();
   });
 
+  it('is refused one whose ?? lacks its spaces, by what to write instead', async () => {
+    const { error } = await run(
+      [FETCH, step('f', 'Ask again', ''), step('c', 'Send', '{{a.text??f.text}}')],
+      'a>c a!f f>c',
+    );
+    expect(error).toBe(
+      '"Send" reads "text??f.text" from "Fetch", which failed. Put a space on each side of ??: {{a.text ?? f.text}}',
+    );
+  });
+
   it('gives a step that only runs after the failure all of what failed', async () => {
     const { given } = await run([FETCH, step('f', 'Tell', '{{a}}')], 'a!f');
     expect(given.Tell).toEqual([{ error: { message: 'Fetch said no' }, __errored: true }]);

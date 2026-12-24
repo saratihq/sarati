@@ -1158,6 +1158,16 @@ describe('an error output wired to a step that is not its own', () => {
       ],
     ]);
     expect(reads('{{pay.id ?? "none"}} {{fix.id}} {{pay.error.message}}')).toEqual([]);
+    const instead = (text: string) =>
+      reads(text).map(([, , message]) => String(message).split('which failed. ')[1]);
+    expect(instead('{{pay.id??"none"}}')).toEqual(['Put a space on each side of ??: {{pay.id ?? "none"}}']);
+    expect(instead('{{pay.id?? fix.id}}')).toEqual(['Put a space on each side of ??: {{pay.id ?? fix.id}}']);
+    expect(instead('{{pay.any more??}}')).toEqual([
+      'Write {{pay.any more?? ?? ...}} to say what to use then.',
+    ]);
+    expect(instead("{{pay.id ?? 'none'}}")).toEqual([
+      'After ?? comes another reference or, as the last one, a number or a text in double quotes.',
+    ]);
     const beside = 'start>pay pay>ship pay>fix:0:error';
     expect(warned([says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')], beside)).toEqual([]);
   });

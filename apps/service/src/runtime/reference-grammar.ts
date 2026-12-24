@@ -89,6 +89,26 @@ export function readingOf(content: string): Reading {
   };
 }
 
+// No pattern: one that begins with the spaces takes a time that grows with the square of their number.
+const spacedOut = (text: string): string =>
+  text
+    .split('??')
+    .map((part) => part.trim())
+    .join(' ?? ');
+
+/** `content` with a space on each side of every `??`, where one lacks it and what follows shows that it was meant to be one; null elsewhere, as it is then a part of a name. */
+export function meantWithSpaces(content: string, isKnown: (root: string) => boolean): string | null {
+  if (!content.includes('??')) return null;
+  const parts = pieces(content);
+  const spaced = parts
+    .map(({ text }, i) => (i > 0 && isFixed(text) ? text : spacedOut(text)).trim())
+    .join(' ?? ');
+  if (pieces(spaced).length === parts.length) return null;
+  const { alternatives, unreadable } = readingOf(spaced);
+  const meant = alternatives.slice(1).every((one) => 'fixed' in one || isKnown(one.path[0]?.name ?? ''));
+  return !unreadable && meant ? spaced : null;
+}
+
 function whyUnreadable(texts: readonly string[]): string | null {
   const last = texts.at(-1)!;
   if (texts.some((text) => text.startsWith(ACCOUNT_REF_ROOT))) return NO_ACCOUNT;
