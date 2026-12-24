@@ -261,6 +261,23 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
     expect(toTimer.body.code).toBe('timer_wait');
   });
 
+  it('a waiting step whose name holds half an emoji or a NUL is listed, read and decided like any other', async () => {
+    const workflow = approvalIr('approve', 15_000);
+    (workflow.nodes as Array<{ name: string }>)[0]!.name = 'cut \ud83d a\0b';
+    const pending = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: workflow, workflow_id: wfId, run_id: 'appr-cut' })
+      .then((r) => r);
+
+    expect(await awaitWaiting('appr-cut')).toMatchObject({ step_key: 'approval', step_name: 'cut � a�b' });
+    await http().get('/api/runs/appr-cut').expect(200);
+    await http()
+      .post('/api/runs/appr-cut/events')
+      .send({ topic: 'approve', payload: { decision: 'approved' } })
+      .expect(200);
+    expect((await pending).body.outputs.announce).toBe('decision: approved');
+  });
+
   it('shows a run its decision wakes as one moment, still waiting on that wait, never waiting on nothing', async () => {
     const pending = http()
       .post('/api/runs/from-ir')

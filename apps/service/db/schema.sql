@@ -1261,6 +1261,13 @@ CREATE INDEX ix_runtime_runs_samples ON public.runtime_runs USING btree (workflo
 
 
 --
+-- Name: ix_runtime_runs_plan_broken; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_plan_broken ON public.runtime_runs USING btree (id) WHERE plan::text LIKE '%\\u%' AND plan::text ~* '(?<!\\)((?:\\\\)*)\\u(?:0000|d[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})';
+
+
+--
 -- Name: ix_runtime_runs_failures_uncounted; Type: INDEX; Schema: public; Owner: orchestr
 --
 

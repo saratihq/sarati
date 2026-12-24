@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 
 import { errorMessage } from '../common/error-message';
+import { wholeJson } from '../common/whole-json';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -1097,7 +1098,7 @@ const isPlan = (plan: unknown): plan is DagPlan => Array.isArray((plan as Partia
 // A plan no run may start on isn't kept; one too large to keep whole still names its steps.
 function planText(plan: DagPlan, called: boolean): string {
   if (!called && planRefusal(plan)) return JSON.stringify({ truncated: true });
-  return JSON.stringify({ ...(cappedValue(plan) as object), step_names: stepNamesIn(plan) });
+  return wholeJson({ ...(cappedValue(plan) as object), step_names: stepNamesIn(plan) });
 }
 
 function stepNamesIn(plan: DagPlan): Record<string, string> {
