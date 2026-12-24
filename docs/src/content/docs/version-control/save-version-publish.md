@@ -68,8 +68,8 @@ version is live all the same. See [Changing a live app trigger](/build/triggers/
 
 ## Getting back to a known-good version
 
-Two different moves. Both work on a protected branch — protection must never leave you unable to
-recover.
+Two different moves. Both work on a protected branch, the second over the API — protection must never
+leave you unable to recover.
 
 **Put an older version live.** Promote it. The pointer moves; history is untouched.
 
@@ -77,9 +77,10 @@ recover.
 live_version: 7  →  promote v1  →  live_version: 1
 ```
 
-**Bring an older version back as the current one.** Roll back. This writes a *new* version at the
-branch head carrying the old content — history moves forward, never backwards, and the live pointer
-does not move on its own.
+**Bring an older version back as the current one.** Open it from the workflow's page and press
+**Save v1 as the newest**, without changing anything. This writes a *new* version at the branch head
+carrying the old content — history moves forward, never backwards, and the live pointer does not move
+on its own. Over the API it is called a rollback:
 
 ```
 POST /api/workflows/<id>/versions/1/rollback?branch=main

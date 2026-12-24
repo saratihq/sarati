@@ -1121,12 +1121,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   },
 
   saveDeployedEdits: async (message?: string) => {
-    const { workflowId, workflowJson, editBranch, lastGeneratedJson, baseVersionId } = get();
+    const { workflowId, workflowJson, editBranch, lastGeneratedJson, baseVersionId, editFromVersion } = get();
     if (!workflowId || !workflowJson) {
       return { kind: "failed", message: "This workflow isn't saved on Sarati yet." };
     }
-    // A no-op save is the caller's to report; it never toasts.
-    if (!dirtyAgainst(workflowJson, lastGeneratedJson)) {
+    const untouched = !dirtyAgainst(workflowJson, lastGeneratedJson);
+    // A no-op save is the caller's to report; it never toasts. An older version saved as it is may differ from the head: the service tells.
+    if (untouched && editFromVersion === null) {
       set({ dirty: false });
       return { kind: "unchanged", matches: null, branch: editBranch };
     }
@@ -1153,9 +1154,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         // The user's words win, then continue-from provenance; otherwise no message at all.
         commit_message:
           message?.trim() ||
-          (get().editFromVersion
-            ? `Continued from v${get().editFromVersion}`
-            : undefined),
+          (editFromVersion ? `${untouched ? "Back to" : "Continued from"} v${editFromVersion}` : undefined),
       });
     } catch (e) {
       const moved = api.asBranchMoved(e);

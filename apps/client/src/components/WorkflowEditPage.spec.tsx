@@ -586,7 +586,7 @@ describe("WorkflowEditPage in a browser with no room for a draft", () => {
 describe("WorkflowEditPage left while it saves", () => {
   const leaveWhileSaving = async (leave = () => userEvent.click(screen.getByRole("button", { name: "Back to workflow" }))) => {
     const { unmount } = render(<WorkflowEditPage />);
-    await screen.findByRole("button", { name: /Save new version/ });
+    await screen.findByRole("button", { name: /^Save / });
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
     vi.mocked(api.commitVersion).mockReturnValue(answer.promise);
@@ -672,6 +672,34 @@ describe("WorkflowEditPage from an older version", () => {
     expect(recipient()).toBe("new@example.test");
     expect(api.listVersions).toHaveBeenCalledTimes(1);
     expect(["wf-1", "wf-1#v1"].flatMap((slot) => loadDrafts("user-1", slot))).toEqual([]);
+  });
+
+  it("can be brought back as it is", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v3", version_number: 3 } as Awaited<ReturnType<typeof api.commitVersion>>);
+    const save = screen.getByRole("button", { name: "Save v1 as the newest" });
+    expect(save).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(save);
+    await waitFor(() => expect(search).toBe(""));
+
+    expect(save).toHaveTextContent("Save new version");
+    expect(api.commitVersion).toHaveBeenLastCalledWith(
+      "wf-1",
+      expect.objectContaining({ workflow_json: docOf("first@example.test"), commit_message: "Back to v1" }),
+    );
+    expect(save).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("says so when the branch holds the same already", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2, no_changes: true, workflow_json: docOf("first@example.test") } as Awaited<
+      ReturnType<typeof api.commitVersion>
+    >);
+    await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+
+    expect(await screen.findByText("Already saved as v2")).toBeInTheDocument();
   });
 
   it("opens that older version again when asked to after the save", async () => {

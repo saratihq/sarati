@@ -166,6 +166,8 @@ export default function WorkflowEditPage() {
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
   const branchInText = onMain ? branch : `"${branch}"`;
+  // An older version can be brought back as it is.
+  const savable = dirty || (state === "ready" && effectiveFromVersion !== undefined);
   const saveBlocked = branchProtected ? `${branchInText} is protected — changes come in through a review` : null;
   useEffect(() => {
     if (!id) return;
@@ -312,7 +314,7 @@ export default function WorkflowEditPage() {
               {unchanged.text}
             </span>
           )}
-          {dirty && (
+          {savable && (
             <input
               value={commitMessage}
               onChange={(e) => setCommitMessage(e.target.value)}
@@ -326,14 +328,14 @@ export default function WorkflowEditPage() {
               }}
             />
           )}
-          {dirty && missing.length > 0 && !branchProtected && (
+          {savable && missing.length > 0 && !branchProtected && (
             <MissingFields missing={missing} onOpen={openStep} />
           )}
           <Button
             ref={saveButton}
             size="sm"
             onClick={handleSave}
-            disabled={!dirty || missing.length > 0 || branchProtected}
+            disabled={!savable || missing.length > 0 || branchProtected}
             focusableWhenDisabled
             pending={saving}
             title={saveBlocked ?? undefined}
@@ -348,7 +350,7 @@ export default function WorkflowEditPage() {
             ) : (
               <>
                 <Check size={13} />{" "}
-                {!onMain ? `Save to ${branch}` : "Save new version"}
+                {!dirty && effectiveFromVersion ? `Save v${effectiveFromVersion} as the newest` : !onMain ? `Save to ${branch}` : "Save new version"}
               </>
             )}
           </Button>
