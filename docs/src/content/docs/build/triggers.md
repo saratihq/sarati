@@ -20,8 +20,8 @@ in to nothing. The count depends on your
 instance: the built-in actions bring a few dozen, and configuring
 [managed connections](/build/connections/) takes it into the hundreds.
 
-<img class="shot shot-dark" src="/shots/trigger-picker-dark.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and callable-by-an-agent." />
-<img class="shot shot-light" src="/shots/trigger-picker-light.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and callable-by-an-agent." />
+<img class="shot shot-dark" src="/shots/trigger-picker-dark.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
+<img class="shot shot-light" src="/shots/trigger-picker-light.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
 
 ## Incoming webhook
 

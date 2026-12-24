@@ -202,6 +202,38 @@ workflow is not refused this way: when its first version goes live, a trigger th
 serve waits in the same way, with the reason on the overview. A trigger that signs in to nothing — a
 schedule, an incoming webhook or chat, an RSS or HTTP feed — needs no account.
 
+## Variables
+
+**From v0.2.40 on**, a value that differs between environments, such as the Slack channel to post to, can be
+a variable: one name, with a value of its own in each environment. A step reads it as
+`{{$vars.channel}}`, a Code step as `$vars.channel`.
+
+You add one through the API, in the active workspace. In an organization that takes an owner or admin, and
+with an API key the `workflow:deploy` scope:
+
+```bash
+curl -X POST http://localhost:8080/api/variables \
+  -H "Authorization: Bearer ork_…" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"channel","type":"text","default_value":"#test","values":{"<environment id>":"#news"}}'
+```
+
+- **`type`** is `text`, `number` or `boolean`, the same in every environment.
+- **`default_value`** is what a run on Default gets, such as one you start in the editor. An environment
+  never falls back to it.
+- **`values`** go by the environment's `id`, from `GET /api/environments`.
+
+A name starts with a small letter and has only small letters, digits and `_`. A workspace can have 100
+variables, and a text up to 1,000 characters. `PATCH /api/variables/<name>` changes the values you name,
+`null` takes one away, and `DELETE` removes the variable.
+
+A version goes live in an environment only if every variable it reads has a value there:
+
+> staging has no value for the variable "channel", which "Say" uses
+
+A value that a live version reads can't be taken away. A run keeps the values it started with, and its
+history shows them, so a variable is no place for a password. Use a [connection](/build/connections/) for that.
+
 ## Rename and delete
 
 An environment's name is part of its URLs, so renaming `staging` to `qa` moves

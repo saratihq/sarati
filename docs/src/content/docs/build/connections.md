@@ -3,16 +3,16 @@ title: Connections
 description: Give a step an account — one-click, or your own key.
 ---
 
-Many steps need no account at all. The catalog says which: **No account needed** or **One-click
-managed sign-in available**.
+Many steps need no account at all. Hover a step in the catalog to see which: *No account needed* or
+*One-click managed sign-in available*.
 
 When a step does need one, the workflow never holds the credential. It names the app; the
 [environment](/run/environments/) supplies the account.
 
 Connected accounts and the environments that use them live under **Integrations**:
 
-<img class="shot shot-dark" src="/shots/integrations-dark.webp" alt="The integrations screen listing connected accounts and per-environment assignments." />
-<img class="shot shot-light" src="/shots/integrations-light.webp" alt="The integrations screen listing connected accounts and per-environment assignments." />
+<img class="shot shot-dark" src="/shots/integrations-dark.webp" alt="The integrations screen: how many accounts are connected, and which one each environment uses for each app." />
+<img class="shot shot-light" src="/shots/integrations-light.webp" alt="The integrations screen: how many accounts are connected, and which one each environment uses for each app." />
 
 ## One-click sign-in
 
