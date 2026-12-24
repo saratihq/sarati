@@ -36,16 +36,20 @@ describe(`a step refused for its size across a rollback to ${BEFORE_CAP.tag} and
       run_id: 'refused',
       workflow_ir: ir(
         [
-          irNode('big', 'http.send_request', { method: 'GET', url: rollback.fixtureUrl('/big') }),
-          irNode('lane', 'text.concat', { texts: ['lane'], separator: '' }),
+          irNode('big', 'http.send_request', {
+            method: 'GET',
+            url: rollback.fixtureUrl('/big'),
+            onError: 'continue',
+          }),
+          irNode('next', 'text.concat', { texts: ['next'], separator: '' }),
           irNode('gate', 'orchestr:wait_for_event', { topic: 'gate', timeout_ms: 600_000 }),
           irNode('after', 'text.concat', { texts: ['after'], separator: '' }),
         ],
-        [edgeOn('big', 'lane', 0, 'error'), edgeOn('lane', 'gate'), edgeOn('gate', 'after')],
+        [edgeOn('big', 'next'), edgeOn('next', 'gate'), edgeOn('gate', 'after')],
       ),
     });
     expect(started.status).toBe(201);
-    await rollback.eventually(run, (r) => r?.status === 'waiting', 'the run parked after its error lane');
+    await rollback.eventually(run, (r) => r?.status === 'waiting', 'the run parked after the refused step');
     const refused = await steps();
     expect(refused.find((s) => s.node_id === 'big')).toMatchObject({
       status: 'error',
@@ -57,7 +61,7 @@ describe(`a step refused for its size across a rollback to ${BEFORE_CAP.tag} and
     await service.logged('Recovering 1 workflows');
     expect((await rollback.workflows()).refused).toBe('PENDING');
     expect(await run()).toMatchObject({ status: 'waiting' });
-    // Its replay writes the lane's row again: running, then as it ended.
+    // Its replay writes the rows again: running, then as they ended.
     await rollback.eventually(
       steps,
       (now) => JSON.stringify(now) === JSON.stringify(refused),
@@ -75,7 +79,7 @@ describe(`a step refused for its size across a rollback to ${BEFORE_CAP.tag} and
     expect(done.find((s) => s.node_id === 'big')).toEqual(refused.find((s) => s.node_id === 'big'));
     expect(done.map((s) => [s.node_id, s.status])).toEqual(
       expect.arrayContaining([
-        ['lane', 'completed'],
+        ['next', 'completed'],
         ['after', 'completed'],
       ]),
     );
