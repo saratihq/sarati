@@ -110,7 +110,7 @@ describe("ProfileSettingsPage: who you're signed in as", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your profile");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Ada Lovelace")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Change email" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Change email" })).toBeInTheDocument();
   });
 
   it("keeps focus on Retry while it loads again and when that fails too", async () => {
@@ -394,6 +394,12 @@ async function openChange(user: ReturnType<typeof userEvent.setup>): Promise<HTM
   return screen.getByRole("dialog", { name: "Change your email" });
 }
 
+/** Escape, once the dialog listens for it as it now stands: React starts that after showing it, by the queue this waits in. */
+async function escape(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await act(() => new Promise<void>((resolve) => void setImmediate(resolve)));
+  await user.keyboard("{Escape}");
+}
+
 async function codeStep(user: ReturnType<typeof userEvent.setup>, pending = PENDING): Promise<HTMLElement> {
   requestEmailChange.mockResolvedValue(pending);
   const dialog = await openChange(user);
@@ -467,9 +473,9 @@ describe("ProfileSettingsPage: changing your email", () => {
 
     await user.type(within(dialog).getByLabelText("New email"), `${NEW}{Enter}`);
     await screen.findByRole("dialog", { name: "Confirm it's you" });
-    await user.keyboard("{Escape}");
+    await escape(user);
 
-    expect(screen.queryByRole("dialog", { name: "Confirm it's you" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm it's you" })).not.toBeInTheDocument());
     expect(screen.getByRole("dialog", { name: "Change your email" })).toBe(dialog);
     expect(within(dialog).getByLabelText("New email")).toHaveValue(NEW);
   });
@@ -597,7 +603,7 @@ describe("ProfileSettingsPage: changing your email", () => {
 
     const note = await screen.findByText(NO_MAIL_NOTE);
     expect(screen.queryByRole("button", { name: "Change email" })).not.toBeInTheDocument();
-    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("tabindex", "-1"));
     expect(document.activeElement).toContainElement(note);
   });
 
@@ -618,7 +624,7 @@ describe("ProfileSettingsPage: changing your email", () => {
 
     if ("status" in now) status.mockResolvedValue(now.status);
     if ("me" in now) authMe.mockResolvedValue(now.me);
-    await user.keyboard("{Escape}");
+    await escape(user);
     expect(await screen.findByText(note)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change email" })).not.toBeInTheDocument();
     expect(document.activeElement).toContainElement(screen.getByText(note));
@@ -638,7 +644,7 @@ describe("ProfileSettingsPage: changing your email", () => {
     await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("That's already your email"));
 
     authMe.mockResolvedValue({ ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: ME.user.email } }, two_step: { on: false, backup_codes_left: 0 } } });
-    await user.keyboard("{Escape}");
+    await escape(user);
     const note = await screen.findByText("Your organization's identity provider sets it each time you sign in. Change it there.");
     expect(screen.queryByRole("button", { name: "Change email" })).not.toBeInTheDocument();
     expect(document.activeElement).toContainElement(note);
@@ -652,8 +658,8 @@ describe("ProfileSettingsPage: changing your email", () => {
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
     const reads = status.mock.calls.length;
 
-    await user.keyboard("{Escape}");
-    expect(screen.getByRole("button", { name: "Change email" })).toHaveFocus();
+    await escape(user);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Change email" })).toHaveFocus());
     expect(status).toHaveBeenCalledTimes(reads);
   });
 
