@@ -685,6 +685,7 @@ describe("the error output of a step", () => {
   it("goes while the step is an agent's tool, and is back when it isn't", async () => {
     await openEditor();
     expect(errorOutput("shape")).toHaveClass("connectable");
+    expect(errorOutput("shape")).toHaveAttribute("title", "on failure — runs the steps wired here instead of the next ones");
 
     change({ fetch: "orchestr:agent" }, [link("fetch", "shape", "tool")]);
     expect(errorOutput("shape")).toBeNull();

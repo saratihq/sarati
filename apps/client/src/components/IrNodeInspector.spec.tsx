@@ -620,6 +620,21 @@ describe("IrNodeInspector: what a step does when it fails", () => {
     expect(attempts()).toHaveValue(3);
   });
 
+  it("a wired error output takes the place of On failure, and says that the steps there run", async () => {
+    const ERROR_WIRE = { ...WIRE, source_node_id: "alert", target_node_id: "helper", port_type: "error" };
+    seed("slack.send_channel_message", HELD, [ERROR_WIRE]);
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await settled();
+    expect(onFailure()).toBeDisabled();
+    expect(onFailure()).toHaveAccessibleDescription(
+      "This step's error output is wired, so the steps there run when it fails, and this setting doesn't apply.",
+    );
+
+    wire([]);
+    expect(onFailure()).toBeEnabled();
+    expect(onFailure()).toHaveAccessibleDescription(/^If this step errors, the run keeps going/);
+  });
+
   it("what a step holds where they are hidden stays through an edit, and is no field of its own", async () => {
     seed("slack.send_channel_message", { text: "hi", ...HELD }, [WIRE]);
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);

@@ -5390,7 +5390,7 @@ export default function IrNodeInspector({
             </FieldSelect>
             <FieldNote className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {hasErrorBranch
-                ? "This step's error output is wired to a handler — that branch runs on failure, so this setting doesn't apply."
+                ? "This step's error output is wired, so the steps there run when it fails, and this setting doesn't apply."
                 : params.onError === "continue"
                   ? `If this step errors, the run keeps going — later steps can read {{${node.id}.error.message}}.`
                   : "If this step errors, the run stops here."}
