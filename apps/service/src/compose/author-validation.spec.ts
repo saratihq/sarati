@@ -896,6 +896,69 @@ describe('a chat that ends in a loop', () => {
   });
 });
 
+describe('a Wait for event whose time limit is none', () => {
+  const HOUR = 3_600_000;
+  const saved = (parameters: object) => {
+    const ask = node({ id: 'ask', name: 'Ask', node_type: 'orchestr:wait_for_event', parameters });
+    const ir = doc({ nodes: [ask], edges: [] });
+    const { errors, warnings, ref_warnings } = validateForSave(ir, FACTS);
+    expect(errors).toEqual([]);
+    const [wait] = compileForRun(ir as unknown as WorkflowIR).nodes;
+    return { warnings, ref_warnings, waits: wait?.kind === 'waitForEvent' ? wait.timeoutMs : null };
+  };
+  const says = (written: string) =>
+    `"Ask" waits one hour: its "timeout_ms" must be a number of milliseconds above 0, and ${written} isn't one. Write the number itself: a reference isn't filled in there.`;
+
+  it.each([
+    ['{{trigger.limit}}', '{{trigger.limit}}'],
+    ['{{$vars.channel}}', '{{$vars.channel}}'],
+    ['2h', '2h'],
+    [0, '0'],
+    [-5, '-5'],
+    [{ hours: 2 }, '{"hours":2}'],
+  ])('is saved with one warning, and waits an hour: %j', (timeout_ms, written) => {
+    const { warnings, ref_warnings, waits } = saved({ topic: 'approval', timeout_ms });
+    expect(waits).toBe(HOUR);
+    expect(ref_warnings).toEqual([]);
+    expect(warnings).toEqual([
+      {
+        code: 'time_limit_not_used',
+        node_id: 'ask',
+        node_name: 'Ask',
+        node_type: 'orchestr:wait_for_event',
+        message: says(written),
+      },
+    ]);
+  });
+
+  it('is not warned about where it is a time, or none is written', () => {
+    expect(saved({ topic: 'approval', timeout_ms: 20_000 })).toMatchObject({ warnings: [], waits: 20_000 });
+    expect(saved({ topic: 'approval', timeout_ms: ' 20000 ' })).toMatchObject({
+      warnings: [],
+      waits: 20_000,
+    });
+    for (const parameters of [{}, { timeout_ms: '' }, { timeout_ms: null }]) {
+      expect(saved({ topic: 'approval', ...parameters })).toMatchObject({ warnings: [], waits: HOUR });
+    }
+  });
+
+  it('leaves the warning of a variable in its topic as it was', () => {
+    const { warnings, ref_warnings } = saved({ topic: '{{$vars.channel}}', timeout_ms: '{{$vars.channel}}' });
+    expect(warnings.map(({ code }) => code)).toEqual(['time_limit_not_used']);
+    expect(ref_warnings).toEqual([
+      '"Ask" uses {{$vars.channel}}, but the field it is in is never filled in — write the value itself there',
+    ]);
+  });
+
+  it('says nothing of an app’s step whose own setting has that name', () => {
+    const post = node({ parameters: { texts: ['a'], timeout_ms: '{{$vars.channel}}' } });
+    expect(validateForSave(doc({ nodes: [post], edges: [] }), FACTS)).toMatchObject({
+      warnings: [],
+      ref_warnings: [],
+    });
+  });
+});
+
 describe('a loop with no list to go through', () => {
   const wire = (source: string, target: string, port = 0, lane = 'main') => ({
     id: `${source}-${port}-${lane}-${target}`,

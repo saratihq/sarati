@@ -1,4 +1,4 @@
-import { isTriggerNode } from '../compiler/compile-ir';
+import { isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
@@ -828,6 +828,21 @@ function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   );
 }
 
+/** Each Wait for event whose time limit is none, which then waits as long as one without any. */
+function timeLimitsNotUsed(nodes: DocNode[]): ValidationError[] {
+  return nodes.flatMap((node) => {
+    const written = unusedTimeLimit(node);
+    if (written === undefined) return [];
+    const shown = cut(typeof written === 'string' ? written : JSON.stringify(written));
+    return warnAt(
+      [node],
+      'time_limit_not_used',
+      (name) =>
+        `"${name}" waits one hour: its "timeout_ms" must be a number of milliseconds above 0, and ${shown} isn't one. Write the number itself: a reference isn't filled in there.`,
+    );
+  });
+}
+
 function warnAt(nodes: DocNode[], code: string, message: (name: string) => string): ValidationError[] {
   return nodes.map((node) => ({
     code,
@@ -1120,6 +1135,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   } else {
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
+    warnings.push(...timeLimitsNotUsed(nodes));
     warnings.push(...told.keys());
   }
 

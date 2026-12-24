@@ -38,7 +38,7 @@ function simpleIr(name: string): Record<string, unknown> {
 }
 
 /** Parks on `orchestr:wait_for_event`, then announces `{{approval.decision}}` — the delivered event payload. */
-function approvalIr(topic: string, timeoutMs: number, withAnnounce = true): Record<string, unknown> {
+function approvalIr(topic: string, timeoutMs: unknown, withAnnounce = true): Record<string, unknown> {
   const wait = {
     id: 'approval',
     name: 'Approval',
@@ -170,6 +170,34 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
     expect(steps[0]!.started_at).toBeTruthy();
     expect(steps[0]!.finished_at).toBeTruthy();
     expect(steps[0]!.output_preview).toBe(JSON.stringify('hi there'));
+  });
+
+  it('says when it saves that a time limit taken from an earlier step is not used, and the run waits an hour', async () => {
+    const workflow_ir = approvalIr('limit-e2e', '{{trigger.limit}}');
+    const saved = await http().post('/api/deploy').send({ workflow_json: workflow_ir }).expect(201);
+    expect(saved.body.ref_warnings).toEqual([]);
+    expect(saved.body.warnings).toEqual([
+      expect.objectContaining({
+        code: 'time_limit_not_used',
+        node_id: 'approval',
+        message: expect.stringContaining('"Approval" waits one hour: its "timeout_ms" must be a number'),
+      }),
+    ]);
+
+    const run_id = 'limit-1';
+    const run = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir, run_id, trigger_payload: { limit: 5000 } })
+      .then((res) => res);
+    const waiting = await awaitWaiting(run_id);
+    const left = Date.parse(waiting.timeout_at as string) - Date.now();
+    expect(left).toBeGreaterThan(3_540_000);
+    expect(left).toBeLessThanOrEqual(3_600_000);
+    await http()
+      .post(`/api/runs/${run_id}/events`)
+      .send({ topic: 'limit-e2e', payload: { decision: 'approved' } })
+      .expect(200);
+    expect((await run).body.outputs.announce).toBe('decision: approved');
   });
 
   it("from-ir workflow_id is org-scoped: another org's workflow (or a ghost) is a 404", async () => {
