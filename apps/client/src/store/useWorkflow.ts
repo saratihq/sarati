@@ -72,6 +72,8 @@ export interface BranchMovedState {
   currentHeadVersionNumber: number;
   /** The stale base we tried to commit against (echoed by the service). */
   baseVersionId: string | null;
+  /** The older version that was being saved as it is: it has no edits to rebase, only a head to know about first. */
+  bringingBack?: { version: number; headBy: string | null; headMessage: string | null };
 }
 
 interface WorkflowState {
@@ -1144,18 +1146,19 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     });
     set({ isLoading: true, error: null });
 
+    const bringingBack = untouched ? editFromVersion : null;
+    // A head that advanced past this 409s rather than forking or clobbering.
+    const onto = { branch: editBranch, base_version_id: baseVersionId ?? undefined };
     let version: api.WorkflowVersionSummary;
     try {
-      version = await api.commitVersion(workflowId, {
-        workflow_json: workflowJson,
-        branch: editBranch,
-        // A head that advanced past this 409s rather than forking or clobbering.
-        base_version_id: baseVersionId ?? undefined,
-        // The user's words win, then continue-from provenance; otherwise no message at all.
-        commit_message:
-          message?.trim() ||
-          (editFromVersion ? `${untouched ? "Back to" : "Continued from"} v${editFromVersion}` : undefined),
-      });
+      // The user's words win, then continue-from provenance; otherwise no message at all.
+      version = bringingBack
+        ? await api.rollbackVersion(workflowId, bringingBack, { ...onto, commit_message: message?.trim() || `Back to v${bringingBack}` })
+        : await api.commitVersion(workflowId, {
+            ...onto,
+            workflow_json: workflowJson,
+            commit_message: message?.trim() || (editFromVersion ? `Continued from v${editFromVersion}` : undefined),
+          });
     } catch (e) {
       const moved = api.asBranchMoved(e);
       const reason = reasonOf(e, "The save didn't go through.");
@@ -1170,18 +1173,22 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
             currentHeadVersionId: moved.current_head_version_id,
             currentHeadVersionNumber: moved.current_head_version_number,
             baseVersionId: moved.base_version_id,
+            // An edit made while it ran is one to rebase.
+            ...(bringingBack && !get().dirty
+              ? { bringingBack: { version: bringingBack, headBy: moved.current_head_author ?? null, headMessage: moved.current_head_message ?? null } }
+              : {}),
           },
         });
         return { kind: "moved" };
       }
-      said.keep(sayNotSaved("Couldn't save your edits", reason, own, e));
+      said.keep(sayNotSaved(bringingBack ? `Couldn't save v${bringingBack} as the newest` : "Couldn't save your edits", reason, own, e));
       return { kind: "failed", message: reason };
     } finally {
       unfollow();
     }
 
-    // A save that found nothing new kept the head's own layout; any other stored the one it was sent.
-    const moved = irGraph.movedSince(version.no_changes ? version.workflow_json : workflowJson, shown);
+    // One that found nothing new kept the head's own layout, an older version came back with its own; any other stored the one it was sent.
+    const moved = irGraph.movedSince(version.no_changes || bringingBack ? version.workflow_json : workflowJson, shown);
     if (Object.keys(moved).length > 0) queueLayoutPatch(workflowId, editBranch, moved);
 
     if (left()) {
@@ -1224,7 +1231,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     return { kind: "committed", versionNumber: version.version_number, branch: editBranch };
   },
 
-  dismissBranchMoved: () => set({ branchMoved: null }),
+  // Who stays on an older version has read what was saved meanwhile, so saving it again goes on top of that.
+  dismissBranchMoved: () =>
+    set(({ branchMoved, baseVersionId }) => ({
+      branchMoved: null,
+      baseVersionId: branchMoved?.bringingBack ? branchMoved.currentHeadVersionId : baseVersionId,
+    })),
 
   rebaseOntoHead: async () => {
     const { workflowId, editBranch, branchMoved, workflowJson, lastGeneratedJson } =
@@ -1285,7 +1297,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const { workflowId, editBranch, branchMoved } = get();
     if (!workflowId || !branchMoved) return;
     // loadForEdit clears branchMoved only on success, so a failed reload leaves the dialog up to retry.
-    await get().loadForEdit(workflowId, editBranch);
+    const opening = await get().loadForEdit(workflowId, editBranch);
+    if (opening.kind === "failed" && opening !== SUPERSEDED) toast.error("Couldn't open the latest version", opening.reason);
   },
 
   loadForEdit: async (
@@ -1312,7 +1325,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       // instead, but Save still appends a new head so history is never rewritten.
       const newest = newestVersion(versions);
       const head = fromVersion
-        ? versions.find((v) => v.version_number === fromVersion)
+        ? versions.find((v) => v.version_number === fromVersion && !v.is_fork_point)
         : newest;
       if (!head) {
         set({ isLoading: false });
@@ -1363,7 +1376,14 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   },
 
   resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => {
-    if (base) set({ baseVersionId: base.versionId, lastGeneratedJson: base.ir });
+    if (base) {
+      set(({ lastGeneratedJson, editFromVersion }) => ({
+        baseVersionId: base.versionId,
+        lastGeneratedJson: base.ir,
+        // On another document, such as the head after a rebase, it is no longer that older version.
+        editFromVersion: dirtyAgainst(base.ir, lastGeneratedJson) ? null : editFromVersion,
+      }));
+    }
     set({
       workflowJson: ir,
       workflowIr: irGraph.isIrDocument(ir) ? ir : null,

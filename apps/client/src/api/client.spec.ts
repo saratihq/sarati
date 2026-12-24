@@ -5,6 +5,7 @@ import {
   absoluteApiUrl,
   apiOrigin,
   asBranchMoved,
+  rollbackVersion,
   acceptOrgInvite,
   ANSWER_DEADLINE_MS,
   completeProviderSignIn,
@@ -752,6 +753,18 @@ describe("profile calls", () => {
       [`${API}/account/email/resend`, "POST", { challenge_id: "c" }],
       [`${API}/account/email/verify`, "POST", { challenge_id: "c", code: "123456" }],
     ]);
+  });
+});
+
+describe("rollbackVersion", () => {
+  it("names the version and its branch in the address, and answers as a save does", async () => {
+    const version = { id: "v7", version_number: 7, workflow_json: { nodes: [] } };
+    const fetchMock = mockFetch(jsonResponse(201, { status: "no_changes", new_version_number: 7, rolled_back_to: 1, no_changes: true, version }));
+    const sent = { commit_message: "Back to v1", base_version_id: "v7" };
+
+    expect(await rollbackVersion("wf-1", 1, { branch: "new totals", ...sent })).toEqual({ ...version, no_changes: true });
+    expect(requestedUrl(fetchMock)).toBe(`${API}/workflows/wf-1/versions/1/rollback?branch=new%20totals`);
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual(sent);
   });
 });
 

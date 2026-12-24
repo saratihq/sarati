@@ -166,9 +166,11 @@ export default function WorkflowEditPage() {
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
   const branchInText = onMain ? branch : `"${branch}"`;
-  // An older version can be brought back as it is.
-  const savable = dirty || (state === "ready" && effectiveFromVersion !== undefined);
-  const saveBlocked = branchProtected ? `${branchInText} is protected — changes come in through a review` : null;
+  // An older version can be brought back as it is, even on a protected branch and with a field empty that is required by now.
+  const olderVersion = useWorkflow((s) => s.editFromVersion);
+  const asItIs = state === "ready" && !dirty && olderVersion !== null;
+  const savable = dirty || asItIs;
+  const saveBlocked = branchProtected && !asItIs ? `${branchInText} is protected — changes come in through a review` : null;
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
@@ -199,9 +201,17 @@ export default function WorkflowEditPage() {
   // Opened, or after the Retry that opened it.
   useEffect(() => takeFocusOver(saveButton.current), [loadedId]);
 
+  /** The canvas is the branch's newest from here on, and the address says so. */
+  const leaveOlderVersion = () => {
+    if (!fromVersion) return;
+    setSavedPastFromVersion(true);
+    const query = onMain ? "" : `?branch=${encodeURIComponent(branch)}`;
+    window.history.replaceState(null, "", `/workflows/${id}/edit${query}`);
+  };
+
   const [commitMessage, setCommitMessage] = useState("");
   const handleSave = async () => {
-    if (missing.length > 0) {
+    if (missing.length > 0 && !asItIs) {
       toast.error(
         "Some steps are missing required fields",
         "Fill the highlighted fields before saving a new version.",
@@ -211,15 +221,12 @@ export default function WorkflowEditPage() {
     const saved = await saveDeployedEdits(commitMessage);
     if (saved.kind === "left") return;
     noteUnchanged(saved);
-    // saveDeployedEdits clears `dirty` and toasts the minted version; the
-    // editor stays on the canvas because a save is a checkpoint, not an exit.
-    if (!useWorkflow.getState().dirty) {
+    // The editor stays on the canvas because a save is a checkpoint, not an exit. A refused one keeps the
+    // message and the older version it was about.
+    const held = saved.kind === "failed" || saved.kind === "moved";
+    if (!held && !useWorkflow.getState().dirty) {
       setCommitMessage("");
-      if (fromVersion) {
-        setSavedPastFromVersion(true);
-        const query = onMain ? "" : `?branch=${encodeURIComponent(branch)}`;
-        window.history.replaceState(null, "", `/workflows/${id}/edit${query}`);
-      }
+      leaveOlderVersion();
     }
   };
 
@@ -292,9 +299,11 @@ export default function WorkflowEditPage() {
             {state !== "ready"
               ? ""
               : branchProtected
-              ? `${branchInText} is protected · start a branch and open a review to change it`
-              : effectiveFromVersion
-              ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
+              ? asItIs
+                ? `${branchInText} is protected · v${olderVersion} can be saved as the newest, unchanged`
+                : `${branchInText} is protected · start a branch and open a review to change it`
+              : olderVersion
+              ? `Continuing from v${olderVersion} · Save creates a new version, v${olderVersion} stays as it was`
               : !onMain
               ? `Editing branch ${branchInText} · what you save stays on this branch, and what is live doesn't change`
               : liveVersion === null
@@ -328,14 +337,14 @@ export default function WorkflowEditPage() {
               }}
             />
           )}
-          {savable && missing.length > 0 && !branchProtected && (
+          {dirty && missing.length > 0 && !branchProtected && (
             <MissingFields missing={missing} onOpen={openStep} />
           )}
           <Button
             ref={saveButton}
             size="sm"
             onClick={handleSave}
-            disabled={!savable || missing.length > 0 || branchProtected}
+            disabled={!asItIs && (!dirty || missing.length > 0 || branchProtected)}
             focusableWhenDisabled
             pending={saving}
             title={saveBlocked ?? undefined}
@@ -350,7 +359,7 @@ export default function WorkflowEditPage() {
             ) : (
               <>
                 <Check size={13} />{" "}
-                {!dirty && effectiveFromVersion ? `Save v${effectiveFromVersion} as the newest` : !onMain ? `Save to ${branch}` : "Save new version"}
+                {asItIs ? `Save v${olderVersion} as the newest` : !onMain ? `Save to ${branch}` : "Save new version"}
               </>
             )}
           </Button>
@@ -434,6 +443,7 @@ export default function WorkflowEditPage() {
       <BranchMovedDialog
         onResolved={(saved) => {
           if (saved) noteUnchanged(saved);
+          if (!useWorkflow.getState().dirty) leaveOlderVersion();
         }}
       />
     </div>

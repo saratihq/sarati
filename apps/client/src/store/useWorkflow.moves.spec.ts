@@ -6,6 +6,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   patchWorkflowLayout: vi.fn(),
   commitVersion: vi.fn(),
+  rollbackVersion: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
@@ -135,6 +136,16 @@ describe("moving steps around a save", () => {
       move(60);
       vi.runAllTimers();
       expect(patchLayout).toHaveBeenLastCalledWith("wf-1", "lane", { fetch: { x: 60, y: 80 } });
+    });
+
+    it("keeps the steps moved before it was saved as it is, though it comes back with its own places", async () => {
+      vi.mocked(api.rollbackVersion).mockResolvedValue({ id: "v3", version_number: 3, workflow_json: DOC });
+      move(40);
+      await useWorkflow.getState().saveDeployedEdits();
+      vi.runAllTimers();
+
+      expect(api.rollbackVersion).toHaveBeenCalledTimes(1);
+      expect(patchLayout.mock.calls).toEqual([["wf-1", "lane", { fetch: { x: 40, y: 80 } }]]);
     });
 
     it("says it continued from that version on the save that did, and not on the next", async () => {

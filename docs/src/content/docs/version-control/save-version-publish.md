@@ -68,8 +68,8 @@ version is live all the same. See [Changing a live app trigger](/build/triggers/
 
 ## Getting back to a known-good version
 
-Two different moves. Both work on a protected branch, the second over the API — protection must never
-leave you unable to recover.
+Two different moves. Both work on a protected branch — protection must never leave you unable to
+recover.
 
 **Put an older version live.** Promote it. The pointer moves; history is untouched.
 
@@ -80,18 +80,29 @@ live_version: 7  →  promote v1  →  live_version: 1
 **Bring an older version back as the current one.** Open it from the workflow's page and press
 **Save v1 as the newest**, without changing anything. This writes a *new* version at the branch head
 carrying the old content — history moves forward, never backwards, and the live pointer does not move
-on its own. Over the API it is called a rollback:
+on its own. On a protected branch the button goes off as soon as you edit: an edit needs a review.
+
+If somebody saved a newer version after you opened this one, nothing is written. You read who saved
+what, then open theirs, or stay and save yours again on top of it.
+
+Over the API it is called a rollback:
 
 ```
 POST /api/workflows/<id>/versions/1/rollback?branch=main
-{"status":"rolled_back","new_version_number":7,"rolled_back_to":1}
+{"base_version_id":"<the newest version you saw>","commit_message":"Back to v1"}
+
+{"status":"rolled_back","new_version_number":7,"rolled_back_to":1,"version":{…}}
 ```
+
+Both fields are optional. With `base_version_id`, a branch that has moved on answers
+`409 branch_moved` and names its newest version, who saved it and with what message. Without it, the
+rollback goes on top of whatever is there. `version` is the saved version, as a commit answers it.
 
 Rolling back to a version whose content the head already holds writes nothing — the head stays put:
 
 ```
 POST /api/workflows/<id>/versions/5/rollback?branch=main
-{"status":"no_changes","new_version_number":7,"rolled_back_to":5,"no_changes":true}
+{"status":"no_changes","new_version_number":7,"rolled_back_to":5,"no_changes":true,"version":{…}}
 ```
 
 A version left behind by a deleted branch is never rolled back onto another branch — that would land

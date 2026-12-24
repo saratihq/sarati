@@ -165,6 +165,90 @@ describe('version rollback (e2e, isolated DB)', () => {
     expect(restored.rows[0]?.branch_id).toBe(soloMainId);
   });
 
+  describe('with the head its caller last saw', () => {
+    const at = `/api/workflows/${soloWfId}`;
+    let wanted = 0;
+    const back = (body: object): request.Test =>
+      asOwner(http().post(`${at}/versions/${wanted}/rollback?branch=main`)).send(body);
+    const versions = async (): Promise<{ id: string; commit_message: string | null }[]> =>
+      (
+        await db.query<{ id: string; commit_message: string | null }>(
+          `SELECT id, commit_message FROM workflow_versions WHERE workflow_id = $1 ORDER BY version_number`,
+          [soloWfId],
+        )
+      ).rows;
+    const headId = async (): Promise<string> => (await versions()).at(-1)!.id;
+    const save = async (subject: string, message: string): Promise<string> =>
+      (
+        await asOwner(http().post(`${at}/commit`))
+          .send({
+            workflow_json: doc(subject),
+            branch: 'main',
+            commit_message: message,
+            base_version_id: await headId(),
+          })
+          .expect(201)
+      ).body.id as string;
+
+    beforeAll(async () => {
+      await save('wanted-back', 'The good one');
+      wanted = (await versions()).length;
+    });
+
+    it('writes nothing over a version saved since, and says who saved it and with what message', async () => {
+      const seen = await headId();
+      const theirs = await save('saved-since', 'Faster totals');
+      const before = await versions();
+
+      const refused = await back({ base_version_id: seen }).expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'branch_moved',
+        branch: 'main',
+        base_version_id: seen,
+        current_head_version_id: theirs,
+        current_head_version_number: before.length,
+        current_head_author: 'Rollback Owner',
+        current_head_message: 'Faster totals',
+      });
+      expect(await versions()).toEqual(before);
+    });
+
+    it('lands on a protected branch, with the message sent, and answers with the version it made', async () => {
+      const protect = (is_protected: boolean): request.Test =>
+        asOwner(http().patch(`${at}/branches/main/protection`))
+          .send({ is_protected })
+          .expect(200);
+      const seen = await headId();
+      await protect(true);
+      const before = await versions();
+      const landed = await back({ base_version_id: seen, commit_message: 'The totals were wrong' }).expect(
+        201,
+      );
+      const after = await versions();
+
+      expect(after.slice(0, -1)).toEqual(before);
+      expect(after.at(-1)).toEqual({ id: landed.body.version.id, commit_message: 'The totals were wrong' });
+      expect(landed.body).toMatchObject({
+        status: 'rolled_back',
+        new_version_number: after.length,
+        version: { version_number: after.length, workflow_json: doc('wanted-back') },
+      });
+
+      const again = await back({ base_version_id: landed.body.version.id, commit_message: 'Again' }).expect(
+        201,
+      );
+      expect(again.body).toMatchObject({ status: 'no_changes', version: { id: landed.body.version.id } });
+      expect(await versions()).toEqual(after);
+      await protect(false);
+    });
+
+    it('asks nothing when none is sent, and says which version came back', async () => {
+      await save('saved-later', 'Another change');
+      await back({}).expect(201);
+      expect((await versions()).at(-1)!.commit_message).toBe(`Rollback to v${wanted}`);
+    });
+  });
+
   it('refuses an unknown branch instead of silently rolling back another one', async () => {
     await asOwner(http().post(`/api/workflows/${wfId}/versions/1/rollback?branch=nope`)).expect(404);
   });

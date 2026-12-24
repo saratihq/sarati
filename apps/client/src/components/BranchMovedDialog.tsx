@@ -15,6 +15,7 @@ const working = (
 /**
  * Optimistic-concurrency conflict dialog for a 409 `branch_moved` commit: rebase onto
  * the moved head or discard. Escape/backdrop keeps the local edits — never a silent retry or overwrite.
+ * An older version saved as it is has nothing to rebase: open the head instead, or stay and save it again.
  */
 export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOutcome) => void } = {}) {
   const branchMoved = useWorkflow((s) => s.branchMoved);
@@ -46,6 +47,29 @@ export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOu
       setPending(null);
     }
   };
+
+  const { bringingBack, currentHeadVersionNumber: head } = branchMoved;
+  if (bringingBack) {
+    const { version, headBy, headMessage } = bringingBack;
+    return (
+      <ConfirmDialog
+        open
+        alert
+        lead={{ icon: <GitBranch size={17} />, tone: "warning" }}
+        title="This branch moved on"
+        message={
+          `${headBy ?? "Someone"} saved v${head}${headMessage ? ` (“${headMessage}”)` : ""} after you opened v${version}, so v${version} isn't saved yet. ` +
+          `Look at v${head} first, or stay on v${version} and save it again to put it on top.`
+        }
+        confirmLabel={pending ? "Opening…" : `Open v${head}`}
+        confirmIcon={pending && working}
+        onConfirm={() => void runDiscard()}
+        cancelLabel={`Stay on v${version}`}
+        onCancel={dismiss}
+        busy={pending !== null}
+      />
+    );
+  }
 
   return (
     <ConfirmDialog

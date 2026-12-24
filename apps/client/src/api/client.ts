@@ -1801,6 +1801,19 @@ export async function commitVersion(
   });
 }
 
+/** Saves an older version as it is as the branch's newest; the one save a protected branch takes. */
+export async function rollbackVersion(
+  workflowId: string,
+  versionNumber: number,
+  { branch, ...data }: { branch: string; commit_message?: string; base_version_id?: string },
+): Promise<WorkflowVersionSummary> {
+  const { version, no_changes } = await request<{ version: WorkflowVersionSummary; no_changes?: boolean }>(
+    `/workflows/${workflowId}/versions/${versionNumber}/rollback?branch=${encodeURIComponent(branch)}`,
+    { method: "POST", body: JSON.stringify(data) },
+  );
+  return { ...version, no_changes };
+}
+
 /** The 409 body (on `ApiError.body`) when the branch head advanced past `base_version_id`. */
 export interface BranchMoved {
   code: "branch_moved";
@@ -1808,6 +1821,9 @@ export interface BranchMoved {
   current_head_version_id: string;
   current_head_version_number: number;
   base_version_id: string | null;
+  /** Of a rollback only: who saved that head, and with what message. */
+  current_head_author?: string | null;
+  current_head_message?: string | null;
 }
 
 /** Narrow an ApiError's body to the branch_moved 409 payload (null if it isn't one). */
