@@ -200,6 +200,30 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
     expect((await run).body.outputs.announce).toBe('decision: approved');
   });
 
+  it('says when it saves that a topic taken from an earlier step stays as written, and only that text answers the wait', async () => {
+    const topic = 'order-{{trigger.order}}';
+    const workflow_ir = approvalIr(topic, 60_000);
+    const saved = await http().post('/api/deploy').send({ workflow_json: workflow_ir }).expect(201);
+    expect(saved.body.warnings).toEqual([]);
+    expect(saved.body.ref_warnings).toEqual([
+      '"Approval" has {{trigger.order}} in its topic, where references are not filled in — write the topic itself, as nobody can answer it under the value you meant',
+    ]);
+
+    const run_id = 'topic-1';
+    const run = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir, run_id, trigger_payload: { order: 7 } })
+      .then((res) => res);
+    expect((await awaitWaiting(run_id)).topic).toBe(topic);
+    const send = (to: string) =>
+      http()
+        .post(`/api/runs/${run_id}/events`)
+        .send({ topic: to, payload: { decision: 'approved' } });
+    await send('order-7').expect(409);
+    await send(topic).expect(200);
+    expect((await run).body.outputs.announce).toBe('decision: approved');
+  });
+
   it("from-ir workflow_id is org-scoped: another org's workflow (or a ghost) is a 404", async () => {
     const org = await http().post('/api/orgs').send({ name: 'Gamma' }).expect(201);
     const deployed = await http()

@@ -942,11 +942,11 @@ describe('a Wait for event whose time limit is none', () => {
     }
   });
 
-  it('leaves the warning of a variable in its topic as it was', () => {
+  it('has a warning of its own beside the one of its topic', () => {
     const { warnings, ref_warnings } = saved({ topic: '{{$vars.channel}}', timeout_ms: '{{$vars.channel}}' });
     expect(warnings.map(({ code }) => code)).toEqual(['time_limit_not_used']);
     expect(ref_warnings).toEqual([
-      '"Ask" uses {{$vars.channel}}, but the field it is in is never filled in — write the value itself there',
+      '"Ask" has {{$vars.channel}} in its topic, where references are not filled in — write the topic itself, as nobody can answer it under the value you meant',
     ]);
   });
 
