@@ -1494,6 +1494,7 @@ export default function ActivityFeed({
               }}
               variant="ghost"
               size="xs"
+              aria-label={`Promote v${v.version_number}`}
               onClick={() => setPromoteMenuId(promoteMenuId === v.id ? null : v.id)}
               aria-haspopup="menu"
               aria-expanded={promoteMenuId === v.id}

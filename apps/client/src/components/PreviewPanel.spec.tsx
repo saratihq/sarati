@@ -210,6 +210,18 @@ describe("PreviewPanel side panel", () => {
     expect(inspector()).toBeNull();
   });
 
+  it.each([
+    ["Escape", () => userEvent.keyboard("{Escape}")],
+    ["its ×", () => userEvent.click(screen.getAllByRole("button", { name: "Close catalog" }).at(-1)!)],
+  ])("%s hands the catalog's focus to the button that opened it", async (_, shut) => {
+    render(<PreviewPanel bare />);
+    await userEvent.click(screen.getByText("+ Add step"));
+    await screen.findByRole("textbox", { name: "Search the step catalog" });
+    await shut();
+    expect(catalog()).toBeNull();
+    await waitFor(() => expect(screen.getByText("+ Add step")).toHaveFocus());
+  });
+
   it("Escape closes the catalog", async () => {
     render(<PreviewPanel bare />);
     await userEvent.click(screen.getByRole("button", { name: "+ Add step" }));

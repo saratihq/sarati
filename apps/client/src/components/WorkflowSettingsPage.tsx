@@ -138,7 +138,7 @@ export default function WorkflowSettingsPage() {
             />
           </div>
           <div className="flex items-center gap-3">
-            <Button onClick={handleSave} disabled={saving || !loaded || !name.trim()}>
+            <Button onClick={handleSave} pending={saving} disabled={!loaded || !name.trim()}>
               {saving ? "Saving..." : "Save changes"}
             </Button>
             {loaded && !name.trim() && (
@@ -161,8 +161,8 @@ export default function WorkflowSettingsPage() {
         </p>
         <Button
           variant="destructive"
-          disabled={deleting || !mayDelete}
-          aria-busy={deleting}
+          pending={deleting}
+          disabled={!mayDelete}
           onClick={() => setConfirmingDelete(true)}
         >
           {deleting ? "Deleting — removing its triggers from their apps…" : "Delete workflow"}

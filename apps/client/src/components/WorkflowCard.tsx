@@ -198,6 +198,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
           <Button
             variant="secondary"
             size="sm"
+            aria-label={`Open ${workflow.name}`}
             onClick={() => router.push(`/workflows/${workflow.id}/overview`)}
           >
             Open

@@ -82,7 +82,9 @@ describe("WorkflowSettingsPage delete", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete workflow" }));
 
     const pending = await screen.findByRole("button", { name: /Deleting — removing its triggers from their apps/ });
-    expect(pending).toBeDisabled();
+    expect(pending).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(pending);
+    expect(screen.queryByRole("dialog")).toBeNull();
     settle();
     await waitFor(() => expect(push).toHaveBeenCalledWith("/"));
     expect(api.deleteWorkflow).toHaveBeenCalledTimes(1);

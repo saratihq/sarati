@@ -496,7 +496,7 @@ export default function Dashboard() {
                     <Button
                       variant="secondary"
                       onClick={loadMoreWorkflows}
-                      disabled={dashboardLoadingMore}
+                      pending={dashboardLoadingMore}
                     >
                       {dashboardLoadingMore ? "Loading…" : "Load more"}
                     </Button>

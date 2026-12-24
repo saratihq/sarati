@@ -464,8 +464,7 @@ function EnvironmentRow({
             size="icon-xs"
             className="ml-auto"
             aria-label={`Delete ${env.name}`}
-            disabled={deleting}
-            aria-busy={deleting}
+            pending={deleting}
             onClick={onDelete}
           >
             <Trash2 size={12} />

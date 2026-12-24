@@ -669,7 +669,7 @@ export default function WorkflowRunsPage() {
               <div className="flex flex-col items-center gap-2 text-xs" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 {count < MOST || more === "loading" ? (
                   <>
-                    <Button variant="secondary" onClick={loadMore} disabled={more === "loading"}>
+                    <Button variant="secondary" onClick={loadMore} pending={more === "loading"}>
                       {more === "loading" ? "Loading…" : "Load more"}
                     </Button>
                     <span>Showing the newest {runs.length} runs</span>

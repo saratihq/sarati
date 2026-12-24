@@ -408,7 +408,7 @@ describe("ActivityFeed promote menu", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await user.click(await screen.findByRole("button", { name: /^Promote v\d+$/ }));
 
     expect(await screen.findByText("Couldn't load environments, so there's nothing to promote to yet.")).toBeInTheDocument();
     expect(screen.queryAllByRole("button", { name: /Promote to/ })).toHaveLength(0);
@@ -431,7 +431,7 @@ describe("ActivityFeed promote menu", () => {
       .mockReturnValueOnce(last.promise);
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
-    const menu = await screen.findByRole("button", { name: "Promote" });
+    const menu = await screen.findByRole("button", { name: /^Promote v\d+$/ });
     act(() => menu.focus());
     await user.keyboard("{Enter}");
     await screen.findByRole("alert");
@@ -474,7 +474,7 @@ describe("ActivityFeed promote menu", () => {
         <ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />
       </Page>,
     );
-    const menu = await screen.findByRole("button", { name: "Promote" });
+    const menu = await screen.findByRole("button", { name: /^Promote v\d+$/ });
     act(() => menu.focus());
     await user.keyboard("{Enter}");
     await screen.findByRole("alert");
@@ -493,7 +493,7 @@ describe("ActivityFeed promote menu", () => {
     vi.mocked(environments.listEnvironments).mockResolvedValue({ environments: [staging] });
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
-    const menu = await screen.findByRole("button", { name: "Promote" });
+    const menu = await screen.findByRole("button", { name: /^Promote v\d+$/ });
     act(() => menu.focus());
     await user.keyboard("{Enter}");
     await user.tab();
@@ -517,7 +517,7 @@ describe("ActivityFeed promote menu", () => {
     const onChanged = vi.fn();
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
-    const menu = await screen.findByRole("button", { name: "Promote" });
+    const menu = await screen.findByRole("button", { name: /^Promote v\d+$/ });
     act(() => menu.focus());
     await user.keyboard("{Enter}");
     act(() => screen.getByRole("button", { name: /Promote to staging/ }).focus());
@@ -545,7 +545,7 @@ describe("ActivityFeed promote menu", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await user.click(await screen.findByRole("button", { name: /^Promote v\d+$/ }));
     await user.click(await screen.findByRole("button", { name: /Promote to staging/ }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
@@ -559,7 +559,7 @@ describe("ActivityFeed promote menu", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await user.click(await screen.findByRole("button", { name: /^Promote v\d+$/ }));
 
     expect(await screen.findByRole("button", { name: /Promote to staging/ })).toBeEnabled();
     expect(api.getWorkflow).toHaveBeenCalledWith("wf");
@@ -581,7 +581,7 @@ describe("ActivityFeed promote menu", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await user.click(await screen.findByRole("button", { name: /^Promote v\d+$/ }));
     await user.click(await screen.findByRole("button", { name: /Promote to staging/ }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
@@ -598,7 +598,7 @@ describe("ActivityFeed promote menu", () => {
     );
     const user = userEvent.setup();
     const { rerender } = render(feed(0));
-    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await user.click(await screen.findByRole("button", { name: /^Promote v\d+$/ }));
     await vi.waitFor(() => expect(environments.listEnvironments).toHaveBeenCalledTimes(1));
     rerender(feed(1));
     await vi.waitFor(() => expect(environments.listEnvironments).toHaveBeenCalledTimes(2));
@@ -635,7 +635,7 @@ describe("ActivityFeed promote menu", () => {
     const user = userEvent.setup();
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await user.click(await screen.findByRole("button", { name: /^Promote v\d+$/ }));
     await user.click(await screen.findByRole("button", { name: /Promote to staging/ }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
@@ -643,7 +643,7 @@ describe("ActivityFeed promote menu", () => {
     expect(toast.error).toHaveBeenCalledWith("Couldn't promote to staging", "Environment not found");
     expect(onChanged).toHaveBeenCalled();
     await vi.waitFor(() => expect(environments.listEnvironments).toHaveBeenCalledTimes(2));
-    await user.click(screen.getByRole("button", { name: "Promote" }));
+    await user.click(screen.getByRole("button", { name: /^Promote v\d+$/ }));
     expect(await screen.findByRole("button", { name: /Promote to production/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Promote to staging/ })).not.toBeInTheDocument();
   });
@@ -764,7 +764,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
     render(feed());
 
     expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t check whether "lane" is protected, so you can\'t merge it yet.');
-    expect(screen.getByRole("button", { name: "Promote" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Promote v\d+$/ })).toBeInTheDocument();
     expect(review()).toBeEnabled();
     expect(merge()).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -799,7 +799,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
 
     expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t load what\'s new on "lane", so you can\'t merge it yet: Service unavailable');
     expect(merge()).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Promote" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Promote v\d+$/ })).toBeInTheDocument();
     rerender(feed(2));
     expect(await ready("Merge into main")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();

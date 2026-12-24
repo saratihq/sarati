@@ -4322,9 +4322,9 @@ function AgentTestPanel({
         />
         <button
           type="button"
-          onClick={() => run()}
-          disabled={state.phase === "running"}
-          className="shrink-0 h-8 px-2.5 flex items-center gap-1 rounded-lg text-[12px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+          onClick={() => state.phase !== "running" && run()}
+          aria-disabled={state.phase === "running" || undefined}
+          className="shrink-0 h-8 px-2.5 flex items-center gap-1 rounded-lg text-[12px] font-medium cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
           style={{
             background: "var(--orchestr-accent-tint)",
             border: "1px solid var(--orchestr-line)",
@@ -5628,8 +5628,9 @@ export default function IrNodeInspector({
           <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <button
               type="button"
-              onClick={() => void runTest()}
-              disabled={test.phase === "running" || isTestHeld}
+              onClick={() => test.phase !== "running" && void runTest()}
+              disabled={isTestHeld && test.phase !== "running"}
+              aria-disabled={test.phase === "running" || undefined}
               title={
                 isBroken
                   ? "This step's type isn't in the action catalog, so it can't run."
@@ -5639,7 +5640,7 @@ export default function IrNodeInspector({
                         .join(", ")}`
                     : (accountRefusal ?? undefined)
               }
-              className="w-full h-8 flex items-center justify-center gap-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+              className="w-full h-8 flex items-center justify-center gap-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
               style={{
                 background: "var(--orchestr-accent-tint)",
                 border: "1px solid var(--orchestr-line)",

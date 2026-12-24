@@ -202,7 +202,10 @@ describe("EnvironmentsSettings delete", () => {
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete environment" }));
 
     expect(await screen.findByText(/Deleting — removing its triggers from their apps/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Delete qa" })).toBeDisabled();
+    const again = screen.getByRole("button", { name: "Delete qa" });
+    expect(again).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(again);
+    expect(screen.queryByRole("dialog")).toBeNull();
     listEnvironments.mockResolvedValue({ environments: [] });
     settle();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete qa" })).not.toBeInTheDocument());

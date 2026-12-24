@@ -41,7 +41,7 @@ export default function ConnectAppButton({
   };
 
   return (
-    <Button {...buttonProps} onClick={() => void connect()} disabled={connecting || buttonProps.disabled}>
+    <Button {...buttonProps} onClick={() => void connect()} pending={connecting}>
       {connecting ? "Waiting for sign-in…" : (children ?? `Connect ${appName}`)}
     </Button>
   );
