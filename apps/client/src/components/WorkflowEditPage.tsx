@@ -210,6 +210,11 @@ export default function WorkflowEditPage() {
   };
 
   const [commitMessage, setCommitMessage] = useState("");
+  /** Nothing is unsaved any more: what was typed about it goes too. */
+  const savedOrGone = () => {
+    setCommitMessage("");
+    leaveOlderVersion();
+  };
   const handleSave = async () => {
     if (missing.length > 0 && !asItIs) {
       toast.error(
@@ -225,8 +230,7 @@ export default function WorkflowEditPage() {
     // message and the older version it was about.
     const held = saved.kind === "failed" || saved.kind === "moved";
     if (!held && !useWorkflow.getState().dirty) {
-      setCommitMessage("");
-      leaveOlderVersion();
+      savedOrGone();
     }
   };
 
@@ -441,9 +445,10 @@ export default function WorkflowEditPage() {
 
       {/* Optimistic-concurrency guard: a 409 from either save path surfaces the same rebase/discard dialog. */}
       <BranchMovedDialog
+        message={commitMessage}
         onResolved={(saved) => {
           if (saved) noteUnchanged(saved);
-          if (!useWorkflow.getState().dirty) leaveOlderVersion();
+          if (!useWorkflow.getState().dirty) savedOrGone();
         }}
       />
     </div>

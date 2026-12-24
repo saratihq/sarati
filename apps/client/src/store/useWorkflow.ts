@@ -216,7 +216,7 @@ interface WorkflowState {
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
   branchMoved: BranchMovedState | null;
   /** Three-way-merge our edits onto the moved-on head, then re-commit against the fresh base. */
-  rebaseOntoHead: () => Promise<SaveOutcome>;
+  rebaseOntoHead: (message?: string) => Promise<SaveOutcome>;
   /** Drop local edits and load the current head as the clean baseline. */
   discardAndLoadHead: () => Promise<void>;
   /** Close the branch-moved dialog without resolving (keeps local edits intact). */
@@ -1238,7 +1238,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       baseVersionId: branchMoved?.bringingBack ? branchMoved.currentHeadVersionId : baseVersionId,
     })),
 
-  rebaseOntoHead: async () => {
+  rebaseOntoHead: async (message?: string) => {
     const { workflowId, editBranch, branchMoved, workflowJson, lastGeneratedJson } =
       get();
     if (!workflowId || !branchMoved || !workflowJson) {
@@ -1286,7 +1286,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       );
     }
     // Re-commit against the fresh base; a no-op just clears dirty, a real diff mints the next version.
-    const outcome = await get().saveDeployedEdits();
+    const outcome = await get().saveDeployedEdits(message);
     // The baseline is now the head, so a canvas equal to it is that version.
     return outcome.kind === "unchanged" && outcome.matches === null
       ? { ...outcome, matches: head.version_number }

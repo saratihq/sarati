@@ -17,7 +17,14 @@ const working = (
  * the moved head or discard. Escape/backdrop keeps the local edits — never a silent retry or overwrite.
  * An older version saved as it is has nothing to rebase: open the head instead, or stay and save it again.
  */
-export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOutcome) => void } = {}) {
+export function BranchMovedDialog({
+  message,
+  onResolved,
+}: {
+  /** What was typed for the save that met it; the save after a rebase carries it. */
+  message?: string;
+  onResolved?: (saved?: SaveOutcome) => void;
+} = {}) {
   const branchMoved = useWorkflow((s) => s.branchMoved);
   const rebaseOntoHead = useWorkflow((s) => s.rebaseOntoHead);
   const discardAndLoadHead = useWorkflow((s) => s.discardAndLoadHead);
@@ -32,7 +39,7 @@ export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOu
   const runRebase = async () => {
     setPending("rebase");
     try {
-      const saved = await rebaseOntoHead();
+      const saved = await rebaseOntoHead(message);
       if (saved?.kind !== "left" && resolvedOk()) onResolved?.(saved);
     } finally {
       setPending(null);

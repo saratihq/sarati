@@ -349,6 +349,62 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 });
 
 describe("WorkflowEditPage when the branch moved on while you edited", () => {
+  /** An edit and its message, saved after the branch moved on to v2, which holds the same steps as v1. */
+  const saveOverMoved = async (user: ReturnType<typeof userEvent.setup>) => {
+    render(<WorkflowEditPage />);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    const mine = useWorkflow.getState().workflowJson!;
+    vi.mocked(api.commitVersion).mockRejectedValueOnce(
+      new api.ApiError("moved", 409, "branch_moved", {
+        code: "branch_moved",
+        current_head_version_id: "v2",
+        current_head_version_number: 2,
+        base_version_id: "v1",
+      }),
+    );
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v1", version_number: 1, workflow_json: head },
+        { id: "v2", version_number: 2, workflow_json: head },
+      ],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    vi.mocked(api.composeMerge).mockResolvedValue({ merged: mine, conflicts: [] });
+    await user.type(screen.getByPlaceholderText(/What changed\?/), "New recipient");
+    await user.click(screen.getByRole("button", { name: /Save new version/ }));
+    return screen.findByRole("button", { name: "Rebase onto latest" });
+  };
+  const messagesSent = () => vi.mocked(api.commitVersion).mock.calls.map((call) => JSON.stringify(call).includes("New recipient"));
+
+  it("saves with what was typed about it after a rebase, and empties the box", async () => {
+    const user = userEvent.setup();
+    const rebase = await saveOverMoved(user);
+    vi.mocked(api.commitVersion).mockResolvedValueOnce({
+      id: "v3",
+      version_number: 3,
+    } as unknown as Awaited<ReturnType<typeof api.commitVersion>>);
+
+    await user.click(rebase);
+
+    await waitFor(() => expect(messagesSent()).toEqual([true, true]));
+    await waitFor(() => expect(useWorkflow.getState().dirty).toBe(false));
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "later@example.test" } }));
+    expect(await screen.findByPlaceholderText(/What changed\?/)).toHaveValue("");
+  });
+
+  it("keeps what was typed when the save after the rebase fails, or the person stays with their edits", async () => {
+    const user = userEvent.setup();
+    const rebase = await saveOverMoved(user);
+    vi.mocked(api.commitVersion).mockRejectedValueOnce(new api.ApiError("down", 503));
+
+    await user.click(rebase);
+
+    await waitFor(() => expect(messagesSent()).toEqual([true, true]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Rebase onto latest" })).not.toBeInTheDocument());
+    expect(screen.getByPlaceholderText(/What changed\?/)).toHaveValue("New recipient");
+  });
+
   it("keeps focus on Save while it saves, so leaving the dialog with Escape gives it back there", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
