@@ -53,6 +53,15 @@ async function everyRow(db: Client): Promise<Record<string, Array<Record<string,
   return all;
 }
 
+/** Every column of `public`, as table.column: one that is empty in every row is in no comparison of rows. */
+async function everyColumn(db: Client): Promise<string[]> {
+  const { rows } = await db.query<{ name: string }>(
+    `SELECT table_name || '.' || column_name AS name FROM information_schema.columns
+      WHERE table_schema = 'public' ORDER BY 1`,
+  );
+  return rows.map(({ name }) => name);
+}
+
 /** Every column, constraint, index, trigger and function of `public`. */
 async function shapeOf(db: Client): Promise<string[]> {
   const { rows } = await db.query<{ line: string }>(
@@ -112,6 +121,8 @@ describe.each([
   let finished: Run;
   let before: Awaited<ReturnType<typeof everyRow>>;
   let after: Awaited<ReturnType<typeof everyRow>>;
+  let columnsBefore: string[];
+  let columnsAfter: string[];
 
   const call = async <T>(
     who: Person | null,
@@ -335,13 +346,19 @@ describe.each([
     );
     await service.crash();
 
-    before = await everyRow(rollback.db());
+    const db = rollback.db();
+    [before, columnsBefore] = [await everyRow(db), await everyColumn(db)];
     await rollback.migrate('this');
-    after = await everyRow(rollback.db());
+    [after, columnsAfter] = [await everyRow(db), await everyColumn(db)];
     await start('this');
   }, 300_000);
 
   afterAll(() => composio.close());
+
+  it('keeps every table and column, the empty ones too', () => {
+    expect(columnsBefore).toContain('workflows.name');
+    expect(columnsBefore.filter((column) => !columnsAfter.includes(column))).toEqual([]);
+  });
 
   it('keeps every row as it was stored', () => {
     expect(Object.values(before).flat().length).toBeGreaterThan(20);
