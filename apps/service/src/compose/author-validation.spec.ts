@@ -1957,6 +1957,17 @@ describe('a wire of a loop to a step of a loop inside it', () => {
     expect(warned(nodes, 'order>pay order>line pay>line line>send order>done:1')).toEqual([]);
   });
 
+  it('is never warned about where the step comes after the loop inside, in the rounds of the one around it', () => {
+    const [order, line, send, done] = [each('order'), each('line'), said('send'), said('done')];
+    expect(warned([order, line, send, done], 'order>line line>send line>done:1')).toEqual([]);
+    expect(warned([order, line, done], 'order>line line>done:1')).toEqual([]);
+    const three = [each('shop'), order, line, send, done, said('log')];
+    expect(warned(three, 'shop>order order>line line>send line>done:1 order>log:1')).toEqual([]);
+    expect(warned(three, 'shop>order order>line line>send line>done:1 order>log:1 shop>done')).toEqual([
+      notFollowed('shop', 'done', 'order'),
+    ]);
+  });
+
   it('is refused where it leaves the loop by its other output, and warned about as a tool wire where it is one', () => {
     const nodes = [each('order'), each('line'), said('send')];
     const after = doc({ nodes, edges: wires('order>line line>send order>send:1') });

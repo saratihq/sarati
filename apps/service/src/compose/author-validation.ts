@@ -716,13 +716,14 @@ function wiresIntoTools(
 /** Each wire of a loop's body that leads to a step of a loop inside it, which only that loop's own steps lead to. */
 function wiresIntoInnerLoops(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const loopOf = innermostLoops(plan);
+  const { loopsOf, followed } = loopsIn(plan);
   return edgesOf(ir).flatMap((edge) => {
     const [loop, target] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
-    const inner = target && byId.get(loopOf.get(target.id) ?? '');
-    // Its other output can't lead there: the compiler refuses that.
     if (loop?.node_type !== 'orchestr:loop' || edgePortType(edge) !== MAIN_PORT_TYPE) return [];
-    if (!inner || inner === loop) return [];
+    const around = loopsOf.get(String(edge.target_node_id)) ?? [];
+    const inner = byId.get(around.at(-1) ?? '');
+    if (!target || !inner || around.includes(loop.id)) return [];
+    if (followed.has(wireKey(loop.id, edge.source_port, target.id))) return [];
     return wireWarning(
       edge,
       loop,
@@ -733,19 +734,24 @@ function wiresIntoInnerLoops(ir: Record<string, unknown>, plan: DagPlan, nodes: 
   });
 }
 
-/** The loop each step inside one runs in, the innermost where it is in several. */
-function innermostLoops(plan: DagPlan): Map<string, string> {
-  const loops = new Map<string, string>();
+const wireKey = (source: string, port: unknown, target: string): string =>
+  JSON.stringify([source, port, target]);
+
+/** The loops whose rounds each step runs in directly, and every wire a run follows. */
+function loopsIn(plan: DagPlan): { loopsOf: Map<string, string[]>; followed: Set<string> } {
+  const loopsOf = new Map<string, string[]>();
+  const followed = new Set<string>();
   const open: Array<[DagPlan, string | null]> = [[plan, null]];
   for (let next = open.pop(); next; next = open.pop()) {
     const [{ nodes }, loop] = next;
     for (const node of nodes) {
-      if (loop !== null) loops.set(node.id, loop);
+      if (loop !== null) loopsOf.set(node.id, [...(loopsOf.get(node.id) ?? []), loop]);
+      for (const { source, port } of node.guards) followed.add(wireKey(source, port, node.id));
       const inside = node.kind === 'forEach' || node.kind === 'while' ? node.id : loop;
       for (const child of childPlans(node)) open.push([child, inside]);
     }
   }
-  return loops;
+  return { loopsOf, followed };
 }
 
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
