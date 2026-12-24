@@ -59,6 +59,15 @@ return { label: `${amount} ${currency}` };
 - **When it fails.** An error you throw fails the step with its message. So does running longer than
   5 seconds, needing more than 128 MB, the data it reads included, or returning more than 1 MB.
 
+## AI steps
+
+A text step, **Generate text** for Claude, OpenAI, Gemini or Mistral, hands on the answer as `text` and the
+model that wrote it as `model`. An **AI Agent** offers the same models.
+
+Vendors turn old models off. Where OpenAI has named the day and the model that takes over, the list shows
+both, such as *gpt-4o (gpt-6-luna from January 14, 2027)*. A step saved with the old one runs on the new one
+from that day, and `model` says which of them wrote the answer.
+
 ## A loop's list
 
 A **Loop** goes through a list from an earlier step, such as `{{fetch_rows.rows}}`, or one you write

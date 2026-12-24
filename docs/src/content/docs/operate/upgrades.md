@@ -72,6 +72,9 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
+- **To v0.2.46 or earlier**, set each OpenAI step and **AI Agent** that runs `gpt-6-luna` or `gpt-6-sol` back to
+  `gpt-4o` and publish. Those versions ask the new models in a way OpenAI refuses. This helps until January 14,
+  2027: from then on no OpenAI model on those versions' list answers.
 - **To v0.2.45 or earlier**, take the [Reply steps](#a-reply-step-answers-while-the-run-goes-on) out of your live
   workflows. No run of one starts there. Let runs under way finish first, or cancel them.
   [This lists both](#a-reply-step-answers-while-the-run-goes-on).
@@ -439,6 +442,24 @@ Right after it:
 
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
+
+### v0.2.47
+
+#### Update before January 14 if a workflow uses an OpenAI model
+
+On January 14, 2027 OpenAI turns off `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini`, the four on
+Sarati's list until now. On an earlier version, every OpenAI step and every **AI Agent** set to one of them
+fails from that day on. From this version on they carry on by themselves with `gpt-6-luna`, the model OpenAI
+names in their place. You change nothing, and a run in progress that day goes on.
+
+`gpt-6-luna` answers in its own way and has its own price at OpenAI, so try it before that day: pick it on the
+step, test it and publish. A new OpenAI step starts with it, and the larger `gpt-6-sol` is on the list too.
+
+This lists the live workflows that name one of the four:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text ~ 'gpt-4(o|[.]1)' ORDER BY 1, 2"
+```
 
 ### v0.2.46
 
