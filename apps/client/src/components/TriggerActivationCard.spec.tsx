@@ -371,4 +371,49 @@ describe("TriggerActivationCard", () => {
       ),
     ).toBeTruthy();
   });
+
+  describe("with events its app sent while the workspace had no room", () => {
+    const at = (minute: number) => new Date(2026, 11, 24, 9, minute).toISOString();
+    const push = { kind: "composio_subscription", status: "idle" } as const;
+
+    it("says how many wait and since when, and that they start by themselves", () => {
+      card([activation({ ...push, waiting_events: { count: 3, since: at(5) }, trouble: trouble("waiting") })]);
+
+      expect(screen.getByText("Live, waiting for other runs to finish")).toBeTruthy();
+      expect(screen.getByText("What is waiting starts by itself once there is room.")).toBeTruthy();
+      expect(screen.getByText(/^3 events are waiting, the oldest since Dec 24, 9:05\sAM\.$/)).toBeTruthy();
+    });
+
+    it("still says so while another trouble comes first, naming the environment", () => {
+      card([
+        activation({ ...push, listening: false, status: "error", waiting_events: { count: 1, since: at(5) }, trouble: trouble("not_listening") }),
+        activation({ ...push, environment: "staging", environment_id: "env-staging" }),
+      ]);
+
+      expect(screen.getByText("Not listening in production")).toBeTruthy();
+      expect(screen.getByText(/^1 event is waiting in production, the oldest since Dec 24, 9:05\sAM\.$/)).toBeTruthy();
+    });
+
+    it.each([
+      ["once", 5, /^On Dec 24, 9:05\sAM, events could neither start nor wait, so the app was told to send them again later\. Some may be missing\.$/],
+      ["for a while", 40, /^Between Dec 24, 9:05\sAM and Dec 24, 9:40\sAM, events could neither start nor wait, /],
+    ])("says when its app was told to send them again later, %s, and stays live", (_name, last, words) => {
+      card([activation({ ...push, turned_away: { since: at(5), last: at(last) } })]);
+
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(screen.getByText(words)).toBeTruthy();
+    });
+
+    it.each([
+      [1, "1 waiting event was"],
+      [1200, "1,200 waiting events were"],
+    ])("says that a change threw %i away, and when", (count, events) => {
+      card([activation({ ...push, thrown_away: { at: at(5), count } })]);
+
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(
+        screen.getByText(new RegExp(`^On Dec 24, 9:05\\sAM, the trigger or its account changed, so ${events} thrown away\\.$`)),
+      ).toBeTruthy();
+    });
+  });
 });

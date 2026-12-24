@@ -302,10 +302,29 @@ Calls turned away for a wrong signature don't show here, as anybody who knows th
 
 [You're emailed](/run/runs/#when-its-trigger-stops-working) when a trigger goes on not working.
 
-When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
+When there is more to start than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is
-room, at one of the next checks. An event an app sends to Sarati doesn't wait like this, and
-[can be lost](/operate/configuration/#run-limits).
+room, at one of the next checks.
+
+### Events that wait for room
+
+An event an app sends while the workspace is full waits in Sarati for up to 24 hours. That covers one-click
+triggers and the webhooks Sarati sets up in an app. The overview says how many wait and since when. They
+start in the order they came, on the version that is live by then.
+
+- **Publishing another version** keeps them, as long as the trigger stays the same. So does connecting the
+  same account again and assigning it, for GitHub, Gmail, Google Sheets and Google Drive. Other apps don't
+  tell Sarati whose account it is, so there the events are thrown away.
+- **Changing the trigger's settings, or its account,** throws them away. The overview then says how many and
+  when. Removing the trigger or its connection, taking the workflow offline and deleting it remove them too.
+- **After 24 hours** an event is recorded as a failed run: *This event couldn't start for 24 hours.* It
+  says when the event came, so you can look it up in the app, and it counts for the
+  [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed).
+- **At most 100 wait for one trigger, and 20 MB for one workspace.** After that the app is told to send the
+  event again later. Not every app does, so the overview says when that was.
+
+A call to a **Webhook** step, a form or a chat never waits: whoever sent it gets `429` at once and can send
+it again.
 
 ## Localhost and inbound triggers
 

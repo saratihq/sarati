@@ -2935,6 +2935,12 @@ export interface TriggerActivationHealth {
   more_waiting: boolean;
   /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
   left_out: { at: string; after: number } | null;
+  /** What its app sent while there was no room and waits for some: how many events, and since when. This and the next two are absent from a service that keeps none. */
+  waiting_events?: { count: number; since: string } | null;
+  /** The last stretch in which events could neither start nor wait, so the app was told to send them again later. */
+  turned_away?: { since: string; last: string } | null;
+  /** The last change of the trigger, or of its account, that threw waiting events away. */
+  thrown_away?: { at: string; count: number } | null;
   updated_at: string | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;

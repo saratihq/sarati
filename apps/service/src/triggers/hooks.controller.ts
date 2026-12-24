@@ -41,9 +41,14 @@ export class HooksController {
     @Body() body: unknown,
     @Req() req: RawBodyRequest<Request>,
   ): Promise<Record<string, unknown>> {
-    const { fired, duplicate } = await this.triggers.fireComposioDelivery(inboundOf(body, req));
+    const { fired, waiting, duplicate } = await this.triggers.fireComposioDelivery(inboundOf(body, req));
     // A duplicate is a SUCCESSFUL ack — an error here would only beget more retries.
-    return { status: 'accepted', fired, ...(duplicate ? { duplicate: true } : {}) };
+    return {
+      status: 'accepted',
+      fired,
+      ...(waiting && { waiting }),
+      ...(duplicate ? { duplicate: true } : {}),
+    };
   }
 
   /**
@@ -61,9 +66,19 @@ export class HooksController {
     @Req() req: RawBodyRequest<Request>,
   ): Promise<Record<string, unknown>> {
     if (!isIdShape(workflowId)) throw new DomainError('Webhook not found', 404);
-    const { runIds } = await this.triggers.fireWorkflowEnvWebhook(workflowId, env, inboundOf(body, req));
+    const { runIds, waiting } = await this.triggers.fireWorkflowEnvWebhook(
+      workflowId,
+      env,
+      inboundOf(body, req),
+    );
     // `fired: 0` is a real outcome (deduped / handshake / unmatched); run_id is then null.
-    return { status: 'accepted', fired: runIds.length, run_id: runIds[0] ?? null, run_ids: runIds };
+    return {
+      status: 'accepted',
+      fired: runIds.length,
+      run_id: runIds[0] ?? null,
+      run_ids: runIds,
+      ...(waiting > 0 && { waiting }),
+    };
   }
 }
 

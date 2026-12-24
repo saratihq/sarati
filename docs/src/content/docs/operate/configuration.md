@@ -112,16 +112,17 @@ so the workspace limits bound what runs at once in one workspace, not what one p
   back; it isn't tried again, and nothing after it starts.
 - **A run the workspace has no room for** is refused before anything is recorded: the caller gets
   `429` with a `Retry-After` header, a webhook is answered `429`, and a schedule or polling trigger
-  keeps its place and takes the event on its next poll. A branch test needs room for both of its runs,
+  keeps its place and takes the event on its next poll. In a workspace that stays full, a schedule can
+  start late, as events that already wait take the room first. A branch test needs room for both of its runs,
   or runs neither, and a live run over MCP that is refused costs none of the caller's hourly live runs.
   A run another run calls is never counted or refused.
-- **An event an app sends while there is no room can be lost**, since it runs only if the sender tries
-  again once there is. Composio tries four times within about 15 seconds. After that the event is gone:
-  its trigger shows the limit until a later event starts a run, but not that one was lost. An event that
-  triggers in several workspaces share still runs in each one with room. For the webhooks Sarati sets up
-  in an app, it depends on the app: GitHub never tries again, Stripe does for up to three days, and the
-  trigger shows nothing. So leave room: cancel runs waiting on approvals nobody needs any more, or raise
-  the limit.
+- **An event an app sends while there is no room waits** for up to 24 hours, or for
+  `RUN_HISTORY_MAX_AGE_HOURS` if that is shorter, and starts by itself once there is some
+  ([more](/build/triggers/#events-that-wait-for-room)). This needs the checks every minute: with
+  `TRIGGER_POLL_INTERVAL_SECONDS=0` or `PGBOSS_ENABLED=false` nothing waits, and the app gets `429`. Then the
+  event runs only if the app sends it again: Composio tries four times within about 15 seconds, GitHub
+  never does. If you switch the checks off while events wait, those stay in the database, data included,
+  until you switch them on again.
 - **What unfinished runs hold in memory** is counted for the whole instance. Until it ends, a run keeps
   its trigger's data, its steps and every result so far in memory, also while it waits. A new run that
   would take all of them past `UNFINISHED_RUNS_MAX_BYTES`, or its workspace past half of it, is refused

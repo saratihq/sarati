@@ -210,7 +210,7 @@ it, and its step that would have crossed it reads the same. A workflow the run c
 run that called it reached the limit, since its steps and time count toward that run's. A caller waiting on its answer gets `422`
 with the code `run_limit_reached`, the `limit` it reached and its `max`. A run the workspace has no
 room for is never recorded: its caller gets `429` with the code `workspace_run_limit` and a
-`Retry-After` header.
+`Retry-After` header. An event an app sends [waits for room](/build/triggers/#events-that-wait-for-room) instead.
 
 A run keeps its data in memory until it ends, also while it waits, and all unfinished runs of the instance
 share one maximum (`UNFINISHED_RUNS_MAX_BYTES`), of which one workspace may hold half. A new run past it is

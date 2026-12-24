@@ -187,6 +187,7 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
         `DROP TABLE public.webhook_trigger_secrets`,
         `DROP TABLE public.failure_alerts`,
         `DROP TABLE public.runtime_activation_store`,
+        `DROP TABLE public.trigger_waiting_events`,
         `DROP TABLE public.runtime_trigger_activations`,
         `ALTER TABLE public.workflow_env_pointers DROP COLUMN environment_id`,
         `ALTER TABLE public.runtime_runs DROP COLUMN environment_id`,

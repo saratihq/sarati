@@ -419,6 +419,20 @@ interface PreparedAdmission {
   refusal?: DomainError;
 }
 
+function provenanceOf(opts: IrRunOptions): RunStartMeta {
+  return {
+    workflowId: opts.workflowId ?? null,
+    source: opts.source ?? 'api',
+    environment: opts.environment ?? null,
+    environmentId: opts.environmentId ?? null,
+    workflowVersionId: opts.workflowVersionId ?? null,
+    reviewId: opts.reviewId ?? null,
+    dryRun: Boolean(opts.dryRun),
+    orgId: opts.orgId ?? opts.activeOrgId ?? null,
+    startedBy: opts.startedBy,
+  };
+}
+
 /** What the caller of a run refused for its variables is told, for one recorded under `runId`. */
 function refusedRun(err: DomainError, runId: string): DomainError {
   return new DomainError(`${REFUSED_RUN_ERROR_PREFIX}${err.message}`, err.status, {
@@ -507,6 +521,20 @@ export class RunsService implements OnApplicationShutdown {
   async run(plan: RunPlan, opts: RunDispatchOptions): Promise<RunResult> {
     const runId = opts.runId ?? randomUUID();
     return this.runExecutable(await this.compile({ plan }, opts, runId), { ...opts, runId });
+  }
+
+  /** Record as failed the run of an event that was given up before it could start, unless its id holds a run. */
+  async recordGivenUp(opts: RunDispatchOptions & { runId: string }, reason: string): Promise<void> {
+    const { externalUserId, runId } = opts;
+    const scoped = this.scopedRunId(externalUserId, runId);
+    await this.recorder?.runRefused(scoped, runId, externalUserId, reason, provenanceOf(opts), false);
+  }
+
+  /** Whether a run started as `externalUserId` holds the id. */
+  async holdsRun(externalUserId: string, runId: string): Promise<boolean> {
+    if (!this.dataSource) throw new Error('no database to look for the run in');
+    const id = this.scopedRunId(externalUserId, runId);
+    return this.dataSource.manager.exists(RuntimeRunEntity, { where: { id } });
   }
 
   /** Admit a COMPILED `DagPlan` and wait for its outcome. */
@@ -1213,17 +1241,7 @@ export class RunsService implements OnApplicationShutdown {
         runId,
         opts.externalUserId,
         message,
-        {
-          workflowId: opts.workflowId ?? null,
-          source: opts.source ?? 'api',
-          environment: opts.environment ?? null,
-          environmentId: opts.environmentId ?? null,
-          workflowVersionId: opts.workflowVersionId ?? null,
-          reviewId: opts.reviewId ?? null,
-          dryRun: Boolean(opts.dryRun),
-          orgId: opts.orgId ?? opts.activeOrgId ?? null,
-          startedBy: opts.startedBy,
-        },
+        provenanceOf(opts),
       );
       throw new DomainError(message, 400, {
         code: 'compile_failed',

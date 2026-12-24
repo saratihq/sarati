@@ -29,3 +29,6 @@ export const VARIABLE_LOCK_SPACE = 7309;
 
 /** The connected account lock's space: one key per Composio account, shared while a trigger is set up on it and recorded, held alone while one there is deleted, so no delete takes a trigger just set up. */
 export const COMPOSIO_ACCOUNT_LOCK_SPACE = 7311;
+
+/** The waiting events lock's space: one key per workspace, so what apps send it while it has no room is stored in turn and each counts what was stored before it. */
+export const WAITING_EVENTS_LOCK_SPACE = 7312;

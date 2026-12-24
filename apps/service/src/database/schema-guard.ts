@@ -391,6 +391,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
       "SELECT 1 WHERE (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name || '.' || column_name IN ('runtime_trigger_activations.fault', 'failure_alerts.trigger_ended_at', 'failure_emails.trigger_trouble')) = 3",
   },
   {
+    migration: '084_trigger_waiting_events.sql',
+    probe:
+      "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_trigger_waiting_events_connection'",
+  },
+  {
     migration: '086_failure_handed_on.sql',
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_run_steps' AND column_name='handed_on'",

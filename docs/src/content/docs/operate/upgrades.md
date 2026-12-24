@@ -85,6 +85,14 @@ the version you go back to.
 - **To v0.2.39 or earlier**, take out the [variables](#variables). v0.2.38 and earlier don't fill them in: a
   step sends the text `{{$vars.channel}}` itself.
 
+**To v0.2.41 or earlier**, events that [wait for room](/build/triggers/#events-that-wait-for-room) stay in the
+database and don't start there. Once you come back, those that came less than 24 hours ago start, and each older
+one is recorded as a failed run. To lose none, wait until this counts none, then go back:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT count(*) FROM trigger_waiting_events"
+```
+
 **To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
 v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
 version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
@@ -467,6 +475,14 @@ This is about you if you use one-click triggers. Composio pauses a trigger when 
 Sarati went on showing both as working. It now notices within fifteen minutes: the account reads as expired, and the
 workflow as not listening. If you see that right after the upgrade, the trigger had been paused before it: connect
 the account again and assign it under **Integrations → Environments** ([more](/build/triggers/)).
+
+#### An event an app sends to a full workspace waits
+
+This is about you if an app's events start your workflows. An event sent while the workspace was full used to be
+lost unless the app sent it again. Now it waits for up to 24 hours and starts once there is room
+([more](/build/triggers/#events-that-wait-for-room)). One that can't start in that time is a failed run, which
+counts for the [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed). The app is answered `202` for an
+event that waits. A **Webhook** step, a form and a chat still answer `429`.
 
 ### v0.2.41
 

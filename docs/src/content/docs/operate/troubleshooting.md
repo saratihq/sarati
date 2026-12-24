@@ -341,10 +341,16 @@ on its own.
 The workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow,
 so the run was refused before anything was recorded: `429`, with a `Retry-After` header saying when to
 try again. Retry once one finishes, or cancel runs waiting on approvals you no longer need. A schedule
-or polling trigger keeps its place and takes the event on its next poll. An event an app sends is lost
-unless the sender tries again once there is room, and Composio stops after about 15 seconds. On an
-instance you run, `WORKSPACE_MAX_RUNNING_RUNS` and
-`WORKSPACE_MAX_UNFINISHED_RUNS` raise the limits.
+or polling trigger keeps its place and takes the event on its next poll. An event an app sends
+[waits for up to 24 hours](/build/triggers/#events-that-wait-for-room). On an instance you run,
+`WORKSPACE_MAX_RUNNING_RUNS` and `WORKSPACE_MAX_UNFINISHED_RUNS` raise the limits.
+
+## A run failed with "This event couldn't start for 24 hours."
+
+An app sent the event while there was no room for its run, and for a day there was none, or the live
+version couldn't run. Nothing ran and the event's data is gone. The run says when the event came, so you
+can look it up in the app. Make room as above, and see on the workflow's overview what its trigger is
+waiting for.
 
 ## A run is refused: "…unfinished runs… hold as much data as…"
 

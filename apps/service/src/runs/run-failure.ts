@@ -47,6 +47,18 @@ export interface FailedStep {
   name: string;
 }
 
+/** How the error begins of a run whose event waited for room, or for a version that can run, until it was given up; persisted, and told as it is, being ours. */
+export const GIVEN_UP_PREFIX = "This event couldn't start for ";
+
+/** The error of the run of an event that came at `receivedAt` and was given up `hours` later. */
+export function givenUpError(hours: number, receivedAt: Date): string {
+  const came = receivedAt
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/:\d\d\.\d+Z$/, '');
+  return `${GIVEN_UP_PREFIX}${hours} ${hours === 1 ? 'hour' : 'hours'}. It came on ${came} UTC.`;
+}
+
 const stepFailed = (step: FailedStep): string => `Step "${step.name}" failed`;
 
 /** What a run's recorded error reads for a key or agent of a team workspace: which step failed, and our own refusals as they are. An app's words can hold a teammate's data. No `took` is a run that took no step. */
@@ -56,7 +68,7 @@ export function toldRunError(
 ): string | null {
   if (error === null) return null;
   if (recordedRunLimit(error, null)) return error;
-  if (!took && error.startsWith(REFUSED_RUN_ERROR_PREFIX)) return error;
+  if (!took && [REFUSED_RUN_ERROR_PREFIX, GIVEN_UP_PREFIX].some((own) => error.startsWith(own))) return error;
   return took?.failed ? stepFailed(took.failed) : 'The run did not finish. Someone signed in can see why.';
 }
 
