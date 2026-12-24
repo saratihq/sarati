@@ -13,6 +13,7 @@ import { catalogEntryFor } from "./NodeCatalogPanel";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
 import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
+import { triggerKindLabel } from "@/lib/triggerKind";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
@@ -2529,7 +2530,7 @@ function TriggerSampleSection({
           </button>
         </div>
       ) : (
-        <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        <p className="text-[10px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
           Load what this trigger sends, so later steps can pick real fields instead of guessing paths.
         </p>
       )}
@@ -2640,7 +2641,7 @@ function ToolTriggerConfig({
 
   return (
     <div className="space-y-2.5" data-testid="tool-trigger-config">
-      <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+      <p className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Other workflows and AI agents can run this one and use its result. It never fires on its own.
       </p>
 
@@ -5176,7 +5177,7 @@ export default function IrNodeInspector({
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
             <span className="truncate" title={schema?.support?.reason}>
-              {getNodeTypeLabel(node.node_type ?? "")}
+              {nodeIsTrigger(node) ? triggerKindLabel(node.node_type) : getNodeTypeLabel(node.node_type ?? "")}
             </span>
             <SupportBadge support={schema?.support} />
             <span aria-hidden>·</span>

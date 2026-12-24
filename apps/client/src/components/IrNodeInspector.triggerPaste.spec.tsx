@@ -115,6 +115,15 @@ async function openTrigger(nodeType: string, metadata: Record<string, unknown> =
   render(<IrNodeInspector nodeId="trigger" onClose={() => {}} />);
 }
 
+it.each([
+  ["orchestr:trigger", "Manual start"],
+  ["orchestr:tool_trigger", "Called by another workflow"],
+  ["orchestr:webhook", "Webhook"],
+])("a trigger's settings are headed as its card is: %s", async (nodeType, label) => {
+  await openTrigger(nodeType);
+  expect(screen.getByTitle("Reference this step as {{trigger}}").parentElement).toHaveTextContent(`${label}·trigger`);
+});
+
 async function openTriggerPaste(nodeType: string, metadata: Record<string, unknown> = {}): Promise<void> {
   await openTrigger(nodeType, metadata);
   const opener = screen.queryByTestId("trigger-paste-open");
