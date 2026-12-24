@@ -18,6 +18,7 @@ import {
   type RunLimits,
   type WorkspaceRunLimits,
 } from '../entitlements/run-limits';
+import type { AgentResult } from './agent';
 import type { DagPlan } from './dag-plan';
 import { childPlans } from './event-wait';
 import { planRefusal } from './plan-size';
@@ -181,6 +182,13 @@ export interface FailedTries {
   error: string | null;
 }
 
+/** What the steps after a failed one read of it: its error, and what an AI Agent had until then. */
+export interface HandedOn extends Partial<Omit<AgentResult, 'steps'>> {
+  steps?: AgentResult['steps'] | TruncatedValue;
+  error: { message: string };
+  __errored: true;
+}
+
 /** The interpreter's run-history seam, free of Nest/TypeORM; `stepWaiting`/`stepResumed` bracket each parked wait. */
 export interface RunRecorder {
   runStarted(
@@ -199,7 +207,7 @@ export interface RunRecorder {
   ): Promise<void>;
   stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
   /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
-  stepContinued(scopedRunId: string, stepKey: string, handedOn: unknown): Promise<void>;
+  stepContinued(scopedRunId: string, stepKey: string, handedOn: HandedOn): Promise<void>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
   /** Record a failed try of a step: how long until its next one, or its error where it has none left. */
@@ -518,12 +526,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
-  async stepContinued(scopedRunId: string, stepKey: string, handedOn: unknown): Promise<void> {
+  async stepContinued(scopedRunId: string, stepKey: string, handedOn: HandedOn): Promise<void> {
     // The row already carries status='error' from stepFinished; this flags it as tolerated
     // so the runs panel shows "errored, continued" rather than a halt.
     await this.write('stepContinued', scopedRunId, [
       `UPDATE runtime_run_steps SET continued = true, handed_on = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
-      [scopedRunId, stepKey, cappedJson(handedOn)],
+      [scopedRunId, stepKey, cappedJson(fittingHandedOn(handedOn))],
     ]);
   }
 
@@ -1056,13 +1064,28 @@ function planIdOf(plan: unknown): string {
 function cappedValue(value: unknown): unknown {
   const raw = JSON.stringify(value ?? null);
   if (raw === undefined) return null;
-  if (raw.length <= MAX_STORED_JSON_CHARS) return value ?? null;
-  return {
-    truncated: true,
-    size_chars: raw.length,
-    max_chars: MAX_STORED_JSON_CHARS,
-    preview: cutText(raw, TRUNCATED_HEAD_CHARS),
-  } satisfies TruncatedValue;
+  return raw.length <= MAX_STORED_JSON_CHARS ? (value ?? null) : headOf(raw);
+}
+
+const headOf = (raw: string): TruncatedValue => ({
+  truncated: true,
+  size_chars: raw.length,
+  max_chars: MAX_STORED_JSON_CHARS,
+  preview: cutText(raw, TRUNCATED_HEAD_CHARS),
+});
+
+const fits = (value: unknown): boolean => JSON.stringify(value).length <= MAX_STORED_JSON_CHARS;
+
+/** What a failed step handed on, made to fit as {@link cappedValue} asks: an agent's steps go first, kept as their head, then the ends of its text and of the error. */
+function fittingHandedOn(handedOn: HandedOn): HandedOn {
+  if (fits(handedOn)) return handedOn;
+  const { steps } = handedOn;
+  const kept: HandedOn = { ...handedOn, ...(steps && { steps: headOf(JSON.stringify(steps)) }) };
+  for (let most = MAX_STORED_JSON_CHARS; most > 0 && !fits(kept); most = Math.floor(most / 2)) {
+    if (kept.text !== undefined) kept.text = cutText(kept.text, most);
+    kept.error = { message: cutText(kept.error.message, most) };
+  }
+  return kept;
 }
 
 /** A value to show while its run goes on: itself when it would be stored whole, else the head of its JSON. */

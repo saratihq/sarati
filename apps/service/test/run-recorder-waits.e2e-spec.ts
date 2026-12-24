@@ -4,7 +4,7 @@ import { Client } from 'pg';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { RunRecorderService } from '../src/runtime/run-recorder.service';
+import { type HandedOn, RunRecorderService } from '../src/runtime/run-recorder.service';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const USER = '00000000-0000-0000-0000-000000000001';
@@ -82,7 +82,7 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     await recorder.stepWarnings('r-text', 'one', [sent]);
     await recorder.stepFinished('r-text', 'one', { [sent]: sent }, null);
     await recorder.stepFinished('r-text', 'two', null, sent);
-    await recorder.stepContinued('r-text', 'two', { text: sent, error: { message: sent } });
+    await recorder.stepContinued('r-text', 'two', { text: sent, error: { message: sent }, __errored: true });
     await recorder.stepTryFailed('r-text', 'three', 1, { error: sent });
     await recorder.runFinished('r-text', { one: sent }, sent);
 
@@ -100,6 +100,34 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     );
     expect(runs).toMatchObject([{ status: 'error', outputs: { one: kept }, error: kept }]);
     expect(JSON.stringify(runs[0])).toContain(kept);
+
+    const handOn = async (handedOn: HandedOn): Promise<unknown> => {
+      await recorder.stepContinued('r-text', 'three', handedOn);
+      const { rows } = await db.query<{ handed_on: unknown }>(
+        `SELECT handed_on FROM runtime_run_steps WHERE run_id = 'r-text' AND step_key = 'three'`,
+      );
+      return rows[0]!.handed_on;
+    };
+    const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
+    const had = {
+      usage,
+      truncated: true,
+      error: { message: 'no answer in 9 turns' },
+      __errored: true,
+    } as const;
+    const took = [{ kind: 'text', text: 'x'.repeat(30_000) }] as unknown as HandedOn['steps'];
+    const cutSteps = expect.objectContaining({ truncated: true, size_chars: JSON.stringify(took).length });
+    const half = 'half an answer '.repeat(500);
+    expect(await handOn({ ...had, text: half, steps: took })).toEqual({
+      ...had,
+      text: half,
+      steps: cutSteps,
+    });
+    expect(await handOn({ ...had, text: 'y'.repeat(50_000), steps: took })).toEqual({
+      ...had,
+      text: expect.stringMatching(/^y{8000}$/),
+      steps: cutSteps,
+    });
 
     await recorder.stepStarted('r-text', 'two', 'two', 'action');
     const again = await db.query(

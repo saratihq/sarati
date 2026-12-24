@@ -669,7 +669,7 @@ export abstract class BasePlanInterpreter {
       // exhausted `max_steps` carries its partial result — merge it so the lane can still
       // read `{{node.text}}` (the partial answer is never discarded).
       const partial = err instanceof AgentStepsExhausted ? err.result : undefined;
-      const failure = { error: { message: errorMessage(err) }, __errored: true };
+      const failure = { error: { message: errorMessage(err) }, __errored: true as const };
       const captured = { ...(partial ?? {}), ...ctx.held.hold(stepKey, failure) };
       scope[node.id] = captured;
       this.traced(ctx, stepKey, node.id, captured);
