@@ -1,4 +1,4 @@
-import { costRatio } from '../../runtime/cost-ratio.testkit';
+import { costOf } from '../../runtime/cost-of.testkit';
 import { kindOf, withoutValues } from './sql';
 
 describe('a statement without its values', () => {
@@ -74,7 +74,9 @@ describe('a statement without its values', () => {
     };
     // As many characters in short texts as in long ones: the same work, and eight times it once each part is tried against all after it.
     for (const end of ['', `'`, ' x']) {
-      expect(costRatio(reading(32, 2_375, end), reading(4, 19_000, end), 4)).toBeLessThan(4);
+      const cost = costOf(reading(32, 2_375, end), reading(4, 19_000, end), 4);
+      expect(cost.times).toBeLessThan(4);
+      expect(cost.ms).toBeLessThan(1_000);
     }
   });
 

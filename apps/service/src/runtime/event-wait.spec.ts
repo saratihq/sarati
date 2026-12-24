@@ -1,4 +1,4 @@
-import { costRatio } from './cost-ratio.testkit';
+import { costOf } from './cost-of.testkit';
 import type { DagNode, DagPlan, Guard } from './dag-plan';
 import { eventMessage, isStepTopic, waitsRoutedByStep } from './event-wait';
 
@@ -183,13 +183,13 @@ describe('waitsRoutedByStep', () => {
       );
     const [few, all] = [behind(2), behind(6)];
     expect(routedIds(all)).toHaveLength(142);
-    expect(
-      costRatio(
-        () => waitsRoutedByStep(few),
-        () => waitsRoutedByStep(all),
-        40,
-      ),
-    ).toBeLessThan(40);
+    const cost = costOf(
+      () => waitsRoutedByStep(few),
+      () => waitsRoutedByStep(all),
+      40,
+    );
+    expect(cost.times).toBeLessThan(40);
+    expect(cost.ms).toBeLessThan(5_000);
   });
 
   it('routes waits on the same IF port, which run together', () => {
@@ -471,13 +471,13 @@ describe('waitsRoutedByStep against the frozen rule', () => {
     const [few, all] = sizes.map((routers) => plan(nodes(routers))) as [DagPlan, DagPlan];
     expect(waitsRoutedByStep(all).size).toBe(routed);
     // A list of the outcomes is 30 to 300 times as long for all the routers as for the few.
-    expect(
-      costRatio(
-        () => waitsRoutedByStep(few),
-        () => waitsRoutedByStep(all),
-        15,
-      ),
-    ).toBeLessThan(15);
+    const cost = costOf(
+      () => waitsRoutedByStep(few),
+      () => waitsRoutedByStep(all),
+      15,
+    );
+    expect(cost.times).toBeLessThan(15);
+    expect(cost.ms).toBeLessThan(1_000);
   });
 });
 

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import workerThreads from 'node:worker_threads';
 
 import { Logger } from '@nestjs/common';
@@ -270,21 +271,16 @@ describe('CodeRunner (WASM sandbox)', () => {
   describe('on threads of their own', () => {
     it("a snippet that never stops leaves the caller's event loop free", async () => {
       const own = new CodeRunner();
-      const seen = watchThreads();
-      let running = true;
       try {
-        const ended = own
-          .run({ code: LOOP, input: emptyInput, timeoutMs: 1_000 })
-          .catch((err: unknown) => err)
-          .finally(() => (running = false));
-        await seen.begun(1);
-        let turns = 0;
-        for (; running; turns++) await turn();
-        // Working in the caller's own thread it would let go of the event loop only at its limit.
-        expect(turns).toBeGreaterThan(20);
-        expect(await ended).toEqual(new DomainError('The Code step timed out after 1000ms'));
+        // Its sandbox is up before the measuring, which is about the snippet.
+        await own.run({ code: 'return 1;', input: emptyInput, timeoutMs: UNHURRIED_MS });
+        const before = performance.eventLoopUtilization();
+        await expect(own.run({ code: LOOP, input: emptyInput, timeoutMs: 1_000 })).rejects.toThrow(
+          new DomainError('The Code step timed out after 1000ms'),
+        );
+        // The share of that second the caller was held, by work or by waiting.
+        expect(performance.eventLoopUtilization(before).utilization).toBeLessThan(0.5);
       } finally {
-        seen.restore();
         await own.stop();
       }
     });
