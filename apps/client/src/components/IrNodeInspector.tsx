@@ -5203,7 +5203,7 @@ export default function IrNodeInspector({
         )}
         {schema?.description && !nodeIsTrigger(node) && (
           <p
-            className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
+            className="text-[11px] p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
           >
             {schema.description}
