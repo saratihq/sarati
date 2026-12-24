@@ -98,7 +98,12 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
     post('/api/runs/async', { run_id: runId, workflow_ir: drawn(runId, retry) });
 
   /** Kills the service while the run's first step is at work, and leaves the run as a release before error outputs were paths would have started it, where `kind` says so. */
-  const cutOff = async (runId: string, kind: ErrorOutputs, retry?: Record<string, number>) => {
+  const cutOff = async (
+    runId: string,
+    kind: ErrorOutputs,
+    retry?: Record<string, number>,
+    document: object = drawn(runId, retry),
+  ) => {
     await service.crash();
     if (kind === 'paths') return;
     const id = `${MOCK_USER_ID}:${runId}`;
@@ -110,12 +115,7 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       json: Array<{ plan: { id: string } }>;
       meta?: { values?: Record<string, unknown> };
     };
-    const lanes = compileWorkflowIrDag(
-      drawn(runId, retry) as unknown as WorkflowIR,
-      undefined,
-      undefined,
-      kind,
-    );
+    const lanes = compileWorkflowIrDag(document as WorkflowIR, undefined, undefined, kind);
     held.json[0]!.plan = { ...lanes, id: held.json[0]!.plan.id };
     // It names the fields of the plan taken out that were undefined, a handler's among them.
     const undefinedFields = held.meta?.values ?? {};
@@ -210,6 +210,46 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       'ask#error/approve': 'completed',
     });
   }, 240_000);
+
+  it('keeps the handlers an earlier release gave a run under way, and gives the next run each only where its own step fails', async () => {
+    const call = (runId: string, id: string) =>
+      irNode(id, 'http.send_request', { method: 'POST', body: {}, url: `${fixture.base}/${runId}/${id}` });
+    // The loop behind the error output of "ask" is around "tell", a step of the flow with a handler of its own.
+    const sharing = (runId: string) =>
+      ir(
+        [
+          ...['ask', 'tell', 'sorry'].map((id) => call(runId, id)),
+          irNode('each', 'orchestr:loop', { items: '[1]' }),
+        ],
+        [
+          edgeOn('ask', 'tell'),
+          edgeOn('ask', 'each', 0, 'error'),
+          edgeOn('each', 'tell'),
+          edgeOn('tell', 'sorry', 0, 'error'),
+        ],
+      );
+    const failedAsk = async (runId: string, startedAs?: ErrorOutputs) => {
+      const ask = `/${runId}/ask`;
+      if (startedAs) fixture.hold(ask);
+      else fixture.fail(ask);
+      await post('/api/runs/async', { run_id: runId, workflow_ir: sharing(runId) });
+      await fixture.untilHit(ask);
+      if (startedAs) {
+        await cutOff(runId, startedAs, undefined, sharing(runId));
+        fixture.fail(ask);
+        fixture.release(ask);
+        await boot();
+      }
+      await ends(runId, 'completed');
+      return { sent: count(runId, 'tell', 'sorry'), steps: await stepsOf(runId) };
+    };
+
+    expect(await failedAsk('underway', 'lanes')).toEqual({
+      sent: [0, 1],
+      steps: { ask: 'error', 'ask#error/sorry': 'completed' },
+    });
+    expect(await failedAsk('next')).toEqual({ sent: [0, 0], steps: { ask: 'error' } });
+  }, 180_000);
 
   it('takes the error output only after the last try, also when the service ends before the run took note of it', async () => {
     const twice = { maxAttempts: 2, backoffMs: 2_000 };

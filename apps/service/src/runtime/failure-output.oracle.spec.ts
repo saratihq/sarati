@@ -19,6 +19,7 @@ import {
   storyOf,
   type Wire,
 } from './failure-output.oracle.testkit';
+import { MAX_PLAN_BYTES, MAX_PLAN_STEPS, planRefusal } from './plan-size';
 
 /**
  * The failure-output rule over drawings written by hand and generated ones: `failure-output.oracle.testkit.ts` says from the
@@ -294,13 +295,13 @@ function* asLanes(taken: (drawing: Drawing) => boolean = () => true): Iterable<[
     if (taken(drawing) && compilesAsLanes(seed, drawing)) yield [seed, drawing];
 }
 
-function compilesAsLanes(seed: number, drawing: Drawing): boolean {
+function compilesAsLanes(seed: number, drawing: Drawing, errorOutputs: ErrorOutputs = 'lanes'): boolean {
   try {
     compileWorkflowIrDag(
       documentOf(drawing, settingFor(seed, drawing, 'nothing')),
       undefined,
       undefined,
-      'lanes',
+      errorOutputs,
     );
     return true;
   } catch {
@@ -311,9 +312,72 @@ function compilesAsLanes(seed: number, drawing: Drawing): boolean {
 describe('the plan of a run an earlier version started, and of a drawing whose error outputs can’t be paths', () => {
   const withoutHandler = (drawing: Drawing): boolean => !hasHandler(drawing);
 
-  it('runs a drawing in which nothing fails as the rule says', async () => {
-    expect(await brokenOver(asLanes(), 'nothing', 'lanes')).toBe('');
-  }, 120_000);
+  /** The steps that ran in a run of `drawing` though none of those whose error outputs alone lead to them had failed. */
+  const ranUnasked = async (
+    drawing: Drawing,
+    setting: Setting,
+    errorOutputs: ErrorOutputs,
+  ): Promise<string[]> => {
+    const { ran } = await seenIn(drawing, setting, errorOutputs);
+    return ran.filter((key) => {
+      const place = key.slice(0, key.lastIndexOf('/') + 1);
+      const into = drawing.wires.filter((w) => `${place}${w.to}` === key);
+      return (
+        into.length > 0 &&
+        into.every((w) => w.output === 'error') &&
+        !into.some((w) => ran.includes(`${place}${w.from}`) && setting.fails(w.from, place))
+      );
+    });
+  };
+
+  it.each(['lanes', 'ownLanes'] as const)(
+    'runs a drawing in which nothing fails as the rule says (%s)',
+    async (errorOutputs) => {
+      expect(await brokenOver(asLanes(), 'nothing', errorOutputs)).toBe('');
+    },
+    120_000,
+  );
+
+  it.each([
+    ['a tool of the handler that is a step of the flow', 'T>a; a>c; a!g:G; c!h; g~c', 'a', 'a g'],
+    ['the same, when that step fails', 'T>a; a>c; a!g:G; c!h; g~c', 'c', 'a c h'],
+    ['a loop behind an error output, around a step of the flow', 'T>a; a>c; a!l:L; l*c; c!h', 'a', 'a l'],
+    [
+      'an error output in a loop that leads to a step after it',
+      'T>l:L; l*b; l>1>d; b>e; e!d; d!k; k!d',
+      '',
+      'l l#0/b l#0/e l#1/b l#1/e d',
+    ],
+    [
+      'the same, when the step after it fails',
+      'T>l:L; l*b; l>1>d; b>e; e!d; d!k; k!d',
+      'd',
+      'l l#0/b l#0/e l#1/b l#1/e d k',
+    ],
+  ])('runs a handler where its own step fails and nowhere else: %s', async (_says, shape, fails, ran) => {
+    const drawing = drawn(shape);
+    const setting = exampleSetting(drawing, fails);
+    expect(whyNotAsPaths(compileForRun(documentOf(drawing, setting)))).toBeDefined();
+    const seen = await seenIn(drawing, setting, 'ownLanes');
+    expect(seen.ended).toBe('completed');
+    const kinds = new Map(drawing.steps.map(({ id, kind }) => [id, kind]));
+    const loops = ran.split(' ').filter((key) => !NOT_SHOWN.has(kinds.get(key)!));
+    expect(seen.ran.sort()).toEqual(loops.sort());
+  });
+
+  it('runs no handler of a generated drawing unless a step it is wired to failed, as an earlier version did', async () => {
+    const unasked = { lanes: 0, ownLanes: 0 };
+    for (let seed = 0; seed < 5 * SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!hasHandler(drawing) || !compilesAsLanes(seed, drawing, 'ownLanes')) continue;
+      if (!compilesAsLanes(seed, drawing)) continue;
+      const setting = settingFor(seed, drawing, 'anything');
+      for (const rule of ['lanes', 'ownLanes'] as const)
+        unasked[rule] += (await ranUnasked(drawing, setting, rule)).length;
+    }
+    expect(unasked.ownLanes).toBe(0);
+    expect(unasked.lanes).toBeGreaterThan(10);
+  }, 240_000);
 
   it('is what a drawing gets whose error outputs can’t be paths, and every drawing that had a plan has one', () => {
     let kept = 0;
@@ -324,10 +388,56 @@ describe('the plan of a run an earlier version started, and of a drawing whose e
       const plan = compileForRun(document);
       const refused = whyNotAsPaths(plan) !== undefined;
       if (refused) kept += 1;
-      expect(plan).toEqual(compileWorkflowIrDag(document, undefined, undefined, refused ? 'lanes' : 'paths'));
+      const rule = refused ? 'ownLanes' : 'paths';
+      expect(plan).toEqual(compileWorkflowIrDag(document, undefined, undefined, rule));
     }
     expect(kept).toBeGreaterThan(500);
   }, 120_000);
+
+  it('is the one of an earlier version where a run could start on that alone: a circle it never came to', () => {
+    const drawing = drawn('l:L*a; a>b:G; b!a; b~c; l>1>c; c!h; h>b');
+    const document = documentOf(drawing, exampleSetting(drawing, ''));
+    const compiled = (rule: ErrorOutputs) => compileWorkflowIrDag(document, undefined, undefined, rule);
+    expect(() => compiled('ownLanes')).toThrow('leads back to it, which makes a cycle: "b" → "a" → "b"');
+    expect(compileForRun(document)).toEqual(compiled('lanes'));
+    expect(saved(drawing).refused).toEqual([]);
+  });
+
+  describe('and its size', () => {
+    /** The document of `shape`, in which step `long` says a text of more than half of what a plan may take. */
+    const saying = (shape: string, long: string) => {
+      const drawing = drawn(shape);
+      const document = documentOf(drawing, exampleSetting(drawing, ''));
+      const node = document.nodes.find(({ id }) => id === long)!;
+      node.parameters = { ...node.parameters, note: 'x'.repeat(0.6 * MAX_PLAN_BYTES) };
+      return document;
+    };
+    const compiled = (document: ReturnType<typeof documentOf>, rule: ErrorOutputs) =>
+      compileWorkflowIrDag(document, undefined, undefined, rule);
+    const TWICE = 'T>l:L; l*b; l>1>d; d>m; b>e; e!d; d!k; m!k; m!q; k!d';
+
+    it('is the one of an earlier version where that fits a run and its own would have too many steps', () => {
+      const chain = Array.from({ length: MAX_PLAN_STEPS / 2 }, (_, i) => `k${i || ''}>k${i + 1}`).join('; ');
+      const drawing = drawn(`${TWICE}; ${chain}`);
+      const document = documentOf(drawing, exampleSetting(drawing, ''));
+      expect(() => compiled(document, 'ownLanes')).toThrow('This workflow is too large to run');
+      expect(compileForRun(document)).toEqual(compiled(document, 'lanes'));
+    });
+
+    it('is the one of an earlier version where that fits a run and its own would be too long', () => {
+      const document = saying(TWICE, 'k');
+      expect(planRefusal(compiled(document, 'ownLanes'))).not.toBeNull();
+      const plan = compileForRun(document);
+      expect(planRefusal(plan)).toBeNull();
+      expect(plan).toEqual(compiled(document, 'lanes'));
+    });
+
+    it('stays refused where it was, though its own would fit', () => {
+      const document = saying('T>a; a>c; a!g:G; c!h; g~c', 'h');
+      expect(planRefusal(compiled(document, 'ownLanes'))).toBeNull();
+      expect(planRefusal(compileForRun(document))).not.toBeNull();
+    });
+  });
 
   it('goes on after a step set to Continue, and hands a tool’s failure to its agent', async () => {
     expect(await brokenOver(asLanes(withoutHandler), 'handled', 'lanes')).toBe('');
