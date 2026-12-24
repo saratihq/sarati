@@ -9,7 +9,7 @@ import { useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 import { Button } from "@/components/ui/button";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { BranchMovedDialog } from "@/components/BranchMovedDialog";
-import { takeFocusOver } from "@/lib/focusReturn";
+import { leaveFocusTo, takeFocusOver } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
@@ -81,12 +81,15 @@ export default function WorkflowEditPage() {
   // Track load outcome by id so the view state derives — it resets to "loading"
   // for free when the id changes.
   const [loadedId, setLoadedId] = useState<string | null>(null);
-  const [failedId, setFailedId] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ id: string; gone: boolean; reason: string; retry: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [resumeDraft, setResumeDraft] = useState<StoredDraft | null>(null);
   // Collapsible, never unmounted: display-toggling keeps the composer's SSE
   // stream and thread alive.
   const [panelOpen, setPanelOpen] = useState(false);
-  const state = failedId === id ? "error" : loadedId === id ? "ready" : "loading";
+  const state = failed?.id === id ? "error" : loadedId === id ? "ready" : "loading";
+  // The store loads while it opens a workflow, too.
+  const saving = isLoading && state === "ready";
   // The composer serves every canvas; an instance without one gets the classic surface, and while the probe is out we assume present.
   const composer = useComposerAvailable();
   const composerHere = state === "ready" && composer?.available !== false;
@@ -110,9 +113,11 @@ export default function WorkflowEditPage() {
       if (opening.kind === "failed") {
         // Signed out or offline, the drafts stay: only those of a workflow nobody can open here again go.
         if (opening.gone) dropDraftsOf(uid, id);
-        setFailedId(id);
+        setFailed({ ...opening, id });
         return;
       }
+      if (attempt > 0) leaveFocusTo();
+      setFailed(null);
       setLoadedId(id);
       // A draft that changes nothing, on what is open or on what it was made on, is dropped silently.
       // The newest other one is asked about.
@@ -132,7 +137,7 @@ export default function WorkflowEditPage() {
       active = false;
       reset();
     };
-  }, [id, branch, opened, loadForEdit, reset]);
+  }, [id, branch, opened, attempt, loadForEdit, reset]);
 
   const overview = `/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`;
 
@@ -189,7 +194,8 @@ export default function WorkflowEditPage() {
   };
 
   const saveButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => takeFocusOver(saveButton.current), []);
+  // Opened, or after the Retry that opened it.
+  useEffect(() => takeFocusOver(saveButton.current), [loadedId]);
 
   const [commitMessage, setCommitMessage] = useState("");
   const handleSave = async () => {
@@ -281,7 +287,9 @@ export default function WorkflowEditPage() {
             )}
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {branchProtected
+            {state !== "ready"
+              ? ""
+              : branchProtected
               ? `${branchInText} is protected · start a branch and open a review to change it`
               : effectiveFromVersion
               ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
@@ -327,10 +335,10 @@ export default function WorkflowEditPage() {
             onClick={handleSave}
             disabled={!dirty || missing.length > 0 || branchProtected}
             focusableWhenDisabled
-            pending={isLoading}
+            pending={saving}
             title={saveBlocked ?? undefined}
           >
-            {isLoading ? (
+            {saving ? (
               <>
                 <span aria-hidden className="inline-flex">
                   <SaratiLoader size={13} />
@@ -381,14 +389,26 @@ export default function WorkflowEditPage() {
               </p>
             </div>
           )}
-          {state === "error" && (
+          {state === "error" && failed && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">
-              <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-                Couldn't open this workflow for editing.
-              </p>
-              <Button variant="secondary" size="sm" onClick={() => router.push(overview)}>
-                Back to overview
-              </Button>
+              <div role="alert" className="text-center">
+                <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink)" }}>
+                  {failed.gone ? "Workflow not found" : "Couldn't open this workflow for editing"}
+                </p>
+                <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-muted)" }}>
+                  {failed.reason}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {failed.retry && (
+                  <Button variant="secondary" size="sm" pending={isLoading} onClick={() => setAttempt((n) => n + 1)}>
+                    Retry
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={() => router.push(failed.gone ? "/" : overview)}>
+                  {failed.gone ? "All workflows" : "Back to overview"}
+                </Button>
+              </div>
             </div>
           )}
           {state === "ready" && workflowJson && (

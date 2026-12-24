@@ -59,7 +59,10 @@ export type SaveOutcome =
   | { kind: "left" };
 
 /** How opening a workflow in the editor went; `gone` when it doesn't exist for this account, not when it just couldn't be loaded. */
-export type EditOpening = { kind: "open"; versions: api.WorkflowVersionSummary[] } | { kind: "failed"; gone: boolean };
+export type EditOpening =
+  | { kind: "open"; versions: api.WorkflowVersionSummary[] }
+  /** `retry` when asking again may open it. */
+  | { kind: "failed"; gone: boolean; reason: string; retry: boolean };
 
 /** The head-moved-under-us facts a 409 `branch_moved` carries. */
 export interface BranchMovedState {
@@ -438,7 +441,8 @@ function keepPlaces(positions: NodePositions): void {
 // Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
 let editSession = 0;
 
-const NOT_OPENED: EditOpening = { kind: "failed", gone: false };
+const cantOpen = (reason: string): EditOpening => ({ kind: "failed", gone: false, reason, retry: false });
+const SUPERSEDED = cantOpen("Another workflow was opened.");
 
 const reasonOf = (e: unknown, otherwise: string): string => (e instanceof Error ? e.message : otherwise);
 
@@ -1298,16 +1302,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         api.getWorkflow(workflowId),
         api.listVersions(workflowId, branch),
       ]);
-      if (session !== editSession) return NOT_OPENED;
+      if (session !== editSession) return SUPERSEDED;
 
       const versions = versionsResp.versions ?? [];
       if (versions.length === 0) {
         set({ isLoading: false });
-        toast.error(
-          "Nothing to edit yet",
-          `This workflow has no committed version on "${branch}".`,
-        );
-        return NOT_OPENED;
+        return cantOpen(`It has no saved version on "${branch}" yet.`);
       }
       // Base edits on the branch HEAD; an explicit fromVersion bases the CONTENT on that old version
       // instead, but Save still appends a new head so history is never rewritten.
@@ -1317,20 +1317,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         : newest;
       if (!head) {
         set({ isLoading: false });
-        toast.error(
-          "Version not found",
-          `v${fromVersion} doesn't exist on "${branch}".`,
-        );
-        return NOT_OPENED;
+        return cantOpen(`v${fromVersion} doesn't exist on "${branch}".`);
       }
       const wfJson = head.workflow_json ?? null;
       if (!wfJson || !Array.isArray((wfJson as { nodes?: unknown[] }).nodes)) {
         set({ isLoading: false });
-        toast.error(
-          "Couldn't open the editor",
-          "This version has no editable graph.",
-        );
-        return NOT_OPENED;
+        return cantOpen("This version holds no steps the editor can show.");
       }
 
       set({
@@ -1363,13 +1355,11 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       primeHistoryBaseline(wfJson);
       return { kind: "open", versions };
     } catch (e) {
-      if (session !== editSession) return NOT_OPENED;
+      if (session !== editSession) return SUPERSEDED;
       set({ isLoading: false });
-      toast.error(
-        "Couldn't open the editor",
-        e instanceof Error ? e.message : undefined,
-      );
-      return { kind: "failed", gone: api.isWorkflowGone(e, workflowId) };
+      const gone = api.isWorkflowGone(e, workflowId);
+      const reason = gone ? "It may have been deleted, or you don't have access." : reasonOf(e, "Something went wrong.");
+      return { kind: "failed", gone, reason, retry: !gone };
     }
   },
 

@@ -141,6 +141,47 @@ describe("WorkflowEditPage opened by a new workflow's first Save", () => {
   });
 });
 
+describe("WorkflowEditPage when the workflow doesn't open", () => {
+  const nothingClaimed = () => {
+    expect(screen.queryByText(/Editing|Continuing from|is protected/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Saving…")).not.toBeInTheDocument();
+  };
+
+  it("claims nothing about it while it opens", async () => {
+    const opening = Promise.withResolvers<Awaited<ReturnType<typeof api.getWorkflow>>>();
+    vi.mocked(api.getWorkflow).mockReturnValueOnce(opening.promise);
+    render(<WorkflowEditPage />);
+    expect(screen.getByText("Opening the editor…")).toBeInTheDocument();
+    nothingClaimed();
+    await act(async () => opening.resolve({ name: "Report", live_version: 1 } as Awaited<ReturnType<typeof api.getWorkflow>>));
+    expect(await screen.findByText(/^Editing main/)).toBeInTheDocument();
+  });
+
+  it("says why, and Retry opens it once the service is back, with the focus on Save", async () => {
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(new Error("Can't reach the Sarati server.")).mockRejectedValueOnce(new Error("Still away."));
+    render(<WorkflowEditPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't open this workflow for editingCan't reach the Sarati server.");
+    nothingClaimed();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Still away.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/^Editing main/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save new version" })).toHaveFocus();
+  });
+
+  it("leads to all workflows when it is gone, and offers no Retry", async () => {
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(new api.ApiError("Workflow wf-1 not found", 404));
+    render(<WorkflowEditPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workflow not foundIt may have been deleted, or you don't have access.");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "All workflows" }));
+    expect(push).toHaveBeenCalledWith("/");
+  });
+});
+
 describe("WorkflowEditPage writes nothing for the person on open", () => {
   it.each([false, true])(
     "a step with no account chosen stays so — no unsaved changes, no draft (protected: %s)",
@@ -448,7 +489,7 @@ describe("WorkflowEditPage that can't open its workflow", () => {
     vi.mocked(api.getWorkflow).mockRejectedValue(refusal);
     render(<WorkflowEditPage />);
 
-    await screen.findByText(/open this workflow for editing/);
+    await screen.findByRole("alert");
     expect([...slots, "wf-2"].map((slot) => loadDrafts("user-1", slot).length)).toEqual([left, left, left, 1]);
   });
 });
