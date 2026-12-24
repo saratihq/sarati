@@ -840,7 +840,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   private async endCutOffSteps(op: string, scopedRunId: string): Promise<void> {
     await this.write(op, scopedRunId, [
       `UPDATE runtime_run_steps SET status = 'error', error = $2, continued = true, next_try_at = NULL
-        WHERE run_id = $1 AND status = 'running' AND begun_in IS DISTINCT FROM $3::bigint`,
+        WHERE run_id = $1 AND status = 'running' AND COALESCE(begun_in, 0) < $3::bigint`,
       [scopedRunId, CUT_OFF_STEP_ERROR, this.ends.thisStart],
     ]);
   }
