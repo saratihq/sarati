@@ -257,8 +257,8 @@ export default function ApprovalsInboxPage() {
           )}
         </div>
         <p className="text-[12px] m-0 mb-5" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Every <strong>Wait for event</strong> step paused in this workspace, and your own in your other workspaces. Approving or
-          rejecting resumes what comes after it with your decision — you can act on a teammate&apos;s run, not just
+          Every <strong>Wait for event</strong>{" "}
+          step paused in this workspace, and your own in your other workspaces. Approving or rejecting resumes what comes after it with your decision — you can act on a teammate&apos;s run, not just
           your own.
         </p>
 
