@@ -16,11 +16,11 @@ import {
 import { childPlans } from '../runtime/event-wait';
 import { type FailedReading, failureReader } from '../runtime/failed-reads';
 import { asWritten, type PathPart, readingInPlan } from '../runtime/reference-grammar';
-import { referencesIn } from '../runtime/reference-scan';
 import { OF_A_CALLED_RUN, PlanRoom } from '../runtime/plan-size';
 import { ScopeRoutes } from '../runtime/scope-routes';
 import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag } from './compile-ir-dag';
 import { ignoredErrorWires } from './ignored-wires';
+import { writtenIn } from './ref-lint';
 
 /** What a run does differently after one step has failed and its error output has handled it, once error outputs are paths of the flow; steps by id. */
 export interface FailureChange {
@@ -621,8 +621,7 @@ type ReadsByName = ReadonlyMap<string, readonly Read[]>;
 
 function readsByName(values: unknown[]): ReadsByName {
   const reads = new Map<string, Read[]>();
-  for (const { content } of referencesIn(values)) {
-    const { alternatives } = readingInPlan(content);
+  for (const { content, alternatives } of writtenIn(values, readingInPlan)) {
     const paths = alternatives.flatMap((one) => ('fixed' in one ? [] : [one.path]));
     if (paths.length < alternatives.length) continue;
     const named = paths
