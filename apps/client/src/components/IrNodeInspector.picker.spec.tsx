@@ -11,7 +11,7 @@ vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info:
 
 const { catalogEntryFor } = await import("./NodeCatalogPanel");
 
-const field = () => screen.getByRole("textbox", { name: "text" });
+const field = () => screen.getByRole("textbox", { name: "Message" });
 const button = () => screen.getByRole("button", { name: "Insert data from an earlier step" });
 const list = () => screen.queryByRole("menu");
 const rows = () => screen.getAllByRole("menuitem");
@@ -41,7 +41,7 @@ beforeEach(async () => {
       <IrNodeInspector nodeId="send" onClose={() => {}} />
     </main>,
   );
-  await screen.findByRole("textbox", { name: "text" });
+  await screen.findByRole("textbox", { name: "Message" });
 });
 
 afterEach(() => vi.restoreAllMocks());

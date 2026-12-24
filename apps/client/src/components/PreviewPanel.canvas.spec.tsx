@@ -6,6 +6,7 @@ import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { NODE_WIDTH } from "@/components/WorkflowNode";
 import { useWorkflow } from "@/store/useWorkflow";
+import { fieldNamed } from "@/components/StepField.testing";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/components/NodeCatalogPanel", async (importOriginal) => ({
@@ -461,24 +462,24 @@ describe("a step's settings by keyboard", () => {
   });
 
   it.each([
-    ["length", "NUMBER", "Backspace held", "{Backspace>30/}"],
-    ["length", "NUMBER", "Backspace pressed again and again", "{Backspace}".repeat(30)],
-    ["headers", "JSON", "Backspace held", "{Backspace>30/}"],
-    ["headers", "JSON", "Backspace pressed again and again", "{Backspace}".repeat(30)],
+    ["Length", "NUMBER", "Backspace held", "{Backspace>30/}"],
+    ["Length", "NUMBER", "Backspace pressed again and again", "{Backspace}".repeat(30)],
+    ["Headers", "JSON", "Backspace held", "{Backspace>30/}"],
+    ["Headers", "JSON", "Backspace pressed again and again", "{Backspace}".repeat(30)],
   ])("deleting an expression in %s, a %s field, with %s leaves the step", async (name, type, _, keys) => {
     const { workflowJson } = useWorkflow.getState();
     const { nodes } = workflowJson as { nodes: Record<string, unknown>[] };
-    const doc = { ...workflowJson, nodes: nodes.map((n) => (n.id === "shape" ? { ...n, node_type: "test.typed", parameters: { [name]: "{{fetch.n}}" } } : n)) };
+    const doc = { ...workflowJson, nodes: nodes.map((n) => (n.id === "shape" ? { ...n, node_type: "test.typed", parameters: { [name.toLowerCase()]: "{{fetch.n}}" } } : n)) };
     useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) });
-    vi.mocked(catalogEntryFor).mockResolvedValue({ type: "test.typed", name: "Typed", parameters: { [name]: { type, required: true } } } as unknown as api.NodeTypeEntry);
+    vi.mocked(catalogEntryFor).mockResolvedValue({ type: "test.typed", name: "Typed", parameters: { [name.toLowerCase()]: { type, required: true } } } as unknown as api.NodeTypeEntry);
     await openEditor([["fetch", "shape"]]);
     fireEvent.click(step("shape"));
     await screen.findByRole("button", { name: `Use a fixed value for ${name}` });
-    await userEvent.click(screen.getByLabelText(name));
+    await userEvent.click(screen.getByLabelText(fieldNamed(name)));
     await userEvent.keyboard(keys);
 
     expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
-    expect(screen.getByLabelText(name)).toHaveFocus();
+    expect(screen.getByLabelText(fieldNamed(name))).toHaveFocus();
     expect(screen.getByText("Required")).toBeInTheDocument();
   });
 
@@ -511,8 +512,8 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
     useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) });
     await openEditor([["fetch", "shape"]]);
     fireEvent.click(step("shape"));
-    if (catalog === "there") await screen.findByRole("button", { name: "Use an expression for field" });
-    await userEvent.click(await screen.findByLabelText("field"));
+    if (catalog === "there") await screen.findByRole("button", { name: "Use an expression for Field" });
+    await userEvent.click(await screen.findByLabelText("Field"));
   };
   /** `n` presses of Backspace with nothing let through in between, each where the focus is by then. */
   const backspaces = (held: boolean, n = 20) => {
@@ -532,7 +533,7 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
     await act(async () => arrive(options));
     backspaces(held);
 
-    expect(screen.getByLabelText("field").tagName).toBe("SELECT");
+    expect(screen.getByLabelText("Field").tagName).toBe("SELECT");
     expect(document.body).toHaveFocus();
     expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
   });
@@ -545,7 +546,7 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
     await act(async () => arrive(typed("NUMBER")));
     backspaces(held);
 
-    expect(screen.getByLabelText("field")).toHaveAttribute("type", "number");
+    expect(screen.getByLabelText("Field")).toHaveAttribute("type", "number");
     expect(document.body).toHaveFocus();
     expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
   });
@@ -571,9 +572,9 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
 
     expect(screen.queryByRole("menu")).toBeNull();
     expect(settings()).toBeInTheDocument();
-    expect(screen.getByLabelText("field")).toHaveFocus();
+    expect(screen.getByLabelText("Field")).toHaveFocus();
     await userEvent.keyboard("{Backspace}");
-    expect(screen.getByLabelText("field")).toHaveValue("ab");
+    expect(screen.getByLabelText("Field")).toHaveValue("ab");
     expect(ids()).toEqual(ALL);
   });
 

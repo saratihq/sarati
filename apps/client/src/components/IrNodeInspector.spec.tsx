@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listTriggerCatalog, type NodeTypeEntry, type TriggerCatalogEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useWorkflow } from "@/store/useWorkflow";
+import { fieldNamed } from "@/components/StepField.testing";
 
 vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<object>()), listTriggerCatalog: vi.fn() }));
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
@@ -43,10 +44,10 @@ const storedParams = (): Record<string, unknown> => {
   return doc.nodes[0]!.parameters;
 };
 
-/** The field for `key`, once the catalog schema has landed and settled the control it renders as. */
-async function fieldOnceTyped(key: string, tag: string): Promise<HTMLElement> {
-  await waitFor(() => expect(screen.getByLabelText(key).tagName).toBe(tag));
-  return screen.getByLabelText(key);
+/** The field called `name`, once the catalog schema has landed and settled the control it renders as. */
+async function fieldOnceTyped(name: string, tag: string): Promise<HTMLElement> {
+  await waitFor(() => expect(screen.getByLabelText(fieldNamed(name)).tagName).toBe(tag));
+  return screen.getByLabelText(fieldNamed(name));
 }
 
 beforeEach(() => {
@@ -59,13 +60,13 @@ describe("IrNodeInspector long-text props", () => {
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
 
     // An <input> sanitises `\n` out of its value, so the field would show a flattened message.
-    const field = await fieldOnceTyped("text", "TEXTAREA");
+    const field = await fieldOnceTyped("Message", "TEXTAREA");
     expect((field as HTMLTextAreaElement).value).toBe(MESSAGE);
   });
 
   it("round-trips a multi-line edit back into the document", async () => {
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-    const field = await fieldOnceTyped("text", "TEXTAREA");
+    const field = await fieldOnceTyped("Message", "TEXTAREA");
 
     await userEvent.type(field, "{enter}one more line");
 
@@ -77,7 +78,7 @@ describe("IrNodeInspector long-text props", () => {
     seedNode({ threadTs: "1710304378.475129" });
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
 
-    expect((await fieldOnceTyped("threadTs", "INPUT")).tagName).toBe("INPUT");
+    expect((await fieldOnceTyped("Thread", "INPUT")).tagName).toBe("INPUT");
   });
 });
 
@@ -89,7 +90,7 @@ describe("a field's help text", () => {
   ])("under %s: %s", async (label, description, shown) => {
     catalogEntry.mockResolvedValue(entry({ text: { type: "LONG_TEXT", label, description } }));
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-    await fieldOnceTyped("text", "TEXTAREA");
+    await fieldOnceTyped(label, "TEXTAREA");
 
     expect(screen.getByText(label, { exact: true, selector: "label" })).toBeInTheDocument();
     expect(screen.queryByText(description, { exact: true, selector: "p" }) !== null).toBe(shown);
@@ -106,7 +107,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   };
   const field = async () => {
     await screen.findByText(/^Field( \*)?$/);
-    return screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>("field");
+    return screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(fieldNamed("Field"));
   };
   const hint = () => screen.queryByTestId("json-param-hint-field")?.textContent ?? null;
 
@@ -188,7 +189,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   it.each(["NUMBER", "CHECKBOX", "JSON"])("of kind %s is not set when it is an expression that is emptied", async (type) => {
     open(type, "{{trigger.n}}");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     await userEvent.clear(await field());
     expect(sent()).toEqual({ other: "kept" });
   });
@@ -196,7 +197,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   it.each(["NUMBER", "JSON"])("of kind %s is not set when its expression is deleted key by key, and stays the box it was", async (type) => {
     open(type, "{{trigger.n}}", { required: true });
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     const box = await field();
     await userEvent.type(box, "{Backspace>13/}");
     expect(await field()).toBe(box);
@@ -212,7 +213,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   ])("of kind %s stays the box it was while an expression is typed into it", async (type, typed) => {
     open(type, "x");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use an expression for field" });
+    await screen.findByRole("button", { name: "Use an expression for Field" });
     const box = await field();
     await userEvent.clear(box);
     await userEvent.type(box, typed.replaceAll("{", "{{"));
@@ -228,7 +229,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   ])("of kind %s shows what is left of an expression when the step is opened again", async (type, left) => {
     open(type, left);
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     expect(await field()).toHaveValue(left);
   });
 
@@ -244,7 +245,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   ])("of kind %s holds what %s means when it is typed over an expression, in the same box and as typed", async (type, typed, held) => {
     open(type, "{{trigger.h}}");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     const box = await field();
     await userEvent.clear(box);
     await userEvent.type(box, typed.replace(/[{[]/g, "$&$&"));
@@ -263,7 +264,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   it("shows its own value, not the JSON typed into its expression box, once something else changes it", async () => {
     open("JSON", "{{trigger.h}}");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     fireEvent.change(await field(), { target: { value: '{ "a": 1 }' } });
     act(() => useWorkflow.getState().updateIrNode("alert", { parameters: { other: "kept", field: { b: 2 } } }));
     expect(await field()).toHaveValue('{"b":2}');
@@ -275,8 +276,8 @@ describe("IrNodeInspector: a field that is emptied", () => {
   ])("stored as the text %s goes back from an expression as what it means", async (text, held) => {
     open("JSON", text);
     act(afterATrigger);
-    await userEvent.click(await screen.findByRole("button", { name: "Use an expression for field" }));
-    await userEvent.click(screen.getByRole("button", { name: "Use a fixed value for field" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use an expression for Field" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use a fixed value for Field" }));
     expect(sent()).toEqual({ other: "kept", field: held });
   });
 
@@ -303,7 +304,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   ])("whose expression box holds %s says what the step gets", async (_, typed, said) => {
     open("JSON", "{{trigger.h}}");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     fireEvent.change(await field(), { target: { value: typed } });
     expect(textHint()).toBe(said);
   });
@@ -316,7 +317,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   ])("that holds a ?? text %s says what to write, and that works when pasted", async (_, typed, instead, addsQuotes, becomes) => {
     open("JSON", "{{trigger.h}}");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     fireEvent.change(await field(), { target: { value: typed } });
     const reference = /\{\{trigger\.n[^}]+\}\}/.exec(typed)![0];
     expect(textHint()).toBe(
@@ -364,7 +365,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
     ])("%s", async (_, typed, said) => {
       open("JSON", { a: 1 });
       act(afterATrigger);
-      if (box === "expression") await userEvent.click(await screen.findByRole("button", { name: "Use an expression for field" }));
+      if (box === "expression") await userEvent.click(await screen.findByRole("button", { name: "Use an expression for Field" }));
       fireEvent.change(await field(), { target: { value: typed } });
       expect(screen.queryByTestId("json-param-field") === null).toBe(box === "expression");
       expect(sent()).toEqual({ other: "kept", field: JSON.parse(typed) });
@@ -382,7 +383,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   it("holds a long number that isn't JSON yet as the text it is, digits and all", async () => {
     open("JSON", "{{trigger.h}}");
     act(afterATrigger);
-    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await screen.findByRole("button", { name: "Use a fixed value for Field" });
     fireEvent.change(await field(), { target: { value: '{"id": 12345678901234567890' } });
     expect(textHint()).toBe(NOT_YET);
   });
@@ -393,7 +394,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
     await field();
     expect(hint()).toContain("Enter a JSON object");
     expect(textHint()).toBeNull();
-    await userEvent.click(await screen.findByRole("button", { name: "Use an expression for field" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use an expression for Field" }));
     expect(textHint()).toContain("The step gets this as text");
     await userEvent.click(screen.getByRole("button", { name: "Use it as JSON" }));
     expect(sent()).toEqual({ other: "kept", field: [1] });
@@ -410,7 +411,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   it("shows an expression no earlier step is left for, and goes back to a fixed value from it", async () => {
     open("NUMBER", "{{trigger.n}}");
     expect(await field()).toHaveValue("{{trigger.n}}");
-    await userEvent.click(screen.getByRole("button", { name: "Use a fixed value for field" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use a fixed value for Field" }));
     expect(sent()).toEqual({ other: "kept" });
     expect(await field()).toHaveValue(null);
   });
@@ -422,7 +423,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
     open("NUMBER", "{{trigger.n}}");
     act(afterATrigger);
     act(settle);
-    await userEvent.click(await screen.findByRole("button", { name: "Use a fixed value for field" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use a fixed value for Field" }));
     act(() => useWorkflow.getState().undo());
     expect(sent()).toEqual({ other: "kept", field: "{{trigger.n}}" });
     expect(await field()).toHaveValue("{{trigger.n}}");
@@ -442,7 +443,7 @@ describe("IrNodeInspector: a field that is emptied", () => {
   it("is not set when a number goes back from an expression to a fixed value", async () => {
     open("NUMBER", "{{trigger.n}}");
     act(afterATrigger);
-    await userEvent.click(await screen.findByRole("button", { name: "Use a fixed value for field" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use a fixed value for Field" }));
     expect(sent()).toEqual({ other: "kept" });
     expect(await field()).toHaveValue(null);
   });
@@ -458,7 +459,7 @@ describe("IrNodeInspector: a trigger's field that is emptied", () => {
     seedNode({ other: "kept", field: value });
     act(() => useWorkflow.getState().updateIrNode("alert", { node_type: "slack.new_message", metadata: { trigger: true } }));
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-    await userEvent.clear(await screen.findByLabelText("field"));
+    await userEvent.clear(await screen.findByLabelText(fieldNamed("Field")));
     expect(JSON.parse(JSON.stringify(storedParams()))).toEqual({ other: "kept" });
     expect(screen.getByText("Required")).toBeInTheDocument();
   });
@@ -472,7 +473,7 @@ describe("IrNodeInspector: JSON that isn't finished", () => {
     await screen.findByText("Note");
     const more = screen.queryByRole("button", { name: /optional/i });
     if (more) await userEvent.click(more);
-    return screen.getByLabelText("headers");
+    return screen.getByLabelText("Headers");
   };
   const type = (input: HTMLElement, text: string) => fireEvent.change(input, { target: { value: text } });
 
@@ -503,7 +504,7 @@ describe("IrNodeInspector: JSON that isn't finished", () => {
     const input = await open({ "X-Old": "1" });
     await userEvent.type(input, " ");
     act(() => useWorkflow.getState().updateIrNode("alert", { parameters: { note: "n", headers: "{{trigger.h}}" } }));
-    expect(screen.getByLabelText("headers")).toBe(input);
+    expect(screen.getByLabelText("Headers")).toBe(input);
     expect(input).toHaveFocus();
     expect(input).toHaveValue("{{trigger.h}}");
     expect(screen.queryByTestId("json-param-hint-headers")).not.toBeInTheDocument();
@@ -531,7 +532,7 @@ describe("IrNodeInspector JSON props holding a bare value", () => {
     catalogEntry.mockResolvedValue(entry({ body: { type, label: "Body" } }));
     seedNode({ body: value });
     const view = render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-    return { ...view, box: await fieldOnceTyped("body", "TEXTAREA") };
+    return { ...view, box: await fieldOnceTyped("Body", "TEXTAREA") };
   };
 
   it.each([
@@ -546,7 +547,7 @@ describe("IrNodeInspector JSON props holding a bare value", () => {
     await userEvent.clear(box);
     await userEvent.type(box, typed);
 
-    expect(screen.getByLabelText("body")).toBe(box);
+    expect(screen.getByLabelText("Body")).toBe(box);
     expect(box).toHaveFocus();
     expect(box).toHaveValue(typed);
     expect(storedParams().body).toBe(stored);
@@ -561,8 +562,8 @@ describe("IrNodeInspector JSON props holding a bare value", () => {
     catalogEntry.mockResolvedValue(entry({ limit: { type: "NUMBER" }, loud: { type: "CHECKBOX" } }));
     seedNode({ limit: 4, loud: true });
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByLabelText("limit")).toHaveAttribute("type", "number"));
-    expect(screen.getByLabelText("loud")).toHaveAttribute("type", "checkbox");
+    await waitFor(() => expect(screen.getByLabelText("Limit")).toHaveAttribute("type", "number"));
+    expect(screen.getByLabelText("Loud")).toHaveAttribute("type", "checkbox");
   });
 });
 
@@ -581,7 +582,7 @@ describe("IrNodeInspector: what a step does when it fails", () => {
   const wire = (edges: unknown[]) =>
     act(() => useWorkflow.setState({ workflowJson: { ...useWorkflow.getState().workflowJson, edges } }));
   const onFailure = () => screen.queryByLabelText("On failure");
-  const attempts = () => screen.queryByLabelText("Max attempts");
+  const attempts = () => screen.queryByRole("spinbutton", { name: "Retry on failure attempts" });
   const settled = () => act(async () => {});
 
   it.each([

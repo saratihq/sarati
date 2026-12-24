@@ -90,7 +90,7 @@ const catalog = () => screen.queryByRole("textbox", { name: "Search the step cat
 
 async function openInspector(): Promise<void> {
   await userEvent.click(screen.getByRole("button", { name: "Card alert" }));
-  await screen.findByRole("textbox", { name: "text" });
+  await screen.findByRole("textbox", { name: "Message" });
 }
 
 beforeEach(() => {
@@ -177,7 +177,7 @@ describe("PreviewPanel side panel", () => {
 
   it.each([
     ["the step's card", () => screen.getByRole("button", { name: "Card alert" }).focus()],
-    ["one of its fields", () => screen.getByRole("textbox", { name: "text" }).focus()],
+    ["one of its fields", () => screen.getByRole("textbox", { name: "Message" }).focus()],
     ["nothing", () => (document.activeElement as HTMLElement | null)?.blur()],
   ])("Escape with focus on %s closes the inspector and clears the canvas selection", async (_, focus) => {
     render(<PreviewPanel bare />);

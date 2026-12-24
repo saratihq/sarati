@@ -88,7 +88,7 @@ describe("what a Code step offers to copy", () => {
 
 it("a field's picker offers no key without a name, which a reference can't write", async () => {
   await open({ id: "fetch", node_type: "orchestr:code" }, "slack.send", { "": { name: "inside" }, name: "beside it", "first name": "Ana" });
-  await screen.findByRole("textbox", { name: "text" });
+  await screen.findByRole("textbox", { name: "Message" });
   await userEvent.click(screen.getByRole("button", { name: "Insert data from an earlier step" }));
 
   expect(screen.getAllByRole("menuitem").map((row) => row.textContent)).toEqual(["Entire output", '.name"beside it"', '.first name"Ana"']);

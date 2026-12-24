@@ -147,7 +147,7 @@ async function openPickerAfter(triggerType: string, metadata: Record<string, unk
     [{ id: "e1", source_node_id: "trigger", target_node_id: "alert" }],
   );
   render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-  await waitFor(() => expect(screen.getByLabelText("text").tagName).toBe("INPUT"));
+  await waitFor(() => expect(screen.getByLabelText("Text").tagName).toBe("INPUT"));
   await user().click(screen.getByRole("button", { name: "Insert data from an earlier step" }));
   return screen.getByRole("menu");
 }

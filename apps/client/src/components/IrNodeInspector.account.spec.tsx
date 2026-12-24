@@ -218,7 +218,7 @@ describe("the step's account, as the run would decide it", () => {
         "App action limit reached — resets December 1, 2026 (UTC)",
       ),
     );
-    expect(screen.getByRole("textbox", { name: "label" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Label" })).toHaveValue("");
   });
 
   it("with several accounts it asks for a pick, and a pick by hand is an ordinary edit that arms Save", async () => {

@@ -19,6 +19,7 @@ import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailR
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
+import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepField } from "./StepField";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
@@ -181,24 +182,21 @@ function SelectField({
   multiple,
   placeholder,
   onChange,
-  ariaLabel,
 }: {
   options: DropdownOption[];
   value: unknown;
   multiple: boolean;
   placeholder?: string;
   onChange: (value: unknown) => void;
-  ariaLabel: string;
 }) {
   const norm = options.map((o, i) => ({ key: String(i), label: o.label, value: o.value, sval: String(o.value) }));
 
   if (multiple) {
     const selected = Array.isArray(value) ? value.map((v) => String(v)) : [];
     return (
-      <select
+      <FieldSelect
         multiple
         value={selected}
-        aria-label={ariaLabel}
         onChange={(e) => {
           const picked = Array.from(e.target.selectedOptions).map((opt) => {
             const hit = norm.find((n) => n.sval === opt.value);
@@ -214,16 +212,15 @@ function SelectField({
             {n.label}
           </option>
         ))}
-      </select>
+      </FieldSelect>
     );
   }
 
   const sval = value === null || value === undefined ? "" : String(value);
   const known = norm.some((n) => n.sval === sval);
   return (
-    <select
+    <FieldSelect
       value={sval}
-      aria-label={ariaLabel}
       onChange={(e) => {
         const hit = norm.find((n) => n.sval === e.target.value);
         onChange(hit ? hit.value : e.target.value);
@@ -238,7 +235,7 @@ function SelectField({
           {n.label}
         </option>
       ))}
-    </select>
+    </FieldSelect>
   );
 }
 
@@ -306,7 +303,7 @@ function noListIn(items: string): string | null {
 }
 
 /** Under a JSON field that shows `text`: what the step gets where that isn't what it looks like, and the way out. */
-function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text: string; onUse: (json: object) => void; ariaLabel: string }) {
+function JsonTextHint({ value, text, onUse, prop }: { value: unknown; text: string; onUse: (json: object) => void; prop: string }) {
   const asText = typeof value === "string";
   if (asText && !STARTS_LIKE_JSON.test(value)) return null;
   const json = asText ? jsonIn(value) : null;
@@ -326,10 +323,10 @@ function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text:
   ].filter(Boolean);
   if (says.length === 0) return null;
   return (
-    <p
+    <FieldNote
       className="text-[10px] m-0 mt-1 leading-snug"
       style={{ color: "var(--orchestr-warning)" }}
-      data-testid={`json-text-hint-${ariaLabel}`}
+      data-testid={`json-text-hint-${prop}`}
     >
       {says.join(" ")}
       {json && (
@@ -349,7 +346,7 @@ function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text:
           </button>
         </>
       )}
-    </p>
+    </FieldNote>
   );
 }
 
@@ -363,7 +360,7 @@ function JsonParamField({
   kind,
   items,
   onChange,
-  ariaLabel,
+  prop,
   background = "var(--orchestr-field)",
   restBorder = "var(--orchestr-line)",
 }: {
@@ -371,7 +368,7 @@ function JsonParamField({
   kind: string;
   items?: { type?: string; enum?: unknown[] };
   onChange: (value: unknown) => void;
-  ariaLabel: string;
+  prop: string;
   background?: string;
   restBorder?: string;
 }) {
@@ -408,10 +405,9 @@ function JsonParamField({
 
   return (
     <>
-      <textarea
+      <FieldTextarea
         value={text}
         rows={4}
-        aria-label={ariaLabel}
         placeholder={hint}
         onChange={(e) => {
           const next = e.target.value;
@@ -426,20 +422,20 @@ function JsonParamField({
           border: `1px solid ${malformed ? "var(--orchestr-warning)" : restBorder}`,
           color: "var(--orchestr-ink)",
         }}
-        data-testid={`json-param-${ariaLabel}`}
+        data-testid={`json-param-${prop}`}
       />
       {malformed && (
-        <p
+        <FieldNote
           className="text-[10px] m-0 mt-1 leading-snug"
           style={{ color: "var(--orchestr-warning)" }}
-          data-testid={`json-param-hint-${ariaLabel}`}
+          data-testid={`json-param-hint-${prop}`}
         >
           {halfTyped
             ? `Not valid JSON yet. ${unset ? "Nothing is set." : "The last valid value is still in use."}`
             : hint}
-        </p>
+        </FieldNote>
       )}
-      {!malformed && <JsonTextHint value={value} text={text} onUse={onChange} ariaLabel={ariaLabel} />}
+      {!malformed && <JsonTextHint value={value} text={text} onUse={onChange} prop={prop} />}
     </>
   );
 }
@@ -456,7 +452,6 @@ function DynamicOptionsField({
   connectionId,
   multiple,
   onChange,
-  ariaLabel,
   fallback,
   connectionHint,
 }: {
@@ -466,7 +461,6 @@ function DynamicOptionsField({
   connectionId: string | undefined;
   multiple: boolean;
   onChange: (value: unknown) => void;
-  ariaLabel: string;
   fallback: ReactNode;
   /** Hint for the no-connection degrade only; worded by the caller, since each surface differs. */
   connectionHint?: string;
@@ -504,13 +498,13 @@ function DynamicOptionsField({
       <>
         {fallback}
         {hint && (
-          <p
+          <FieldNote
             className="text-[10px] m-0 mt-1 leading-snug"
             style={{ color: "var(--orchestr-ink-subtle)" }}
             data-testid={`dynamic-options-hint-${prop}`}
           >
             {hint}
-          </p>
+          </FieldNote>
         )}
       </>
     );
@@ -522,7 +516,6 @@ function DynamicOptionsField({
       multiple={multiple}
       placeholder={ready.placeholder}
       onChange={onChange}
-      ariaLabel={ariaLabel}
     />
   );
 }
@@ -1248,7 +1241,6 @@ function EmptyValuesQuestion({
 function ReferenceTextInput({
   value,
   onChange,
-  ariaLabel,
   upstream,
   samples,
   onTriggerSample,
@@ -1260,7 +1252,6 @@ function ReferenceTextInput({
 }: {
   value: string;
   onChange: (value: string) => void;
-  ariaLabel: string;
   upstream: UpstreamStep[];
   samples: Record<string, unknown>;
   onTriggerSample: (payload: unknown) => void;
@@ -1346,25 +1337,23 @@ function ReferenceTextInput({
     <div className="flex flex-col gap-0.5">
     <div className={`flex gap-1 ${multiline ? "items-start" : "items-center"}`}>
       {multiline ? (
-        <textarea
+        <FieldTextarea
           ref={(el) => {
             inputRef.current = el;
           }}
           value={value}
           rows={5}
           onChange={(e) => onChange(e.target.value)}
-          aria-label={ariaLabel}
           className="flex-1 min-w-0 px-2 py-1.5 rounded-lg text-[12px] outline-none resize-y"
           style={FIELD_STYLE}
         />
       ) : (
-        <input
+        <FieldInput
           ref={(el) => {
             inputRef.current = el;
           }}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          aria-label={ariaLabel}
           className="flex-1 min-w-0 h-8 px-2 rounded-lg text-[12px] outline-none"
           style={FIELD_STYLE}
         />
@@ -1408,22 +1397,22 @@ function ReferenceTextInput({
     )}
     {preview &&
       (preview.kind === "resolved" ? (
-        <p
+        <FieldNote
           className="text-[10px] m-0 px-0.5 truncate"
           style={{ color: "var(--orchestr-ink-subtle)" }}
           title={preview.text}
           data-testid="ref-preview"
         >
           → {preview.text === "" ? "(empty)" : preview.text}
-        </p>
+        </FieldNote>
       ) : (
-        <p
+        <FieldNote
           className="text-[10px] m-0 px-0.5 truncate"
           style={{ color: "var(--orchestr-ink-subtle)" }}
           data-testid="ref-preview-missing"
         >
           → {missingSampleHint(preview.steps, upstream)}
-        </p>
+        </FieldNote>
       ))}
     </div>
   );
@@ -1950,9 +1939,9 @@ function TriggerTypeConfig({
 
   return (
     <div className="space-y-2" data-testid="trigger-type-config">
-      <label className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+      <div className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
         How this workflow starts
-      </label>
+      </div>
 
       {/* Current trigger + Change */}
       <div
@@ -2131,11 +2120,8 @@ function TriggerTypeConfig({
             </div>
 
             <div className="space-y-2">
-              <div>
-                <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-                  Greeting
-                </label>
-                <input
+              <StepField name="Greeting" look="small">
+                <FieldInput
                   type="text"
                   value={typeof params.greeting === "string" ? params.greeting : ""}
                   onChange={(e) => setParam("greeting", e.target.value)}
@@ -2147,12 +2133,9 @@ function TriggerTypeConfig({
                     color: "var(--orchestr-ink)",
                   }}
                 />
-              </div>
-              <div>
-                <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-                  Input placeholder
-                </label>
-                <input
+              </StepField>
+              <StepField name="Input placeholder" look="small">
+                <FieldInput
                   type="text"
                   value={typeof params.placeholder === "string" ? params.placeholder : ""}
                   onChange={(e) => setParam("placeholder", e.target.value)}
@@ -2164,7 +2147,7 @@ function TriggerTypeConfig({
                     color: "var(--orchestr-ink)",
                   }}
                 />
-              </div>
+              </StepField>
               <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 Only shown to the people who chat. They don&apos;t change how the workflow runs.
               </p>
@@ -2368,11 +2351,8 @@ function WebhookVerifySection({
             </div>
           ) : null}
 
-          <div>
-            <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Provider
-            </label>
-            <select
+          <StepField name="Provider" look="small">
+            <FieldSelect
               value={preset}
               onChange={(e) => choosePreset(e.target.value as NonNullable<WebhookVerification["preset"]>)}
               data-testid="webhook-verify-preset"
@@ -2384,8 +2364,8 @@ function WebhookVerifySection({
                   {WEBHOOK_PRESETS[k].label}
                 </option>
               ))}
-            </select>
-          </div>
+            </FieldSelect>
+          </StepField>
 
           {preset !== "generic" ? (
             <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -2396,11 +2376,8 @@ function WebhookVerifySection({
             <GenericVerifyFields verification={verification ?? {}} setVerification={setVerification} />
           )}
 
-          <div>
-            <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Signing secret
-            </label>
-            <input
+          <StepField name="Signing secret" look="small">
+            <FieldInput
               type="password"
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
@@ -2409,10 +2386,10 @@ function WebhookVerifySection({
               className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
               style={verifyInputStyle}
             />
-            <p className="text-[10px] mt-1 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <FieldNote className="text-[10px] mt-1 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
               Stored encrypted, scoped to production, never shown again
               {secretPresent === true ? " — a secret is saved." : secretPresent === false ? " — none saved yet." : "."}
-            </p>
+            </FieldNote>
             <div className="flex gap-2 mt-1.5">
               <Button variant="ai" size="xs" onClick={() => void saveSecret()} disabled={!secret.trim() || busy}>
                 Save secret
@@ -2421,7 +2398,7 @@ function WebhookVerifySection({
                 Clear
               </Button>
             </div>
-          </div>
+          </StepField>
         </div>
       )}
     </div>
@@ -2440,24 +2417,18 @@ function GenericVerifyFields({
     setVerification({ ...verification, preset: "generic", ...patch });
   return (
     <div className="space-y-2">
-      <div>
-        <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Signature header
-        </label>
-        <input
+      <StepField name="Signature header" look="small">
+        <FieldInput
           value={verification.header ?? ""}
           onChange={(e) => set({ header: e.target.value })}
           placeholder="x-signature"
           className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
           style={verifyInputStyle}
         />
-      </div>
+      </StepField>
       <div className="grid grid-cols-2 gap-2">
-        <div>
-          <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-            Algorithm
-          </label>
-          <select
+        <StepField name="Algorithm" look="small">
+          <FieldSelect
             value={verification.algo ?? "sha256"}
             onChange={(e) => set({ algo: e.target.value as "sha1" | "sha256" })}
             className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
@@ -2465,13 +2436,10 @@ function GenericVerifyFields({
           >
             <option value="sha256">SHA-256</option>
             <option value="sha1">SHA-1</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-            Encoding
-          </label>
-          <select
+          </FieldSelect>
+        </StepField>
+        <StepField name="Encoding" look="small">
+          <FieldSelect
             value={verification.format ?? "hex"}
             onChange={(e) => set({ format: e.target.value as "hex" | "base64" })}
             className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
@@ -2479,21 +2447,18 @@ function GenericVerifyFields({
           >
             <option value="hex">hex</option>
             <option value="base64">base64</option>
-          </select>
-        </div>
+          </FieldSelect>
+        </StepField>
       </div>
-      <div>
-        <label className="block text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Prefix (optional)
-        </label>
-        <input
+      <StepField name="Prefix (optional)" look="small">
+        <FieldInput
           value={verification.prefix ?? ""}
           onChange={(e) => set({ prefix: e.target.value })}
           placeholder="e.g. sha256="
           className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
           style={verifyInputStyle}
         />
-      </div>
+      </StepField>
     </div>
   );
 }
@@ -2656,47 +2621,39 @@ function ToolTriggerConfig({
         Other workflows and AI agents can run this one and use its result. It never fires on its own.
       </p>
 
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Name callers see
-        </label>
-        <input
+      <StepField name="Name callers see">
+        <FieldInput
           value={toolName}
           onChange={(e) => setParam("tool_name", e.target.value)}
           placeholder={fallbackName || "summarize_ticket"}
-          aria-label="Name callers see"
           className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
           style={fieldStyle}
           data-testid="tool-trigger-name"
         />
-      </div>
+      </StepField>
 
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          What it does
-        </label>
-        <textarea
+      <StepField name="What it does">
+        <FieldTextarea
           value={description}
           onChange={(e) => setParam("description", e.target.value)}
           rows={2}
           placeholder="Summarizes a support ticket and returns the key points."
-          aria-label="What it does"
           className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none resize-y"
           style={fieldStyle}
           data-testid="tool-trigger-description"
         />
         {!description.trim() && (
-          <p className="text-[11px] mt-1 m-0" style={{ color: "var(--orchestr-warning)" }}>
+          <FieldNote className="text-[11px] mt-1 m-0" style={{ color: "var(--orchestr-warning)" }}>
             Needed before anything can call this workflow — it is how a caller knows what it&apos;s for.
-          </p>
+          </FieldNote>
         )}
-      </div>
+      </StepField>
 
       <div>
         <div className="flex items-center justify-between mb-1">
-          <label className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+          <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
             What callers send
-          </label>
+          </div>
           <button
             onClick={() => setInputs([...inputs, { name: "", type: "string", description: "", required: false }])}
             className="flex items-center gap-1 text-[11px] bg-transparent border-none cursor-pointer p-0"
@@ -2717,6 +2674,8 @@ function ToolTriggerConfig({
             {inputs.map((row, i) => (
               <div
                 key={i}
+                role="group"
+                aria-label={`Input ${i + 1}`}
                 className="rounded-md border p-1.5 space-y-1.5"
                 style={{ borderColor: "var(--orchestr-line)" }}
               >
@@ -2806,11 +2765,8 @@ function ScheduleTriggerConfig({
 
   return (
     <div className="space-y-2" data-testid="schedule-config">
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Repeats
-        </label>
-        <select
+      <StepField name="Repeats">
+        <FieldSelect
           value={mode}
           onChange={(e) => {
             if (e.target.value === "cron") {
@@ -2821,7 +2777,6 @@ function ScheduleTriggerConfig({
               setParams({ interval_minutes: Math.max(1, remembered.interval || 15) });
             }
           }}
-          aria-label="Schedule mode"
           className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
           style={{
             background: "var(--orchestr-surface-raised)",
@@ -2832,15 +2787,12 @@ function ScheduleTriggerConfig({
         >
           <option value="interval">Every N minutes</option>
           <option value="cron">On a cron schedule</option>
-        </select>
-      </div>
+        </FieldSelect>
+      </StepField>
 
       {mode === "interval" ? (
-        <div>
-          <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-            Run every (minutes)
-          </label>
-          <input
+        <StepField name="Run every (minutes)">
+          <FieldInput
             type="number"
             min={1}
             value={intervalMinutes}
@@ -2854,19 +2806,15 @@ function ScheduleTriggerConfig({
               color: "var(--orchestr-ink)",
             }}
           />
-        </div>
+        </StepField>
       ) : (
         <>
-          <div>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Cron expression
-            </label>
-            <input
+          <StepField name="Cron expression">
+            <FieldInput
               type="text"
               value={cronValue}
               onChange={(e) => setParams({ cron: e.target.value, timezone })}
               placeholder="0 9 * * 1-5"
-              aria-label="Cron expression"
               className="w-full rounded-md px-2 py-1.5 text-[12px] font-mono outline-none"
               style={{
                 background: "var(--orchestr-surface-raised)",
@@ -2875,7 +2823,7 @@ function ScheduleTriggerConfig({
               }}
               data-testid="schedule-cron-input"
             />
-            <p
+            <FieldNote
               className="text-[10px] m-0 mt-1 leading-snug"
               style={{ color: malformed ? "var(--orchestr-warning)" : "var(--orchestr-ink-subtle)" }}
             >
@@ -2887,16 +2835,12 @@ function ScheduleTriggerConfig({
                       <span className="font-mono">0 9 * * 1-5</span>{" "}is weekdays at 09:00.
                     </>
                   )}
-            </p>
-          </div>
-          <div>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Timezone
-            </label>
-            <select
+            </FieldNote>
+          </StepField>
+          <StepField name="Timezone">
+            <FieldSelect
               value={timezone}
               onChange={(e) => setParams({ cron: cronValue, timezone: e.target.value })}
-              aria-label="Timezone"
               className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
               style={{
                 background: "var(--orchestr-surface-raised)",
@@ -2911,11 +2855,11 @@ function ScheduleTriggerConfig({
                   {z}
                 </option>
               ))}
-            </select>
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            </FieldSelect>
+            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               The cron&apos;s wall-clock times hold in this zone across DST shifts.
-            </p>
-          </div>
+            </FieldNote>
+          </StepField>
         </>
       )}
 
@@ -3048,27 +2992,21 @@ function AppTriggerConfig({
         const staticOptions =
           Array.isArray(spec?.options) && spec.options.length > 0 ? toOptions(spec.options) : null;
         const plainText = (
-          <input
+          <FieldInput
             type="text"
             value={val === undefined || val === null ? "" : String(val)}
             onChange={(e) => setParam(key, e.target.value)}
-            aria-label={key}
             className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
             style={fieldStyle}
           />
         );
         return (
-          <div key={key}>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              {spec?.label ?? humanizeKey(key)}
-              {spec?.required ? " *" : ""}
-            </label>
+          <StepField key={key} name={spec?.label ?? humanizeKey(key)} required={spec?.required}>
             {t === "BOOLEAN" || t === "CHECKBOX" ? (
-              <input
+              <FieldInput
                 type="checkbox"
                 checked={Boolean(val)}
                 onChange={(e) => setParam(key, e.target.checked)}
-                aria-label={key}
               />
             ) : staticOptions ? (
               <SelectField
@@ -3076,7 +3014,6 @@ function AppTriggerConfig({
                 value={val}
                 multiple={isMulti}
                 onChange={(v) => setParam(key, v)}
-                ariaLabel={key}
               />
             ) : DROPDOWN_KINDS.has(t) ? (
               <DynamicOptionsField
@@ -3086,7 +3023,6 @@ function AppTriggerConfig({
                 connectionId={pickerConnectionId}
                 multiple={isMulti}
                 onChange={(v) => setParam(key, v)}
-                ariaLabel={key}
                 fallback={plainText}
                 connectionHint={
                   needsConnection && !pickerConnectionId
@@ -3095,13 +3031,12 @@ function AppTriggerConfig({
                 }
               />
             ) : t === "NUMBER" || t === "INTEGER" ? (
-              <input
+              <FieldInput
                 type="number"
                 // Whole-unit spinner for an INTEGER; free step for a NUMBER.
                 step={t === "INTEGER" ? 1 : undefined}
                 value={val === undefined || val === null ? "" : Number(val)}
                 onChange={(e) => setParam(key, e.target.value === "" ? undefined : Number(e.target.value))}
-                aria-label={key}
                 className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
                 style={fieldStyle}
               />
@@ -3112,7 +3047,7 @@ function AppTriggerConfig({
                 kind={t}
                 items={spec?.items}
                 onChange={(v) => setParam(key, v)}
-                ariaLabel={key}
+                prop={key}
                 background="var(--orchestr-surface-raised)"
                 restBorder="var(--orchestr-line-strong)"
               />
@@ -3120,16 +3055,16 @@ function AppTriggerConfig({
               plainText
             )}
             {spec?.required && isFieldEmpty(val) && (
-              <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+              <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
                 Required
-              </p>
+              </FieldNote>
             )}
             {saysMore(spec, key) && (
-              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 {spec?.description}
-              </p>
+              </FieldNote>
             )}
-          </div>
+          </StepField>
         );
       })}
       <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -3189,9 +3124,9 @@ function SwitchCasesEditor({
 
   return (
     <div className="space-y-2" data-testid="switch-cases-editor">
-      <label className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+      <div className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
         Cases
-      </label>
+      </div>
       <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Checked top to bottom — the flow leaves on the first case that matches, else on the default. Each
         case is one output on the node; wire it from the matching handle.
@@ -3208,6 +3143,8 @@ function SwitchCasesEditor({
         return (
           <div
             key={i}
+            role="group"
+            aria-label={`Case ${i + 1}`}
             className="rounded-lg p-2 space-y-1.5"
             style={{ border: "1px solid var(--orchestr-line)", background: "var(--orchestr-field)" }}
             data-testid={`switch-case-${i}`}
@@ -3233,28 +3170,20 @@ function SwitchCasesEditor({
               )}
             </div>
 
-            <div>
-              <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {humanizeKey("left")}
-              </label>
+            <StepField name="Left" look="inner">
               <ReferenceTextInput
                 value={c.left}
                 onChange={(v) => setCase(i, { left: v })}
-                ariaLabel={`Case ${i + 1} left`}
                 upstream={upstream}
                 samples={samples}
                 onTriggerSample={onTriggerSample}
               />
-            </div>
+            </StepField>
 
-            <div>
-              <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {humanizeKey("op")}
-              </label>
-              <select
+            <StepField name="Operator" look="inner">
+              <FieldSelect
                 value={c.op}
                 onChange={(e) => setCase(i, { op: e.target.value })}
-                aria-label={`Case ${i + 1} operator`}
                 className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
                 style={CASE_OP_SELECT_STYLE}
               >
@@ -3263,24 +3192,20 @@ function SwitchCasesEditor({
                     {opLabel(op)}
                   </option>
                 ))}
-              </select>
-            </div>
+              </FieldSelect>
+            </StepField>
 
             {/* The engine drops `right` for truthy/falsy; the stored value survives a switch back. */}
             {!noRight && (
-              <div>
-                <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {humanizeKey("right")}
-                </label>
+              <StepField name="Right" look="inner">
                 <ReferenceTextInput
                   value={c.right}
                   onChange={(v) => setCase(i, { right: v })}
-                  ariaLabel={`Case ${i + 1} right`}
                   upstream={upstream}
                   samples={samples}
                   onTriggerSample={onTriggerSample}
                 />
-              </div>
+              </StepField>
             )}
           </div>
         );
@@ -3343,33 +3268,32 @@ function IfEditor({
   return (
     <div className="space-y-2" data-testid="if-editor">
       <div
+        role="group"
+        aria-label="If"
         className="rounded-lg p-2 space-y-1.5"
         style={{ border: "1px solid var(--orchestr-line)", background: "var(--orchestr-field)" }}
       >
         <span className="text-[10.5px] font-medium" style={{ color: "var(--orchestr-ink-muted)" }}>
           If
         </span>
-        <div>
-          <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {humanizeKey("left")}
-          </label>
+        <StepField name="Left" look="inner">
           <ReferenceTextInput
             value={left}
             onChange={(v) => onChange({ left: v })}
-            ariaLabel="Condition left"
             upstream={upstream}
             samples={samples}
             onTriggerSample={onTriggerSample}
           />
-        </div>
-        <div>
-          <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {humanizeKey("op")}
-          </label>
-          <select
+          {isFieldEmpty(left) && (
+            <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+              Set the value this condition tests.
+            </FieldNote>
+          )}
+        </StepField>
+        <StepField name="Operator" look="inner">
+          <FieldSelect
             value={op}
             onChange={(e) => onChange({ op: e.target.value })}
-            aria-label="Condition operator"
             className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
             style={CASE_OP_SELECT_STYLE}
           >
@@ -3378,27 +3302,18 @@ function IfEditor({
                 {opLabel(o)}
               </option>
             ))}
-          </select>
-        </div>
+          </FieldSelect>
+        </StepField>
         {!noRight && (
-          <div>
-            <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {humanizeKey("right")}
-            </label>
+          <StepField name="Right" look="inner">
             <ReferenceTextInput
               value={right}
               onChange={(v) => onChange({ right: v })}
-              ariaLabel="Condition right"
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
             />
-          </div>
-        )}
-        {isFieldEmpty(left) && (
-          <p className="text-[10px] m-0" style={{ color: "var(--orchestr-warning)" }}>
-            Set the value this condition tests.
-          </p>
+          </StepField>
         )}
       </div>
 
@@ -3441,9 +3356,9 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   const FIELD_CAP = 8;
   return (
     <div data-testid="code-upstream-refs">
-      <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
+      <div className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
         What your code can read
-      </label>
+      </div>
       <div
         className="rounded-lg px-2 py-1.5 space-y-1"
         style={{ border: "1px solid var(--orchestr-line)", background: "var(--orchestr-field)" }}
@@ -3528,18 +3443,14 @@ function CodeNodeEditor({
   const unreadable = languagesLoaded && options.length === 0;
   return (
     <div className="space-y-2" data-testid="code-node-editor">
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Language
-        </label>
-        <select
+      <StepField name="Language">
+        <FieldSelect
           value={known ? String(shown) : unsupported ? UNSUPPORTED_LANGUAGE : ""}
           onChange={(e) => {
             const picked = options.find((o) => String(o.value) === e.target.value);
             if (picked) onLanguageChange(picked.value);
           }}
           disabled={options.length === 0}
-          aria-label="Snippet language"
           className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
           style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
           data-testid="code-language-select"
@@ -3559,37 +3470,33 @@ function CodeNodeEditor({
               {o.label}
             </option>
           ))}
-        </select>
+        </FieldSelect>
         {unsupported && (
-          <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+          <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
             {`This step won't save or run in this language — pick ${options.map((o) => o.label).join(" or ")}.`}
-          </p>
+          </FieldNote>
         )}
         {unreadable && (
-          <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+          <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
             Couldn&apos;t load the languages — close this step and open it again to retry.
-          </p>
+          </FieldNote>
         )}
-      </div>
+      </StepField>
 
       <CodeUpstreamRefs upstream={upstream} />
 
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Code *
-        </label>
+      <StepField name="Code" required>
         <CodeMirrorEditor
           value={code}
           language={shown === "ts" ? "ts" : "js"}
           onChange={onCodeChange}
-          ariaLabel="Code snippet"
         />
         {isFieldEmpty(code) && (
-          <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+          <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
             Required
-          </p>
+          </FieldNote>
         )}
-      </div>
+      </StepField>
 
       <p
         className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
@@ -3657,14 +3564,10 @@ function LoopEditor({
 
   return (
     <div className="space-y-2" data-testid="loop-editor">
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Mode
-        </label>
-        <select
+      <StepField name="Mode">
+        <FieldSelect
           value={mode}
           onChange={(e) => onModeChange(e.target.value === "while" ? "while" : "items")}
-          aria-label="Loop mode"
           className={FIELD_CLASS}
           style={FIELD_STYLE}
           data-testid="loop-mode-select"
@@ -3675,24 +3578,20 @@ function LoopEditor({
           <option value="while" style={OPTION_STYLE}>
             While condition
           </option>
-        </select>
-        <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        </FieldSelect>
+        <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {mode === "items"
             ? "Runs the body once per element of a collection."
             : "Repeats the body while a condition holds — always at least once."}
-        </p>
-      </div>
+        </FieldNote>
+      </StepField>
 
       {mode === "items" ? (
         <>
-          <div>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Items *
-            </label>
+          <StepField name="Items" required>
             <ReferenceTextInput
               value={items}
               onChange={onItemsChange}
-              ariaLabel="items"
               json
               spelledOut={jsonIn(items.trim()) !== null}
               upstream={upstream}
@@ -3700,44 +3599,42 @@ function LoopEditor({
               onTriggerSample={onTriggerSample}
             />
             {isFieldEmpty(items) && (
-              <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+              <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
                 Required
-              </p>
+              </FieldNote>
             )}
             {problem ? (
-              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }} data-testid="loop-items-problem">
+              <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }} data-testid="loop-items-problem">
                 {problem}
-              </p>
+              </FieldNote>
             ) : (
-              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 A list from an earlier step, such as <span className="font-mono">{`{{fetch_rows.rows}}`}</span>, or one you
                 write as <span className="font-mono">{`["ana", "ben"]`}</span>.
-              </p>
+              </FieldNote>
             )}
-          </div>
-          <div>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Item variable
-            </label>
+          </StepField>
+          <StepField name="Item variable">
             {/* A bare identifier, not an expression, so no data-picker or value preview. */}
-            <input
+            <FieldInput
               type="text"
               value={itemVar}
               onChange={(e) => onItemVarChange(e.target.value)}
               placeholder="item"
-              aria-label="item_var"
               className={FIELD_CLASS}
               style={FIELD_STYLE}
             />
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               Name bound to each element in the body (default <span className="font-mono">item</span>; the
               index is <span className="font-mono">&lt;var&gt;Index</span>).
-            </p>
-          </div>
+            </FieldNote>
+          </StepField>
         </>
       ) : (
         <>
           <div
+            role="group"
+            aria-label="Repeat while"
             className="rounded-lg p-2 space-y-1.5"
             style={{ border: "1px solid var(--orchestr-line)", background: "var(--orchestr-field)" }}
             data-testid="loop-condition"
@@ -3745,27 +3642,24 @@ function LoopEditor({
             <span className="text-[10.5px] font-medium" style={{ color: "var(--orchestr-ink-muted)" }}>
               Repeat while
             </span>
-            <div>
-              <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {humanizeKey("left")}
-              </label>
+            <StepField name="Left" look="inner">
               <ReferenceTextInput
                 value={condition.left}
                 onChange={(v) => onConditionChange({ ...condition, left: v })}
-                ariaLabel="Condition left"
                 upstream={upstream}
                 samples={samples}
                 onTriggerSample={onTriggerSample}
               />
-            </div>
-            <div>
-              <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {humanizeKey("op")}
-              </label>
-              <select
+              {isFieldEmpty(condition.left) && (
+                <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+                  Set the condition the loop repeats while true.
+                </FieldNote>
+              )}
+            </StepField>
+            <StepField name="Operator" look="inner">
+              <FieldSelect
                 value={condition.op}
                 onChange={(e) => onConditionChange({ ...condition, op: e.target.value })}
-                aria-label="Condition operator"
                 className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
                 style={CASE_OP_SELECT_STYLE}
               >
@@ -3774,52 +3668,39 @@ function LoopEditor({
                     {opLabel(op)}
                   </option>
                 ))}
-              </select>
-            </div>
+              </FieldSelect>
+            </StepField>
             {!noRight && (
-              <div>
-                <label className="block text-[10px] mb-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {humanizeKey("right")}
-                </label>
+              <StepField name="Right" look="inner">
                 <ReferenceTextInput
                   value={condition.right}
                   onChange={(v) => onConditionChange({ ...condition, right: v })}
-                  ariaLabel="Condition right"
                   upstream={upstream}
                   samples={samples}
                   onTriggerSample={onTriggerSample}
                 />
-              </div>
-            )}
-            {isFieldEmpty(condition.left) && (
-              <p className="text-[10px] m-0" style={{ color: "var(--orchestr-warning)" }}>
-                Set the condition the loop repeats while true.
-              </p>
+              </StepField>
             )}
           </div>
 
-          <div>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Max iterations *
-            </label>
-            <input
+          <StepField name="Max iterations" required>
+            <FieldInput
               type="number"
               min={1}
               step={1}
               value={typeof maxIterations === "number" ? maxIterations : ""}
               onChange={(e) => onMaxIterationsChange(e.target.value === "" ? "" : Number(e.target.value))}
-              aria-label="max_iterations"
               className={FIELD_CLASS}
               style={{ ...FIELD_STYLE, border: `1px solid ${capInvalid ? "var(--orchestr-danger)" : "var(--orchestr-line)"}` }}
               data-testid="loop-max-iterations"
             />
-            <p
+            <FieldNote
               className="text-[10px] m-0 mt-1 leading-snug"
               style={{ color: capInvalid ? "var(--orchestr-warning)" : "var(--orchestr-ink-subtle)" }}
             >
               A whole number ≥ 1 — the hard cap on rounds that guards against an infinite loop.
-            </p>
-          </div>
+            </FieldNote>
+          </StepField>
         </>
       )}
     </div>
@@ -3851,13 +3732,13 @@ function ConnectionAccountLine({ connectionId }: { connectionId: string }) {
   const account = answered?.for === connectionId ? answered.account : null;
   if (!account) return null;
   return (
-    <p
+    <FieldNote
       className="text-[10px] m-0 mt-1 leading-snug"
       style={{ color: "var(--orchestr-ink-subtle)" }}
       data-testid="connection-account-line"
     >
       Authorized against {describeAccount(account)}.
-    </p>
+    </FieldNote>
   );
 }
 
@@ -3939,11 +3820,8 @@ function ConnectionSelectField({
   const unoffered =
     (settled?.state === "chosen" || inactive) && value !== "" && !offered.some((c) => c.id === value);
   return (
-    <div data-testid="connection-field">
-      {/* No "*": a step with no account chosen is decided when it runs. */}
-      <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-        Account
-      </label>
+    // Not required: a step with no account chosen is decided when it runs.
+    <StepField name="Account" data-testid="connection-field">
       <RetryRegion error={error} onRetry={onRetry}>
         {connections === null || account === undefined ? (
           <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -3952,10 +3830,9 @@ function ConnectionSelectField({
         ) : (
           <>
             {(offered.length > 0 || value !== "") && (
-              <select
+              <FieldSelect
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
-                aria-label="Account"
                 className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
                 style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
                 data-testid="connection-select"
@@ -3974,16 +3851,16 @@ function ConnectionSelectField({
                     {connectionLabel(c, offered)}
                   </option>
                 ))}
-              </select>
+              </FieldSelect>
             )}
             {runAs && (
-              <p
+              <FieldNote
                 className="text-[11px] m-0 mt-1.5 leading-snug"
                 style={{ color: settled?.state === "only" ? "var(--orchestr-ink-muted)" : "var(--orchestr-warning)" }}
                 data-testid="connection-run-as"
               >
                 {runAs}
-              </p>
+              </FieldNote>
             )}
             {settled?.state === "none" && appSlug && (
               <ConnectAppButton
@@ -3999,7 +3876,7 @@ function ConnectionSelectField({
         )}
       </RetryRegion>
       {settled?.state === "chosen" && value && <ConnectionAccountLine connectionId={value} />}
-      <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+      <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {helpText ?? (
           <>
             The account this step runs as. With none chosen it runs as your only active {kind}
@@ -4011,8 +3888,8 @@ function ConnectionSelectField({
             .
           </>
         )}
-      </p>
-    </div>
+      </FieldNote>
+    </StepField>
   );
 }
 
@@ -4072,48 +3949,37 @@ function AgentEditor({
 
   return (
     <div className="space-y-2" data-testid="agent-editor">
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          System prompt
-        </label>
-        <textarea
+      <StepField name="System prompt">
+        <FieldTextarea
           value={systemPrompt}
           rows={5}
-          aria-label="System prompt"
           placeholder="You are a helpful assistant. Use the tools available to answer the user's request."
           onChange={(e) => onSystemPromptChange(e.target.value)}
           className="w-full px-2 py-1.5 rounded-lg text-[12px] outline-none resize-y"
           style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
           data-testid="agent-system-prompt"
         />
-        <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
           Instructions that steer the agent every turn — its role, how to use its tools, and when to stop.
-        </p>
-      </div>
+        </FieldNote>
+      </StepField>
 
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Task / user message
-        </label>
+      <StepField name="Task / user message">
         <ReferenceTextInput
           value={input}
           onChange={onInputChange}
-          ariaLabel="Task or user message"
           upstream={upstream}
           samples={samples}
           onTriggerSample={onTriggerSample}
         />
-        <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
           The request the agent works on — usually a field from the trigger, e.g.{" "}
           <code>{"{{trigger.message}}"}</code>. Leave it empty to hand the agent the whole trigger payload.
-        </p>
-      </div>
+        </FieldNote>
+      </StepField>
 
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Model
-        </label>
-        <select
+      <StepField name="Model">
+        <FieldSelect
           value={selectedModel}
           onChange={(e) => {
             const modelId = e.target.value;
@@ -4121,7 +3987,6 @@ function AgentEditor({
             const group = AGENT_MODEL_GROUPS.find((g) => g.models.includes(modelId));
             onModelChange({ provider: group?.providerId ?? model?.provider ?? DEFAULT_AGENT_PROVIDER, model: modelId });
           }}
-          aria-label="Model"
           className={FIELD_CLASS}
           style={FIELD_STYLE}
           data-testid="agent-model-select"
@@ -4136,12 +4001,12 @@ function AgentEditor({
               ))}
             </optgroup>
           ))}
-        </select>
-        <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        </FieldSelect>
+        <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
           Runs on the {group?.provider ?? provider}{" "}
           account — the environment&apos;s on a promoted run, or the one you pick below.
-        </p>
-      </div>
+        </FieldNote>
+      </StepField>
 
       <ConnectionSelectField
         connections={connections}
@@ -4167,11 +4032,8 @@ function AgentEditor({
         }
       />
 
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Max steps
-        </label>
-        <input
+      <StepField name="Max steps">
+        <FieldInput
           type="number"
           min={1}
           max={AGENT_MAX_STEPS_CEILING}
@@ -4185,16 +4047,15 @@ function AgentEditor({
                 : Math.min(AGENT_MAX_STEPS_CEILING, Math.max(1, Number(e.target.value) || 1)),
             )
           }
-          aria-label="Max steps"
           className={FIELD_CLASS}
           style={FIELD_STYLE}
           data-testid="agent-max-steps"
         />
-        <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
           The hard cap on model + tool rounds before the agent must answer (default{" "}
           {DEFAULT_AGENT_MAX_STEPS}, max {AGENT_MAX_STEPS_CEILING}).
-        </p>
-      </div>
+        </FieldNote>
+      </StepField>
 
       <p
         className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
@@ -4305,12 +4166,9 @@ function AgentTestPanel({
   };
 
   return (
-    <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }} data-testid="agent-test-panel">
-      <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-        Test this agent
-      </label>
+    <StepField name="Test this agent" className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }} data-testid="agent-test-panel">
       <div className="flex items-center gap-1.5">
-        <input
+        <FieldInput
           value={task}
           onChange={(e) => setTask(e.target.value)}
           onKeyDown={(e) => {
@@ -4320,7 +4178,6 @@ function AgentTestPanel({
             }
           }}
           placeholder="Task for this run — e.g. Summarize yesterday's signups"
-          aria-label="Test task"
           className="flex-1 min-w-0 h-8 px-2 rounded-lg text-[12px] outline-none"
           style={FIELD_STYLE}
           data-testid="agent-test-task"
@@ -4341,19 +4198,19 @@ function AgentTestPanel({
           Run
         </button>
       </div>
-      <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+      <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Runs just this agent with the tools wired on the canvas — leave the task empty to use the
         node&apos;s own Task field{Object.prototype.hasOwnProperty.call(samples, "trigger") ? " against the captured trigger sample" : ""}.
-      </p>
+      </FieldNote>
       {/* A test is a real effect: the agent's TOOLS execute. */}
-      <p
+      <FieldNote
         className="text-[10px] m-0 mt-1 leading-snug flex items-start gap-1"
         style={{ color: "var(--orchestr-warning)" }}
         data-testid="agent-test-real-effects"
       >
         <AlertTriangle size={11} className="shrink-0 mt-[1px]" />
         <span>The model call and every tool it picks run for real. {REAL_RUN_CONSEQUENCE}</span>
-      </p>
+      </FieldNote>
 
       {state.phase === "asking" && (
         <EmptyValuesQuestion
@@ -4376,7 +4233,7 @@ function AgentTestPanel({
           <div className="text-[10px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
             Answer
           </div>
-          <p
+          <FieldNote
             className="text-[11px] m-0 p-2 rounded-lg whitespace-pre-wrap break-words"
             style={{
               background: "var(--orchestr-field)",
@@ -4388,11 +4245,11 @@ function AgentTestPanel({
             data-testid="agent-test-answer"
           >
             {state.answer || "(the agent returned no text)"}
-          </p>
+          </FieldNote>
         </div>
       )}
       {state.phase === "error" && (
-        <p
+        <FieldNote
           ref={showResult}
           role="alert"
           className="text-[10.5px] m-0 mt-2 p-2 rounded-lg leading-snug break-words"
@@ -4404,9 +4261,9 @@ function AgentTestPanel({
           data-testid="agent-test-error"
         >
           {state.message}
-        </p>
+        </FieldNote>
       )}
-    </div>
+    </StepField>
   );
 }
 
@@ -4478,14 +4335,10 @@ function CallWorkflowEditor({
 
   return (
     <div data-testid="call-workflow-editor" className="space-y-2">
-      <div>
-        <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Workflow to run
-        </label>
+      <StepField name="Workflow to run">
         <RetryRegion error={error} onRetry={load}>
-          <select
+          <FieldSelect
             value={value}
-            aria-label="Workflow to run"
             onChange={(e) => onChange(e.target.value)}
             className={FIELD_CLASS}
             style={FIELD_STYLE}
@@ -4502,24 +4355,24 @@ function CallWorkflowEditor({
                 </option>
               );
             })}
-          </select>
+          </FieldSelect>
           {calls?.failures.map((failure) => (
-            <p key={failure} className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
+            <FieldNote key={failure} className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
               {failure}
-            </p>
+            </FieldNote>
           ))}
           {target?.description && (
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {target.description}
-            </p>
+            </FieldNote>
           )}
           {calls?.notLive && (
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {calls.notLive}
-            </p>
+            </FieldNote>
           )}
           {uncallable && (
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
+            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
               {uncallable.gone ? (
                 "This workflow was deleted, or you don't have access to it. Select another one."
               ) : (
@@ -4531,10 +4384,10 @@ function CallWorkflowEditor({
                   </Link>
                 </>
               )}
-            </p>
+            </FieldNote>
           )}
         </RetryRegion>
-      </div>
+      </StepField>
 
       {!error && callable !== null && options.length === 0 && value === "" && (
         <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -4545,27 +4398,18 @@ function CallWorkflowEditor({
 
       {/* What the target receives — a field per input it declared. */}
       {target && !isAgentTool && (
-        <div className="space-y-1.5">
-          <label className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+        <div role="group" aria-label="What to send it" className="space-y-1.5">
+          <div className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
             What to send it
-          </label>
+          </div>
           {target.inputs.length === 0 ? (
             <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               It declares no fields, so it runs on whatever you send — or on nothing.
             </p>
           ) : (
             target.inputs.map((field) => (
-              <div key={field.name}>
-                <label
-                  className="block text-[11px] mb-1"
-                  style={{ color: "var(--orchestr-ink-muted)" }}
-                  htmlFor={`call-input-${field.name}`}
-                >
-                  {field.name}
-                  {field.required && <span style={{ color: "var(--orchestr-danger)" }}> *</span>}
-                </label>
-                <input
-                  id={`call-input-${field.name}`}
+              <StepField key={field.name} name={field.name} required={field.required}>
+                <FieldInput
                   value={typeof input[field.name] === "string" ? (input[field.name] as string) : ""}
                   onChange={(e) => onInputChange({ ...input, [field.name]: e.target.value })}
                   placeholder={field.description || `{{trigger.${field.name}}}`}
@@ -4574,11 +4418,11 @@ function CallWorkflowEditor({
                   data-testid={`call-input-${field.name}`}
                 />
                 {field.description && (
-                  <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
                     {field.description}
-                  </p>
+                  </FieldNote>
                 )}
-              </div>
+              </StepField>
             ))
           )}
         </div>
@@ -4881,11 +4725,11 @@ export default function IrNodeInspector({
       const text = shownText(key);
       return (
         <>
-          <input value={text} onChange={(e) => commit(key, e.target.value)} aria-label={key} className={FIELD_CLASS} style={FIELD_STYLE} />
+          <FieldInput value={text} onChange={(e) => commit(key, e.target.value)} className={FIELD_CLASS} style={FIELD_STYLE} />
           {text.includes("{{") && (
-            <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+            <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
               Data from an earlier step can&apos;t be used here.
-            </p>
+            </FieldNote>
           )}
         </>
       );
@@ -4898,7 +4742,6 @@ export default function IrNodeInspector({
           setTypedJson(json && { key, text: v, json });
           commit(key, json ?? v);
         }}
-        ariaLabel={key}
         upstream={upstream}
         samples={samples}
         onTriggerSample={onTriggerSample}
@@ -4977,7 +4820,7 @@ export default function IrNodeInspector({
         <>
           {textInputFor(key)}
           {family === "json" && (
-            <JsonTextHint value={value} text={shownText(key)} onUse={(json) => commit(key, json)} ariaLabel={key} />
+            <JsonTextHint value={value} text={shownText(key)} onUse={(json) => commit(key, json)} prop={key} />
           )}
         </>
       );
@@ -4995,7 +4838,6 @@ export default function IrNodeInspector({
           value={value}
           multiple={isMulti}
           onChange={(v) => commit(key, v)}
-          ariaLabel={key}
         />
       );
     }
@@ -5011,7 +4853,6 @@ export default function IrNodeInspector({
           connectionId={connId}
           multiple={isMulti}
           onChange={(v) => commit(key, v)}
-          ariaLabel={key}
           fallback={textInputFor(key)}
           connectionHint={
             needsConnection && !connId
@@ -5024,11 +4865,10 @@ export default function IrNodeInspector({
 
     if (family === "checkbox") {
       return (
-        <input
+        <FieldInput
           type="checkbox"
           checked={Boolean(value)}
           onChange={(e) => commit(key, e.target.checked)}
-          aria-label={key}
         />
       );
     }
@@ -5044,7 +4884,7 @@ export default function IrNodeInspector({
               : null;
       return (
         <>
-          <input
+          <FieldInput
             type="number"
             min={bounds.min}
             max={bounds.max}
@@ -5059,14 +4899,13 @@ export default function IrNodeInspector({
                   : ""
             }
             onChange={(e) => commit(key, e.target.value === "" ? "" : Number(e.target.value))}
-            aria-label={key}
             className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
             style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
           />
           {rangeHint && (
-            <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {rangeHint}
-            </p>
+            </FieldNote>
           )}
         </>
       );
@@ -5079,7 +4918,7 @@ export default function IrNodeInspector({
           kind={kind}
           items={spec?.items}
           onChange={(v) => commit(key, v)}
-          ariaLabel={key}
+          prop={key}
         />
       );
     }
@@ -5125,41 +4964,36 @@ export default function IrNodeInspector({
       );
     }
     const fx = fxActive(key);
+    const name = spec?.label ?? humanizeKey(key);
+    // The fx hatch: swaps this typed field for the expression input.
+    const hatch = fxCapable(key) && (
+      <button
+        type="button"
+        onClick={() => toggleFx(key)}
+        aria-label={fx ? `Use a fixed value for ${name}` : `Use an expression for ${name}`}
+        title={fx ? "Back to a fixed value" : "Use an expression — insert data from an earlier step"}
+        className="shrink-0 h-5 px-1 flex items-center gap-0.5 rounded cursor-pointer bg-transparent border-none text-[9px] font-medium"
+        style={{ color: fx ? "var(--orchestr-ai)" : "var(--orchestr-ink-subtle)" }}
+        data-testid={`fx-toggle-${key}`}
+      >
+        <Braces size={11} />
+        fx
+      </button>
+    );
     return (
-      <div key={key}>
-        <div className="flex items-center justify-between mb-1">
-          <label className="block text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-            {spec?.label ?? humanizeKey(key)}
-            {spec?.required ? " *" : ""}
-          </label>
-          {/* The fx hatch: swaps this typed field for the expression input. */}
-          {fxCapable(key) && (
-            <button
-              type="button"
-              onClick={() => toggleFx(key)}
-              aria-label={fx ? `Use a fixed value for ${key}` : `Use an expression for ${key}`}
-              title={fx ? "Back to a fixed value" : "Use an expression — insert data from an earlier step"}
-              className="shrink-0 h-5 px-1 flex items-center gap-0.5 rounded cursor-pointer bg-transparent border-none text-[9px] font-medium"
-              style={{ color: fx ? "var(--orchestr-ai)" : "var(--orchestr-ink-subtle)" }}
-              data-testid={`fx-toggle-${key}`}
-            >
-              <Braces size={11} />
-              fx
-            </button>
-          )}
-        </div>
+      <StepField key={key} name={name} required={spec?.required} action={hatch}>
         {fieldFor(key)}
         {spec?.required && isFieldEmpty(params[key]) && (
-          <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+          <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
             Required
-          </p>
+          </FieldNote>
         )}
         {saysMore(spec, key) && (
-          <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {spec?.description}
-          </p>
+          </FieldNote>
         )}
-      </div>
+      </StepField>
     );
   };
 
@@ -5485,11 +5319,8 @@ export default function IrNodeInspector({
                 Used as an agent tool
               </span>
             </div>
-            <div>
-              <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-                Tool name
-              </label>
-              <input
+            <StepField name="Tool name">
+              <FieldInput
                 type="text"
                 value={typeof params.tool_name === "string" ? params.tool_name : ""}
                 onChange={(e) => {
@@ -5499,21 +5330,17 @@ export default function IrNodeInspector({
                   updateIrNode(node.id, { parameters: next });
                 }}
                 placeholder={defaultToolName}
-                aria-label="Tool name"
                 className={FIELD_CLASS}
                 style={FIELD_STYLE}
                 data-testid="tool-name-input"
               />
-              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 What the model calls this tool (letters, digits, _ and - survive; empty uses{" "}
                 <span className="font-mono">{defaultToolName}</span>).
-              </p>
-            </div>
-            <div>
-              <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-                Tool description
-              </label>
-              <textarea
+              </FieldNote>
+            </StepField>
+            <StepField name="Tool description">
+              <FieldTextarea
                 value={typeof params.tool_description === "string" ? params.tool_description : ""}
                 rows={2}
                 onChange={(e) => {
@@ -5523,25 +5350,21 @@ export default function IrNodeInspector({
                   updateIrNode(node.id, { parameters: next });
                 }}
                 placeholder="When should the agent reach for this tool?"
-                aria-label="Tool description"
                 className="w-full px-2 py-1.5 rounded-lg text-[12px] outline-none resize-y"
                 style={FIELD_STYLE}
                 data-testid="tool-description-input"
               />
-              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 Shown to the model — a one-liner here is what makes it pick the right tool.
-              </p>
-            </div>
+              </FieldNote>
+            </StepField>
           </div>
         )}
 
         {/* Hidden where the engine wouldn't act on them; what the step holds stays in the document. */}
         {!isBroken && failure.catches && (
-          <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              On failure
-            </label>
-            <select
+          <StepField name="On failure" className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
+            <FieldSelect
               value={params.onError === "continue" ? "continue" : "stop"}
               onChange={(e) => {
                 const next = { ...params };
@@ -5550,7 +5373,6 @@ export default function IrNodeInspector({
                 updateIrNode(node.id, { parameters: next });
               }}
               disabled={hasErrorBranch}
-              aria-label="On failure"
               className="w-full h-8 px-2 rounded-lg text-[12px] outline-none disabled:opacity-45 disabled:cursor-not-allowed"
               style={{
                 background: "var(--orchestr-field)",
@@ -5565,31 +5387,27 @@ export default function IrNodeInspector({
               <option value="continue" style={{ background: "var(--orchestr-surface-card)" }}>
                 Continue — skip this step&apos;s error
               </option>
-            </select>
-            <p className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            </FieldSelect>
+            <FieldNote className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {hasErrorBranch
                 ? "This step's error output is wired to a handler — that branch runs on failure, so this setting doesn't apply."
                 : params.onError === "continue"
                   ? `If this step errors, the run keeps going — later steps can read {{${node.id}.error.message}}.`
                   : "If this step errors, the run stops here."}
-            </p>
-          </div>
+            </FieldNote>
+          </StepField>
         )}
 
         {/* Retries run before the "On failure" policy applies. */}
         {!isBroken && failure.retries && (
-          <div className="pt-2.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
-            <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Retry on failure
-            </label>
+          <StepField name="Retry on failure" className="pt-2.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <div className="flex items-center gap-2">
-              <input
+              <FieldInput
                 type="number"
                 min={1}
                 max={10}
                 value={retryAttempts}
                 onChange={(e) => setRetry(Math.max(1, Math.min(10, Number(e.target.value) || 1)), retryBackoffMs)}
-                aria-label="Max attempts"
                 className="w-16 h-8 px-2 rounded-lg text-[12px] outline-none"
                 style={{
                   background: "var(--orchestr-field)",
@@ -5598,19 +5416,18 @@ export default function IrNodeInspector({
                 }}
                 data-testid="retry-attempts"
               />
-              <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              <FieldWords className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 attempts
-              </span>
+              </FieldWords>
               {retryAttempts > 1 && (
-                <>
-                  <input
+                <StepField look="after" name={<>ms wait{" "}<span className="sr-only">between tries</span></>}>
+                  <FieldInput
                     type="number"
                     min={0}
                     max={60000}
                     step={100}
                     value={retryBackoffMs}
                     onChange={(e) => setRetry(retryAttempts, Math.max(0, Math.min(60000, Number(e.target.value) || 0)))}
-                    aria-label="Wait between tries in milliseconds"
                     className="w-20 h-8 px-2 rounded-lg text-[12px] outline-none"
                     style={{
                       background: "var(--orchestr-field)",
@@ -5619,16 +5436,13 @@ export default function IrNodeInspector({
                     }}
                     data-testid="retry-backoff"
                   />
-                  <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                    ms wait
-                  </span>
-                </>
+                </StepField>
               )}
             </div>
-            <p className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <FieldNote className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {retryHint(isAgent, retryAttempts)}
-            </p>
-          </div>
+            </FieldNote>
+          </StepField>
         )}
 
         {canTest && (

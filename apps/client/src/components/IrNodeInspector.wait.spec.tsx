@@ -40,7 +40,7 @@ const open = async (parameters: Record<string, unknown>, entry = WAIT) => {
 };
 const saved = () =>
   (useWorkflow.getState().workflowJson as { nodes: Array<{ parameters: Record<string, unknown> }> }).nodes[1]!.parameters;
-const unit = () => screen.getByRole("combobox", { name: "unit" });
+const unit = () => screen.getByRole("combobox", { name: "Unit" });
 
 beforeEach(() => {
   useStepSamples.getState().clear();
@@ -63,7 +63,7 @@ describe("a wait's unit", () => {
 
   it("shows a saved reference as text", async () => {
     await open({ amount: 3, unit: "{{fetch.unit}}" });
-    expect(screen.getByRole("textbox", { name: "unit" })).toHaveValue("{{fetch.unit}}");
+    expect(screen.getByRole("textbox", { name: "Unit" })).toHaveValue("{{fetch.unit}}");
     expect(saved()).toEqual({ amount: 3, unit: "{{fetch.unit}}" });
   });
 });
@@ -94,10 +94,10 @@ describe("fields that data from an earlier step can't fill", () => {
 
   it("says so under a reference that is there already, and leads back to a number", async () => {
     await open({ amount: "{{fetch.days}}", unit: "days" });
-    expect(screen.getByRole("textbox", { name: "amount" })).toHaveValue("{{fetch.days}}");
+    expect(screen.getByRole("textbox", { name: "Amount" })).toHaveValue("{{fetch.days}}");
     expect(screen.getByText(REFUSES)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Use a fixed value for amount" }));
-    fireEvent.change(screen.getByRole("spinbutton", { name: "amount" }), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use a fixed value for Amount" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Amount" }), { target: { value: "2" } });
     expect(saved()).toEqual({ amount: 2, unit: "days" });
   });
 

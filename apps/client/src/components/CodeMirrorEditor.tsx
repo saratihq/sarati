@@ -5,13 +5,13 @@ import CodeMirror, { EditorView, Prec } from "@uiw/react-codemirror";
 import { javascript } from "@codemirror/lang-javascript";
 import { useTheme } from "next-themes";
 import { codeColours } from "@/lib/codeColours";
+import { useFieldNameId, useFieldProps } from "@/components/StepField";
 
 export interface CodeMirrorEditorProps {
   value: string;
   /** Drives the language mode (TS is type-stripped before it runs). */
   language: "js" | "ts";
   onChange: (value: string) => void;
-  ariaLabel: string;
 }
 
 /** Frame overlay only — token colours come from `codeColours`, over @uiw's built-in light/dark themes. */
@@ -42,19 +42,31 @@ const frame = EditorView.theme({
 const lineNumbers = Prec.highest(EditorView.theme({ ".cm-gutters": { color: "var(--orchestr-ink-subtle)" } }));
 
 /** CodeMirror surface for the Code node snippet; must load behind an `ssr:false` boundary. */
-export default function CodeMirrorEditor({ value, language, onChange, ariaLabel }: CodeMirrorEditorProps) {
+export default function CodeMirrorEditor({ value, language, onChange }: CodeMirrorEditorProps) {
   // `resolvedTheme`, not `theme`: it collapses "system" to the concrete light/dark the palette needs.
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme === "light" ? "light" : "dark";
+  const { id, "aria-describedby": describedBy, "aria-required": required } = useFieldProps();
+  const nameId = useFieldNameId();
+  // On the editable text itself: its box isn't what holds the focus.
+  const field = useMemo(
+    () =>
+      EditorView.contentAttributes.of({
+        ...(id && { id }),
+        ...(nameId && { "aria-labelledby": nameId }),
+        ...(describedBy && { "aria-describedby": describedBy }),
+        ...(required && { "aria-required": "true" }),
+      }),
+    [id, nameId, describedBy, required],
+  );
   // Rebuild the language extension when the mode flips so TS syntax parses.
   const extensions = useMemo(
-    () => [javascript({ typescript: language === "ts", jsx: false }), frame, lineNumbers, codeColours[theme], EditorView.lineWrapping],
-    [language, theme],
+    () => [javascript({ typescript: language === "ts", jsx: false }), frame, lineNumbers, codeColours[theme], EditorView.lineWrapping, field],
+    [language, theme, field],
   );
   return (
     // Escape stays with the editor: CodeMirror's Escape-then-Tab is how keyboard focus leaves it.
     <div
-      aria-label={ariaLabel}
       data-testid="code-editor"
       onKeyDown={(e) => {
         if (e.key === "Escape") e.preventDefault();
