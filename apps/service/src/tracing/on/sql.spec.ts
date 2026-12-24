@@ -1,3 +1,4 @@
+import { costRatio } from '../../runtime/cost-ratio.testkit';
 import { kindOf, withoutValues } from './sql';
 
 describe('a statement without its values', () => {
@@ -64,11 +65,16 @@ describe('a statement without its values', () => {
     ['quotes', `'`],
     ['further parts', `\n'a'`],
     ['doubled quotes and line breaks', `''\n`],
-  ])('is read at once however many %s follow an escaped text', (_what, part) => {
+  ])('is read once from start to end however many %s follow an escaped text', (_what, part) => {
+    const reading = (times: number, chars: number, end: string) => {
+      const sql = `SELECT E'a'${part.repeat(chars / part.length)}${end}`;
+      return () => {
+        for (let i = 0; i < times; i++) withoutValues(sql);
+      };
+    };
+    // As many characters in short texts as in long ones: the same work, and eight times it once each part is tried against all after it.
     for (const end of ['', `'`, ' x']) {
-      const began = performance.now();
-      withoutValues(`SELECT E'a'${part.repeat(19_000 / part.length)}${end}`);
-      expect(performance.now() - began).toBeLessThan(500);
+      expect(costRatio(reading(32, 2_375, end), reading(4, 19_000, end), 4)).toBeLessThan(4);
     }
   });
 
