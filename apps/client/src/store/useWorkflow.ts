@@ -444,10 +444,6 @@ const reasonOf = (e: unknown, otherwise: string): string => (e instanceof Error 
 
 const endedSession = (e: unknown): boolean => e instanceof api.ApiError && e.status === 401 && readLocalSession() === null;
 
-// The service's own words: a proxy with no service behind it answers 404 too, and that workflow is not gone.
-const isGone = (e: unknown, workflowId: string): boolean =>
-  e instanceof api.ApiError && e.status === 404 && e.message === `Workflow ${workflowId} not found`;
-
 const SIGNED_OUT_WITH_DRAFT = {
   kept: ". Your draft is kept on this device — sign in to go on from it.",
   refused: ", and this browser couldn't keep a draft of them.",
@@ -1373,7 +1369,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         "Couldn't open the editor",
         e instanceof Error ? e.message : undefined,
       );
-      return { kind: "failed", gone: isGone(e, workflowId) };
+      return { kind: "failed", gone: api.isWorkflowGone(e, workflowId) };
     }
   },
 

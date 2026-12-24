@@ -181,6 +181,10 @@ export class ApiError extends Error {
 /** Whether what was asked for is no longer there. */
 export const isGone = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
 
+/** Whether the service itself says there is no such workflow for this person: a proxy with no service behind it answers 404 too. */
+export const isWorkflowGone = (e: unknown, workflowId: string): boolean =>
+  isGone(e) && (e as ApiError).message === `Workflow ${workflowId} not found`;
+
 /** No {@link ApiError}: this browser left the account a request was made for before its answer came, so nobody here knows whether it was done. */
 export class LeftMeanwhile extends Error {
   readonly title: string;
