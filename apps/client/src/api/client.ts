@@ -1348,6 +1348,7 @@ export interface EnvPointer {
 export interface WorkflowDetailResponse {
   id: string;
   name: string;
+  description?: string;
   /** The workspace the workflow belongs to, which need not be the active one; null for one made before workspaces. */
   org_id?: string | null;
   /** How it came to be; `example` for the one "Open the example" makes. */

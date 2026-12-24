@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useWorkflowContext } from "./WorkflowDetail";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { RetryRegion } from "@/components/ui/retry-region";
 import { toast } from "@/lib/toast";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 
@@ -16,30 +17,42 @@ export default function WorkflowSettingsPage() {
   const forgetWorkflow = useWorkflow((s) => s.forgetWorkflow);
   const router = useRouter();
 
+  const field = useId();
   const [name, setName] = useState(workflowName);
   const [description, setDescription] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const load = useCallback(
+    () =>
+      api.getWorkflow(workflowId).then(
+        (wf) => {
+          setName(wf.name);
+          setDescription(wf.description ?? "");
+          setLoaded(true);
+          setLoadError(null);
+        },
+        (e) => setLoadError(e instanceof Error ? e.message : "Couldn't load the settings"),
+      ),
+    [workflowId],
+  );
   useEffect(() => {
-    api
-      .getWorkflow(workflowId)
-      .then((wf) => {
-        setName(wf.name);
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load workflow"));
-  }, [workflowId]);
+    void load();
+  }, [load]);
 
   const handleSave = async () => {
     setSaving(true);
     setError(null);
     try {
       const updated = await api.updateWorkflow(workflowId, {
-        name: name || undefined,
-        description: description || undefined,
+        name: name.trim(),
+        description: description.trim(),
       });
+      setName(updated.name);
       setWorkflowName(updated.name);
       toast.success("Settings saved");
     } catch (e) {
@@ -69,6 +82,7 @@ export default function WorkflowSettingsPage() {
 
       {error && (
         <div
+          role="alert"
           className="py-2 px-4 rounded-lg text-[11px] mb-4"
           style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
         >
@@ -84,12 +98,13 @@ export default function WorkflowSettingsPage() {
         <h3 className="text-[13px] font-semibold m-0 mb-4" style={{ color: "var(--orchestr-ink-muted)" }}>
           General
         </h3>
-        <div className="space-y-4">
+        <RetryRegion error={loadError} onRetry={load} className="space-y-4">
           <div>
-            <label className="block text-[11px] mb-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
+            <label htmlFor={`${field}-name`} className="block text-[11px] mb-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
               Name
             </label>
             <input
+              id={`${field}-name`}
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -102,10 +117,11 @@ export default function WorkflowSettingsPage() {
             />
           </div>
           <div>
-            <label className="block text-[11px] mb-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
+            <label htmlFor={`${field}-description`} className="block text-[11px] mb-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
               Description
             </label>
             <textarea
+              id={`${field}-description`}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
@@ -119,11 +135,16 @@ export default function WorkflowSettingsPage() {
             />
           </div>
           <div className="flex items-center gap-3">
-            <Button onClick={handleSave} disabled={saving}>
+            <Button onClick={handleSave} disabled={saving || !loaded || !name.trim()}>
               {saving ? "Saving..." : "Save changes"}
             </Button>
+            {loaded && !name.trim() && (
+              <p className="text-[12px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+                A workflow needs a name.
+              </p>
+            )}
           </div>
-        </div>
+        </RetryRegion>
       </section>
 
       {/* Danger zone */}
@@ -148,7 +169,7 @@ export default function WorkflowSettingsPage() {
       <ConfirmDialog
         open={confirmingDelete}
         title="Delete workflow?"
-        message={`"${name || workflowName}" and every one of its versions, branches, reviews, and deployments will be permanently removed. Deployed copies on the engine are deleted too.`}
+        message={`"${name || workflowName}" is deleted with all its versions, branches and reviews. It stops running, and its triggers are removed from their apps.`}
         consequence="This cannot be undone."
         nameEcho={name || workflowName}
         confirmLabel="Delete workflow"

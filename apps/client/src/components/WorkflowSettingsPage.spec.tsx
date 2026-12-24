@@ -11,11 +11,46 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   getWorkflow: vi.fn(() => Promise.resolve({ name: "Order intake" })),
   deleteWorkflow: vi.fn(),
+  updateWorkflow: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/components/WorkflowDetail", () => ({
   useWorkflowContext: () => ({ workflowId: "wf-1", workflowName: "Order intake", setWorkflowName: vi.fn() }),
 }));
+
+describe("WorkflowSettingsPage name and description", () => {
+  const name = () => screen.getByRole("textbox", { name: "Name" });
+  const description = () => screen.getByRole("textbox", { name: "Description" });
+  const save = () => screen.getByRole("button", { name: "Save changes" });
+  const stored = (over: Partial<api.WorkflowDetailResponse>) => ({ name: "Order intake", ...over }) as api.WorkflowDetailResponse;
+
+  it("shows the description that is saved, and clears it when it is emptied", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValueOnce(stored({ description: "Runs at six" }));
+    vi.mocked(api.updateWorkflow).mockResolvedValueOnce(stored({}));
+    render(<WorkflowSettingsPage />);
+    await waitFor(() => expect(description()).toHaveValue("Runs at six"));
+    await userEvent.clear(description());
+    await userEvent.click(save());
+    expect(api.updateWorkflow).toHaveBeenCalledWith("wf-1", { name: "Order intake", description: "" });
+  });
+
+  it("can't be saved without a name", async () => {
+    render(<WorkflowSettingsPage />);
+    await waitFor(() => expect(save()).toBeEnabled());
+    await userEvent.clear(name());
+    expect(save()).toBeDisabled();
+    expect(screen.getByText("A workflow needs a name.")).toBeInTheDocument();
+  });
+
+  it("saves nothing over settings it couldn't load, and loads them with Retry", async () => {
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(new api.ApiError("Can't reach the server.", 0)).mockResolvedValueOnce(stored({ description: "Runs at six" }));
+    render(<WorkflowSettingsPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the server.");
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(description()).toHaveValue("Runs at six"));
+  });
+});
 
 describe("WorkflowSettingsPage delete", () => {
   it("shows the delete in progress and blocks a second one until it settles", async () => {

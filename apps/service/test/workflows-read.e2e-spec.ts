@@ -177,6 +177,20 @@ describe('workflows read slice (e2e, isolated DB, mock auth)', () => {
     expect(res.body.nodes.map((n: { id: string }) => n.id).sort()).toEqual(['send', 'trigger']);
   });
 
+  it("shows a workflow's description where it is changed, and an empty one clears it", async () => {
+    const path = `/api/workflows/${wfId}`;
+    const read = async () =>
+      (await request(app.getHttpServer()).get(path).expect(200)).body as { description: string };
+    expect((await read()).description).toBe('d');
+    const changed = await request(app.getHttpServer())
+      .put(path)
+      .send({ description: 'Runs at six' })
+      .expect(200);
+    expect(changed.body).toMatchObject({ name: 'Test Flow', description: 'Runs at six' });
+    await request(app.getHttpServer()).put(path).send({ description: '' }).expect(200);
+    expect((await read()).description).toBe('');
+  });
+
   it('GET versions (main) — desc order, full field shape, deduped tags', async () => {
     const res = await request(app.getHttpServer())
       .get(`/api/workflows/${wfId}/versions?branch=main`)
