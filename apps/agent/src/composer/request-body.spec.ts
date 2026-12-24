@@ -17,15 +17,17 @@ describe('the pipe a composer request passes', () => {
   const keys = (from: number, count: number): Record<string, number> =>
     Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${from + i}`, 0]));
 
+  /** In CPU time, the cheapest of three: what a busy machine adds doesn't count. */
   async function readIn(body: () => object): Promise<number> {
-    const times: number[] = [];
+    const costs: number[] = [];
     for (let round = 0; round < 3; round += 1) {
       const sent = { message: 'hi', ...body() };
-      const start = performance.now();
+      const before = process.cpuUsage();
       expect(await pipe.transform(sent, { type: 'body', metatype: Body })).toEqual({ message: 'hi' });
-      times.push(performance.now() - start);
+      const { user, system } = process.cpuUsage(before);
+      costs.push(user + system);
     }
-    return Math.min(...times);
+    return Math.min(...costs);
   }
 
   it('reads many keys in one object about as fast as the same keys in many objects', async () => {
