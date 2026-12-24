@@ -281,6 +281,19 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
         'a',
       ],
       [
+        'an error output of a step after a loop, back to the loop',
+        [trigger, loopNode('loop'), act('b'), act('done')],
+        [
+          edge('t', 'loop'),
+          edge('loop', 'b', 0),
+          edge('loop', 'done', 1),
+          errEdge('b', 'done'),
+          errEdge('done', 'loop'),
+        ],
+        `The error output of "done" leads back to it, which makes a cycle: "done" → "loop" → "done".${RETRY}`,
+        'done',
+      ],
+      [
         'a loop an error output leads to, its body wired back to the step that fails',
         [trigger, act('a'), loopNode('loop'), act('b')],
         [edge('t', 'a'), errEdge('a', 'loop'), edge('loop', 'b'), edge('b', 'a')],
@@ -908,6 +921,32 @@ describe('an error output compiled as a path', () => {
       x: [],
       done: ['loop:1'],
       alert: ['done#error:0'],
+    });
+    const also = [...wired, errEdge('x', 'done'), errEdge('done', 'alert')];
+    const both = [errEdge('x', 'note'), errEdge('alert', 'note')];
+    expect(guardsOf([...drawn, act('note')], [...also, ...both])).toMatchObject({
+      alert: ['done#error:0'],
+      note: ['x#error:0'],
+    });
+  });
+
+  it('makes no plan where two loops share what handles their failures', () => {
+    const drawn = [loopNode('loop'), act('x'), loopNode('next'), act('y'), act('alert')];
+    const wired = [edge('loop', 'x', 0), edge('loop', 'next', 1), edge('next', 'y', 0)];
+    const shared = [...wired, errEdge('x', 'alert'), errEdge('y', 'alert')];
+    for (const compile of [compileWorkflowIrDag, asLanes])
+      expect(() => compile(ir(drawn, shared))).toThrow('Loop bodies overlap at "alert"');
+  });
+
+  it('leads to a step after a loop, though a step of a loop inside that one is wired back to it', () => {
+    const drawn = [{ ...act('t'), node_type: 'orchestr:trigger' }, act('beside'), loopNode('loop')];
+    const wired = [
+      ...[edge('t', 'beside'), edge('t', 'loop'), edge('loop', 'each', 0), edge('each', 'x', 0)],
+      ...[errEdge('x', 'loop'), edge('loop', 'done', 1), errEdge('beside', 'done')],
+    ];
+    expect(guardsOf([...drawn, loopNode('each'), act('x'), act('done')], wired)).toMatchObject({
+      loop: [],
+      done: ['loop:1', 'beside#error:0'],
     });
   });
 

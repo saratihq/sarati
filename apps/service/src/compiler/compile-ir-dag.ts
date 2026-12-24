@@ -443,28 +443,32 @@ interface Lane {
 const withoutThose = (succ: Map<string, string[]>, gone: (id: string) => boolean): Map<string, string[]> =>
   new Map([...succ].filter(([id]) => !gone(id)));
 
-/** The error wires that lead from the body of a loop back to it, by whether a run comes to the loop without its body: then each is ignored, as the next item comes anyway. */
-function wiresBackToLoop(
+/** The error wires that lead from the body of a loop back to it, where a run comes to the loop without them: the next item comes anyway. `begun` are the steps a scope can start with. */
+function idleWiresBack(
   scopeErr: IREdge[],
-  entries: readonly string[],
+  mainOnly: IREdge[],
+  begun: readonly string[],
   bodyStartsByLoop: Map<string, string[]>,
   fullSucc: Map<string, string[]>,
-): Map<IREdge, boolean> {
-  const back = new Map<IREdge, boolean>();
+): Set<IREdge> {
+  const idle = new Set<IREdge>();
+  const mainSucc = successorsOf(mainOnly);
   for (const [loopId, first] of bodyStartsByLoop) {
     const toLoop = scopeErr.filter((e) => e.target_node_id === loopId);
     if (toLoop.length === 0) continue;
+    const past = reachable([loopId], mainSucc);
     const inside = reachable(
       first,
-      withoutThose(fullSucc, (id) => id === loopId),
+      withoutThose(fullSucc, (id) => past.has(id)),
     );
+    const isInside = (id: string): boolean => inside.has(id) && !past.has(id);
     const before = reachable(
-      entries.filter((id) => !inside.has(id) || id === loopId),
-      withoutThose(fullSucc, (id) => inside.has(id)),
+      begun.filter((id) => !isInside(id)),
+      withoutThose(fullSucc, isInside),
     );
-    for (const e of toLoop) if (inside.has(e.source_node_id)) back.set(e, before.has(loopId));
+    if (before.has(loopId)) toLoop.filter((e) => isInside(e.source_node_id)).forEach((e) => idle.add(e));
   }
-  return back;
+  return idle;
 }
 
 /** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none. */
@@ -476,25 +480,31 @@ function withinTheirLoops(
   bodyStartsByLoop: Map<string, string[]>,
   entries: readonly string[],
 ): IREdge[] {
-  const drawnSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
-  const ledTo = new Set([...scopeMain, ...scopeErr].map((e) => e.target_node_id));
-  const begun = [...entries, ...nodes.map((n) => n.id).filter((id) => !ledTo.has(id))];
-  const back = wiresBackToLoop(scopeErr, begun, bodyStartsByLoop, drawnSucc);
-  const followed = scopeErr.filter((e) => back.get(e) !== true);
-  const fullSucc = successorsOf([...scopeMain, ...followed, ...scopeTool]);
   const mainOnly = scopeMain.filter((e) => !isLoopBodyEdge(e, new Set(bodyStartsByLoop.keys())));
-  const led = new Set([...mainOnly, ...followed].map((e) => e.target_node_id));
   const starts = new Set([...bodyStartsByLoop.values()].flat());
-  const roots = nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
-  const outside = reachable(roots, successorsOf(mainOnly));
+  const succWith = (errors: IREdge[]) => successorsOf([...scopeMain, ...errors, ...scopeTool]);
+  const rootsWith = (errors: IREdge[]): string[] => {
+    const led = new Set([...mainOnly, ...errors].map((e) => e.target_node_id));
+    return nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
+  };
+  const begun = [...entries, ...rootsWith(scopeErr)];
+  const idle = idleWiresBack(scopeErr, mainOnly, begun, bodyStartsByLoop, succWith(scopeErr));
+  const followed = scopeErr.filter((e) => !idle.has(e));
+  const succ = succWith(followed);
+  const mainSucc = successorsOf(mainOnly);
+  const outside = reachable(rootsWith(followed), mainSucc);
   const bodies = [...bodyStartsByLoop].map(([loopId, first]) => {
-    const beyond = (id: string): boolean => id === loopId || outside.has(id);
-    return new Set([...reachable(first, withoutThose(fullSucc, beyond))].filter((id) => !beyond(id)));
+    const past = reachable([loopId], mainSucc);
+    const beyond = (id: string): boolean => past.has(id) || outside.has(id);
+    return new Set([...reachable(first, withoutThose(succ, beyond))].filter((id) => !beyond(id)));
   });
-  // One that alone leads to its loop stays, for the cycle it makes to be refused.
-  return followed.filter(
-    (e) => back.has(e) || bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id)),
+  const within = new Set(
+    followed.filter((e) => bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id))),
   );
+  // Where none is left that leads to a step, all stay: such a drawing is refused, and its step never starts by itself.
+  const ledStill = [...mainOnly, ...within, ...scopeTool].map((e) => e.target_node_id);
+  const still = new Set([...entries, ...starts, ...ledStill]);
+  return followed.filter((e) => within.has(e) || !still.has(e.target_node_id));
 }
 
 /** Refuses an error output that leads back to its own step; `elsewhere` are the steps judged with another scope. */

@@ -345,12 +345,12 @@ describe('what changes once error outputs are paths, over generated drawings', (
     expect(apart).toBeGreaterThan(5);
   }, 120_000);
 
-  it('starts no step a run is not led to, however wires lead back to a loop', () => {
+  it('starts no step a run is not led to, however wires lead back to a loop or out of several', () => {
     const counted = { runs: 0, refused: 0, 'back to its loop': 0 };
     for (let seed = 0; seed < 40_000; seed++) {
       const r = seeded(seed + 1);
       const steps: Drawing['steps'][number][] = [{ id: 'T', kind: 'trigger' }];
-      const size = 3 + Math.floor(r() * 4);
+      const size = 3 + Math.floor(r() * 5);
       for (let i = 1; i <= size; i++) steps.push({ id: `n${i}`, kind: r() < 0.4 ? 'each' : 'action' });
       const wires: Drawing['wires'][number][] = [];
       const lead = (from: Drawing['steps'][number], to: string) => {
@@ -359,6 +359,11 @@ describe('what changes once error outputs are paths, over generated drawings', (
         if (from.id !== to) wires.push({ from: from.id, to, output, port });
       };
       steps.slice(1).forEach(({ id }, i) => lead(steps[Math.floor(r() * (i + 1))]!, id));
+      // Two that share what handles their failures.
+      const failing = steps.filter(({ kind }) => kind === 'action');
+      if (failing.length > 2 && r() < 0.5)
+        for (const { id: from } of failing.slice(0, 2))
+          wires.push({ from, to: failing.at(-1)!.id, output: 'error', port: 0 });
       for (let n = Math.floor(r() * 3); n > 0; n--)
         lead(steps[1 + Math.floor(r() * size)]!, steps[1 + Math.floor(r() * size)]!.id);
       const drawing: Drawing = { steps, wires };

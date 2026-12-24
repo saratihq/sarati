@@ -131,7 +131,8 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 Saving warns you about each of these or refuses it, and says what to change.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
-  isn't followed. Give the loop its own copy of the step.
+  isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
+  the step.
 - **To an agent's tool.** That wire isn't followed either. An AI Agent in a loop, or on an error output,
   can't use a step of the flow around it as its tool: give it a copy.
 - **Back to the failed step, or to one before it.** Saving mostly refuses this. Where it only warns, the run
