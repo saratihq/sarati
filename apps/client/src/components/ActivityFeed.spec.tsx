@@ -90,6 +90,12 @@ beforeEach(() => {
   vi.mocked(api.getWorkflow).mockResolvedValue({ org_id: "org-a" } as never);
 });
 
+/** The button, once the page lets it be pressed. */
+const ready = async (name: string) => {
+  await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+  return screen.getByRole("button", { name });
+};
+
 describe("ActivityFeed review card", () => {
   it("shows a review's whole title, and wraps the line under it, at every width", async () => {
     vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, author_name: "Ada" }] });
