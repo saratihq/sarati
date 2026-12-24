@@ -93,16 +93,17 @@ the version you go back to.
 **Before you go back, change two things in your live workflows**, if you use them:
 
 - **To v0.2.40 or earlier**, take out [what a reference names after `??`](/build/data/#when-there-is-no-value).
-  There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price.
+  There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
+  keeps its own: let it finish first, or cancel it. [This lists both](#a-reference-can-name-what-to-use-instead).
 - **To v0.2.39 or earlier**, take out the [variables](#variables). v0.2.38 and earlier don't fill them in: a
   step sends the text `{{$vars.channel}}` itself.
 
-**To v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28,
-v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
-engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
+**To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
+v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this
+version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
-A run that has been through more than a hundred starts of the service is given up there: it stays listed,
-takes no decision, and goes on once you come back to this version.
+On v0.2.39 and earlier, a run that has been through more than a hundred starts of the service is given up: it
+stays listed, takes no decision, and goes on once you come back to this version.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -395,9 +396,16 @@ which of these are about you.
 
 Before you upgrade:
 
+- **You have a public chat that ends in a loop.** Visitors can now
+  [read what each round returned](#a-public-chat-that-ends-in-a-loop-now-answers), without anybody saving the
+  workflow. If they shouldn't, put a step after the loop first.
+- **You use *New Email* on a one-click Gmail connection, for mail that a Gmail filter keeps out of the inbox.**
+  That mail [starts no more runs, and nothing tells you](#new-email-on-a-one-click-gmail-connection-watches-the-inbox).
+  Choose its label in the trigger first.
 - **You use *New record* in Salesforce, *New contact* in HubSpot or *New conversation* in Intercom.** One that
   had stopped [starts a run for everything it missed](#a-trigger-that-had-stopped-goes-on-from-where-it-stood).
 - **You use If or Switch.** [Some steps they skipped run every time](#a-steps-first-wire-always-counts).
+- **You use *New task* in Asana to hear of edits.** [It starts for new tasks only](#new-task-in-asana-starts-for-new-tasks-only).
 - **Sarati sends email.** People are now emailed [when a workflow fails](#youre-emailed-when-a-workflow-fails) and
   [when its trigger stops](#youre-emailed-when-a-trigger-stops-working).
 - **You run a second install made from the same database,** or made triggers at Composio yourself.
@@ -405,6 +413,12 @@ Before you upgrade:
 - **Your `.env` names an address for traces, or `ANTHROPIC_BASE_URL`.** Sarati now sends
   [requests](#requests-can-be-traced-with-opentelemetry), [runs](#runs-are-traced-too) and
   [the composer's conversations](#the-ai-composer-follows-anthropic_base_url) there.
+- **You have scripts or agents that use the API.** [Answering a merge's conflicts takes two version
+  ids](#scripts-and-agents-that-read-changes-or-merge), [an `Idempotency-Key` answers only whoever sent
+  it](#an-idempotency-key-answers-only-whoever-sent-it), [`author` in a commit is
+  ignored](#author-in-a-commit-is-ignored), and [a failed Code step says it in other
+  words](#what-a-failed-code-step-says).
+- **You show Sarati inside another page.** [It no longer opens there](#sarati-no-longer-shows-inside-another-sites-page).
 
 As you upgrade:
 
@@ -434,8 +448,9 @@ Where [email](/operate/configuration/#email) is set up, whoever made a workflow 
 stops working ([when, and what is wrong](/run/runs/#when-its-trigger-stops-working)). A trigger already broken at the
 upgrade is told of an hour or a day after it.
 
-What turns off [the emails about failed runs](#youre-emailed-when-a-workflow-fails) turns these off too. They take at most half of a
-day's emails, so with many broken triggers the last are told of on a later day.
+What turns off [the emails about failed runs](#youre-emailed-when-a-workflow-fails) turns these off too. The
+triggers already broken at the upgrade take at most half of a day's emails, so if you have many of them, the last
+are told of on a later day.
 
 #### Error outputs: a coming version changes what runs after them
 
@@ -447,8 +462,15 @@ changes for the workflow, and [one command lists it](#error-outputs-in-a-coming-
 
 `{{get_price.price ?? "none"}}` gives `none` when there is no price, or when the step before it failed and the
 run went on. [How to write it](/build/data/#when-there-is-no-value). References you have work as before.
-Before you go back to v0.2.40 or earlier, take the `??` out of what is live: there such a reference is always
-empty.
+
+**Before you go back to v0.2.40 or earlier, take the `??` out of every live workflow.** There such a reference is
+always empty. The run doesn't fail, and somebody gets a mail that says *Price: .* A run already under way, one that
+waits for an approval for example, keeps the references it started with: let it finish first, or cancel it. This
+lists the live workflows and the runs under way that use one:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, u.name) AS workflow, coalesce(u.environment, 'Default') AS environment, u.used_by FROM (SELECT p.workflow_id, NULL AS name, p.environment, 'live version' AS used_by, coalesce(v.workflow_ir, v.workflow_json)::text AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id UNION ALL SELECT workflow_id, plan_id, environment, status || ' run of ' || to_char(started_at, 'YYYY-MM-DD HH24:MI'), plan::text FROM runtime_runs WHERE status IN ('running', 'waiting')) u LEFT JOIN workflows w ON w.id = u.workflow_id WHERE u.doc ~ '[{][{][^{}]*[?][?]' ORDER BY 1, 2, 3"
+```
 
 #### History says which key or agent acted for you
 
@@ -701,7 +723,8 @@ This is about workflows that start with *New Email* on a managed Gmail connectio
 - **It no longer starts for mail you sent yourself,** meaning mail to others. A workflow that answers new mail
   could start itself with its own answers.
 - **Nor for mail that a Gmail filter keeps out of the inbox,** unless you choose its label in the
-  trigger. With a label chosen, all mail that arrives with the label counts, except what you only sent.
+  trigger. With a label chosen, all mail that arrives with the label counts, except what you only sent, and mail
+  without it doesn't. You can choose the label before you upgrade.
 - **Nor, without a label, for mail that is archived or deleted before the next check,** or while Sarati is down.
 
 On a Gmail connection with your own credentials, *New email* with a label and no search text now starts for all
@@ -717,7 +740,7 @@ project still does, but in a project of more than 5,000 tasks only one created t
 
 This is about public chats. One that ends in a loop answered with nothing. It now answers with what the last step
 of each round returned, so visitors can read that, also where nobody has saved the workflow since. If they
-shouldn't, put a step after the loop that says what they may read.
+shouldn't, put a step after the loop that says what they may read. That works before the upgrade too.
 
 #### Sarati no longer shows inside another site's page
 
