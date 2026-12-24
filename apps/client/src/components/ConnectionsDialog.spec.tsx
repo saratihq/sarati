@@ -738,6 +738,8 @@ describe("ConnectionsDialog: Reconnect", () => {
     list = [{ id: "old", provider: "hubspot", display_name: "Sales", auth_type: "token", status: "failed", ...old }];
     const user = userEvent.setup();
     const view = render(<ConnectionsDialog open onClose={vi.fn()} />);
+    // The dialog fades in, and nothing in it is visible until its first frame.
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
     await user.click(await screen.findByRole("button", { name: /^Reconnect/ }));
     return { user, ...view };
   }
