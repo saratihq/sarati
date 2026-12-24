@@ -85,8 +85,8 @@ empty list when it had no rounds. To answer with something else, such as one mes
 the loop. Saving a chat that ends in a loop reminds you of this.
 
 When a round's last step fails and is set to *Continue*, the list holds its error in that place. Someone
-chatting reads [only that the step failed](/build/triggers/#what-a-visitor-reads). An error output inside the loop ends the run, and the answer is
-then empty.
+chatting reads [only that the step failed](/build/triggers/#what-a-visitor-reads). When an
+error output inside the loop handles a failure, the list holds what the last step after it returned.
 
 A **Call workflow** step passes on at most 4 MB. When the list is larger, the step has no result and
 a warning says so, and the run goes on; return what you need from a step after the loop. Any other

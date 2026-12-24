@@ -164,7 +164,8 @@ step boom  : error — http.send_request failed: HTTP 500
 - **Per step** — set *Retry on failure* attempts above 1 in the step's inspector. An **AI Agent** asks
   the model again only when that can help: the vendor was too busy, had a fault of its own or didn't
   answer. A wrong key or an unknown model fails the step at once.
-- **Per step** — set *On failure* to *Continue* so one failure does not end the run.
+- **Per step** — set *On failure* to *Continue*, or give the step an
+  [error output](/build/canvas/#when-a-step-fails), so one failure does not end the run.
 - **Per run** — fire the trigger again. Send an `Idempotency-Key` header if a duplicate would
   matter.
 

@@ -178,7 +178,8 @@ changed.
 A workflow that was already larger keeps opening, running, publishing and rolling back as it is
 saved. Saving it again asks for it to be within the maximum.
 
-When several steps share an error path, a run holds a copy of that path for each of them. Counted that
+In a few drawings a run [ends once an error output has handled a failure](/build/canvas/#where-an-error-output-cant-lead).
+When several steps there share an error path, the run holds a copy of that path for each of them. Counted that
 way, a workflow may come to at most 10,000 steps and 4 MB: 300 steps that share an error path of 10
 come to 3,300. A save over that is refused too: *This workflow is too large to run*. Let fewer steps
 share a long error path, or split the workflow. One saved before still opens. Each

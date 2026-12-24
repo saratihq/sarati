@@ -64,42 +64,29 @@ not yet stopped, which stays as it ended. A run can still move on between the re
 restart, so each is judged again as it resumes. On a five-container install it is
 `docker compose exec service` instead; running it by hand, `docker exec sarati`.
 
-### Error outputs in a coming version
-
-Today a run stops once the error output of a step has handled its failure: a step that runs beside the
-failed one can be cut off, and a loop doesn't go on with its next round. In a coming version the run
-goes on after that, as after any other step, so a run that ends as completed today can then end as
-failed. Nothing changes until that version. This lists what it will change for the workflows that are
-live now:
-
-```bash
-cd sarati && docker compose exec sarati sarati-failure-report
-```
-
-It only reads, and needs nothing but the database. For most installs the answer is
-`Nothing changes for your workflows.` Otherwise it names each such workflow with the environments that
-run it, what will be different after which step, and what to change now so that it does the same in
-both versions. Publishing, promoting or restoring a workflow tells you the worst of it for each error
-output. [What a coming version changes](/build/canvas/#what-a-coming-version-changes) shows each kind with
-a drawing. On a five-container install it is `docker compose exec service` instead; running it by hand,
-`docker exec sarati`.
-
 ### Going back
 
 Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by hand, name the version
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**Before you go back, change two things in your live workflows**, if you use them:
+**Before you go back, see to these**, if you use them:
 
-- **To v0.2.40 or earlier**, take out [what a reference names after `??`](/build/data/#when-there-is-no-value).
+- **To v0.2.41 or earlier**, change two drawings in your live workflows that can't start there: an error output
+  that leads to a step of the normal path, and a step that handles a failure and has an error output of its
+  own. A run stops there again once an error output has handled a failure. In v0.2.41, runs under way finish as
+  they would here.
+- **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
+  error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
+  there can also end in an error after you come back to this version.
+- **To v0.2.40 or earlier**, also take out of them [what a reference names after `??`](/build/data/#when-there-is-no-value).
   There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
   keeps its own: let it finish first, or cancel it. [This lists both](#a-reference-can-name-what-to-use-instead).
 - **To v0.2.39 or earlier**, take out the [variables](#variables). v0.2.38 and earlier don't fill them in: a
   step sends the text `{{$vars.channel}}` itself.
 
 **To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
-v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this
+v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
 version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
 On v0.2.39 and earlier, a run that has been through more than a hundred starts of the service is given up: it
@@ -431,6 +418,39 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.42
+
+#### Before you upgrade: a run goes on after a handled failure
+
+Until now a run stopped once the error output of a step had handled its failure: a step that ran beside the
+failed one could be cut off, and a loop didn't go on with its next item. Now the run
+[goes on](/build/canvas/#go-on-after-a-failure), in live workflows too. So a run that ended as completed
+can now end as failed, and whoever made the workflow is then [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+
+This lists what it means for the workflows that are live, from v0.2.41 on:
+
+```bash
+cd sarati && docker compose exec sarati sarati-failure-report
+```
+
+It only reads, and needs nothing but the database. For most installs the answer is
+`Nothing changes for your workflows.` Otherwise it names each such workflow with the environments that run
+it, and what to change. On a five-container install it is `docker compose exec service` instead; running it
+by hand, `docker exec sarati`.
+
+- **From v0.2.41,** run it before you upgrade and make those changes: they work the same in both versions.
+- **From an earlier version,** upgrade to v0.2.41 first, by setting `SARATI_VERSION=0.2.41` in `.env`, or
+  run it right after this upgrade.
+- **Run it once more afterwards.** Only this version also lists steps that now start later although nothing
+  fails: a wire from a step that handles a failure used to be ignored, and now its target waits for it. If a
+  long **Wait** stands before that step, the target waits that long in every run.
+
+Runs under way finish the old way.
+
+**An approval after an error output has a shorter key in the API**: `approval`, where it was
+`charge#error/approval`. A script that sends such a `step_key` has to send the new one for runs started
+after the upgrade. `GET /api/runs/waiting` gives the key of each.
+
 ### v0.2.41
 
 #### Unused one-click triggers at Composio are removed
@@ -452,11 +472,12 @@ What turns off [the emails about failed runs](#youre-emailed-when-a-workflow-fai
 triggers already broken at the upgrade take at most half of a day's emails, so if you have many of them, the last
 are told of on a later day.
 
-#### Error outputs: a coming version changes what runs after them
+#### Error outputs: v0.2.42 changes what runs after them
 
-This is about workflows with an error output. Nothing changes yet. In a coming version a run goes on once an
-error output has handled a failure, where it ends today. Publish, promote and restore now say what that
-changes for the workflow, and [one command lists it](#error-outputs-in-a-coming-version) for every live one.
+This is about workflows with an error output. Nothing changes in this version. In v0.2.42 a run goes on once an
+error output has handled a failure, where it ends in this one. Publish, promote and restore now say what that
+changes for the workflow, and [one command lists it](#before-you-upgrade-a-run-goes-on-after-a-handled-failure)
+for every live one.
 
 #### A reference can name what to use instead
 
