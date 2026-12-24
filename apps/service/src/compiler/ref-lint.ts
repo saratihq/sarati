@@ -144,9 +144,9 @@ function lintSpacing(name: string, filled: unknown, isKnown: (root: string) => b
   });
 }
 
-/** Every reference in the values a run fills in for a step, in order. */
-function writtenIn(values: unknown): Array<Reading & { content: string }> {
-  return [...referencesIn(values)].map(({ content }) => ({ content, ...readingOf(content) }));
+/** Every reference in the values a run fills in for a step, in order; those of a compiled plan are read by `readingInPlan`. */
+export function writtenIn(values: unknown, read = readingOf): Array<Reading & { content: string }> {
+  return [...referencesIn(values)].map(({ content }) => ({ content, ...read(content) }));
 }
 
 /** The references whose `??` no run can read, where one fills them in. */

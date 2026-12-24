@@ -23,11 +23,11 @@ import {
   PlanTooLarge,
 } from '../runtime/plan-size';
 import { asWritten, type PathPart, readingInPlan } from '../runtime/reference-grammar';
-import { referencesIn } from '../runtime/reference-scan';
 import { ScopeRoutes } from '../runtime/scope-routes';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, type ErrorOutputs } from './compile-ir-dag';
 import { ignoredErrorWires } from './ignored-wires';
+import { writtenIn } from './ref-lint';
 
 /** What a run does differently from before error outputs were paths of the flow, after one step has failed and its error output has handled it; steps by id. */
 export interface FailureChange {
@@ -720,8 +720,7 @@ type ReadsByName = ReadonlyMap<string, readonly Read[]>;
 
 function readsByName(values: unknown[]): ReadsByName {
   const reads = new Map<string, Read[]>();
-  for (const { content } of referencesIn(values)) {
-    const { alternatives } = readingInPlan(content);
+  for (const { content, alternatives } of writtenIn(values, readingInPlan)) {
     const paths = alternatives.flatMap((one) => ('fixed' in one ? [] : [one.path]));
     if (paths.length < alternatives.length) continue;
     const named = paths
