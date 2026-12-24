@@ -428,6 +428,16 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.43
+
+#### A step behind an error output runs only when its own step fails
+
+This is about the few workflows in which a run still
+[ends once an error output has handled a failure](/build/canvas/#where-an-error-output-cant-lead); saving tells you
+when yours is one. In some of them a step behind an error output also ran when another step failed, or in every round
+of a loop, and not always when its own step did. Now it runs when the step it is wired to fails, and only then. There
+is nothing to do, and runs under way finish the old way.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure
