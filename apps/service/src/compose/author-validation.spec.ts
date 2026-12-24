@@ -1493,6 +1493,17 @@ describe('a tool its agent is not given', () => {
     expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual(has);
   });
 
+  it('is told of again by the edit that makes its wire end runs, though the wire was there before', () => {
+    const before =
+      'start>each each>agent agent>mail:0:tool start>price price>agent:0:error price>mail:0:error';
+    const after = before.replace('start>price', 'each>price');
+    expect(told(drawn(before)).map((w) => w.message)).toContain(
+      notFollowed('Get price', 'Send mail', 'Agent'),
+    );
+    const { warnings } = verdictSince(warnedOf(drawn(before), FACTS), drawn(after), FACTS);
+    expect(warnings.map((w) => w.message)).toEqual([endsRuns('Get price', 'Send mail', 'Agent')]);
+  });
+
   it('counts the tools that run without being asked where there are many', () => {
     const more = ['a', 'b', 'c', 'd'].map((id) => node({ id, name: id }));
     const ir = drawn('start>price price>agent agent>price:0:tool');

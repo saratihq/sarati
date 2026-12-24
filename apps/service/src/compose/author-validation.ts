@@ -507,9 +507,11 @@ function wireWarning(
   source: DocNode,
   code: string,
   message: (name: string) => string,
+  endsRuns = false,
 ): Told[] {
   const wire = [edgePortType(edge), edge.source_port, edge.target_node_id, edge.target_port];
-  return warnAt([source], code, message).map((warning) => [warning, wire]);
+  const about = endsRuns ? [...wire, 'ends runs'] : wire;
+  return warnAt([source], code, message).map((warning) => [warning, about]);
 }
 
 const RUNS_END = 'a run ends once an error output has handled a failure';
@@ -706,6 +708,7 @@ function wiresIntoTools(
       'wire_not_followed',
       () =>
         `The wire from "${stepName(source)}" to "${stepName(tool)}" isn't followed: "${stepName(tool)}" is a tool of "${stepName(agent)}" and runs only when the agent asks. ${change}`,
+      endsRuns,
     );
   });
 }
