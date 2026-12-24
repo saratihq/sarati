@@ -48,11 +48,16 @@ const trouble = (kind: TriggerTrouble["kind"], fix: TriggerTrouble["fix"] = null
 });
 
 const card = (health: TriggerActivationHealth[]) =>
-  render(<TriggerActivationCard nodes={nodes} liveVersion={1} hasUnpublished={false} health={health} />);
+  render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished={false} health={health} />);
 
 describe("TriggerActivationCard", () => {
+  it("leads to the editor, where a trigger that isn't listening is put right", () => {
+    card([activation({ listening: false, last_error: "HTTP 404", trouble: trouble("not_listening") })]);
+    expect(screen.getByRole("link", { name: "Change it in the editor" })).toHaveAttribute("href", "/workflows/wf-1/edit");
+  });
+
   it("says when the newest version isn't what is live", () => {
-    render(<TriggerActivationCard nodes={nodes} liveVersion={1} hasUnpublished health={[activation({})]} />);
+    render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished health={[activation({})]} />);
     expect(screen.getByText("Live — the newest version isn't published yet")).toBeInTheDocument();
   });
 
@@ -99,6 +104,7 @@ describe("TriggerActivationCard", () => {
   it("shows a held webhook, whose app's deliveries still run, as held and never as not listening", () => {
     render(
       <TriggerActivationCard
+        workflowId="wf-1"
         nodes={[{ id: "watch", node_type: "stripe.new_customer", metadata: { trigger: true } }]}
         liveVersion={1}
         hasUnpublished={false}
@@ -326,7 +332,7 @@ describe("TriggerActivationCard", () => {
 
   it("takes that focus once its trigger is there, when the workflow comes later than the page", () => {
     query = "focus=trigger";
-    const at = (steps: typeof nodes) => <TriggerActivationCard nodes={steps} liveVersion={1} hasUnpublished={false} health={[]} />;
+    const at = (steps: typeof nodes) => <TriggerActivationCard workflowId="wf-1" nodes={steps} liveVersion={1} hasUnpublished={false} health={[]} />;
     const { container, rerender } = render(at([]));
     rerender(at(nodes));
     expect(document.activeElement).toBe(container.querySelector("section"));

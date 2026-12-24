@@ -240,8 +240,8 @@ export default function WorkflowOverviewPage() {
             onRequestPublish={() => setPublishOpen(true)}
             canPublish={canPublish}
           />
-          {/* Read-only — the trigger itself is configured on the canvas. */}
           <TriggerActivationCard
+            workflowId={workflowId}
             nodes={docNodes}
             liveVersion={release?.live ?? null}
             hasUnpublished={hasUnpublished}

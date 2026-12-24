@@ -58,13 +58,15 @@ function notesOf({ troubles, untilChecked, untilSetUp, untilPublished, moreWaiti
 /** What `focus` in the link of an email about a trigger names; a query, as a sign-in on the way keeps no `#`. */
 const SPOT = "trigger";
 
-/** Read-only trigger indicator for the overview — the trigger is configured on the canvas. Opened from an email's link, it takes focus. */
+/** Read-only trigger indicator for the overview, with the way to the editor, where the trigger is set. Opened from an email's link, it takes focus. */
 export default function TriggerActivationCard({
+  workflowId,
   nodes,
   liveVersion,
   hasUnpublished,
   health,
 }: {
+  workflowId: string;
   nodes: Array<Record<string, unknown>> | null;
   liveVersion: number | null;
   hasUnpublished: boolean;
@@ -106,13 +108,17 @@ export default function TriggerActivationCard({
       style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
       aria-label="Trigger"
     >
-      <div className="flex items-center justify-between mb-2.5">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
         <h3 className="text-[13px] font-semibold m-0" style={{ color: "var(--orchestr-ink)" }}>
           Trigger
         </h3>
-        <span className="text-[10.5px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Set it on the canvas
-        </span>
+        <Link
+          href={`/workflows/${workflowId}/edit`}
+          className="text-[11px] underline underline-offset-2"
+          style={{ color: "var(--orchestr-ink-muted)" }}
+        >
+          Change it in the editor
+        </Link>
       </div>
 
       <div className="flex items-center gap-2 mb-2">
