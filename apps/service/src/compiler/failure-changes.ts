@@ -342,10 +342,11 @@ class Flow {
 
   /** The steps that wait for one a failure alone leads to, though they run where nothing fails too: each with a long wait of such a run it had no other reason to wait for. */
   late(): LateStep[] {
-    return this.scopes.flatMap((scope) => (scope.reached.size > 0 ? this.lateIn(scope.plan) : []));
+    return this.scopes.flatMap((scope) => (scope.reached.size > 0 ? this.lateIn(scope) : []));
   }
 
-  private lateIn(plan: DagPlan): LateStep[] {
+  private lateIn(scope: Scope): LateStep[] {
+    const { plan } = scope;
     const usual = reachedIn(plan, true);
     const long = new Set([...usual.values()].filter((node) => waitsLong(node, true)).map(({ id }) => id));
     if (long.size === 0) return [];
@@ -371,9 +372,26 @@ class Flow {
         .flatMap(({ id: other }) => {
           const added = [...(behind.get(other) ?? [])].filter((wait) => !known.has(wait));
           added.forEach((wait) => known.add(wait));
-          return added.slice(0, 1).map((wait) => ({ step: id, other, behind: wait }));
+          const wait = added.find((one) => this.runTogether(scope, id, one));
+          return wait === undefined ? [] : [{ step: id, other, behind: wait }];
         });
     });
+  }
+
+  // Whether some run in which nothing fails comes to both.
+  private runTogether(scope: Scope, one: string, other: string): boolean {
+    const before = this.leadingTo(
+      scope,
+      [one, other].map((id) => scope.places.get(id)!),
+    );
+    const nodes = scope.plan.nodes.filter((_, i) => before.has(i));
+    if (!nodes.some(isRouter)) return true;
+    const reads = nodes.map(() => READS_ON);
+    for (const { ran } of runsThrough({ ...scope.plan, nodes }, new Set(), reads, this.effort)) {
+      const came = new Set(ran.map((i) => nodes[i]!.id));
+      if (came.has(one) && came.has(other)) return true;
+    }
+    return false;
   }
 
   private nodeOf(id: string): DagNode | undefined {

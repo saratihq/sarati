@@ -163,6 +163,8 @@ describe('the report over live versions', () => {
     expect(under(waits, report(['T>P:E; P>A; A>D; P>C; C!H; H>D'], ['T>A; A>D; T>C; C!P:E; P>D']))).toEqual(
       [],
     );
+    // An If between them: no run comes to both the wait and the step.
+    expect(under(waits, report(['T>I:I; I>D; I>1>P:E; P>C; C!H; H>D']))).toEqual([]);
     const shared = report(['T>A; T>B; T>C; C>D; A!H; B!H; H>D']);
     expect(under(wires, shared)).toEqual(['  Workflow 1: "Alert" to "Log"']);
   });

@@ -267,6 +267,27 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
         'a',
       ],
       [
+        'in the body of a loop, a handler wired back to a step before the loop',
+        [trigger, act('pre'), act('u'), loopNode('loop'), act('a'), act('fix')],
+        [
+          edge('t', 'pre'),
+          edge('pre', 'u'),
+          edge('u', 'loop'),
+          edge('loop', 'a'),
+          errEdge('a', 'fix'),
+          edge('fix', 'pre'),
+        ],
+        'The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "pre" → "u" → "loop" → "a". Loop "loop" repeats its body by itself — remove the wire from "fix" to "pre".',
+        'a',
+      ],
+      [
+        'a loop an error output leads to, its body wired back to the step that fails',
+        [trigger, act('a'), loopNode('loop'), act('b')],
+        [edge('t', 'a'), errEdge('a', 'loop'), edge('loop', 'b'), edge('b', 'a')],
+        'The error output of "a" leads back to it, which makes a cycle: "a" → "loop" → "b" → "a". Loop "loop" repeats its body by itself — remove the wire from "b" to "a".',
+        'a',
+      ],
+      [
         'in a loop body, the handler of a handler wired back to the loop',
         [trigger, loopNode('loop'), act('a'), act('h1'), act('h2')],
         [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'h1'), errEdge('h1', 'h2'), edge('h2', 'loop')],
@@ -875,6 +896,32 @@ describe('an error output compiled as a path', () => {
       ...inside,
       x: [],
       alert: ['seed#error:0'],
+    });
+  });
+
+  it('leads from a step after a loop to its handler, though a step of the loop is wired to that step too', () => {
+    const drawn = [act('seed'), loopNode('loop'), act('x'), act('done'), act('alert')];
+    const wired = [edge('seed', 'loop'), edge('loop', 'x', 0), edge('loop', 'done', 1)];
+    expect(guardsOf(drawn, [...wired, errEdge('x', 'done'), errEdge('done', 'alert')])).toEqual({
+      seed: [],
+      loop: ['seed:0'],
+      x: [],
+      done: ['loop:1'],
+      alert: ['done#error:0'],
+    });
+  });
+
+  it('is not followed from a step of a loop back to the loop, whatever starts the loop', () => {
+    const [loop, back] = [
+      [loopNode('loop'), act('x')],
+      [edge('loop', 'x', 0), errEdge('x', 'loop')],
+    ];
+    const trigger = { ...act('t'), node_type: 'orchestr:trigger' };
+    expect(guardsOf([trigger, ...loop], [edge('t', 'loop'), ...back])).toEqual({ loop: [], x: [] });
+    expect(guardsOf([act('seed'), ...loop], [errEdge('seed', 'loop'), ...back])).toEqual({
+      seed: [],
+      loop: ['seed#error:0'],
+      x: [],
     });
   });
 });

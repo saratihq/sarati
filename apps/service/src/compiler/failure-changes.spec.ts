@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 
 import type { WorkflowIR } from '../ir/models';
-import { type DagNode, type DagPlan, failureOf } from '../runtime/dag-plan';
+import { type DagNode, type DagPlan, failureOf, isScopeStart } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { drawingFor, sketch, soundDrawingFor } from '../runtime/failure-output.drawings.testkit';
 import { documentOf, seenIn, settingFor, type Setting } from '../runtime/failure-output.engine.testkit';
@@ -266,33 +266,70 @@ describe('what changes once error outputs are paths, over generated drawings', (
     };
     const bodiesOf = (node: DagNode): DagPlan[] =>
       childPlans(node).filter((child) => !('onErrorBranch' in node) || child !== node.onErrorBranch);
-    /** A few steps, waits among them, each led to by one or two before it. */
+    /** A few steps, waits among them, each led to by one or two before it; in every other one an If parts them all. */
     const sideBySide = (seed: number): Drawing => {
       const r = seeded(seed + 1);
       const size = 4 + Math.floor(r() * 5);
       const steps: Drawing['steps'][number][] = [{ id: 'T', kind: 'trigger' }];
       const wires: Drawing['wires'][number][] = [];
+      const parted = seed % 2 === 0;
       for (let i = 1; i <= size; i++) {
         const id = `n${i}`;
-        for (let n = r() < 0.6 ? 2 : 1; n > 0; n--) {
-          const from = steps[Math.floor(r() * steps.length)]!;
+        const before = steps.slice(parted && i > 1 ? 1 : 0);
+        for (let n = r() < 0.6 && i > 1 ? 2 : 1; n > 0; n--) {
+          const from = before[Math.floor(r() * before.length)]!;
           const output = from.kind === 'action' && r() < 0.4 ? 'error' : 'normal';
-          wires.push({ from: from.id, to: id, output, port: 0 });
+          wires.push({ from: from.id, to: id, output, port: from.kind === 'if' && r() < 0.5 ? 1 : 0 });
         }
-        steps.push({ id, kind: r() < 0.3 ? 'event' : 'action' });
+        const alone = parted && i === 1;
+        steps.push({ id, kind: alone ? 'if' : r() < 0.3 ? 'event' : 'action' });
       }
       return { steps, wires };
     };
-    let told = 0;
+    /** Whether a run without a failure comes to both steps, going each way at every If and Switch. */
+    const together = ({ nodes }: DagPlan, one: string, other: string): boolean => {
+      const portsOf = (router: string): number[] => {
+        const led = nodes.flatMap(({ guards }) => guards.filter(({ source }) => source === router));
+        return [...new Set(led.map(({ port }) => port ?? 0))];
+      };
+      const routers = nodes.filter(
+        ({ id, kind }) => (kind === 'if' || kind === 'switch') && portsOf(id)[0] !== undefined,
+      );
+      const ways = routers.reduce<Array<Record<string, number>>>(
+        (all, { id }) => all.flatMap((way) => portsOf(id).map((port) => ({ ...way, [id]: port }))),
+        [{}],
+      );
+      return ways.some((way) => {
+        const came = new Set<string>();
+        for (const { id, guards } of nodes)
+          if (
+            guards.length === 0 ||
+            guards.some(({ source, port }) => came.has(source) && (way[source] ?? port ?? 0) === (port ?? 0))
+          )
+            came.add(id);
+        return came.has(one) && came.has(other);
+      });
+    };
+    const scopesOf = (plan: DagPlan): DagPlan[] => [
+      plan,
+      ...plan.nodes.flatMap((node) => bodiesOf(node).flatMap(scopesOf)),
+    ];
+    let [told, apart] = [0, 0];
     for (let seed = 0; seed < 30_000; seed++) {
       const drawing = seed % 3 > 0 ? sideBySide(seed) : drawingFor(seed, seed % 2 === 1);
       const ir = documentOf(drawing, settingFor(seed, drawing, 'nothing'));
       const report = changesFor(ir);
       if (!report || !drawing.wires.some(({ output }) => output === 'error')) continue;
       const today = waitsBefore(compileWorkflowIrDag(ir, undefined, undefined, 'lanes'));
-      const then = waitsBefore(compileWorkflowIrDag(ir), new Set(today.keys()));
-      const more = (id: string) => [...then.get(id)!].filter((wait) => !today.get(id)!.has(wait));
+      const plan = compileWorkflowIrDag(ir);
+      const then = waitsBefore(plan, new Set(today.keys()));
+      const added = (id: string) => [...then.get(id)!].filter((wait) => !today.get(id)!.has(wait));
+      const more = (id: string) => {
+        const scope = scopesOf(plan).find(({ nodes }) => nodes.some((node) => node.id === id))!;
+        return added(id).filter((wait) => together(scope, id, wait));
+      };
       const late = [...today.keys()].filter((id) => more(id).length > 0);
+      apart += [...today.keys()].filter((id) => added(id).length > 0 && more(id).length === 0).length;
       const said = new Map(report.late.map(({ step, behind }) => [step, behind]));
       const at = `seed ${seed}: ${sketch(drawing)}`;
       for (const [step, behind] of said)
@@ -305,6 +342,52 @@ describe('what changes once error outputs are paths, over generated drawings', (
       told += said.size;
     }
     expect(told).toBeGreaterThan(20);
+    expect(apart).toBeGreaterThan(5);
+  }, 120_000);
+
+  it('starts no step a run is not led to, however wires lead back to a loop', () => {
+    const counted = { runs: 0, refused: 0, 'back to its loop': 0 };
+    for (let seed = 0; seed < 40_000; seed++) {
+      const r = seeded(seed + 1);
+      const steps: Drawing['steps'][number][] = [{ id: 'T', kind: 'trigger' }];
+      const size = 3 + Math.floor(r() * 4);
+      for (let i = 1; i <= size; i++) steps.push({ id: `n${i}`, kind: r() < 0.4 ? 'each' : 'action' });
+      const wires: Drawing['wires'][number][] = [];
+      const lead = (from: Drawing['steps'][number], to: string) => {
+        const output = from.kind === 'action' && r() < 0.5 ? 'error' : 'normal';
+        const port = from.kind === 'each' && r() < 0.4 ? 1 : 0;
+        if (from.id !== to) wires.push({ from: from.id, to, output, port });
+      };
+      steps.slice(1).forEach(({ id }, i) => lead(steps[Math.floor(r() * (i + 1))]!, id));
+      for (let n = Math.floor(r() * 3); n > 0; n--)
+        lead(steps[1 + Math.floor(r() * size)]!, steps[1 + Math.floor(r() * size)]!.id);
+      const drawing: Drawing = { steps, wires };
+      const at = `seed ${seed}: ${sketch(drawing)}`;
+      let plan: DagPlan;
+      try {
+        plan = compileWorkflowIrDag(documentOf(drawing, settingFor(seed, drawing, 'nothing')));
+      } catch {
+        counted.refused += 1;
+        continue;
+      }
+      counted.runs += 1;
+      const begins = ({ id, guards }: DagNode): boolean =>
+        !isScopeStart(id) && (guards.length === 0 || guards.some(({ source }) => isScopeStart(source)));
+      const startOf = (scope: DagPlan, first: (id: string) => boolean): string[] =>
+        scope.nodes.flatMap((node) => [
+          ...(begins(node) && !first(node.id) ? [node.id] : []),
+          ...childPlans(node).flatMap((body) => startOf(body, (id) => leads(node.id, id))),
+        ]);
+      const leads = (from: string, to: string): boolean =>
+        wires.some(
+          (wire) => wire.from === from && wire.to === to && wire.output === 'normal' && wire.port === 0,
+        );
+      expect([at, startOf(plan, (id) => leads('T', id))]).toEqual([at, []]);
+      const loops = new Set(steps.filter(({ kind }) => kind === 'each').map(({ id }) => id));
+      if (wires.some(({ to, output }) => output === 'error' && loops.has(to)))
+        counted['back to its loop'] += 1;
+    }
+    expect(Math.min(...Object.values(counted))).toBeGreaterThan(500);
   }, 120_000);
 
   it('names every wire of an error output that no run follows, and why', () => {
