@@ -7,7 +7,7 @@ A workflow has exactly one trigger. Click the **Trigger** step, then **Change**.
 
 | Trigger | Starts the workflow when |
 |---|---|
-| Manual | You click Run. |
+| Manual start | You click Run. |
 | Incoming webhook | A request arrives at its URL. |
 | Schedule | A timer fires. |
 | Chat | A chat message arrives. |

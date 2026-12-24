@@ -74,13 +74,13 @@ the version you go back to.
 
 - **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
-  handles a failure and has an error output of its own. A run stops there again once an error output has handled a failure. In v0.2.41, runs under way finish as
-  they would here.
+  handles a failure and has an error output of its own. A run stops there again once an error output has handled
+  a failure. In v0.2.41, runs under way finish as they would here.
 - **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
   error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
   there can also end in an error after you come back to this version.
-- **To v0.2.40 or earlier**, also take out of them [what a reference names after `??`](/build/data/#when-there-is-no-value).
-  There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
+- **To v0.2.40 or earlier**, also take [what a reference names after `??`](/build/data/#when-there-is-no-value)
+  out of your live workflows. There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
   keeps its own: let it finish first, or cancel it. [This lists both](#a-reference-can-name-what-to-use-instead).
 - **To v0.2.39 or earlier**, take out the [variables](#variables). v0.2.38 and earlier don't fill them in: a
   step sends the text `{{$vars.channel}}` itself.
@@ -95,8 +95,8 @@ cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c
 
 **To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
 v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
-version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
-running when you went back runs again there, and coming back to this version picks it up where it was.
+version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there,
+a step it was running when you went back runs again there, and coming back to this version picks it up where it was.
 On v0.2.39 and earlier, a run that has been through more than a hundred starts of the service is given up: it
 stays listed, takes no decision, and goes on once you come back to this version.
 
@@ -449,12 +449,14 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
    cd sarati && docker compose exec sarati sarati-failure-report
    ```
 
-   For most installs the answer is `Nothing changes for your workflows.`, and you are done. On five containers it is
-   `docker compose exec service` instead; running it by hand, `docker exec sarati`.
+   If the answer is `Nothing changes for your workflows.`, go on to step 4. Otherwise it names each workflow, the
+   environments that run it, and what to change. On five containers it is `docker compose exec service` instead;
+   running it by hand, `docker exec sarati`.
 3. **Change two of its groups:** *Change these first*, and the steps that no longer handle a failure. In the others,
    change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
    the list names. It works the same in both versions.
-4. **Upgrade, then run it once more.** Set `SARATI_VERSION` to `latest` for that. Only this version also lists:
+4. **Upgrade, then run it once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only this
+   version also lists:
    - **Workflows that may begin to run.** Every run of theirs failed at its start until now. They were *too large to
      run*, or an error output led to a step of the normal path or left a step that itself handles a failure. If you
      know of one and no longer want it, open **Promote** at its live version and choose **Remove from production**
