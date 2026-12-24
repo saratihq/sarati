@@ -4,6 +4,7 @@ import {
   type FailureChange,
   failureChanges,
   type FailureChanges,
+  type LateStep,
   type LeftOutWire,
   TooManyWays,
 } from './failure-changes';
@@ -48,13 +49,17 @@ export function failureReport(versions: readonly FailureLines[]): string[] {
   return told.length > 0 ? [...INTRODUCTION, ...told] : ['Nothing changes for your workflows.'];
 }
 
+/** The release error outputs became paths with. */
+export const PATHS_SINCE = 'v0.2.42';
+
 const INTRODUCTION = [
-  'In this version, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.',
+  `Since ${PATHS_SINCE}, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.`,
   'So a run that ended as completed before can now end as failed. Nothing changes for a workflow that is not listed here.',
 ];
 
 const changesOf = (found: Found): FailureChange[] => ('changes' in found ? found.changes : []);
 const leftOutOf = (found: Found): LeftOutWire[] => ('leftOut' in found ? found.leftOut : []);
+const lateOf = (found: Found): LateStep[] => ('late' in found ? found.late : []);
 
 /** Each kind of change, said once above the workflows it is about. */
 const GROUPS: ReadonlyArray<{
@@ -76,10 +81,13 @@ const GROUPS: ReadonlyArray<{
   {
     heading:
       'These wires were ignored before and are followed now, on to the steps after them. Remove one you do not want:',
-    tell: (found, say) =>
-      changesOf(found).flatMap(({ wires }) =>
-        wires.map(({ from, to }) => `${say.name(from)} to ${say.name(to)}`),
-      ),
+    tell: (found, say) => {
+      // One on from a handler that several steps share is new for each of them.
+      const wires = new Map(
+        changesOf(found).flatMap(({ wires }) => wires.map((wire) => [`${wire.from}>${wire.to}`, wire])),
+      );
+      return [...wires.values()].map(({ from, to }) => `${say.name(from)} to ${say.name(to)}`);
+    },
   },
   {
     heading: 'These loops now go on with their next round, and the steps named with them run too:',
@@ -88,13 +96,12 @@ const GROUPS: ReadonlyArray<{
   },
   {
     heading: 'These steps now also wait for a step that comes after a long wait:',
-    tell: (found, say) =>
-      changesOf(found).flatMap(({ waits }) =>
-        waits.map(
-          ({ handler, other, behind }) =>
-            `${say.name(handler)} waits for ${say.name(other)}, which comes after ${say.name(behind)}`,
-        ),
+    tell: (found, say) => [
+      ...changesOf(found).flatMap(({ waits }) =>
+        waits.map(({ handler, ...wait }) => say.waits({ step: handler, ...wait })),
       ),
+      ...lateOf(found).map((late) => `${say.waits(late)}, also when nothing fails`),
+    ],
   },
   {
     heading: 'These steps handled a failure before and no longer do:',
@@ -168,19 +175,28 @@ class Words {
     return [`${what}${ends ? ', and the run ends as failed' : ''}.`, ...reasons].join(' ');
   }
 
+  waits({ step, other, behind }: LateStep): string {
+    return `${this.name(step)} waits for ${this.name(other)}, which comes after ${this.name(behind)}`;
+  }
+
   reason(wire: LeftOutWire): string {
     return whyLeftOut(wire, (id) => this.name(id));
   }
 }
 
 /** Why no run follows a wire of an error output, and what to change. */
-export function whyLeftOut({ from, to, why, loop }: LeftOutWire, named: (id: string) => string): string {
+export function whyLeftOut(wire: LeftOutWire, named: (id: string) => string): string {
+  const { from, to, why, loop, handled } = wire;
   const [start, end] = [named(from), named(to)];
   switch (why) {
     case 'out of a loop':
-      return to === loop
-        ? `The error output of ${start} leads back to the loop it is in, ${end}, and that wire isn't followed. To go on to the next item when ${start} fails, remove its error output and set it to Continue.`
-        : `${start} is inside loop ${named(loop!)} and ${end} is outside it. Give the loop its own copy of ${end}.`;
+      if (to === loop) {
+        const then = handled
+          ? 'Remove the wire: the loop goes on with its next item anyway.'
+          : `To go on to the next item when ${start} fails, remove its error output and set it to Continue.`;
+        return `The error output of ${start} leads back to the loop it is in, ${end}, and that wire isn't followed. ${then}`;
+      }
+      return `${start} is inside loop ${named(loop!)} and ${end} is outside it. Give the loop its own copy of ${end}.`;
     case 'into a loop':
       return `${end} is inside loop ${named(loop!)}, so only steps in that loop can lead to it. Give the error output of ${start} a step of its own.`;
     case 'agent tool':

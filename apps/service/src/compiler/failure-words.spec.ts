@@ -3,7 +3,7 @@ import { drawn, sketch, soundDrawingFor } from '../runtime/failure-output.drawin
 import { documentOf, settingFor, type Setting } from '../runtime/failure-output.engine.testkit';
 import type { Drawing } from '../runtime/failure-output.oracle.testkit';
 import { failureChanges, type FailureChange } from './failure-changes';
-import { failureLines, failureReport } from './failure-words';
+import { failureLines, failureReport, PATHS_SINCE } from './failure-words';
 
 const ENOUGH = 1_000_000;
 
@@ -108,7 +108,7 @@ describe('the report over live versions', () => {
         ['T>A; A>G:G; G~A; G~D; G!H'],
       ),
     ).toEqual([
-      'In this version, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.',
+      `Since ${PATHS_SINCE}, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.`,
       'So a run that ended as completed before can now end as failed. Nothing changes for a workflow that is not listed here.',
       '',
       'Change these first. A step reads what the failed step never gave, so it fails too:',
@@ -144,6 +144,31 @@ describe('the report over live versions', () => {
       'These could not be judged:',
       '  Workflow 11: no run of it can start, as it does not compile',
     ]);
+  });
+
+  it('says which steps an error output makes wait though nothing fails, and names a wire on from a shared handler once', () => {
+    const [waits, wires] = [
+      'These steps now also wait for a step that comes after a long wait:',
+      'These wires were ignored before and are followed now, on to the steps after them. Remove one you do not want:',
+    ];
+    const under = (heading: string, lines: string[]): string[] => {
+      const rest = lines.includes(heading) ? lines.slice(lines.indexOf(heading) + 1) : [];
+      return rest.slice(0, [...rest, ''].indexOf(''));
+    };
+    const late = report(['T>A; A>D; T>P:E; P>C; C!H; H>D']);
+    expect(under(waits, late)).toEqual([
+      '  Workflow 1: "Log" waits for "Alert", which comes after "Approve", also when nothing fails',
+    ]);
+    expect(under(wires, late)).toEqual(['  Workflow 1: "Alert" to "Log"']);
+    expect(under(waits, report(['T>P:E; P>A; A>D; P>C; C!H; H>D'], ['T>A; A>D; T>C; C!P:E; P>D']))).toEqual(
+      [],
+    );
+    const shared = report(['T>A; T>B; T>C; C>D; A!H; B!H; H>D']);
+    expect(under(wires, shared)).toEqual(['  Workflow 1: "Alert" to "Log"']);
+  });
+
+  it('says nothing of one that could not run before and can now', () => {
+    expect(report(['T>A; A>B; A!B'])).toEqual(['Nothing changes for your workflows.']);
   });
 
   it('says of a document that is no drawing that it could not be judged', () => {

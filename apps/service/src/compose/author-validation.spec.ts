@@ -1090,12 +1090,16 @@ describe('an error output wired to a step that is not its own', () => {
 
   it('is saved with a warning where it leads back to the loop the step is in, or leaves a step that has none', () => {
     const next = 'start>loop loop>send send>loop:0:error';
+    const back = (then: string) => [
+      'error_wire_not_followed',
+      'send',
+      `The error output of "send" leads back to the loop it is in, "loop", and that wire isn't followed. ${then}`,
+    ];
     expect(warned([...steps('send'), loop], next)).toEqual([
-      [
-        'error_wire_not_followed',
-        'send',
-        'The error output of "send" leads back to the loop it is in, "loop", and that wire isn\'t followed. To go on to the next item when "send" fails, remove its error output and set it to Continue.',
-      ],
+      back('To go on to the next item when "send" fails, remove its error output and set it to Continue.'),
+    ]);
+    expect(warned([...steps('send', 'fix'), loop], `${next} send>fix:0:error`)).toEqual([
+      back('Remove the wire: the loop goes on with its next item anyway.'),
     ]);
     const gate = node({
       id: 'gate',
@@ -1156,6 +1160,26 @@ describe('an error output wired to a step that is not its own', () => {
     expect(reads('{{pay.id ?? "none"}} {{fix.id}} {{pay.error.message}}')).toEqual([]);
     const beside = 'start>pay pay>ship pay>fix:0:error';
     expect(warned([says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')], beside)).toEqual([]);
+  });
+
+  it('is saved with a warning where a step then waits long though nothing fails', () => {
+    const approve = node({
+      id: 'ok',
+      name: 'ok',
+      node_type: 'orchestr:wait_for_event',
+      parameters: { topic: 'approval' },
+    });
+    const drawing = [...steps('get', 'log', 'pay', 'alert'), approve];
+    const beside = 'start>get get>log start>ok ok>pay pay>alert:0:error';
+    expect(warned(drawing, `${beside} alert>log`)).toEqual([
+      [
+        'waits_when_nothing_fails',
+        'log',
+        '"log" waits for "alert", which comes after "ok", also when nothing fails. To run "log" without that wait, lead the wire from "alert" to a copy of "log" instead.',
+      ],
+    ]);
+    expect(warned(drawing, beside)).toEqual([]);
+    expect(warned(drawing, `${beside} alert>log ok>log`)).toEqual([]);
   });
 
   it('is fine with steps of its own, also shared by steps beside each other, with a loop in them', () => {

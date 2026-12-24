@@ -10,6 +10,7 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { PATHS_SINCE } from '../src/compiler/failure-words';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -148,7 +149,7 @@ describe('what changed for error outputs (e2e, isolated DB)', () => {
     const before = await pointers();
     expect(before).toHaveLength(6);
     expect(await report()).toEqual([
-      'In this version, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.',
+      `Since ${PATHS_SINCE}, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.`,
       'So a run that ended as completed before can now end as failed. Nothing changes for a workflow that is not listed here.',
       '',
       'Change these first. A step reads what the failed step never gave, so it fails too:',

@@ -172,8 +172,8 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
     const RETRY = ' To try a step again, set its Retry on failure instead.';
     const LOOPS_BY_ITSELF =
       'Loop "loop" repeats its body by itself — leave the last step of the body unconnected.';
-    const nextItem = (step: string) =>
-      ` To go on to the next item when "${step}" fails, remove its error output and set it to Continue.`;
+    const unwired = (handler: string) =>
+      ` Loop "loop" repeats its body by itself — remove the wire from "${handler}" to it.`;
     const refusals: Array<[string, IRNode[], IREdge[], string, string]> = [
       [
         'in the main flow, leaving out the steps around it',
@@ -256,21 +256,21 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
           errEdge('b', 'fix'),
           edge('fix', 'loop'),
         ],
-        `The error output of "Send invoice" leads back to the loop it runs in: "Send invoice" → "fix" → "loop".${nextItem('Send invoice')}`,
+        `The error output of "Send invoice" leads back to the loop it runs in: "Send invoice" → "fix" → "loop".${unwired('fix')}`,
         'b',
       ],
       [
         'in the body of a loop right after the trigger, a handler wired back to the loop',
         [trigger, loopNode('loop'), act('a'), act('fix')],
         [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'fix'), edge('fix', 'loop')],
-        `The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "loop" → "a".${nextItem('a')}`,
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "loop" → "a".${unwired('fix')}`,
         'a',
       ],
       [
         'in a loop body, the handler of a handler wired back to the loop',
         [trigger, loopNode('loop'), act('a'), act('h1'), act('h2')],
         [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'h1'), errEdge('h1', 'h2'), edge('h2', 'loop')],
-        `The error output of "a" leads back to it, which makes a cycle: "a" → "h1" → "h2" → "loop" → "a".${nextItem('h1')}`,
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "h1" → "h2" → "loop" → "a".${unwired('h2')}`,
         'a',
       ],
       [
@@ -284,7 +284,7 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
           errEdge('b', 'h2'),
           edge('h2', 'loop'),
         ],
-        `The error output of "b" leads back to it, which makes a cycle: "b" → "h2" → "loop" → "a" → "b".${nextItem('b')}`,
+        `The error output of "b" leads back to it, which makes a cycle: "b" → "h2" → "loop" → "a" → "b".${unwired('h2')}`,
         'b',
       ],
       [

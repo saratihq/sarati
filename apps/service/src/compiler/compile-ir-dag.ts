@@ -380,8 +380,10 @@ function lastFailureOn(way: string[], errorEdges: IREdge[]): string | null {
   return failing.at(-1) ?? null;
 }
 
-function nextItemAdvice(failing: string, byId: Map<string, IRNode>): string {
-  return `To go on to the next item when ${wayText([failing], byId)} fails, remove its error output and set it to Continue.`;
+/** What to do about a way that ends with a handler's wire back to its loop. */
+function backToLoopAdvice(way: string[], byId: Map<string, IRNode>): string {
+  const [handler, loop] = way.slice(-2).map((id) => wayText([id], byId));
+  return `Loop ${loop} repeats its body by itself — remove the wire from ${handler} to it.`;
 }
 
 function assertNoCycle(nodes: IRNode[], mainEdges: IREdge[], byId: Map<string, IRNode>): void {
@@ -459,12 +461,12 @@ function assertNoFailureCycle(
     const intoBody = back.findIndex((from, i) =>
       bodyEdges.some((e) => e.source_node_id === from && e.target_node_id === back[i + 1]),
     );
-    const failing = intoBody === -1 ? null : lastFailureOn(back.slice(0, intoBody + 1), scopeErr);
+    const toLoop = back.slice(0, intoBody + 1);
     throw new DomainError(
       `The error output of ${wayText([srcId], byId)} leads back to it, which makes a cycle: ${wayText(back, byId)}. ` +
-        (failing === null
+        (lastFailureOn(toLoop, scopeErr) === null
           ? 'To try a step again, set its Retry on failure instead.'
-          : nextItemAdvice(failing, byId)),
+          : backToLoopAdvice(toLoop, byId)),
       400,
       { node_id: srcId },
     );
@@ -563,7 +565,7 @@ function buildScopedDag(
         if (failing !== null) {
           throw new DomainError(
             `The error output of ${wayText([failing], byId)} leads back to the loop it runs in: ${wayText(way.slice(way.indexOf(failing)), byId)}. ` +
-              nextItemAdvice(failing, byId),
+              backToLoopAdvice(way, byId),
             400,
             { node_id: failing },
           );

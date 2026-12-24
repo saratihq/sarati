@@ -16,9 +16,9 @@ import {
 import { childPlans } from '../runtime/event-wait';
 import { type FailedReading, failureReader } from '../runtime/failed-reads';
 import type { PathPart } from '../runtime/reference-grammar';
-import { OF_A_CALLED_RUN, PlanRoom } from '../runtime/plan-size';
+import { calledPlanRefusal, OF_A_CALLED_RUN, PlanRoom } from '../runtime/plan-size';
 import { ScopeRoutes } from '../runtime/scope-routes';
-import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag } from './compile-ir-dag';
+import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, type ErrorOutputs } from './compile-ir-dag';
 import { ignoredErrorWires } from './ignored-wires';
 import { writtenIn } from './ref-lint';
 
@@ -57,12 +57,22 @@ export interface LeftOutWire extends Wire {
   loop?: string;
   /** Which of its ends are an agent's tools. */
   tools?: string[];
+  /** Whether its source has another error output wire, which is followed. */
+  handled?: boolean;
+}
+
+/** A step that starts later in every run, also in one where nothing fails: it waits for `other`, which runs after a failure alone and stands behind the long wait `behind`. */
+export interface LateStep {
+  step: string;
+  other: string;
+  behind: string;
 }
 
 export interface FailureChanges {
   /** Why the drawing can't be run that way, so that it goes on as before; nothing else is told of it. */
   refused: string | null;
   changes: FailureChange[];
+  late: LateStep[];
   leftOut: LeftOutWire[];
 }
 
@@ -126,20 +136,15 @@ class Effort {
 }
 
 /**
- * What changed for `ir` as its error outputs became paths; null for one no run could be made of before.
+ * What changed for `ir` as its error outputs became paths; null for one no run can be made of, as before.
  * @throws {TooManyWays} when it takes looking at more than `most` steps, wires and names read, each counted for each failure and each way of a run it is looked at in.
  */
 export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | null {
-  const nothing: FailureChanges = { refused: null, changes: [], leftOut: [] };
+  const nothing: FailureChanges = { refused: null, changes: [], late: [], leftOut: [] };
   if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return nothing;
-  const before = compiledBefore(ir);
-  if (!before || before.tooLarge) return null;
-  let now: DagPlan;
-  try {
-    now = compileWorkflowIrDag(ir, undefined, new PlanRoom(OF_A_CALLED_RUN));
-  } catch (err) {
-    return { ...nothing, refused: errorMessage(err) };
-  }
+  const [before, now] = [planOf(ir, 'lanes'), planOf(ir, 'paths')];
+  if ('refused' in before) return 'refused' in now ? null : nothing;
+  if ('refused' in now) return { ...nothing, refused: now.refused };
   const effort = new Effort(most);
   const flow = new Flow(now, effort);
   const followed = flow.wires();
@@ -168,15 +173,19 @@ export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | n
     changes: changes.filter(
       (change) => change.ends || Object.values(change).some((v) => Array.isArray(v) && v.length > 0),
     ),
+    late: flow.late(),
     leftOut: leftOutOf(ir, flow, followed, ignored),
   };
 }
 
-function compiledBefore(ir: WorkflowIR): DagPlan | null {
+/** The plan a run of `ir` could start on or be called with, or why there is none. */
+function planOf(ir: WorkflowIR, errorOutputs: ErrorOutputs): DagPlan | { refused: string } {
   try {
-    return compileWorkflowIrDag(ir, undefined, new PlanRoom(OF_A_CALLED_RUN), 'lanes');
-  } catch {
-    return null;
+    const plan = compileWorkflowIrDag(ir, undefined, new PlanRoom(OF_A_CALLED_RUN), errorOutputs);
+    const refusal = calledPlanRefusal(plan);
+    return refusal ? { refused: refusal.message } : plan;
+  } catch (err) {
+    return { refused: errorMessage(err) };
   }
 }
 
@@ -192,11 +201,12 @@ function leads(reached: Reached, { source, port }: Guard): boolean {
   return node !== undefined && hasOutput(node, port);
 }
 
-function reachedIn({ nodes }: DagPlan): Reached {
+function reachedIn({ nodes }: DagPlan, whereNothingFails = false): Reached {
   const reached = new Map<string, DagNode>();
+  const isTaken = (guard: Guard): boolean =>
+    !(whereNothingFails && failureOf(guard.source) !== null) && leads(reached, guard);
   for (const node of nodes)
-    if (node.guards.length === 0 || node.guards.some((guard) => leads(reached, guard)))
-      reached.set(node.id, node);
+    if (node.guards.length === 0 || node.guards.some(isTaken)) reached.set(node.id, node);
   return reached;
 }
 
@@ -237,6 +247,14 @@ export function readsOfFailed(plan: DagPlan, most: number): ReadOfFailed[] {
   });
 }
 
+/**
+ * The steps of `plan` an error output makes wait in every run, its error outputs being paths.
+ * @throws {TooManyWays} as {@link failureChanges} does.
+ */
+export function stepsMadeLate(plan: DagPlan, most: number): LateStep[] {
+  return new Flow(plan, new Effort(most)).late();
+}
+
 /** The wires of an error output that no run of `plan` follows, its error outputs being paths. */
 export function wiresLeftOut(ir: WorkflowIR, plan: DagPlan): LeftOutWire[] {
   if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return [];
@@ -259,12 +277,14 @@ function leftOutOf(
   const onward = ignored
     .filter(({ from, failing }) => from !== failing)
     .map(({ from, to }) => ({ from, to, onError: false }));
+  const handled = new Set(drawn.flatMap((wire) => (isFollowed(followed, wire, true) ? [wire.from] : [])));
   const leftOut = new Map<string, LeftOutWire>();
   for (const { onError, ...wire } of [...drawn, ...onward]) {
     if (isFollowed(followed, wire, onError)) continue;
     const ends = [wire.from, wire.to].filter((end) => tools.has(end));
     const reason = ends.length > 0 ? { why: 'agent tool' as const, tools: ends } : flow.apart(wire, onError);
-    if (reason) leftOut.set(`${wire.from}>${wire.to}`, { ...wire, ...reason });
+    if (reason)
+      leftOut.set(`${wire.from}>${wire.to}`, { ...wire, ...reason, handled: handled.has(wire.from) });
   }
   return [...leftOut.values()];
 }
@@ -318,6 +338,42 @@ class Flow {
   /** The steps some run comes to. */
   steps(): string[] {
     return [...this.scopeOf].filter(([id, { reached }]) => reached.has(id)).map(([id]) => id);
+  }
+
+  /** The steps that wait for one a failure alone leads to, though they run where nothing fails too: each with a long wait of such a run it had no other reason to wait for. */
+  late(): LateStep[] {
+    return this.scopes.flatMap((scope) => (scope.reached.size > 0 ? this.lateIn(scope.plan) : []));
+  }
+
+  private lateIn(plan: DagPlan): LateStep[] {
+    const usual = reachedIn(plan, true);
+    const long = new Set([...usual.values()].filter((node) => waitsLong(node, true)).map(({ id }) => id));
+    if (long.size === 0) return [];
+    // The long waits each node ends after, its own among them.
+    const behind = new Map<string, ReadonlySet<string>>();
+    return plan.nodes.flatMap(({ id, guards }) => {
+      const sources = guards.map(({ source }) => ({
+        id: failureOf(source) ?? source,
+        afterFailure: failureOf(source) !== null || !usual.has(source),
+      }));
+      const waitsIn = (some: typeof sources): Set<string> => {
+        const all = new Set(some.flatMap((source) => [...(behind.get(source.id) ?? [])]));
+        this.effort.spend(1 + some.length + all.size);
+        return all;
+      };
+      const all = waitsIn(sources);
+      if (long.has(id)) all.add(id);
+      behind.set(id, all);
+      if (!usual.has(id)) return [];
+      const known = waitsIn(sources.filter(({ afterFailure }) => !afterFailure));
+      return sources
+        .filter(({ afterFailure }) => afterFailure)
+        .flatMap(({ id: other }) => {
+          const added = [...(behind.get(other) ?? [])].filter((wait) => !known.has(wait));
+          added.forEach((wait) => known.add(wait));
+          return added.slice(0, 1).map((wait) => ({ step: id, other, behind: wait }));
+        });
+    });
   }
 
   private nodeOf(id: string): DagNode | undefined {
@@ -738,7 +794,12 @@ function valuesOf(node: DagNode): unknown[] {
   }
 }
 
-const waitsLong = (node: DagNode): boolean =>
+// Whether `node` waits long, or a step inside it that runs also `whereNothingFails`.
+const waitsLong = (node: DagNode, whereNothingFails = false): boolean =>
   node.kind === 'waitForEvent' ||
   (node.kind === 'delay' && (node as DagDelayNode).ms > LONG_WAIT_MS) ||
-  childPlans(node).some(({ nodes }) => nodes.some(waitsLong));
+  childPlans(node).some((plan) =>
+    (whereNothingFails ? [...reachedIn(plan, true).values()] : plan.nodes).some((step) =>
+      waitsLong(step, whereNothingFails),
+    ),
+  );

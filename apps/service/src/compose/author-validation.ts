@@ -1,7 +1,7 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, toolInTheFlow } from '../compiler/compile-ir-dag';
-import { type ReadOfFailed, readsOfFailed, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
+import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
@@ -537,23 +537,40 @@ function handledInside({ nodes }: DagPlan, into = new Set<string>()): Set<string
 
 const MOST_FOR_A_SAVE = 500_000;
 
-/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave; none where a workflow has too many ways to run to say. */
-function failedReads(plan: DagPlan, nodes: DocNode[]): Told[] {
-  if (whyNotAsPaths(plan) !== undefined) return [];
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  let reads: ReadOfFailed[];
+function unlessTooMuch<T>(found: () => T[]): T[] {
   try {
-    reads = readsOfFailed(plan, MOST_FOR_A_SAVE);
+    return found();
   } catch (err) {
     if (err instanceof TooManyWays) return [];
     throw err;
   }
-  return reads.flatMap(({ failing, step, why }) =>
+}
+
+/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave; none where a workflow has too many ways to run to say. */
+function failedReads(plan: DagPlan, nodes: DocNode[]): Told[] {
+  if (whyNotAsPaths(plan) !== undefined) return [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return unlessTooMuch(() => readsOfFailed(plan, MOST_FOR_A_SAVE)).flatMap(({ failing, step, why }) =>
     warnAt(
       [byId.get(step)!],
       'reads_failed_step',
       () => `If "${stepName(byId.get(failing)!)}" fails, "${why.by}" fails too. ${why.message}`,
     ).map((warning): Told => [warning, [failing, why.withFallback]]),
+  );
+}
+
+/** Each step an error output makes wait for a long wait in every run, though nothing fails; none where a workflow is too large to say. */
+function lateSteps(plan: DagPlan, nodes: DocNode[]): Told[] {
+  if (whyNotAsPaths(plan) !== undefined) return [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  return unlessTooMuch(() => stepsMadeLate(plan, MOST_FOR_A_SAVE)).flatMap(({ step, other, behind }) =>
+    warnAt(
+      [byId.get(step)!],
+      'waits_when_nothing_fails',
+      () =>
+        `${named(step)} waits for ${named(other)}, which comes after ${named(behind)}, also when nothing fails. To run ${named(step)} without that wait, lead the wire from ${named(other)} to a copy of ${named(step)} instead.`,
+    ).map((warning): Told => [warning, [other, behind]]),
   );
 }
 
@@ -1049,6 +1066,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
           ...endsOnError(plan, nodes),
           ...wiresNotFollowed(ir, plan, nodes),
           ...failedReads(plan, nodes),
+          ...lateSteps(plan, nodes),
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),

@@ -1,11 +1,27 @@
 import { Logger } from '@nestjs/common';
+
+import type { WorkflowIR } from '../ir/models';
+import { type DagNode, type DagPlan, failureOf } from '../runtime/dag-plan';
+import { childPlans } from '../runtime/event-wait';
 import { drawingFor, sketch, soundDrawingFor } from '../runtime/failure-output.drawings.testkit';
 import { documentOf, seenIn, settingFor, type Setting } from '../runtime/failure-output.engine.testkit';
 import { faultsOf, loopAround, type Drawing } from '../runtime/failure-output.oracle.testkit';
 import { seeded } from '../runtime/random-dag-plan.testkit';
-import { failureChanges, type FailureChange } from './failure-changes';
+import { compileWorkflowIrDag } from './compile-ir-dag';
+import { failureChanges, type FailureChange, type FailureChanges } from './failure-changes';
 
 const ENOUGH = 1_000_000;
+
+/** What changed for a drawing a run could be made of before and can be now; null for any other. */
+function changesFor(ir: WorkflowIR): FailureChanges | null {
+  try {
+    compileWorkflowIrDag(ir, undefined, undefined, 'lanes');
+  } catch {
+    return null;
+  }
+  const report = failureChanges(ir, ENOUGH);
+  return report?.refused === null ? report : null;
+}
 
 const stepOf = (key: string): string => key.slice(key.lastIndexOf('/') + 1);
 
@@ -150,8 +166,8 @@ describe('what changes once error outputs are paths, over generated drawings', (
       const told = { more: 0, lost: 0 };
       for (let seed = 0; seed < seeds; seed++) {
         const drawing = drawingOf(seed);
-        const report = failureChanges(documentOf(drawing, settingFor(seed, drawing, 'nothing')), ENOUGH);
-        if (!report || report.refused !== null) continue;
+        const report = changesFor(documentOf(drawing, settingFor(seed, drawing, 'nothing')));
+        if (!report) continue;
         const loops = new Set(
           drawing.steps.filter(({ kind }) => kind === 'each' || kind === 'while').map(({ id }) => id),
         );
@@ -207,8 +223,8 @@ describe('what changes once error outputs are paths, over generated drawings', (
       const texts = readsOf(seed, drawing);
       const reads = (step: string): string | undefined => texts.get(step);
       const quiet: Setting = { ...settingFor(seed, drawing, 'nothing'), continues: () => false, reads };
-      const report = failureChanges(documentOf(drawing, quiet), ENOUGH);
-      if (!report || report.refused !== null) continue;
+      const report = changesFor(documentOf(drawing, quiet));
+      if (!report) continue;
       const said = new Map(
         report.changes.map((c) => [c.failing, new Set(c.fail.map(({ why }) => why.message))]),
       );
@@ -231,12 +247,72 @@ describe('what changes once error outputs are paths, over generated drawings', (
     expect(Math.min(...Object.values(heard))).toBeGreaterThan(10);
   }, 300_000);
 
+  it('names the steps that start later in a run where nothing fails, and no other', () => {
+    /** The long waits a run without a failure comes to before each step, by the plan it runs. */
+    const waitsBefore = (plan: DagPlan, usual?: ReadonlySet<string>): Map<string, Set<string>> => {
+      const [before, isLong] = [new Map<string, Set<string>>(), new Set<string>()];
+      const note = ({ nodes }: DagPlan): boolean => {
+        for (const node of nodes) {
+          const inner = bodiesOf(node).map(note).includes(true);
+          if ((inner || node.kind === 'waitForEvent') && (!usual || usual.has(node.id))) isLong.add(node.id);
+          const sources = node.guards.map(({ source }) => failureOf(source) ?? source);
+          const waits = sources.flatMap((id) => [...before.get(id)!, ...(isLong.has(id) ? [id] : [])]);
+          before.set(node.id, new Set(waits));
+        }
+        return nodes.some(({ id }) => isLong.has(id));
+      };
+      note(plan);
+      return before;
+    };
+    const bodiesOf = (node: DagNode): DagPlan[] =>
+      childPlans(node).filter((child) => !('onErrorBranch' in node) || child !== node.onErrorBranch);
+    /** A few steps, waits among them, each led to by one or two before it. */
+    const sideBySide = (seed: number): Drawing => {
+      const r = seeded(seed + 1);
+      const size = 4 + Math.floor(r() * 5);
+      const steps: Drawing['steps'][number][] = [{ id: 'T', kind: 'trigger' }];
+      const wires: Drawing['wires'][number][] = [];
+      for (let i = 1; i <= size; i++) {
+        const id = `n${i}`;
+        for (let n = r() < 0.6 ? 2 : 1; n > 0; n--) {
+          const from = steps[Math.floor(r() * steps.length)]!;
+          const output = from.kind === 'action' && r() < 0.4 ? 'error' : 'normal';
+          wires.push({ from: from.id, to: id, output, port: 0 });
+        }
+        steps.push({ id, kind: r() < 0.3 ? 'event' : 'action' });
+      }
+      return { steps, wires };
+    };
+    let told = 0;
+    for (let seed = 0; seed < 30_000; seed++) {
+      const drawing = seed % 3 > 0 ? sideBySide(seed) : drawingFor(seed, seed % 2 === 1);
+      const ir = documentOf(drawing, settingFor(seed, drawing, 'nothing'));
+      const report = changesFor(ir);
+      if (!report || !drawing.wires.some(({ output }) => output === 'error')) continue;
+      const today = waitsBefore(compileWorkflowIrDag(ir, undefined, undefined, 'lanes'));
+      const then = waitsBefore(compileWorkflowIrDag(ir), new Set(today.keys()));
+      const more = (id: string) => [...then.get(id)!].filter((wait) => !today.get(id)!.has(wait));
+      const late = [...today.keys()].filter((id) => more(id).length > 0);
+      const said = new Map(report.late.map(({ step, behind }) => [step, behind]));
+      const at = `seed ${seed}: ${sketch(drawing)}`;
+      for (const [step, behind] of said)
+        expect([at, step, more(step)]).toEqual([at, step, expect.arrayContaining([behind])]);
+      // One that only comes after a late step is late with it.
+      const first = late.filter(
+        (id) => !late.some((other) => other !== id && comesBefore(drawing, other, id)),
+      );
+      expect([at, first.filter((id) => !said.has(id))]).toEqual([at, []]);
+      told += said.size;
+    }
+    expect(told).toBeGreaterThan(20);
+  }, 120_000);
+
   it('names every wire of an error output that no run follows, and why', () => {
     const counted = { 'loop edge': 0, 'no error output': 0 };
     for (let seed = 0; seed < 6_000; seed++) {
       const drawing = drawingFor(seed, seed % 2 === 1);
-      const report = failureChanges(documentOf(drawing, settingFor(seed, drawing, 'nothing')), ENOUGH);
-      if (!report || report.refused !== null) continue;
+      const report = changesFor(documentOf(drawing, settingFor(seed, drawing, 'nothing')));
+      if (!report) continue;
       const tools = new Set(drawing.wires.filter((w) => w.output === 'tool').map((w) => w.to));
       const errors = drawing.wires.filter(
         (w) => w.output === 'error' && !tools.has(w.from) && !tools.has(w.to),

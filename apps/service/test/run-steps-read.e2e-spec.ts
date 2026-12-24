@@ -70,7 +70,7 @@ describe("reading a run's steps (e2e, DBOS on)", () => {
       if: 'Is it large?',
       hold: 'Hold on',
       pay: 'Take the payment',
-      'pay#error/tell': 'Tell the owner',
+      tell: 'Tell the owner',
     });
   });
 
