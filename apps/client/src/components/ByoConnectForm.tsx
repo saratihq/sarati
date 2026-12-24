@@ -12,6 +12,7 @@ import {
   shapeDirectCredential,
   type ByoApp,
 } from "@/lib/byoConnect";
+import { checkConnection } from "@/lib/checkConnection";
 import { accountLabel, activeConnections, appDisplayName } from "@/lib/connections";
 import { pointAt, retireReplaced } from "@/lib/replaceConnection";
 import { toast, type ToastKind } from "@/lib/toast";
@@ -207,7 +208,8 @@ interface Outcome {
 interface Saved {
   connection: Connection;
   entered: string;
-  works: boolean;
+  /** It works, or nobody can tell: either way the next one entered is another account. */
+  settled: boolean;
   outcome: Outcome;
 }
 
@@ -272,7 +274,7 @@ function AppCredentialForm({
   const [last, setLast] = useState<Saved | null>(null);
   const [notice, setNotice] = useState<Outcome | null>(null);
   // The next one saved here takes the place of one that isn't known to work, as with Reconnect.
-  const unsettled = last && !last.works ? last : null;
+  const unsettled = last && !last.settled ? last : null;
   const old = replaces ?? unsettled?.connection;
 
   const shown = useRef(false);
@@ -322,26 +324,28 @@ function AppCredentialForm({
     if (entered === last.entered) clear();
   }
 
-  /** `before` is the one it takes the place of; `named` where nobody was asked for a name: it gets that one's. */
-  const connected = async (connection: Connection, before?: Connection, named?: boolean) => {
+  /** `before` is the one it takes the place of; `named` where nobody was asked for a name: it gets that one's; `unchecked` says why nobody knows whether it works. */
+  const connected = async (connection: Connection, before?: Connection, { named = false, unchecked = "" } = {}) => {
     const stays = before ? await retireReplaced(before, connection.id, named) : null;
-    const title = `Connected ${app.name}`;
+    const title = unchecked ? `${app.name} is saved` : `Connected ${app.name}`;
+    const text = [unchecked, stays && `The old connection is still there. ${stays}`].filter(Boolean).join(" ");
     const outcome: Outcome = stays
-      ? { kind: "warning", title, text: `The old connection is still there. ${stays}`, about: before?.id }
-      : { kind: "success", title };
-    remember({ connection, entered, works: true, outcome });
+      ? { kind: "warning", title, text, about: before?.id }
+      : { kind: unchecked ? "info" : "success", title, text };
+    remember({ connection, entered, settled: true, outcome });
     clear();
     onReplaced();
   };
 
   // Says a pasted key works only once its app was asked. It is saved whatever the answer, except that one the app refuses never takes another's place.
   const settle = async (connection: Connection, before?: Connection) => {
-    const check = await api.testConnection(connection.id).catch((e: unknown) => {
+    const check = await checkConnection(connection.id).catch((e: unknown) => {
       if (api.isGone(e)) throw e;
       return null;
     });
     if (check?.ok) return connected(connection, before);
-    const saved = { connection, entered, works: false };
+    if (check?.unchecked) return connected(connection, before, { unchecked: check.detail });
+    const saved = { connection, entered, settled: false };
     if (check && check.status !== "active") {
       const removed = before && (await deleteConnection(connection.id).then(() => true, () => false));
       if (removed) return refuse(before, check.detail);
@@ -395,7 +399,7 @@ function AppCredentialForm({
     try {
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
-        await connected(outcome.connection, old, true);
+        await connected(outcome.connection, old, { named: true });
         onConnected();
       } else if (outcome.reason === "blocked") {
         say({ kind: "error", title: "Sign-in popup was blocked", text: "Allow popups for this site, then try again." });
@@ -429,7 +433,7 @@ function AppCredentialForm({
   const saveLabel = checksAgain ? "Check again" : "Connect";
   const savingLabel = checksAgain ? "Checking…" : "Connecting…";
 
-  const works = last?.works ? connections.find(({ id }) => id === last.connection.id) : undefined;
+  const works = last?.settled ? connections.find(({ id }) => id === last.connection.id) : undefined;
   const who = works && (works.display_name || (works.account && accountLabel(works.account)));
   const said = busy ? null : (notice ?? last?.outcome);
   const moot = said?.about !== undefined && !connections.some(({ id }) => id === said.about);
@@ -464,7 +468,7 @@ function AppCredentialForm({
         <Hint>
           {activeConnections([replaces]).length > 0
             ? `The new one is added beside ${pointAt(replaces)}, which works again.`
-            : `Once the new one works, it takes the place of ${pointAt(replaces)}.`}
+            : `Once the new one ${replaces.checkable === false ? "is saved" : "works"}, it takes the place of ${pointAt(replaces)}.`}
         </Hint>
       )}
 

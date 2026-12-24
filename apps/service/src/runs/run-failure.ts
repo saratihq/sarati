@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import { utcMinute } from '../common/utc-minute';
 import { recordedRunLimit, RUN_LIMIT_REACHED } from '../entitlements/run-limits';
 import { VARIABLES_NOT_SET } from '../environments/run-values';
 import { REFUSED_RUN_ERROR_PREFIX } from '../runtime/run-recorder.service';
@@ -52,11 +53,7 @@ export const GIVEN_UP_PREFIX = "This event couldn't start for ";
 
 /** The error of the run of an event that came at `receivedAt` and was given up `hours` later. */
 export function givenUpError(hours: number, receivedAt: Date): string {
-  const came = receivedAt
-    .toISOString()
-    .replace('T', ' ')
-    .replace(/:\d\d\.\d+Z$/, '');
-  return `${GIVEN_UP_PREFIX}${hours} ${hours === 1 ? 'hour' : 'hours'}. It came on ${came} UTC.`;
+  return `${GIVEN_UP_PREFIX}${hours} ${hours === 1 ? 'hour' : 'hours'}. It came on ${utcMinute(receivedAt)}.`;
 }
 
 const stepFailed = (step: FailedStep): string => `Step "${step.name}" failed`;

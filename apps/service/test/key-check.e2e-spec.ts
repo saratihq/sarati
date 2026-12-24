@@ -13,9 +13,15 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const REFUSED = 'The app refuses this key — connect again with a new one.';
 const UNCHECKED = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
-const STORED = 'The API key is stored and readable; it is verified with the provider when a step runs.';
+const NOT_ASKED = "We can't check this key. The first run will show whether it works.";
 
-type Listed = { id: string; status: string; status_reason: string | null; last_checked_at: string | null };
+type Listed = {
+  id: string;
+  status: string;
+  status_reason: string | null;
+  last_checked_at: string | null;
+  checkable: boolean;
+};
 
 /** A pasted key is asked about at its app: only a clear refusal marks the connection, and the key is always saved. */
 describe('the check of a pasted key (e2e, apps faked at their one request)', () => {
@@ -175,10 +181,40 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
     { provider: 'jira', credential: { username: 'a', password: 'b' }, why: 'its address is on the step' },
     { provider: 'hubspot', credential: { note: 'no key' }, why: 'no key is in it' },
     { provider: 'an-app-without-steps', credential: { value: 'key-7' }, why: 'we have no steps for it' },
-  ])('only says it is stored where $why', async ({ provider, credential }) => {
+  ])('never says a key works, nor that it was checked, where $why', async ({ provider, credential }) => {
     const id = await connect(provider, credential);
-    expect(await test(id)).toEqual({ ok: true, status: 'active', detail: STORED });
+    expect(await test(id)).toEqual({ unchecked: true, ok: false, status: 'active', detail: NOT_ASKED });
     expect(asked).toEqual([]);
+    expect(await listed(id)).toMatchObject({ status: 'active', status_reason: null, last_checked_at: null });
+  });
+
+  it('takes the mark off a key nobody can ask about once it can be read again', async () => {
+    const id = await connect('github', { value: 'key-20' });
+    await app
+      .get(DataSource)
+      .query(`UPDATE connections SET status = 'failed', status_reason = 'unreadable' WHERE id = $1`, [id]);
+    expect(await test(id)).toMatchObject({ unchecked: true, status: 'active' });
+    expect(await listed(id)).toMatchObject({ status: 'active', status_reason: null });
+  });
+
+  it.each([
+    { provider: 'hubspot', checkable: true, why: 'its app has a read for it' },
+    { provider: 'github', checkable: false, why: 'only a one-click account can be asked whose it is' },
+    { provider: 'openai', checkable: false, why: 'its app has no read for it' },
+    { provider: 'an-app-without-steps', checkable: false, why: 'we have no steps for it' },
+  ])('lists a key for $provider as checkable: $checkable, as $why', async ({ provider, checkable }) => {
+    const { body } = await http()
+      .post('/api/connections')
+      .send({ provider, credential: { value: 'key-21' } })
+      .expect(201);
+    expect(body).toMatchObject({ checkable });
+    expect(await listed(body.id)).toMatchObject({ checkable });
+  });
+
+  it('lists a key as checkable where a step of ours asks whose account it is', async () => {
+    const id = await connect('github', { value: 'key-22' });
+    await app.get(DataSource).query(`UPDATE connections SET provider = 'gmail' WHERE id = $1`, [id]);
+    expect(await listed(id)).toMatchObject({ checkable: true });
   });
 
   /** Puts `credential` in the place of the one kept for `id`, as an earlier release wrote it. */

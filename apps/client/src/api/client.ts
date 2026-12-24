@@ -2684,6 +2684,8 @@ export interface Connection {
   created_at?: string | null;
   /** Which account the provider says this is; null until it has answered. */
   account?: AccountIdentity | null;
+  /** False where a test would learn nothing: a pasted key of an app that can't be asked about it. */
+  checkable?: boolean;
   /** Of one made through the person's own OAuth app: that app without its secret, or `{}` when it can't be read. */
   oauth_client?: Partial<Omit<ByoOAuthClient, "client_secret">>;
 }
@@ -2830,6 +2832,8 @@ export async function deleteConnection(
 export interface ConnectionTestResult {
   /** Nothing was found wrong or left open; false beside an `active` status when the check didn't settle it. */
   ok: boolean;
+  /** Set where nobody could be asked about it, so `ok` is false though nothing is known to be wrong. */
+  unchecked?: true;
   /** The connection's (possibly updated) status after the probe. */
   status: string;
   /** Plain language: what broke, or how deep the check actually went. */

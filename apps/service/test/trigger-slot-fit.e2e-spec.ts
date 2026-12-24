@@ -936,6 +936,12 @@ const liveTrigger = async (
 };
 
 const RAILS: Rail[] = ['composio', 'polling', 'webhook'];
+// What Test answers for each rail's account: the polled one's app can't be asked.
+const ANSWER: Record<Rail, object> = {
+  composio: { ok: true },
+  polling: { ok: false, unchecked: true },
+  webhook: { ok: true },
+};
 const FAULTS: Fault[] = ['empty', 'inactive', 'wrong_app'];
 
 // The call each rail stands a trigger up with, and the stand-ups that can fail.
@@ -2715,14 +2721,14 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
   });
 
   describe('a change to an account reconciles the triggers listening as it, unasked', () => {
-    // Its owner's Test under Integrations: a token account's health check, or Composio's answer for a one-click one, finds it working.
-    const testedWorking = async (account: string): Promise<void> => {
+    // Its owner's Test under Integrations: the app or Composio says that it works, or it can't be asked, which takes an old mark off as well.
+    const tested = async (rail: Rail, account: string): Promise<void> => {
       const checked = await asA(http().post(`/api/connections/${account}/test`)).expect(200);
-      expect(checked.body).toMatchObject({ ok: true, status: 'active' });
+      expect(checked.body).toMatchObject({ status: 'active', ...ANSWER[rail] });
     };
 
     it.each(RAILS)(
-      'a live %s trigger is held when its account stops being active, and resumes when a test finds that account working again',
+      'a live %s trigger is held when its account stops being active, and resumes when a test takes the account’s mark off',
       async (rail) => {
         const { production, account, wf, live } = await liveTrigger(rail, 'status held');
         const calledUp = standUps();
@@ -2736,7 +2742,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           }),
         );
 
-        await testedWorking(account);
+        await tested(rail, account);
         await eventually(async () =>
           expect(await activation(wf, production)).toMatchObject({
             id: live.id,
@@ -2750,7 +2756,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     );
 
     it.each(RAILS)(
-      'a %s trigger held back by an account that is not active stands up when a test finds that account working again',
+      'a %s trigger held back by an account that is not active stands up when a test takes the account’s mark off',
       async (rail) => {
         const { app: appSlug, name, nodeType, props } = TRIGGERS[rail];
         const { org, production } = await workspace(`status stands up ${rail}`);
@@ -2761,7 +2767,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           last_error: LAST_ERROR.inactive('production', appSlug),
         });
 
-        await testedWorking(account!);
+        await tested(rail, account!);
         await eventually(async () =>
           expect(await activation(wf, production)).toMatchObject({
             connection_id: account,
@@ -3284,7 +3290,7 @@ describe('a change to an account reconciles the triggers listening as it through
       if (rail === 'composio') accountStatus.mockResolvedValueOnce('expired');
       const checked = await asA(http().post(`/api/connections/${account}/test`)).expect(200);
       if (rail === 'polling') {
-        expect(checked.body).toMatchObject({ ok: true });
+        expect(checked.body).toMatchObject(ANSWER.polling);
         await app.get(ConnectionsService).setStatus(account, 'expired', 'Access has expired');
       }
       await eventually(

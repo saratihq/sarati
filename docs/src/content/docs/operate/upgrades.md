@@ -484,6 +484,16 @@ lost unless the app sent it again. Now it waits for up to 24 hours and starts on
 counts for the [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed). The app is answered `202` for an
 event that waits. A **Webhook** step, a form and a chat still answer `429`.
 
+#### A key nobody could check is no longer called working
+
+This is about you if you paste keys for OpenAI, Claude, GitHub or another app that Sarati
+[can't ask about a key](/build/connections/#is-the-key-right). After you pasted one it said *Connected*, and **Test**
+said that the key was working, though nobody had asked the app. Now it says that the key is saved and that the first run
+shows whether it works, and **Test** is gone there. Your connections go on as before.
+
+A script that calls `POST /api/connections/<id>/test` gets `"ok": false` with `"unchecked": true` for such a key, where
+it got `"ok": true`. The `status` stays `active`.
+
 ### v0.2.41
 
 #### Unused one-click triggers at Composio are removed
