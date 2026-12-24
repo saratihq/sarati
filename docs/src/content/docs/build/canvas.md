@@ -32,6 +32,9 @@ Some steps belong to another one, and a wire from the trigger as well doesn't ch
 loop run only in its rounds, an agent's tools only when the agent calls them, and the steps of an error
 output only after that failure.
 
+With a loop inside another, a wire from the outer loop straight to a step of the inner one isn't
+followed: that step runs only in the inner loop's rounds. Saving warns you about it.
+
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
 

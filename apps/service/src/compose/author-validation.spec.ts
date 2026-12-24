@@ -1724,6 +1724,96 @@ describe('a wire from an output its step does not have', () => {
   });
 });
 
+describe('a wire of a loop to a step of a loop inside it', () => {
+  const FULL = '["a"]';
+  const each = (id: string, items = FULL) =>
+    node({ id, name: `Each ${id}`, node_type: 'orchestr:loop', parameters: { items } });
+  const until = (id: string) =>
+    node({
+      id,
+      name: `Each ${id}`,
+      node_type: 'orchestr:loop',
+      parameters: { mode: 'while', condition: { left: 'a', op: 'eq', right: 'b' }, max_iterations: 2 },
+    });
+  const said = (id: string) => node({ id, name: id, parameters: { texts: [`${id} ran`], separator: '' } });
+  const warned = (nodes: object[], edges: string) => {
+    const report = validateAuthoredIr(doc({ nodes, edges: wires(edges) }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings.map((w) => [w.code, w.node_id, w.message]);
+  };
+  const notFollowed = (loop: string, step: string, inner: string) => [
+    'wire_not_followed',
+    loop,
+    `The wire from "Each ${loop}" to "${step}" isn't followed: "${step}" is inside the loop "Each ${inner}", so only steps in that loop can lead to it. Remove the wire, or give "Each ${loop}" its own copy of "${step}".`,
+  ];
+
+  it('is warned about, to the first step inside or a later one, whatever kind of loop it is', () => {
+    const wired = 'order>line line>send order>send';
+    expect(warned([each('order'), each('line'), said('send')], wired)).toEqual([
+      notFollowed('order', 'send', 'line'),
+    ]);
+    expect(warned([each('order'), until('line'), said('send')], wired)).toEqual([
+      notFollowed('order', 'send', 'line'),
+    ]);
+    const later = 'order>line line>send send>log order>log';
+    expect(warned([each('order'), each('line'), said('send'), said('log')], later)).toEqual([
+      notFollowed('order', 'log', 'line'),
+    ]);
+  });
+
+  it('names the innermost loop the step is in, for every loop around it that has such a wire', () => {
+    const three = [each('shop'), each('order'), each('line'), said('send')];
+    expect(warned(three, 'shop>order order>line line>send shop>send order>send')).toEqual([
+      notFollowed('shop', 'send', 'line'),
+      notFollowed('order', 'send', 'line'),
+    ]);
+  });
+
+  it('is warned about where the loop inside stands on an error output', () => {
+    const nodes = [each('order'), said('pay'), each('line'), said('send')];
+    expect(warned(nodes, 'order>pay pay>line:0:error line>send order>send')).toEqual([
+      notFollowed('order', 'send', 'line'),
+    ]);
+  });
+
+  it('is never warned about where the step is the loop’s own, comes after it, or is the loop inside itself', () => {
+    const nodes = [each('order'), said('pay'), each('line'), said('send'), said('done')];
+    expect(warned(nodes, 'order>pay order>line pay>line line>send order>done:1')).toEqual([]);
+  });
+
+  it('is refused where it leaves the loop by its other output, and warned about as a tool wire where it is one', () => {
+    const nodes = [each('order'), each('line'), said('send')];
+    const after = doc({ nodes, edges: wires('order>line line>send order>send:1') });
+    expect(validateAuthoredIr(after, FACTS).errors).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('must not merge back into the main flow') }),
+    ]);
+    expect(warned(nodes, 'order>line line>send order>send:0:tool')).toEqual([
+      ['wire_not_followed', 'order', expect.stringContaining('The tool wire from "Each order" to "send"')],
+    ]);
+  });
+
+  it('is warned about because no run follows it: the step runs only in the rounds of the loop inside', async () => {
+    const ran = async (items: string): Promise<number> => {
+      let sent = 0;
+      const interpreter = new DagInterpreter({
+        key: 'spy',
+        runAction: ({ props }) => {
+          if (JSON.stringify(props).includes('send ran')) sent += 1;
+          return Promise.resolve({ output: {} });
+        },
+        enableTrigger: () => Promise.resolve(),
+        pollTrigger: () => Promise.resolve({ events: [], more: false }),
+        disableTrigger: () => Promise.resolve(),
+      });
+      const nodes = [each('order'), each('line', items), said('send')];
+      const ir = doc({ nodes, edges: wires('order>line line>send order>send') });
+      await interpreter.run(compileWorkflowIrDag(ir as unknown as WorkflowIR), { externalUserId: 'u' });
+      return sent;
+    };
+    expect(await Promise.all([ran('[]'), ran(FULL)])).toEqual([0, 1]);
+  });
+});
+
 describe('the warnings an edit brings', () => {
   const equals = (right: string) => ({ left: '{{trigger.kind}}', op: 'eq', right });
   const start = (type: string) => node({ id: 'start', name: 'Start', node_type: type, parameters: {} });

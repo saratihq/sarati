@@ -607,6 +607,41 @@ function wiresIntoTools(
   });
 }
 
+/** Each wire of a loop's body that leads to a step of a loop inside it, which only that loop's own steps lead to. */
+function wiresIntoInnerLoops(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const loopOf = innermostLoops(plan);
+  return edgesOf(ir).flatMap((edge) => {
+    const [loop, target] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
+    const inner = target && byId.get(loopOf.get(target.id) ?? '');
+    // Its other output can't lead there: the compiler refuses that.
+    if (loop?.node_type !== 'orchestr:loop' || edgePortType(edge) !== MAIN_PORT_TYPE) return [];
+    if (!inner || inner === loop) return [];
+    return wireWarning(
+      edge,
+      loop,
+      'wire_not_followed',
+      () =>
+        `The wire from "${stepName(loop)}" to "${stepName(target)}" isn't followed: "${stepName(target)}" is inside the loop "${stepName(inner)}", so only steps in that loop can lead to it. Remove the wire, or give "${stepName(loop)}" its own copy of "${stepName(target)}".`,
+    );
+  });
+}
+
+/** The loop each step inside one runs in, the innermost where it is in several. */
+function innermostLoops(plan: DagPlan): Map<string, string> {
+  const loops = new Map<string, string>();
+  const open: Array<[DagPlan, string | null]> = [[plan, null]];
+  for (let next = open.pop(); next; next = open.pop()) {
+    const [{ nodes }, loop] = next;
+    for (const node of nodes) {
+      if (loop !== null) loops.set(node.id, loop);
+      const inside = node.kind === 'forEach' || node.kind === 'while' ? node.id : loop;
+      for (const child of childPlans(node)) open.push([child, inside]);
+    }
+  }
+  return loops;
+}
+
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
 function toolsNotGiven(lost: LostTools[], nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -941,6 +976,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
           ...wiresIntoTools(ir, plan, lost, nodes),
+          ...wiresIntoInnerLoops(ir, plan, nodes),
           ...toolsNotGiven(lost, nodes),
           ...racingAnswers(ir, plan, nodes),
         ]
