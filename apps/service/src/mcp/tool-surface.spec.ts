@@ -155,6 +155,14 @@ describe('MCP tool surface', () => {
     expect(json).toContain('dry_run');
   });
 
+  /** A key may hold `run:dry` without `workflow:read`, so only the answer, which knows the key, can name the tool to poll with. */
+  it('never tells every caller to poll with a tool that some of them cannot see', () => {
+    const tool = byName.find((t) => t.name === TOUCHES_THE_WORLD);
+    const said = `${tool!.description} ${JSON.stringify(z.toJSONSchema(tool!.outputSchema, { io: 'output' }))}`;
+    expect(said).not.toContain('orchestr_get_run');
+    expect(said).toContain('poll_with');
+  });
+
   it('describes itself well enough for a model to choose it unprompted', () => {
     for (const tool of byName) {
       expect(tool.title.length).toBeGreaterThan(0);
