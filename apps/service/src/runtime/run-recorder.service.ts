@@ -37,6 +37,8 @@ const TRUNCATED_HEAD_CHARS = 2_000;
 const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
 // What a step reads as when a stop for a limit interrupted it.
 const STOPPED_STEP_ERROR = 'Stopped before it finished — the run reached a limit.';
+const CUT_OFF_STEP_ERROR =
+  'Cut off when the service restarted. The run then started over and ended without this step.';
 // A run a limit ended: final, so nothing it does afterwards rewrites it.
 const LIMIT_ENDED = `(status = 'error' AND starts_with(COALESCE(error, ''), '${RUN_LIMIT_PREFIX}'))`;
 // Ends a step's wait and leaves any claim on it for that wait's own resume to settle.
@@ -646,6 +648,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   }
 
   async runFinished(scopedRunId: string, outputs: unknown, error: string | null): Promise<void> {
+    await this.endCutOffSteps('runFinished', scopedRunId);
     // A cancel and a limit's end are final: nothing the run does after either may rewrite it as completed or failed.
     await this.write('runFinished', scopedRunId, [
       `UPDATE runtime_runs
@@ -657,6 +660,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   }
 
   async runUnwoundByCancel(scopedRunId: string, unwindError: string): Promise<void> {
+    await this.endCutOffSteps('runUnwoundByCancel', scopedRunId);
     await this.write('runUnwoundByCancel', scopedRunId, [
       `UPDATE runtime_runs
           SET status = 'cancelled', error = NULL, finished_at = COALESCE(finished_at, now()), ${CLEAR_SLOT}
@@ -830,6 +834,15 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       [scopedRunId],
     );
     return row?.outputs ?? {};
+  }
+
+  // Steps an earlier start left at work that a run which started over had no use for. They get no `finished_at`: when each ended is unknown, and UncleanEnds reads one as a round that ended by itself.
+  private async endCutOffSteps(op: string, scopedRunId: string): Promise<void> {
+    await this.write(op, scopedRunId, [
+      `UPDATE runtime_run_steps SET status = 'error', error = $2, continued = true, next_try_at = NULL
+        WHERE run_id = $1 AND status = 'running' AND begun_in IS DISTINCT FROM $3::bigint`,
+      [scopedRunId, CUT_OFF_STEP_ERROR, this.ends.thisStart],
+    ]);
   }
 
   private async clearWaits(op: string, scopedRunId: string): Promise<void> {
