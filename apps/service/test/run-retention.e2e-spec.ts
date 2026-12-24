@@ -400,11 +400,22 @@ describe('run retention (e2e, DBOS on)', () => {
     try {
       await holder.query('BEGIN');
       await holder.query(`SELECT 1 FROM runtime_runs WHERE id = $1 FOR NO KEY UPDATE`, [scoped('t7')]);
-      let timer: NodeJS.Timeout | undefined;
-      const waited = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('the pass waited on the held run')), 5_000);
-      });
-      const held = await Promise.race([prune(), waited]).finally(() => clearTimeout(timer));
+      const behind = await pidOf(holder);
+      let over = false;
+      const pass = prune().finally(() => (over = true));
+      pass.catch(() => undefined);
+      const neverWaits = async (): Promise<RetentionResult> => {
+        while (!over) {
+          const { rows } = await db().query<{ query: string }>(
+            `SELECT query FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`,
+            [behind],
+          );
+          if (rows.length > 0) throw new Error(`the pass waited on the held run: ${rows[0]!.query}`);
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        return pass;
+      };
+      const held = await neverWaits();
 
       expect(held).toMatchObject({ deleted: 0, skipped: 1 });
       expect(await statusOf('t7')).toBe('completed');
