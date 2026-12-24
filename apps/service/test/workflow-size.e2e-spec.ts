@@ -66,7 +66,7 @@ const keyed = (length: number): Doc =>
   say({ parameters: { texts: ['x'], separator: '', ['k'.repeat(length - 11)]: 1 } });
 const unset = (): Doc => say({ parameters: undefined });
 
-/** `sharing` steps after the trigger, each with its error output into one path of `path` steps. */
+/** `sharing` steps after the trigger, each with its error output into one path of `path` steps, which leads back to the second and so is copied for each. */
 const sharedPath = (sharing: number, path: number): Doc => {
   const from = Array.from({ length: sharing }, (_, i) => `a${i}`);
   const to = Array.from({ length: path }, (_, i) => `b${i}`);
@@ -79,6 +79,8 @@ const sharedPath = (sharing: number, path: number): Doc => {
       ...from.map((id) => irEdge('trigger', id)),
       ...from.map((id) => ({ ...irEdge(id, 'b0'), id: `${id}-error`, port_type: 'error' })),
       ...to.slice(1).map((id, i) => irEdge(to[i]!, id)),
+      irEdge('a0', 'a1'),
+      irEdge(to.at(-1)!, 'a1'),
     ],
   );
 };

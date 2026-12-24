@@ -15,6 +15,7 @@ import { AppModule } from '../src/app.module';
 import { AGENT_SCOPED_TO_OTHER_ORG, KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
 import { TEAM_SCOPES } from '../src/auth/scopes';
 import { configureApp } from '../src/bootstrap';
+import { compileForRun } from '../src/compiler/compile-for-run';
 import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
 import { pkceChallenge } from '../src/common/pkce';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
@@ -1095,7 +1096,7 @@ describe('domain invariants (the constitution)', () => {
     await http().delete(`/api/workflows/${wf}`).expect(200);
   }, 30_000);
 
-  it('invariant 12: error output routes the error lane, never both, as a distinct edge', () => {
+  it('invariant 12: error output routes the error lane, never both, as a distinct edge', async () => {
     const concat = (id: string, texts: string[]) => ({
       id,
       name: id,
@@ -1132,37 +1133,64 @@ describe('domain invariants (the constitution)', () => {
       metadata: {},
     };
 
-    // (a) The compiler lowers the error edge into boom.onErrorBranch — the handler leaves the main flow.
-    const plan = compileWorkflowIrDag(doc);
-    const boomNode = plan.nodes.find((n) => n.kind === 'action' && n.id === 'boom');
-    expect(boomNode?.kind === 'action' ? boomNode.onErrorBranch?.nodes.map((n) => n.id) : null).toEqual([
-      'handler',
-    ]);
-    expect(plan.nodes.map((n) => n.id)).toEqual(['boom', 'after']);
+    // (a) The compiler makes the error output a port of boom, which its handler waits for as any step waits for another.
+    const plan = compileForRun(doc);
+    const guardsOf = (id: string) => plan.nodes.find((n) => n.id === id)?.guards;
+    expect(guardsOf('handler')).toEqual([{ source: 'boom#error', port: 0 }]);
+    expect(guardsOf('after')).toEqual([{ source: 'boom', port: 0 }]);
 
-    // (b) The error lane runs IFF boom throws, in place of the main successor — never both.
-    return new DagInterpreter({
-      key: 'mock',
-      runAction: (input) =>
-        input.actionId === 'fault.throw'
-          ? Promise.reject(new Error('kaboom'))
-          : Promise.resolve({ output: 'ran' }),
-      enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve({ events: [], more: false }),
-      disableTrigger: () => Promise.resolve(),
-    })
-      .run(plan, { externalUserId: 'u' })
-      .then((result) => {
-        expect(result.outputs.handler).toBe('ran'); // error lane ran
-        expect(result.outputs.after).toBeUndefined(); // main successor skipped — never both
+    // (b) The error output is taken IFF boom throws, in place of the normal one — never both — and ends nothing else.
+    const run = (ir: WorkflowIR, throws = true) =>
+      new DagInterpreter({
+        key: 'mock',
+        runAction: (input) =>
+          input.actionId === 'fault.throw' && throws
+            ? Promise.reject(new Error('kaboom'))
+            : Promise.resolve({ output: 'ran' }),
+        enableTrigger: () => Promise.resolve(),
+        pollTrigger: () => Promise.resolve({ events: [], more: false }),
+        disableTrigger: () => Promise.resolve(),
+      }).run(compileForRun(ir), { externalUserId: 'u' });
+    const beside = {
+      ...doc,
+      nodes: [...doc.nodes, concat('beside', ['x']), concat('later', ['x']), concat('joined', ['x'])],
+      edges: [
+        ...doc.edges,
+        edge('e-later', 'beside', 'later', 'main'),
+        edge('e-in', 'boom', 'joined', 'main'),
+        edge('e-back', 'handler', 'joined', 'main'),
+      ],
+    };
+    const ran = async (ir: WorkflowIR, throws?: boolean) =>
+      Object.entries((await run(ir, throws)).outputs)
+        .filter(([, output]) => output === 'ran')
+        .map(([id]) => id)
+        .sort();
+    expect(await ran(doc)).toEqual(['handler']);
+    expect(await ran(doc, false)).toEqual(['after', 'boom']);
+    expect(await ran(beside)).toEqual(['beside', 'handler', 'joined', 'later']);
+    expect(await ran(beside, false)).toEqual(['after', 'beside', 'boom', 'joined', 'later']);
 
-        // (c) The edge key includes `port_type` (invariant #4), so main→error is a remove + add.
-        const mainOnly = { ...doc, edges: [edge('e', 'boom', 'handler', 'main')] };
-        const errOnly = { ...doc, edges: [edge('e', 'boom', 'handler', 'error')] };
-        const ops = computeDiff(mainOnly, errOnly).entries.map((x) => x.operation);
-        expect(ops).toContain('remove_edge');
-        expect(ops).toContain('add_edge');
-      });
+    // A version whose error outputs can't be paths, as one leads back to its step, keeps the rule before this one: the lane ends the run.
+    const back = {
+      ...doc,
+      nodes: [concat('first', ['x']), ...doc.nodes],
+      edges: [
+        ...doc.edges,
+        edge('e-first', 'first', 'boom', 'main'),
+        edge('e-back', 'handler', 'boom', 'main'),
+      ],
+    };
+    const lane = compileForRun(back).nodes.find((n) => n.id === 'boom');
+    expect(lane?.kind === 'action' ? lane.onErrorBranch?.nodes.map((n) => n.id) : null).toEqual(['handler']);
+    expect(await ran(back)).toEqual(['first', 'handler']);
+
+    // (c) The edge key includes `port_type` (invariant #4), so main→error is a remove + add.
+    const mainOnly = { ...doc, edges: [edge('e', 'boom', 'handler', 'main')] };
+    const errOnly = { ...doc, edges: [edge('e', 'boom', 'handler', 'error')] };
+    const ops = computeDiff(mainOnly, errOnly).entries.map((x) => x.operation);
+    expect(ops).toContain('remove_edge');
+    expect(ops).toContain('add_edge');
   });
 
   it("invariant 17: {{$account}} is the account the step RUNS AS — the environment slot's, not the author's — and an unknown one fails closed", async () => {

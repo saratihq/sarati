@@ -1,5 +1,5 @@
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForRun } from '../compiler/compile-for-run';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { RunResult } from '../runtime/run-plan';
@@ -149,7 +149,7 @@ async function answerOf(doc: WorkflowIR, trigger: Record<string, unknown>): Prom
         ? Promise.reject(new Error('boom'))
         : Promise.resolve({ output: props.item === undefined ? props.says : `${props.says} ${props.item}` }),
   } as unknown as ManagedIntegrationProvider;
-  const run = await new DagInterpreter(provider).run(compileWorkflowIrDag(doc), {
+  const run = await new DagInterpreter(provider).run(compileForRun(doc), {
     externalUserId: 'u',
     initialScope: { trigger },
   });
@@ -220,10 +220,29 @@ describe('extractChatReply — a workflow that ends in a loop', () => {
     expect(await answerOf(doc, { names, days: [] })).toEqual([{ inner: [] }, { inner: [] }]);
   });
 
-  it('answers with nothing when an error output inside it ended the run', async () => {
+  it('answers with what each round ended on where an error output inside it handled a failure', async () => {
+    const steps = [chat, each('loop'), says('boom'), says('sorry')];
+    const wires = [wire('chat', 'loop'), wire('loop', 'boom'), wire('boom', 'sorry', 0, 'error')];
+    expect(await answerOf(ir(steps, wires), { names })).toEqual([{ sorry: 'sorry' }, { sorry: 'sorry' }]);
+    const gate = node('gate', 'orchestr:if');
+    gate.parameters = { left: '{{item}}', op: 'eq', right: 'Ann' };
+    const some = [...wires.slice(0, 2), wire('boom', 'gate', 0, 'error'), wire('gate', 'sorry')];
+    expect(await answerOf(ir([...steps, gate], some), { names })).toEqual([
+      { sorry: 'sorry' },
+      { boom: expect.objectContaining({ __errored: true }) },
+    ]);
+  });
+
+  it('answers with nothing when an error output inside it ended the run, as the drawing can’t go on after it', async () => {
     const doc = ir(
-      [chat, each('loop'), says('boom'), says('sorry')],
-      [wire('chat', 'loop'), wire('loop', 'boom'), wire('boom', 'sorry', 0, 'error')],
+      [chat, each('loop'), says('look'), says('boom'), says('sorry')],
+      [
+        wire('chat', 'loop'),
+        wire('loop', 'look'),
+        wire('look', 'boom'),
+        wire('boom', 'sorry', 0, 'error'),
+        wire('sorry', 'boom'),
+      ],
     );
     expect(await answerOf(doc, { names })).toBeUndefined();
   });
@@ -303,7 +322,7 @@ describe('lastStepsRunTogether', () => {
     port_type,
   });
   const found = (nodes: IRNode[], edges: IREdge[]) =>
-    lastStepsRunTogether(compileWorkflowIrDag(ir([chat, ...nodes], edges)));
+    lastStepsRunTogether(compileForRun(ir([chat, ...nodes], edges)));
 
   it('names two that run side by side', () => {
     expect(found([node('save'), node('reply')], [on('chat', 'save'), on('chat', 'reply')])).toEqual([
@@ -426,7 +445,7 @@ describe('lastStepsRunTogether', () => {
       edges.push(on(`a${i}`, `m${i}`), on(`b${i}`, `m${i}`));
       last = `m${i}`;
     }
-    const plan = compileWorkflowIrDag(
+    const plan = compileForRun(
       ir([chat, ...steps, node('x'), node('y')], [...edges, on(last, 'x'), on(last, 'y')]),
     );
     expect(lastStepsRunTogether(plan)).toBeNull();

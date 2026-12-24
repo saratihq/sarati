@@ -46,8 +46,8 @@ async function* worldsOf(
         const asPaths = await seenIn(drawing, setting, 'paths');
         const then = new Set(asPaths.ran.map(stepOf));
         if (!then.has(failing) || (other !== null && !then.has(other))) continue;
-        const calm = await seenIn(drawing, { ...base, fails: (step) => step === other });
-        const today = await seenIn(drawing, setting);
+        const calm = await seenIn(drawing, { ...base, fails: (step) => step === other }, 'lanes');
+        const today = await seenIn(drawing, setting, 'lanes');
         // An IF of these drawings may ask for a round where there is none.
         if ([asPaths, today, calm].some(({ error }) => error?.includes('{{itemIndex}} points at'))) continue;
         yield {

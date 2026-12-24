@@ -1,7 +1,7 @@
 import { validateForSave } from '../compose/author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { failureChanges, TooManyWays } from './failure-changes';
-import { failureLines, failureNotes } from './failure-words';
+import { failureLines } from './failure-words';
 
 class Doc {
   private readonly nodes: IRNode[] = [];
@@ -183,7 +183,7 @@ const inARow = (count: number): WorkflowIR =>
     }),
   );
 
-describe('the effort of a note', () => {
+describe('the effort of the report', () => {
   it.each<[string, WorkflowIR, number]>([
     ['each step and each step beside it', inARow(100), 100 * 100],
     ['each wire, for each failing step', eachWiredToAllBefore(40), 40 * 40 * 20],
@@ -195,22 +195,6 @@ describe('the effort of a note', () => {
     ['each name read, for each loop around it', deepInLoops(30, 500), 30 * 500],
   ])('counts %s', (_, ir, looks) => {
     expect(() => failureChanges(ir, looks)).toThrow(TooManyWays);
-  });
-
-  it('is little enough for a hundred steps in a row, each with an error output whose handler reads it', () => {
-    const row = built((doc) =>
-      ids(100).forEach((id, i, all) => {
-        doc.step(`told-${id}`, { text: `{{${id}.ok}}` });
-        doc.failing(id, all[i - 1] ?? 't', {}, `told-${id}`);
-      }),
-    );
-    expect(failureNotes(row)).toHaveLength(100);
-  });
-
-  it('is too much for the largest documents, which then go live without a note', () => {
-    expect(failureNotes(allReadAll(60))).toHaveLength(60);
-    for (const shape of [allReadAll, eachAfterAllWaits, onePathNamesAll])
-      expect(failureNotes(shape(300))).toEqual([]);
   });
 });
 
@@ -259,40 +243,20 @@ describe('what is said of a large document', () => {
   });
 
   it.each<[string, WorkflowIR]>([
-    ['steps that fail then too', allReadAll(4)],
-    ['wires followed only then', wiredOnInALoop(2, 3)],
-    ['steps that wait then too', eachAfterAllWaits(3)],
-    ['steps that run then too', failingBeside(8)],
-    ['loops that go on then', waysPastALoopThatReads(1, 3)],
+    ['steps that fail now too', allReadAll(4)],
+    ['wires followed only now', wiredOnInALoop(2, 3)],
+    ['steps that wait now too', eachAfterAllWaits(3)],
+    ['steps that run now too', failingBeside(8)],
+    ['loops that go on now', waysPastALoopThatReads(1, 3)],
     ["an agent's tools", agentWithTools(3, 3)],
-  ])('holds only the start of each long name in the notes and the report on %s', (_, ir) => {
+  ])('holds only the start of each long name in the report on %s', (_, ir) => {
     for (const node of ir.nodes) node.name = `${node.id} ${'N'.repeat(9_000)}`;
-    const notes = failureNotes(ir).map(({ message }) => message);
     const lines = failureLines('Large', ir as unknown as Record<string, unknown>).flat();
-    expect(notes.length).toBeGreaterThan(0);
     expect(lines.length).toBeGreaterThan(0);
-    for (const said of [...notes, ...lines]) {
+    for (const said of lines) {
       expect(said).toMatch(/N{70,79}…/);
       expect(said.length).toBeLessThan(1_500);
     }
-  });
-
-  it('names the first five of the alternatives a step reads that failed', () => {
-    const [note] = failureNotes(
-      built((doc) => {
-        doc.failing('f', 't');
-        doc.step('r', {
-          text: `{{${ids(200)
-            .map((field) => `f.${field}`)
-            .join(' ?? ')}}}`,
-        });
-        doc.wire('f', 'r');
-        doc.wire('hf', 'r');
-      }),
-    );
-    expect(note!.message).toContain('it reads "s0" from "f" and "s1" from "f"');
-    expect(note!.message).toContain('"s4" from "f" and 195 more. Give it a fallback');
-    expect(note!.message.length).toBeLessThan(600);
   });
 
   it('is found in no time that grows with the square of the spaces in a reference', () => {

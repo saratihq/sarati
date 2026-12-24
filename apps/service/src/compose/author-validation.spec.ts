@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForRun } from '../compiler/compile-for-run';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagPlan } from '../runtime/dag-plan';
@@ -822,6 +822,9 @@ describe('the maximum size of a saved workflow', () => {
         edges: [
           ...ids.slice(0, sharing).map((id) => edge(id, lane[0]!, 'error')),
           ...lane.slice(1).map((id, i) => edge(lane[i]!, id)),
+          // Leading back, it is copied for each step that shares it.
+          edge(ids[0]!, ids[1]!),
+          edge(lane.at(-1)!, ids[1]!),
         ],
       });
     };
@@ -1050,10 +1053,10 @@ describe('an error output wired to a step that is not its own', () => {
     expect(report.errors).toEqual([]);
     return report.warnings.map((w) => [w.code, w.node_id, w.message]);
   };
-  const notCalled = (step: string, handler: string) => [
+  const notRun = (step: string, handler: string, why: string) => [
     'error_wire_not_followed',
     step,
-    `"${handler}" doesn't run when "${step}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${step}" a step of its own.`,
+    `"${handler}" doesn't run when "${step}" fails: ${why}`,
   ];
   const endsThere = (failing: string, handler: string, next: string) => [
     'error_wire_not_followed',
@@ -1063,25 +1066,59 @@ describe('an error output wired to a step that is not its own', () => {
 
   it('is saved with a warning where one handler is to serve a step in a loop and one outside it', () => {
     const wired = 'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error';
-    expect(warned([...steps('pay', 'send', 'alert'), loop], wired)).toEqual([notCalled('pay', 'alert')]);
+    expect(warned([...steps('pay', 'send', 'alert'), loop], wired)).toEqual([
+      notRun(
+        'pay',
+        'alert',
+        '"alert" is inside loop "loop", so only steps in that loop can lead to it. Give the error output of "pay" a step of its own.',
+      ),
+    ]);
     const outside = 'start>loop loop>send loop>report:1 send>report:0:error';
-    expect(warned([...steps('send', 'report'), loop], outside)).toEqual([notCalled('send', 'report')]);
+    expect(warned([...steps('send', 'report'), loop], outside)).toEqual([
+      notRun(
+        'send',
+        'report',
+        '"send" is inside loop "loop" and "report" is outside it. Give the loop its own copy of "report".',
+      ),
+    ]);
   });
 
-  it('is saved with a warning where a handler leads on to a step of the normal path or of a loop', () => {
-    const back = 'start>pay pay>ship pay>fix:0:error fix>ship';
-    expect(warned(steps('pay', 'ship', 'fix'), back)).toEqual([endsThere('pay', 'fix', 'ship')]);
-    const deeper = 'start>pay start>pack pack>ship pay>fix:0:error fix>tell tell>ship';
-    expect(warned(steps('pay', 'pack', 'ship', 'fix', 'tell'), deeper)).toEqual([
-      endsThere('pay', 'tell', 'ship'),
+  it('is saved with a warning where it leads back to the loop the step is in, or leaves a step that has none', () => {
+    const next = 'start>loop loop>send send>loop:0:error';
+    expect(warned([...steps('send'), loop], next)).toEqual([
+      [
+        'error_wire_not_followed',
+        'send',
+        'The error output of "send" leads back to the loop it is in, "loop", and that wire isn\'t followed. To go on to the next item when "send" fails, remove its error output and set it to Continue.',
+      ],
     ]);
+    const gate = node({
+      id: 'gate',
+      name: 'gate',
+      node_type: 'orchestr:if',
+      parameters: { left: 'a', op: 'eq', right: 'b' },
+    });
+    const none = 'start>gate gate>loop loop>send gate>send:0:error';
+    expect(warned([...steps('send'), loop, gate], none)).toEqual([
+      notRun('gate', 'send', '"gate" has no error output. Remove the wire to "send".'),
+    ]);
+  });
+
+  it('is fine where a handler leads on to a step of the normal path, in a loop too', () => {
+    const back = 'start>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned(steps('pay', 'ship', 'fix'), back)).toEqual([]);
+    const deeper = 'start>pay start>pack pack>ship pay>fix:0:error fix>tell tell>ship';
+    expect(warned(steps('pay', 'pack', 'ship', 'fix', 'tell'), deeper)).toEqual([]);
+    const inRound = 'start>loop loop>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned([...steps('pay', 'ship', 'fix'), loop], inRound)).toEqual([]);
+  });
+
+  it('is saved with a warning for such a wire too where the drawing ends a run once it has handled a failure', () => {
+    const back = 'start>look look>pay pay>fix:0:error fix>pay';
+    expect(warned(steps('look', 'pay', 'fix'), back)).toEqual([endsThere('pay', 'fix', 'pay')]);
     const shared = 'start>pay start>loop loop>send pay>fix:0:error send>mend:0:error fix>tell mend>tell';
     expect(warned([...steps('pay', 'send', 'fix', 'mend', 'tell'), loop], shared)).toEqual([
       endsThere('pay', 'fix', 'tell'),
-    ]);
-    const inRound = 'start>loop loop>pay pay>ship pay>fix:0:error fix>ship';
-    expect(warned([...steps('pay', 'ship', 'fix'), loop], inRound)).toEqual([
-      endsThere('pay', 'fix', 'ship'),
     ]);
   });
 
@@ -1172,7 +1209,7 @@ describe('a tool its agent is not given', () => {
         message: `"Agent" can't use "Send mail": ${why}. Give "Agent" its own copy.`,
       },
     ]);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([[]]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([[]]);
   });
 
   const own = `"Agent" can't use "Get price": ${step}. Give "Agent" its own copy.`;
@@ -1259,7 +1296,7 @@ describe('a tool its agent is not given', () => {
     const report = validateAuthoredIr(ir, FACTS);
     expect(report.errors).toEqual([]);
     expect(report.warnings.map((w) => [w.code, w.message])).toEqual(said.map((m) => ['tool_not_given', m]));
-    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+    const plan = compileForRun(ir as unknown as WorkflowIR);
     expect(given(plan)).toEqual([[]]);
     const steps = (scope: DagPlan): string[] =>
       scope.nodes.flatMap((one) => [one.id, ...childPlans(one).flatMap(steps)]);
@@ -1308,7 +1345,7 @@ describe('a tool its agent is not given', () => {
     const report = validateAuthoredIr(ir, FACTS);
     expect(report.errors).toEqual([]);
     expect(report.warnings.map((w) => w.message)).toEqual(said);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual(has);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual(has);
   });
 
   it('counts the tools that run without being asked where there are many', () => {
@@ -1354,7 +1391,7 @@ describe('a tool its agent is not given', () => {
   it('is not taken by a step in a loop that is no agent, whose tool wire no run follows', () => {
     const ir = drawn('start>price start>each each>log log>mail:0:tool price>agent:0:error agent>mail:0:tool');
     expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['wire_not_followed']);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
   });
 
   it.each([
@@ -1365,7 +1402,7 @@ describe('a tool its agent is not given', () => {
     expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.message)).toEqual([
       `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.`,
     ]);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([['Log', 'Get stock']]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([['Log', 'Get stock']]);
   });
 
   it.each([
@@ -1384,13 +1421,13 @@ describe('a tool its agent is not given', () => {
     [
       'its own, where two failures lead to it',
       'start>price price>stock price>agent:0:error stock>agent:0:error agent>mail:0:tool',
-      2,
+      1,
     ],
   ])('is not named where the agent has it: %s', (_, edges, places) => {
     const ir = drawn(edges);
     const report = validateAuthoredIr(ir, FACTS);
     expect([report.errors, report.warnings]).toEqual([[], []]);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual(
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual(
       Array.from({ length: places }, () => ['Send mail']),
     );
   });
@@ -1590,28 +1627,6 @@ describe('a step whose id is a name the run fills in', () => {
     }
     expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
   });
-
-  it('says what an error output will do otherwise after that, to who puts it live and not on a save', () => {
-    const ir = doc({
-      nodes: [start, node(), node({ id: 'trigger', name: 'Send mail' }), node({ id: 'log', name: 'Log' })],
-      edges: [link('start', 'say'), link('say', 'trigger', 'error'), link('start', 'log')],
-    });
-    const { warnings } = validateForSave(ir, FACTS);
-    expect(warnings.map(({ code }) => code)).toEqual(['reserved_node_id']);
-    expect(runVerdict(ir)).toEqual({
-      problem: null,
-      warnings: [
-        ...warnings,
-        {
-          code: 'error_output_changes',
-          node_id: 'say',
-          message: expect.stringMatching(
-            /^In a coming version "Log" also runs .* lead a wire from "[^"]*" to "Log"\.$/,
-          ),
-        },
-      ],
-    });
-  });
 });
 
 describe('a wire from an output its step does not have', () => {
@@ -1652,7 +1667,7 @@ describe('a wire from an output its step does not have', () => {
       disableTrigger: () => Promise.resolve(),
     });
     for (const kind of ['a', 'b', 'c']) {
-      const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+      const plan = compileForRun(ir as unknown as WorkflowIR);
       await interpreter.run(plan, { externalUserId: 'u', initialScope: { trigger: { kind } } });
     }
     return reached;
@@ -1707,8 +1722,8 @@ describe('a wire from an output its step does not have', () => {
       expect(warned(ir)).toEqual([
         'The tool wire from "Route" to "Tell sales" isn\'t followed: only an AI Agent has tools, so a run goes on as if it weren\'t there.',
       ]);
-      expect(compileWorkflowIrDag(ir as unknown as WorkflowIR)).toEqual(
-        compileWorkflowIrDag({ ...ir, edges: [] } as unknown as WorkflowIR),
+      expect(compileForRun(ir as unknown as WorkflowIR)).toEqual(
+        compileForRun({ ...ir, edges: [] } as unknown as WorkflowIR),
       );
       expect(await followed(ir)).toBe(true);
     },
@@ -1807,7 +1822,7 @@ describe('a wire of a loop to a step of a loop inside it', () => {
       });
       const nodes = [each('order'), each('line', items), said('send')];
       const ir = doc({ nodes, edges: wires('order>line line>send order>send') });
-      await interpreter.run(compileWorkflowIrDag(ir as unknown as WorkflowIR), { externalUserId: 'u' });
+      await interpreter.run(compileForRun(ir as unknown as WorkflowIR), { externalUserId: 'u' });
       return sent;
     };
     expect(await Promise.all([ran('[]'), ran(FULL)])).toEqual([0, 1]);

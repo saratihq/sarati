@@ -1,7 +1,8 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { compileForCall, compileForRun } from '../compiler/compile-for-run';
+import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
-import { failureNotes } from '../compiler/failure-words';
+import { wiresLeftOut } from '../compiler/failure-changes';
+import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../runtime/variable-rules';
@@ -14,7 +15,13 @@ import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
-import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
+import {
+  type DagDelayNode,
+  type DagPlan,
+  type DagWaitForEventNode,
+  failureOf,
+  type Guard,
+} from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
@@ -386,7 +393,7 @@ function checkEdges(
   }
 }
 
-/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. Only here is said what its error outputs will do otherwise in a coming version, to the person who puts it live: an agent told of it on a save would set about repairing it. A document others may call may be as large as a call of it, more than a run that is started. */
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
   workflowId?: string,
@@ -398,12 +405,7 @@ export function runVerdict(
   if (tooLarge) return { problem: tooLarge, warnings: [] };
   const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
-  const notes = failureNotes(ir as unknown as WorkflowIR, plan).map(({ step, message }) => ({
-    code: 'error_output_changes',
-    message,
-    node_id: step,
-  }));
-  return { problem: stuck || null, warnings: firstProblems([...warnings, ...notes]) };
+  return { problem: stuck || null, warnings: firstProblems(warnings) };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
@@ -473,7 +475,8 @@ function waitPast(limitMs: number, plan: DagPlan, decisions: boolean, start = 0)
   const always = new Set<string>();
   const routers = new Set(plan.nodes.filter(isRouter).map(({ id }) => id));
   for (const node of plan.nodes) {
-    const times = (guards: Guard[]): number[] => guards.map(({ source }) => leaves.get(source)!);
+    const times = (guards: Guard[]): number[] =>
+      guards.map(({ source }) => leaves.get(failureOf(source) ?? source)!);
     const certain = node.guards.filter(({ source }) => always.has(source));
     const root = node.guards.length === 0;
     if (root || certain.some(({ source }) => !routers.has(source))) always.add(node.id);
@@ -508,8 +511,25 @@ function wireWarning(
   return warnAt([source], code, message).map((warning) => [warning, wire]);
 }
 
-/** Each wire of an error output that leads to a step of the normal path or of another loop, which no run follows. */
+/** Each wire of an error output that crosses the edge of a loop or leaves a step that has none, which no run follows. */
 function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+  if (whyNotAsPaths(plan) !== undefined) return wiresOutOfLanes(ir, plan, nodes);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  // One into an agent's tool is told with every other wire into it.
+  const leftOut = wiresLeftOut(ir as unknown as WorkflowIR, plan).filter(({ why }) => why !== 'agent tool');
+  return leftOut.flatMap((left) => {
+    const { from, to, loop } = left;
+    const wire = { port_type: 'error', target_node_id: to };
+    return wireWarning(wire, byId.get(from)!, 'error_wire_not_followed', () => {
+      const reason = whyLeftOut(left, named);
+      return to === loop ? reason : `${named(to)} doesn't run when ${named(from)} fails: ${reason}`;
+    });
+  });
+}
+
+/** {@link wiresNotFollowed} of a version that keeps the rule before the one there is now: also each that leads to a step of the normal path. */
+function wiresOutOfLanes(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const ignored = ignoredErrorWires(ir as unknown as WorkflowIR, plan);
   const nameOf = (id: string): string => nodes.find((node) => node.id === id)?.name ?? id;
   return nodes.flatMap((node) =>

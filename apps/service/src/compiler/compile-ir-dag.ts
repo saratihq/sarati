@@ -122,15 +122,15 @@ export function isSwitchNode(node: IRNode): boolean {
  * @param enclosingWorkflowId Id of the workflow being compiled — a `orchestr:call_workflow` tool
  *   pointing at it is a hard error; undefined skips the check.
  * @param room What the plan may come to, past which it is refused before its copies are made; null for any size.
- * @param errorOutputs `paths` is what a coming version compiles to; until then only the report on it and tests ask for it.
+ * @param errorOutputs `lanes` is the rule before the one there is now, for a version `paths` refuses ({@link compileForRun}).
  */
 export function compileWorkflowIrDag(
   ir: WorkflowIR,
   enclosingWorkflowId?: string,
   room: PlanRoom | null = new PlanRoom(),
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs: ErrorOutputs = 'paths',
 ): DagPlan {
-  return compileFilling(ir, enclosingWorkflowId, room, undefined, errorOutputs);
+  return compileFilling(ir, enclosingWorkflowId, room, errorOutputs);
 }
 
 /** What an error output becomes: a plan of its own inside the step that fails, after which the run ends (`lanes`), or a path of the flow like any other. */
@@ -143,8 +143,8 @@ function compileFilling(
   ir: WorkflowIR,
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
+  errorOutputs: ErrorOutputs,
   seenBy?: FillerFor,
-  errorOutputs: ErrorOutputs = 'lanes',
 ): DagPlan {
   for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -227,17 +227,19 @@ export function valuesFilledIn(ir: {
   const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
   const nodes = records(ir.nodes) as IRNode[];
   let tooLarge = false;
-  try {
-    compileFilling(ir as WorkflowIR, undefined, new PlanRoom(), recorderFor);
-    return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
-  } catch (err) {
-    filled.clear();
-    tooLarge = err instanceof PlanTooLarge;
+  for (const errorOutputs of ['paths', 'lanes'] as const) {
+    try {
+      compileFilling(ir as WorkflowIR, undefined, new PlanRoom(), errorOutputs, recorderFor);
+      return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
+    } catch (err) {
+      filled.clear();
+      tooLarge = err instanceof PlanTooLarge;
+    }
   }
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
   const tools = new Set(toolEdges.map((e) => e.target_node_id));
-  const lowering = lowerOnce(recorderFor, undefined, null);
+  const lowering = lowerOnce(recorderFor, undefined, null, 'paths');
   return nodes.flatMap((node) => {
     // Nothing of these two is filled, and a Code step's text would be translated for nothing.
     if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values: [] }];
@@ -280,7 +282,7 @@ function lowerOnce(
   translatorFor: FillerFor,
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs: ErrorOutputs,
 ): Lowering {
   const steps = new Map<IRNode, DagNode>();
   const tools = new Map<IRNode, DagAgentTool>();

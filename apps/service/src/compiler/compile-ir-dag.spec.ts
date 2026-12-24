@@ -51,6 +51,9 @@ function loopNode(id: string, params: Record<string, unknown> = {}): IRNode {
 function switchNode(id: string, cases: Array<Record<string, unknown>>): IRNode {
   return { ...act(id), node_type: 'orchestr:switch', parameters: { cases } };
 }
+/** The plan of a run an earlier version started, and of a drawing whose error outputs can't be paths. */
+const asLanes = (drawn: WorkflowIR, room?: PlanRoom | null): DagPlan =>
+  compileWorkflowIrDag(drawn, undefined, room, 'lanes');
 function ir(nodes: IRNode[], edges: IREdge[]): WorkflowIR {
   return { version: '1', name: 'wf', description: '', nodes, edges, settings: emptySettings(), metadata: {} };
 }
@@ -134,9 +137,9 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
     assertGuardsPrecede(plan);
   });
 
-  it('peels an error output into a nested sub-DagPlan (the recursion)', () => {
+  it('peels an error output into a nested sub-DagPlan (the recursion) where it is no path', () => {
     // main → after (main flow) ; main → handler (error output)
-    const plan = compileWorkflowIrDag(
+    const plan = asLanes(
       ir([act('main'), act('after'), act('handler')], [edge('main', 'after'), errEdge('main', 'handler')]),
     );
     // The error lane is peeled OUT of the main flow…
@@ -407,10 +410,10 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
     expect(inner.body.nodes.map((n) => n.id)).toEqual(['leaf']);
   });
 
-  it('peels an error output INSIDE a forEach body (recursive peel; shared with while)', () => {
+  it('peels an error output INSIDE a forEach body (recursive peel; shared with while) where it is no path', () => {
     // loop --body(0)--> boom ; boom --error--> recover : the error lane lives inside the body,
     // and the body node set must follow the error edge to pull `recover` into boom's error lane.
-    const plan = compileWorkflowIrDag(
+    const plan = asLanes(
       ir(
         [loopNode('loop', { items: '{{seed.rows}}' }), act('boom'), act('recover')],
         [edge('loop', 'boom', 0), errEdge('boom', 'recover')],
@@ -527,9 +530,9 @@ describe('compileWorkflowIrDag — Loop while-mode', () => {
     expect(inner.body.nodes.map((n) => n.id)).toEqual(['leaf']);
   });
 
-  it('peels an error output INSIDE a while body (recursive peel through the while)', () => {
+  it('peels an error output INSIDE a while body (recursive peel through the while) where it is no path', () => {
     // loop --body(0)--> boom ; boom --error--> recover (the error lane lives inside the body)
-    const plan = compileWorkflowIrDag(
+    const plan = asLanes(
       ir(
         [whileLoop('loop'), act('boom'), act('recover')],
         [edge('loop', 'boom', 0), errEdge('boom', 'recover')],
@@ -807,7 +810,7 @@ describe('an error lane several steps share', () => {
     );
 
   it('is given to each step whole, as a copy nothing else holds', () => {
-    const [a, b] = compileWorkflowIrDag(shared()).nodes as DagActionNode[];
+    const [a, b] = asLanes(shared()).nodes as DagActionNode[];
     expect(a!.onErrorBranch!.nodes.map((n) => [n.id, n.guards])).toEqual([
       ['tell', []],
       ['log', [{ source: 'tell', port: 0 }]],
@@ -820,7 +823,7 @@ describe('an error lane several steps share', () => {
 
 describe('an error output compiled as a path', () => {
   const guardsOf = (nodes: IRNode[], edges: IREdge[]) => {
-    const { nodes: steps } = compileWorkflowIrDag(ir(nodes, edges), undefined, undefined, 'paths');
+    const { nodes: steps } = compileWorkflowIrDag(ir(nodes, edges));
     const loop = steps.find((n) => n.kind === 'forEach');
     return Object.fromEntries(
       [...steps, ...(loop?.body.nodes ?? [])].map((n) => [
@@ -839,7 +842,7 @@ describe('an error output compiled as a path', () => {
     });
   });
 
-  it('makes no plan where an agent is behind a tool its flow or its loop begins with, which today runs without its tools', () => {
+  it('makes no plan where an agent is behind a tool its flow or its loop begins with, which as lanes runs without its tools', () => {
     const drawings: Array<[shape: string, tool: string | null]> = [
       ['S>G:G; G~S; G~t', 'S'],
       ['S>K; K>G:G; G~S; G~t; G!h', 'S'],
@@ -852,8 +855,8 @@ describe('an error output compiled as a path', () => {
     for (const [shape, tool] of drawings) {
       const drawing = drawn(shape);
       const document = documentOf(drawing, settingFor(0, drawing, 'nothing'));
-      expect(() => compileWorkflowIrDag(document)).not.toThrow();
-      const asPaths = expect(() => compileWorkflowIrDag(document, undefined, undefined, 'paths'));
+      expect(() => asLanes(document)).not.toThrow();
+      const asPaths = expect(() => compileWorkflowIrDag(document));
       if (tool === null) asPaths.not.toThrow();
       else asPaths.toThrow(`Agent tool "${tool}" must be a dedicated node`);
     }
@@ -879,15 +882,17 @@ describe('an error output compiled as a path', () => {
 describe('a workflow too large for a run', () => {
   const row = (count: number, prefix: string): IRNode[] =>
     Array.from({ length: count }, (_, i) => act(`${prefix}${i}`));
-  /** `sharing` steps whose error outputs lead into one path of `path` steps, each wired to the `wires` after it, and `more` steps beside them. */
+  /** `sharing` steps whose error outputs lead into one path of `path` steps, each wired to the `wires` after it, and `more` steps beside them; its last leads back to the second of them, so it is no path. */
   const sharedPath = (sharing: number, path: number, { wires = 1, more = 0 } = {}): WorkflowIR => {
     const [from, to] = [row(sharing, 'a'), row(path, 'b')];
     const within = to.flatMap(({ id }, i) => to.slice(i + 1, i + 1 + wires).map((next) => edge(id, next.id)));
-    return ir([...from, ...to, ...row(more, 'c')], [...from.map(({ id }) => errEdge(id, 'b0')), ...within]);
+    const back = [edge('a0', 'a1'), edge(to.at(-1)!.id, 'a1')];
+    const errors = from.map(({ id }) => errEdge(id, 'b0'));
+    return ir([...from, ...to, ...row(more, 'c')], [...errors, ...within, ...back]);
   };
   const refusalOf = (drawn: WorkflowIR, room?: PlanRoom): Error | null => {
     try {
-      compileWorkflowIrDag(drawn, undefined, room);
+      asLanes(drawn, room);
       return null;
     } catch (err) {
       return err as Error;
@@ -896,10 +901,10 @@ describe('a workflow too large for a run', () => {
 
   it('is refused as its plan would be, at the same step', () => {
     const most = sharedPath(100, 99);
-    const plan = compileWorkflowIrDag(most);
+    const plan = asLanes(most);
     expect(planRefusal(plan)).toBeNull();
     for (const over of [sharedPath(100, 99, { more: 1 }), sharedPath(101, 99)]) {
-      const whole = compileWorkflowIrDag(over, undefined, null);
+      const whole = asLanes(over, null);
       expect(refusalOf(over)).toEqual(planRefusal(whole));
     }
   });
@@ -907,7 +912,7 @@ describe('a workflow too large for a run', () => {
   it('is refused for its wires alone where they come to more than a run stores', () => {
     const drawn = sharedPath(99, 99, { wires: 60 });
     expect(refusalOf(drawn)?.message).toContain('come to more than 4 MB');
-    const whole = compileWorkflowIrDag(drawn, undefined, null);
+    const whole = asLanes(drawn, null);
     expect(planRefusal(whole)?.message).toBe(refusalOf(drawn)?.message);
     expect(JSON.stringify(whole).length).toBeGreaterThan(MAX_PLAN_BYTES);
   });

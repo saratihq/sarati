@@ -20,18 +20,30 @@ const RESPOND_NODE_TYPE = 'orchestr:respond';
 export function extractChatReply(ir: WorkflowIR, result: RunResult): unknown {
   const answering = answeringNodeId(ir, result);
   if (answering === null) return null;
-  const loops = new Set(ir.nodes.filter(isLoopNode).map((n) => n.id));
-  return answerOfStep(answering, result.outputs[answering], loops, new Set(terminalLeafIds(ir)));
+  const errors = ir.edges.filter((e) => edgePortType(e) === 'error');
+  return answerOfStep(answering, result.outputs[answering], {
+    loops: new Set(ir.nodes.filter(isLoopNode).map((n) => n.id)),
+    endings: new Set(terminalLeafIds(ir)),
+    handlesOwn: new Set(errors.map((e) => e.source_node_id)),
+  });
+}
+
+interface Answering {
+  loops: ReadonlySet<string>;
+  endings: ReadonlySet<string>;
+  /** The steps with an error output. */
+  handlesOwn: ReadonlySet<string>;
 }
 
 /** A step's output as an answer: a loop's rounds keep only the steps they ended on, a loop inside one likewise. */
-function answerOfStep(id: string, output: unknown, loops: Set<string>, endings: Set<string>): unknown {
-  if (!loops.has(id) || !Array.isArray(output)) return output;
+function answerOfStep(id: string, output: unknown, flow: Answering): unknown {
+  if (!flow.loops.has(id) || !Array.isArray(output)) return output;
   return output.map((round: unknown) => {
-    const steps = Object.entries(isRecord(round) ? round : {}).filter(([step]) => endings.has(step));
-    return Object.fromEntries(
-      steps.map(([step, value]) => [step, answerOfStep(step, value, loops, endings)]),
-    );
+    const ended = Object.entries(isRecord(round) ? round : {}).filter(([step]) => flow.endings.has(step));
+    // A round goes on past a failure its step's error output handles, so it ended on that step only where nothing came after.
+    const past = ended.filter(([step, value]) => !flow.handlesOwn.has(step) || !isContinuedFailure(value));
+    const last = past.length > 0 ? past : ended;
+    return Object.fromEntries(last.map(([step, value]) => [step, answerOfStep(step, value, flow)]));
   });
 }
 

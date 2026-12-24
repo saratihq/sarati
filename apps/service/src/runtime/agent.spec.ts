@@ -481,8 +481,8 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       doc.nodes.push(node('handler', 'text.concat'));
       doc.edges.push(edge('agent', 'handler', 'error'));
       const result = await runs(doc, failing());
-      expect(Object.keys(result.outputs)).toEqual(expect.arrayContaining(['agent', 'handler']));
-      expect(result.outputs).not.toHaveProperty('reply');
+      expect(result.outputs.handler).toBeDefined();
+      expect(result.outputs.reply).toBeUndefined();
     });
 
     it('still answers with what it has when it runs out of steps', async () => {

@@ -1,5 +1,12 @@
 import { isRecord } from '../common/json-util';
-import { type DagForEachNode, type DagNode, type DagPlan, type DagWhileNode, isScopeStart } from './dag-plan';
+import {
+  type DagForEachNode,
+  type DagNode,
+  type DagPlan,
+  type DagWhileNode,
+  failureOf,
+  isScopeStart,
+} from './dag-plan';
 import { childPlans, planAncestors } from './event-wait';
 import { MAX_PLAN_STEPS } from './plan-size';
 import type { VariableValue } from './variable-rules';
@@ -124,9 +131,16 @@ export function whyStepFails(plan: DagPlan, id: string): string | null {
 export function neverFinishes(plan: DagPlan): boolean {
   // An error lane can end a run well before it gets there.
   if (hasErrorLane(plan)) return false;
+  const handled = new Set(plan.nodes.flatMap(({ guards }) => guards.map(({ source }) => failureOf(source))));
   const sure = new Set<string>();
+  // Those a failure that is handled may leave out.
+  const cuttable = new Set<string>();
   // A plan lists each step after the ones it follows.
   for (const { id, kind, guards } of plan.nodes) {
+    if (guards.some(({ source }) => handled.has(source) || cuttable.has(source))) {
+      cuttable.add(id);
+      continue;
+    }
     if (guards.length > 0 && !guards.some(({ source }) => sure.has(source))) continue;
     if (id === TRIGGER_NAME && FAILS.has(kind)) return true;
     if (isScopeStart(id) || (kind !== 'if' && kind !== 'switch')) sure.add(id);

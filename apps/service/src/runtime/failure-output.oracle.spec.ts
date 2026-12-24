@@ -14,30 +14,10 @@ import { faultsOf, storyOf, type Drawing, type Story } from './failure-output.or
 
 /**
  * The failure-output rule over drawings written by hand and generated ones: `failure-output.oracle.testkit.ts` says from the
- * drawing alone what must run, and the real compiler and engine are held to it. Rules today's engine breaks are `it.failing`.
+ * drawing alone what must run, and the real compiler and engine are held to it.
  */
 
 const SEEDS = 20_000;
-
-/** What today's compiler and engine do otherwise; each leaves this list with the change that makes it true. */
-const NOT_YET: ReadonlySet<string> = new Set([
-  'a handler that leads back into the flow',
-  'the same, leading back',
-  'a step wired from the trigger, with the failure led back',
-  'a step wired to an error output runs, whatever else failed',
-  'a handler that fails, with a handler of its own',
-  'the other rounds of a loop, and the steps after it',
-  'a failure led back inside a round',
-  'a failure before a loop',
-  'a While goes on to its next round',
-  'a loop inside a loop',
-  'an agent that fails',
-  'an agent and its handler share a tool',
-  'from inside a loop to a step outside it',
-  'one handler shared by a step in a loop and one outside',
-  'from outside into a loop',
-  'a tool wired into its own agent',
-]);
 
 const NOT_SHOWN = new Set(['if', 'switch', 'each', 'while']);
 
@@ -60,7 +40,7 @@ const toolsText = (tools: ReadonlyMap<string, string[]>): string =>
 async function disagreement(
   drawing: Drawing,
   setting: Setting,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs?: ErrorOutputs,
 ): Promise<string | null> {
   const story = storyOf(drawing, setting);
   const tell = (seen: string): string =>
@@ -91,7 +71,7 @@ function agentFails(setting: Setting, key: string): boolean {
 async function brokenOver(
   drawings: Iterable<[number, Drawing]>,
   failing: Failing,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs?: ErrorOutputs,
 ): Promise<string> {
   const broken: string[] = [];
   for (const [seed, drawing] of drawings) {
@@ -103,8 +83,8 @@ async function brokenOver(
   return `${broken.length} of the drawings differ, among them\n${shortest.join('\n')}`;
 }
 
-function* generated(): Iterable<[number, Drawing]> {
-  for (let seed = 0; seed < SEEDS; seed++) {
+function* generated(seeds = SEEDS): Iterable<[number, Drawing]> {
+  for (let seed = 0; seed < seeds; seed++) {
     yield [seed, soundDrawingFor(seed)];
     const other = drawingFor(seed, seed % 2 === 1);
     if (faultsOf(other).length === 0) yield [seed, other];
@@ -214,10 +194,15 @@ const FACTS: AuthoringFacts = {
   variables: new Set(),
 };
 
-/** Why this drawing can't be saved as a version; a second trigger, which is refused for itself, left out. */
-function refusals(drawing: Drawing): string[] {
-  const { errors } = validateForSave({ ...documentOf(drawing, settingFor(0, drawing, 'nothing')) }, FACTS);
-  return errors.filter((e) => e.code !== 'multiple_triggers').map((e) => `${e.code}: ${e.message}`);
+/** What saving refuses whatever a drawing's error outputs do: a second trigger, and what may not be a tool. */
+const OF_NO_CONCERN = /^(multiple_triggers|self_edge|tool_edge_ineligible_target)$/;
+
+/** What saving says of this drawing. */
+function saved(drawing: Drawing): { refused: string[]; warned: string[] } {
+  const document = { ...documentOf(drawing, settingFor(0, drawing, 'nothing')) };
+  const { errors, warnings } = validateForSave(document, FACTS);
+  const tell = (told: typeof errors): string[] => told.map(({ code, message }) => `${code}: ${message}`);
+  return { refused: tell(errors.filter(({ code }) => !OF_NO_CONCERN.test(code))), warned: tell(warnings) };
 }
 
 beforeAll(() => Logger.overrideLogger(false));
@@ -242,11 +227,34 @@ describe('failure output: what the rule says', () => {
   });
 });
 
-/** Generated drawings today's compiler takes; a drawing it refuses is a rule of its own below. */
-function* takenToday(): Iterable<[number, Drawing]> {
+const hasHandler = (drawing: Drawing): boolean => drawing.wires.some((w) => w.output === 'error');
+
+describe('failure output: what the engine does', () => {
+  it.each(['nothing', 'handled', 'anything'] as const)(
+    'runs every generated drawing as the rule says when %s fails',
+    async (failing) => {
+      expect(await brokenOver(generated(), failing)).toBe('');
+    },
+    120_000,
+  );
+
+  it.each(EXAMPLES)('%s: %s', async (_says, shape, fails) => {
+    const drawing = drawn(shape);
+    expect(await disagreement(drawing, exampleSetting(drawing, fails))).toBeNull();
+  });
+});
+
+/** Generated drawings that compile with each error output a plan of its own. */
+function* asLanes(taken: (drawing: Drawing) => boolean = () => true): Iterable<[number, Drawing]> {
   for (const [seed, drawing] of generated()) {
+    if (!taken(drawing)) continue;
     try {
-      compileWorkflowIrDag(documentOf(drawing, settingFor(seed, drawing, 'nothing')));
+      compileWorkflowIrDag(
+        documentOf(drawing, settingFor(seed, drawing, 'nothing')),
+        undefined,
+        undefined,
+        'lanes',
+      );
     } catch {
       continue;
     }
@@ -254,96 +262,55 @@ function* takenToday(): Iterable<[number, Drawing]> {
   }
 }
 
-const hasHandler = (drawing: Drawing): boolean => drawing.wires.some((w) => w.output === 'error');
+describe('the plan of a run an earlier version started, and of a drawing whose error outputs can’t be paths', () => {
+  const withoutHandler = (drawing: Drawing): boolean => !hasHandler(drawing);
 
-function* without(drawings: Iterable<[number, Drawing]>, unwanted: (drawing: Drawing) => boolean) {
-  for (const [seed, drawing] of drawings) if (!unwanted(drawing)) yield [seed, drawing] as [number, Drawing];
-}
-
-describe('failure output: what the engine does', () => {
   it('runs a drawing in which nothing fails as the rule says', async () => {
-    expect(await brokenOver(takenToday(), 'nothing')).toBe('');
+    expect(await brokenOver(asLanes(), 'nothing', 'lanes')).toBe('');
   }, 120_000);
 
   it('goes on after a step set to Continue, and hands a tool’s failure to its agent', async () => {
-    expect(await brokenOver(without(takenToday(), hasHandler), 'handled')).toBe('');
+    expect(await brokenOver(asLanes(withoutHandler), 'handled', 'lanes')).toBe('');
   }, 120_000);
 
   it('ends the run on a failure nobody handles, and runs nothing that waits for it', async () => {
-    expect(await brokenOver(without(takenToday(), hasHandler), 'anything')).toBe('');
+    expect(await brokenOver(asLanes(withoutHandler), 'anything', 'lanes')).toBe('');
   }, 120_000);
-
-  it.failing(
-    'runs what the rule says after a failure an error output handles',
-    async () => {
-      expect(await brokenOver(generated(), 'handled')).toBe('');
-    },
-    120_000,
-  );
-
-  it.failing(
-    'runs what the rule says when some failures are handled and others are not',
-    async () => {
-      expect(await brokenOver(generated(), 'anything')).toBe('');
-    },
-    120_000,
-  );
-
-  for (const [says, shape, fails] of EXAMPLES) {
-    (NOT_YET.has(says) ? it.failing : it)(`${says}: ${shape}`, async () => {
-      const drawing = drawn(shape);
-      expect(await disagreement(drawing, exampleSetting(drawing, fails))).toBeNull();
-    });
-  }
 });
 
-describe('failure output as paths: what the engine does', () => {
-  it.each(['nothing', 'handled', 'anything'] as const)(
-    'runs every generated drawing as the rule says when %s fails',
-    async (failing) => {
-      expect(await brokenOver(generated(), failing, 'paths')).toBe('');
-    },
-    120_000,
-  );
+describe('failure output: what saving says', () => {
+  const OF_AN_ERROR_OUTPUT = /^error_/;
+  /** Each takes several compiles. */
+  const FEWER = SEEDS / 4;
 
-  it.each(EXAMPLES)('%s: %s', async (_says, shape, fails) => {
-    const drawing = drawn(shape);
-    expect(await disagreement(drawing, exampleSetting(drawing, fails), 'paths')).toBeNull();
+  it('takes every drawing the rule finds nothing wrong with, and warns of none of its error outputs', () => {
+    const wrong: string[] = [];
+    for (const [seed, drawing] of generated(FEWER)) {
+      const { refused, warned } = saved(drawing);
+      const said = [...refused, ...warned.filter((words) => OF_AN_ERROR_OUTPUT.test(words))];
+      if (said.length > 0) wrong.push(`seed ${seed}: ${sketch(drawing)}: ${said.join(' ')}`);
+    }
+    expect(wrong.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+  }, 180_000);
+
+  it.each(REFUSED)('refuses %s, or says what it does instead: %s', (_says, shape) => {
+    const { refused, warned } = saved(drawn(shape));
+    expect([...refused, ...warned]).not.toEqual([]);
   });
-});
-
-describe('failure output: what may be saved', () => {
-  it.failing(
-    'takes every drawing the rule finds nothing wrong with',
-    () => {
-      const refused = [...generated()].filter(([, drawing]) => refusals(drawing).length > 0);
-      expect(
-        refused
-          .slice(0, 3)
-          .map(([seed, drawing]) => `${refused.length} refused, seed ${seed}: ${sketch(drawing)}`),
-      ).toEqual([]);
-    },
-    120_000,
-  );
-
-  for (const [says, shape] of REFUSED) {
-    (NOT_YET.has(says) ? it.failing : it)(`refuses ${says}: ${shape}`, () => {
-      expect(refusals(drawn(shape))).not.toEqual([]);
-    });
-  }
 
   it.failing(
-    'refuses every generated drawing with something wrong',
+    'says something of every generated drawing with something wrong',
     () => {
-      const taken: string[] = [];
-      for (let seed = 0; seed < SEEDS; seed++) {
+      const silent: string[] = [];
+      for (let seed = 0; seed < FEWER; seed++) {
         const drawing = drawingFor(seed, seed % 2 === 1);
         const faults = faultsOf(drawing);
-        if (faults.length > 0 && refusals(drawing).length === 0)
-          taken.push(`seed ${seed} (${faults[0]!.why}): ${sketch(drawing)}`);
+        const { refused, warned } = saved(drawing);
+        if (faults.length > 0 && refused.length + warned.length === 0)
+          silent.push(`seed ${seed} (${faults[0]!.why}): ${sketch(drawing)}`);
       }
-      expect(taken.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+      expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
     },
-    120_000,
+    180_000,
   );
 });
