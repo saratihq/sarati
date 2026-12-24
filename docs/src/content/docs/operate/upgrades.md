@@ -2739,6 +2739,10 @@ runs for `RUN_HISTORY_MAX_AGE_HOURS` after they finish (14 days unless you set i
 count and leaves connected accounts `active`, because the `FERNET_KEY` it already had still decrypts
 them.
 
+**Upgrading from v0.2.19 or earlier**, an approved review into a protected branch needs approving
+[once more](/version-control/reviews/#approve): since v0.2.20 an approval covers one exact version, and
+those given before name none.
+
 **Upgrading from v0.2.22 or earlier** starts every live trigger over once, as the upgraded service
 starts: webhooks registered with an app are deleted and registered again, subscriptions are renewed,
 polled triggers start from that moment, and schedules restart their interval. An item that arrives
