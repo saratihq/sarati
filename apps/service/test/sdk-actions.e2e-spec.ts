@@ -205,6 +205,20 @@ describe('SDK actions (e2e, isolated DB, stubbed Composio, mock auth)', () => {
     expect(typeof detail.body.authScheme.type).toBe('string');
     expect(detail.body.authScheme.type).not.toBe('none');
 
+    // The panel's model pickers read the offered models from here.
+    const served = async (type: string) =>
+      (await request(app.getHttpServer()).get(`/api/node-types/${type}`).expect(200)).body.parameters
+        .model as {
+        options: Array<{ value: unknown }>;
+      };
+    const [text, agent] = [await served('openai.generate_text'), await served('orchestr:agent')];
+    expect(text.options).toContainEqual({ label: 'gpt-6-luna', value: 'gpt-6-luna' });
+    expect(agent.options).toContainEqual({
+      label: 'gpt-6-luna',
+      value: { provider: 'openai', model: 'gpt-6-luna' },
+      group: 'OpenAI',
+    });
+
     // The BYO form reads each app's field hints off this list: Zendesk's username is `{email}/token`.
     const byo = await request(app.getHttpServer()).get('/api/node-types?engine=orchestr').expect(200);
     const zendesk = (byo.body.node_types as Array<{ type: string; authScheme?: unknown }>).find(
