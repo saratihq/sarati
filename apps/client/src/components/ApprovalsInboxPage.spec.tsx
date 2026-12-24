@@ -41,13 +41,42 @@ const wait = (over: Partial<api.WaitingRun>): api.WaitingRun => ({
 
 describe("ApprovalsInboxPage", () => {
   beforeEach(() => {
-    useApprovals.setState({ waiting: null, error: null });
+    useApprovals.setState({ waiting: null, error: null, outOfDate: false });
   });
 
   afterEach(() => {
     vi.useRealTimers();
     api.setActiveOrgId(null);
     clearLocalSession();
+  });
+
+  it.each([
+    ["an empty list", [], "Nothing waiting for approval."],
+    ["a list", [wait({})], "Purchase order"],
+  ])("says that %s may be out of date once a refresh fails, until one works", async (_, runs, shown) => {
+    listWaitingRuns.mockResolvedValue({ runs });
+    render(<ApprovalsInboxPage />);
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    listWaitingRuns.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    await act(() => useApprovals.getState().fetchWaiting());
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh the approvals, so this list may be out of date.");
+    expect(screen.getByText(shown)).toBeInTheDocument();
+
+    listWaitingRuns.mockResolvedValue({ runs });
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByRole("group", { name: "Approvals" })).toHaveFocus();
+  });
+
+  it("says only why when it never loaded", async () => {
+    listWaitingRuns.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    render(<ApprovalsInboxPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the Sarati server.");
+    await act(() => useApprovals.getState().fetchWaiting());
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText("Nothing waiting for approval.")).not.toBeInTheDocument();
   });
 
   it("lists each wait of a run parked on two at once, and a decision names the one step it answers", async () => {

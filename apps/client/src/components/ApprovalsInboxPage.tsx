@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronDown, ChevronRight, Inbox, User, X } from "lucide-react";
 import * as api from "@/api/client";
@@ -10,8 +10,10 @@ import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { useAuth } from "@/store/useAuth";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useApprovals, waitKeyOf } from "@/store/useApprovals";
 import { SaratiLoader } from "./SaratiLogo";
+import { InlineError } from "./ui/inline-error";
 import { RetryRegion } from "./ui/retry-region";
 
 const PAGE_POLL_MS = 10_000;
@@ -211,7 +213,10 @@ export default function ApprovalsInboxPage() {
   useDocumentTitle("Approvals");
   const waiting = useApprovals((s) => s.waiting);
   const error = useApprovals((s) => s.error);
+  const outOfDate = useApprovals((s) => s.outOfDate);
   const fetchWaiting = useApprovals((s) => s.fetchWaiting);
+  const list = useRef<HTMLDivElement>(null);
+  const handBack = useRetryHandBack(!outOfDate, () => list.current);
   const userId = useAuth((s) => s.user?.id ?? null);
   const [scope, setScope] = useState<"all" | "mine">("all");
 
@@ -277,35 +282,46 @@ export default function ApprovalsInboxPage() {
           </div>
         )}
 
+        {outOfDate && (
+          <div className="mb-4">
+            <InlineError
+              message="Couldn't refresh the approvals, so this list may be out of date."
+              retry={{ handBack, load: fetchWaiting }}
+            />
+          </div>
+        )}
+
         <RetryRegion error={waiting === null ? error : null} onRetry={fetchWaiting}>
-          {waiting === null ? (
-            <div className="flex items-center justify-center py-16">
-              <SaratiLoader size={32} />
-            </div>
-          ) : visible.length === 0 ? (
-            <div
-              className="rounded-xl py-12 text-center"
-              style={{
-                background: "var(--orchestr-surface-card)",
-                border: "1px solid var(--orchestr-line)",
-              }}
-            >
-              <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-                {waiting.length > 0 && scope === "mine" ? "None of the waiting approvals are yours." : "Nothing waiting for approval."}
-              </p>
-              <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {waiting.length > 0 && scope === "mine"
-                  ? "Switch to All to see the rest of the organization's approvals."
-                  : "A run's wait-for-event step lands here while it waits."}
-              </p>
-            </div>
-          ) : (
-            <ul className="list-none m-0 p-0 space-y-3">
-              {visible.map((run) => (
-                <WaitingRow key={waitKeyOf(run)} run={run} now={now} mine={isMine(run)} />
-              ))}
-            </ul>
-          )}
+          <div ref={list} role="group" aria-label="Approvals" className="rounded-xl">
+            {waiting === null ? (
+              <div className="flex items-center justify-center py-16">
+                <SaratiLoader size={32} />
+              </div>
+            ) : visible.length === 0 ? (
+              <div
+                className="rounded-xl py-12 text-center"
+                style={{
+                  background: "var(--orchestr-surface-card)",
+                  border: "1px solid var(--orchestr-line)",
+                }}
+              >
+                <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+                  {waiting.length > 0 && scope === "mine" ? "None of the waiting approvals are yours." : "Nothing waiting for approval."}
+                </p>
+                <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  {waiting.length > 0 && scope === "mine"
+                    ? "Switch to All to see the rest of the organization's approvals."
+                    : "A run's wait-for-event step lands here while it waits."}
+                </p>
+              </div>
+            ) : (
+              <ul className="list-none m-0 p-0 space-y-3">
+                {visible.map((run) => (
+                  <WaitingRow key={waitKeyOf(run)} run={run} now={now} mine={isMine(run)} />
+                ))}
+              </ul>
+            )}
+          </div>
         </RetryRegion>
       </div>
     </div>

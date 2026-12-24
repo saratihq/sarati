@@ -10,6 +10,8 @@ interface ApprovalsState {
   waiting: WaitingRun[] | null;
   /** Set only while there is nothing to show — a poll failure over a good list degrades quietly. */
   error: string | null;
+  /** Whether the last refresh failed, so the list shown may be out of date. */
+  outOfDate: boolean;
 
   /** Settles once the list is answered: one asked while another is on its way joins it. */
   fetchWaiting: () => Promise<void>;
@@ -38,16 +40,17 @@ let fetching: Promise<void> | null = null;
 export const useApprovals = create<ApprovalsState>((set) => ({
   waiting: null,
   error: null,
+  outOfDate: false,
 
   fetchWaiting: () => {
     fetching ??= api
       .listWaitingRuns()
       .then(({ runs }) => {
-        set({ waiting: runs.filter((r) => !suppressed.has(waitKeyOf(r))).sort(byWaitingSince), error: null });
+        set({ waiting: runs.filter((r) => !suppressed.has(waitKeyOf(r))).sort(byWaitingSince), error: null, outOfDate: false });
       })
       .catch((e: unknown) => {
         const message = e instanceof Error ? e.message : "Couldn't load approvals";
-        set((s) => ({ error: s.waiting === null ? message : s.error }));
+        set((s) => (s.waiting === null ? { error: message } : { outOfDate: true }));
       })
       .finally(() => {
         fetching = null;
