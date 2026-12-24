@@ -2322,6 +2322,8 @@ export interface RunStepInfo {
   /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
+  /** Whether the run went on after its error. */
+  continued?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */

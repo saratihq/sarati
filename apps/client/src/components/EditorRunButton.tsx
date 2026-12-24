@@ -19,6 +19,10 @@ const RUN_POLL_CAP_MS = 5 * 60_000;
 interface RunView {
   status: "running" | "waiting" | "completed" | "failed" | "cancelled" | "refused";
   dry: boolean;
+  /** The run in the workflow's history, once it is known to be there. */
+  recorded?: string;
+  /** The step whose failure ended it. */
+  failedStep?: string | null;
   /** What a waiting run waits for, as the service reports it. */
   waiting?: api.RunWaiting | null;
   outputs?: Record<string, unknown>;
@@ -49,7 +53,14 @@ const DRY_VIEW_META: Record<RunView["status"], { label: string; color: string }>
  * is one sync `runWorkflowIr` call, which stays open while the run is parked on a wait; `getRun` is
  * polled meanwhile so the panel can say so. A dry run never parks, so it is that call alone.
  */
-export default function EditorRunButton() {
+export default function EditorRunButton({
+  besidePanel = false,
+  onOpenStep,
+}: {
+  /** Whether a panel is open at the canvas's right edge: the result then stands beside it. */
+  besidePanel?: boolean;
+  onOpenStep?: (nodeId: string) => void;
+}) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowId = useWorkflow((s) => s.workflowId);
   const workspace = useWorkspace();
@@ -82,13 +93,15 @@ export default function EditorRunButton() {
         if (d.status === "waiting" || d.status === "running") {
           if (activeRun.current === runId) setView({ status: d.status, dry: false, waiting: d.waiting });
         } else if (d.status === "completed") {
-          settle(runId, { status: "completed", dry: false, outputs: d.outputs ?? undefined });
+          settle(runId, { status: "completed", dry: false, recorded: runId, outputs: d.outputs ?? undefined });
         } else if (d.status === "cancelled") {
-          settle(runId, { status: "cancelled", dry: false });
+          settle(runId, { status: "cancelled", dry: false, recorded: runId });
         } else if (d.status === "error") {
           settle(runId, {
             status: "failed",
             dry: false,
+            recorded: runId,
+            failedStep: d.steps.find((s) => s.status === "error" && !s.continued)?.node_id,
             outputs: d.outputs ?? undefined,
             error: d.error ?? "The run failed.",
           });
@@ -121,7 +134,7 @@ export default function EditorRunButton() {
         pins,
         dryRun: dry || undefined,
       });
-      settle(runId, { status: "completed", dry, outputs: res.outputs, trace: res.trace });
+      settle(runId, { status: "completed", dry, recorded: runId, outputs: res.outputs, trace: res.trace });
     } catch (e) {
       settle(runId, failedView(e, dry));
     }
@@ -133,11 +146,13 @@ export default function EditorRunButton() {
       ? `Fill ${missing.length} required field${missing.length !== 1 ? "s" : ""} before running`
       : undefined;
   const meta = view ? metaOf(view) : null;
-  const withheld = view?.dry ? withheldSteps(view.trace, workflowJson) : [];
+  const nameOf = stepNames(workflowJson);
+  const withheld = view?.dry ? withheldSteps(view.trace, nameOf) : [];
+  const failedStep = view?.failedStep && nameOf.has(view.failedStep) ? view.failedStep : null;
 
   return (
     // Below 1024 px the result hangs from the toolbar's row: the button is too far left to hold it.
-    <div className="lg:relative shrink-0 flex items-center gap-2">
+    <div className={`${besidePanel ? "" : "lg:relative"} shrink-0 flex items-center gap-2`}>
       {/* A draft never saved is in no workspace's list. */}
       {workspace.kind === "team" && workflowId && (
         <span className="hidden xl:block max-w-[260px] truncate text-[11px] mr-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -171,7 +186,9 @@ export default function EditorRunButton() {
 
       {open && view && meta && (
         <div
-          className="absolute right-0 top-full mt-2 w-[340px] max-w-[80vw] rounded-xl p-3 z-30 shadow-xl"
+          className={`absolute right-0 top-full mt-2 w-[340px] max-w-[80vw] rounded-xl p-3 z-30 shadow-xl ${
+            besidePanel ? "lg:right-[308px] lg:max-w-[calc(100%-308px)]" : ""
+          }`}
           style={{
             background: "var(--orchestr-surface-card)",
             border: "1px solid var(--orchestr-line)",
@@ -213,6 +230,19 @@ export default function EditorRunButton() {
               className="mt-2 p-2 rounded-lg text-[11px] leading-relaxed break-words"
               style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-ink)" }}
             >
+              {failedStep && (
+                <p className="m-0 mb-0.5">
+                  At the step{" "}
+                  <button
+                    type="button"
+                    onClick={() => onOpenStep?.(failedStep)}
+                    className="bg-transparent border-none p-0 cursor-pointer font-medium underline underline-offset-2 text-left"
+                    style={{ color: "inherit" }}
+                  >
+                    {nameOf.get(failedStep)}
+                  </button>
+                </p>
+              )}
               {view.error}
             </div>
           )}
@@ -248,7 +278,7 @@ export default function EditorRunButton() {
           {workflowId && view.status !== "running" && view.status !== "waiting" && view.status !== "refused" && (
             <p className="text-[11px] m-0 mt-2">
               <Link
-                href={`/workflows/${workflowId}/runs`}
+                href={`/workflows/${workflowId}/runs${view.recorded ? `?run=${view.recorded}` : ""}`}
                 className="hover:underline underline-offset-2"
                 style={{ color: "var(--orchestr-ink-subtle)" }}
               >
@@ -264,10 +294,13 @@ export default function EditorRunButton() {
 
 // A run its workspace had no room for was never recorded: it did not fail, and history holds nothing of it.
 function failedView(e: unknown, dry: boolean): RunView {
-  if (e instanceof api.ApiError && e.code === "run_cancelled") return { status: "cancelled", dry };
+  // What the service answers for a run it recorded.
+  const told = (e instanceof api.ApiError ? e.body : null) as { run_id?: string; failed_node_id?: string | null } | null | undefined;
+  const recorded = told?.run_id;
+  if (e instanceof api.ApiError && e.code === "run_cancelled") return { status: "cancelled", dry, recorded };
   const error = e instanceof Error ? e.message : "Run failed";
   if (e instanceof api.ApiError && e.code === "workspace_run_limit") return { status: "refused", dry, error };
-  return { status: "failed", dry, error };
+  return { status: "failed", dry, recorded, failedStep: told?.failed_node_id, error };
 }
 
 function metaOf(view: RunView): { label: string; color: string } {
@@ -275,17 +308,19 @@ function metaOf(view: RunView): { label: string; color: string } {
   return view.status === "waiting" ? { ...meta, label: waitingLabel(view.waiting) } : meta;
 }
 
-/** The steps a dry run did not carry out, in the order it reached them, each with what it did instead. */
-function withheldSteps(
-  trace: api.RunTraceEntry[] | undefined,
-  workflowJson: Record<string, unknown> | null,
-): Array<{ id: string; name: string; summary: string }> {
+/** The name of each step on the canvas, by its id. */
+function stepNames(workflowJson: Record<string, unknown> | null): Map<string, string> {
   const nodes = Array.isArray(workflowJson?.nodes)
     ? (workflowJson.nodes as Array<{ id?: unknown; name?: unknown }>)
     : [];
-  const nameOf = new Map(
-    nodes.map((n) => [String(n.id), typeof n.name === "string" && n.name ? n.name : String(n.id)]),
-  );
+  return new Map(nodes.map((n) => [String(n.id), typeof n.name === "string" && n.name ? n.name : String(n.id)]));
+}
+
+/** The steps a dry run did not carry out, in the order it reached them, each with what it did instead. */
+function withheldSteps(
+  trace: api.RunTraceEntry[] | undefined,
+  nameOf: Map<string, string>,
+): Array<{ id: string; name: string; summary: string }> {
   return (trace ?? []).flatMap((entry, i) => {
     const marker = dryRunMarkerOf(entry.output);
     if (!marker) return [];

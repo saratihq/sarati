@@ -266,7 +266,7 @@ export default function PreviewPanel({
             canUndo={canUndo}
             canRedo={canRedo}
           />
-          <EditorRunButton />
+          <EditorRunButton besidePanel={slotOpen} onOpenStep={openStep} />
           <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
             {catalogOpen ? "Close catalog" : "+ Add step"}
           </Button>
@@ -303,7 +303,7 @@ export default function PreviewPanel({
                   canUndo={canUndo}
                   canRedo={canRedo}
                 />
-                <EditorRunButton />
+                <EditorRunButton besidePanel={slotOpen} onOpenStep={openStep} />
                 <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
                   {catalogOpen ? "Close catalog" : "+ Add step"}
                 </Button>
