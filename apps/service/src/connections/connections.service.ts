@@ -8,7 +8,6 @@ import {
   checkKey,
   type DirectCredential,
   type FetchLike,
-  type KeyCheck,
   type KeyVerdict,
 } from '@sarati/actions-sdk';
 import { ILike, In, IsNull } from 'typeorm';
@@ -25,6 +24,7 @@ import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
 import { environmentPlace, type EnvironmentPlace } from './environment-place';
+import { checkable, keyCheckOf } from './key-check';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
 import {
   AccountInactiveError,
@@ -37,8 +37,7 @@ import {
 import { lockConnectionsForDelete, lockOrgForWrite } from '../orgs/org-row-lock';
 import type { PlatformKeyScope } from '../platform/platform-keys.service';
 import { toDirectCredential } from '../providers/direct-credential';
-import { accountProbeFor } from '../providers/account-probes';
-import { isSdkActionType, sdkAuthScheme } from '../providers/sdk-actions.registry';
+import { sdkAuthScheme } from '../providers/sdk-actions.registry';
 import { isAppSlug } from '../runtime/app-slug';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import {
@@ -72,18 +71,6 @@ const NOTE_KEY_UNCHECKED =
   "This key couldn't be checked, because the app gave no clear answer — test it again later.";
 /** What a test says of a key whose app has no read to ask about it. */
 const NOTE_KEY_NOT_ASKED = "We can't check this key. The first run will show whether it works.";
-
-/** The read that tells whether an app takes a key pasted for it, where it has one. */
-function keyCheckOf(provider: string): KeyCheck | undefined {
-  const scheme = sdkAuthScheme(provider);
-  return scheme && 'keyCheck' in scheme ? scheme.keyCheck : undefined;
-}
-/** Whether a test of a connection can learn anything: of its sign-in, or of its key, from a read made for it or from asking whose account it is. */
-function checkable(provider: string, authType: string): boolean {
-  if (authType === 'managed' || authType === 'oauth2' || keyCheckOf(provider)) return true;
-  const probe = accountProbeFor(provider);
-  return probe !== undefined && isSdkActionType(probe.actionId);
-}
 
 const noteKeyLimited = (provider: string): string => {
   const reads = keyCheckOf(provider)?.reads ?? 'the account it belongs to';

@@ -240,6 +240,26 @@ describe("EnvironmentsSettings: an account taken out of an environment", () => {
   });
 });
 
+describe("EnvironmentsSettings: an account whose key can't be checked", () => {
+  it.each([
+    ["another member's, as its slot tells", []],
+    ["one's own, as the list has it", [{ id: "c-1", provider: "mailchimp", display_name: null, auth_type: "token", status: "active", checkable: false }]],
+  ])("is called saved, not connected: %s", async (_whose, connections) => {
+    vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [{ app: "mailchimp", connection_id: "c-1", account_label: "News", owner_user_id: "u1", owner_label: "nina@e2e.local", status: "active", status_reason: null, checkable: false, connected_at: null }],
+        },
+      ],
+    });
+    render(<EnvironmentsSettings />);
+    expect(await screen.findByTitle("Saved — its key can't be checked")).toBeInTheDocument();
+    expect(screen.queryByTitle("Connected and active")).not.toBeInTheDocument();
+  });
+});
+
 describe("EnvironmentsSettings assign picker", () => {
   it("tells three accounts of one app apart by day and health, and asks about the one picked, not about the app twice", async () => {
     const airtable = (id: string, created_at: string, over: Partial<api.Connection> = {}) =>

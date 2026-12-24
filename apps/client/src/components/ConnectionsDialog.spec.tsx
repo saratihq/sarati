@@ -231,12 +231,16 @@ describe("ConnectionsDialog: a pasted key", () => {
   });
 
   it("offers no Test where its app can't be asked, unless it stopped working", async () => {
-    await open(row({ checkable: false }));
+    await open(row({ checkable: false, last_checked_at: "2026-12-20T12:00:00Z" }));
     expect(screen.queryByRole("button", { name: "Test Sales" })).not.toBeInTheDocument();
-    expect(screen.getByTitle("Connected — its key can't be checked")).toBeInTheDocument();
+    expect(screen.getByTitle("Saved — its key can't be checked")).toBeInTheDocument();
     cleanup();
-    await open(row({ checkable: false, status: "failed", status_reason: "It can no longer be read." }));
+    await open(row({ checkable: false, status: "failed", status_reason: "It can no longer be read.", last_checked_at: "2026-12-20T12:00:00Z" }));
     expect(screen.getByRole("button", { name: "Test Sales" })).toBeVisible();
+    expect(screen.getAllByTitle("It can no longer be read.")).toHaveLength(2);
+    cleanup();
+    await open(row({ last_checked_at: "2026-12-20T12:00:00Z" }));
+    expect(screen.getByTitle(/^Connected and active — checked .+ ago$/)).toBeInTheDocument();
   });
 
   it("is only called working once somebody was asked: about its sign-in, or whose account it is", async () => {

@@ -605,11 +605,10 @@ function ConnectionChip({
   onRename: (name: string) => Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
-  const { trouble: meta, dot, reason } = connectionHealth(connection);
+  const { trouble: meta, dot, says } = connectionHealth(connection);
   // A key nobody can ask about offers no Test, unless it has to be found readable again.
   const testable = connection.checkable !== false || meta !== null;
-  const fine = connection.checkable === false ? "Connected — its key can't be checked" : "Connected and active";
-  const checked = connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
+  const checked = connection.checkable !== false && connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
   return (
@@ -623,7 +622,7 @@ function ConnectionChip({
       <span className="inline-flex items-center gap-1.5 min-w-0">
         <span
           aria-hidden
-          title={`${reason ?? fine}${checked}${accountTitle}`}
+          title={`${says}${checked}${accountTitle}`}
           className="w-1.5 h-1.5 rounded-full shrink-0"
           style={{ background: dot }}
         />
@@ -649,7 +648,7 @@ function ConnectionChip({
       )}
       {meta && (
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-[10px] font-medium" style={{ color: meta.color }} title={`${reason}${checked}`}>
+          <span className="text-[10px] font-medium" style={{ color: meta.color }} title={`${says}${checked}`}>
             {meta.label}
           </span>
           <button

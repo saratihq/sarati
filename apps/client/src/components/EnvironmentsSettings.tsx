@@ -372,7 +372,7 @@ function AccountShown({
   unnamed?: string;
   owner?: string | null;
 }) {
-  const { trouble, dot, reason } = connectionHealth(connection);
+  const { trouble, dot, says } = connectionHealth(connection);
   const name = connectionName(connection) ?? unnamed;
   const details = connectionDetails(connection, pool);
   if (owner) details.push(connection.created_at ? `${details.pop()} by ${owner}` : owner);
@@ -380,7 +380,7 @@ function AccountShown({
     <>
       <span
         aria-hidden
-        title={reason ?? "Connected and active"}
+        title={says}
         className="w-1.5 h-1.5 rounded-full shrink-0"
         style={{ background: dot }}
       />

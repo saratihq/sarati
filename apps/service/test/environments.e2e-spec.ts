@@ -579,9 +579,15 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
         owner_label: 'env-owner-a@e2e.local',
         status: 'active',
         status_reason: 'Not checked yet.',
+        checkable: false,
         connected_at: connected.rows[0]!.created_at.toISOString(),
       },
     ]);
+    // A pasted Slack token can't be asked about; a sign-in can.
+    await db.query(`UPDATE connections SET auth_type = 'oauth2' WHERE id = $1`, [c1]);
+    const signedIn = (await listEnvs()).find((e) => e.id === stagingId)!;
+    expect(signedIn.slots).toEqual([expect.objectContaining({ connection_id: c1, checkable: true })]);
+    await db.query(`UPDATE connections SET auth_type = 'token' WHERE id = $1`, [c1]);
     // An imported connection may have no date: its slot is listed without one.
     await db.query(`UPDATE connections SET created_at = NULL WHERE id = $1`, [c1]);
     const dateless = (await listEnvs()).find((e) => e.id === stagingId)!;

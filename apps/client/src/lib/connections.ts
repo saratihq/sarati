@@ -88,6 +88,7 @@ export function connectionInSlot(slot: EnvironmentSlot, pool: Connection[] = [])
     auth_type: "",
     status: slot.status,
     status_reason: slot.status_reason,
+    checkable: slot.checkable,
     created_at: slot.connected_at,
   };
 }
@@ -116,13 +117,15 @@ const TROUBLE: Record<Trouble, { label: string; color: string; tint: string; hin
   },
 };
 
-/** How a connection's health reads everywhere: its dot's colour, its status word unless it is active, and why. */
-export function connectionHealth({ status, status_reason }: Pick<Connection, "status" | "status_reason">) {
+/** How a connection's health reads everywhere: its dot's colour and what that says, its status word unless it is active, and why. */
+export function connectionHealth({ status, status_reason, checkable }: Pick<Connection, "status" | "status_reason" | "checkable">) {
   const trouble = !status || status === "active" ? null : TROUBLE[status];
+  const reason = status_reason || trouble?.hint;
   return {
     trouble,
     dot: trouble?.color ?? (status_reason ? "var(--orchestr-warning)" : "var(--orchestr-success)"),
-    reason: status_reason || trouble?.hint,
+    reason,
+    says: reason ?? (checkable === false ? "Saved — its key can't be checked" : "Connected and active"),
   };
 }
 

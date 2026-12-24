@@ -18,6 +18,8 @@ export interface EnvironmentSlot {
   status: NonNullable<Connection["status"]>;
   /** As the pool list's: why it isn't active, or what its last check left open. */
   status_reason: string | null;
+  /** As the pool list's: false where nobody can say whether it works. */
+  checkable?: boolean;
   connected_at: string | null;
 }
 
