@@ -680,7 +680,7 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     expect(register).toHaveBeenCalledTimes(1);
 
     await act(async () => refuse(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" })));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This invite can't be used any more");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This invite can't be used with this address");
     expect(screen.getByRole("button", { name: "Create account & join" })).toHaveFocus();
     expect(screen.getByLabelText("Name")).toHaveAttribute("maxlength", "80");
   });
@@ -690,8 +690,8 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     renderJoin();
     await signUp();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("This invite can't be used any more");
-    expect(alert).toHaveTextContent("If this one just made your account, sign in with the password you chose. If not, ask whoever invited you for a new one.");
+    expect(alert).toHaveTextContent("This invite can't be used with this address");
+    expect(alert).toHaveTextContent("It may be for another address, already used, or expired. If it just made your account, sign in with the password you chose. If not, ask whoever invited you for a new one.");
     expect(screen.getByRole("link", { name: "Sign in instead" })).toHaveAttribute("href", "/login?redirect_url=%2Fjoin%2Finv-1");
   });
 
@@ -716,7 +716,7 @@ describe("AuthScreen: confirming a sign-up's address", () => {
 
     register.mockRejectedValueOnce(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" }));
     await user.click(screen.getByRole("button", { name: "Create account & join" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This invite can't be used any more");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This invite can't be used with this address");
     expect(screen.getByLabelText("Password")).not.toHaveAttribute("aria-invalid");
     expect(screen.getByText("Long enough.")).toBeInTheDocument();
   });
