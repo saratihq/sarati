@@ -217,6 +217,12 @@ export default function Dashboard() {
     return list;
   }, [workflows, filter, query]);
 
+  // Only the loaded pages can be searched here, so a search brings the rest before it says what there is.
+  const searching = filter !== "all" || query.trim() !== "";
+  useEffect(() => {
+    if (searching && dashboardHasMore && !dashboardLoadingMore && !moreFailed) void loadMoreWorkflows();
+  }, [searching, dashboardHasMore, dashboardLoadingMore, moreFailed, loadMoreWorkflows]);
+
   const filterChips: Chip<Filter>[] = [
     { value: "all", label: "All" },
     { value: "active", label: "Active" },
@@ -418,6 +424,7 @@ export default function Dashboard() {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search workflows…"
+                  aria-label="Search workflows"
                   className="w-full h-9 rounded-[10px] pl-9 pr-3 text-[13px] outline-none transition-colors"
                   style={{
                     background: "var(--orchestr-surface-raised)",
@@ -436,7 +443,7 @@ export default function Dashboard() {
             </div>
 
             {/* Grid */}
-            {filtered.length === 0 ? (
+            {filtered.length === 0 && !dashboardHasMore ? (
               <div className="flex flex-col items-center py-16 gap-3">
                 <p
                   className="text-sm m-0"
@@ -464,8 +471,8 @@ export default function Dashboard() {
                       key={wf.id}
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, scale: 0.96 }}
-                      transition={{ duration: 0.3, delay: i * 0.04 }}
+                      exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.1 } }}
+                      transition={{ duration: 0.3, delay: Math.min(i, 8) * 0.04 }}
                     >
                       <WorkflowCard workflow={wf} />
                     </motion.div>
@@ -476,25 +483,31 @@ export default function Dashboard() {
 
             {dashboardHasMore && (
               <RetryRegion
-                error={moreFailed ? "Couldn't load more workflows." : null}
+                error={!moreFailed ? null : searching ? "Couldn't look through the rest of your workflows." : "Couldn't load more workflows."}
                 onRetry={loadMoreWorkflows}
                 className="mt-8"
               >
-                <div className="flex flex-col items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    onClick={loadMoreWorkflows}
-                    disabled={dashboardLoadingMore}
-                  >
-                    {dashboardLoadingMore ? "Loading…" : "Load more"}
-                  </Button>
-                  <span
-                    className="text-xs"
-                    style={{ color: "var(--orchestr-ink-subtle)" }}
-                  >
-                    Showing {workflows.length} of {dashboardTotal}
-                  </span>
-                </div>
+                {searching ? (
+                  <p role="status" className="text-sm m-0 text-center" style={{ color: "var(--orchestr-ink-muted)" }}>
+                    Looking through all {dashboardTotal} workflows…
+                  </p>
+                ) : (
+                  <div className="flex flex-col items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      onClick={loadMoreWorkflows}
+                      disabled={dashboardLoadingMore}
+                    >
+                      {dashboardLoadingMore ? "Loading…" : "Load more"}
+                    </Button>
+                    <span
+                      className="text-xs"
+                      style={{ color: "var(--orchestr-ink-subtle)" }}
+                    >
+                      Showing {workflows.length} of {dashboardTotal}
+                    </span>
+                  </div>
+                )}
               </RetryRegion>
             )}
           </>

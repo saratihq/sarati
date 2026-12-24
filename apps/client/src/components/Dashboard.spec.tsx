@@ -359,3 +359,61 @@ describe("Dashboard when its list fails to load", () => {
     expect(listWorkflows).toHaveBeenLastCalledWith({ limit: 50, offset: 1 });
   });
 });
+
+describe("Searching the dashboard with more workflows than are loaded", () => {
+  const next = (names: string[], offset: number, total: number) => ({ ...page(names), total, offset, has_more: offset + names.length < total });
+  const search = () => screen.getByPlaceholderText("Search workflows…");
+  let answers: (() => void)[];
+
+  beforeEach(() => {
+    answers = [];
+    listWorkflows.mockImplementation((params) => {
+      const at = params?.offset ?? 0;
+      if (at === 0) return Promise.resolve(next(["Order sync"], 0, 3));
+      return new Promise((resolve) => answers.push(() => resolve(next([["Invoices"], ["Invoice totals"]][at - 1]!, at, 3))));
+    });
+  });
+
+  it("brings the rest, says so meanwhile, and only then what there is", async () => {
+    render(<Dashboard />);
+    await screen.findByText("Order sync");
+    expect(listWorkflows).toHaveBeenCalledTimes(1);
+    await userEvent.type(search(), "invoice t");
+
+    expect(screen.getByRole("status")).toHaveTextContent("Looking through all 3 workflows…");
+    expect(screen.queryByText(/No workflows match/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    await act(async () => answers[0]!());
+    await act(async () => answers[1]!());
+
+    expect(await screen.findByText("Invoice totals")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(listWorkflows.mock.calls.map(([params]) => params?.offset)).toEqual([0, 1, 2]);
+  });
+
+  it("says that nothing matches once all of them are there, for a filter as well", async () => {
+    render(<Dashboard />);
+    await screen.findByText("Order sync");
+    await userEvent.click(screen.getByRole("button", { name: "Paused" }));
+    await act(async () => answers[0]!());
+    expect(screen.queryByText(/No workflows match/)).toBeNull();
+    await act(async () => answers[1]!());
+
+    expect(await screen.findByText("No workflows match this filter.")).toBeInTheDocument();
+  });
+
+  it("stops at a page that fails, and goes on from it with Retry", async () => {
+    render(<Dashboard />);
+    await screen.findByText("Order sync");
+    listWorkflows.mockRejectedValueOnce(new api.ApiError("Internal server error", 500));
+    await userEvent.type(search(), "invoices");
+
+    await waitFor(() => expect(failure()).toHaveTextContent("Couldn't look through the rest of your workflows."));
+    expect(screen.queryByText(/No workflows match/)).toBeNull();
+    expect(listWorkflows).toHaveBeenCalledTimes(2);
+    await userEvent.click(retry());
+    await act(async () => answers[0]!());
+    await act(async () => answers[1]!());
+    expect(await screen.findByText("Invoices")).toBeInTheDocument();
+  });
+});
