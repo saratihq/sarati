@@ -23,6 +23,8 @@ export type ControlNodeParam = {
   default?: unknown;
   /** The only values it takes, as the editor's dropdown offers them. */
   options?: ReadonlyArray<{ label: string; value: string }>;
+  /** Read when the workflow is saved, so data from an earlier step can't fill it. */
+  literal?: true;
 };
 
 /** A runtime control construct's catalog schema — the single source both surfaces derive from. */
@@ -84,12 +86,13 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
       'Pauses the run for minutes, hours or days, then carries on. Use it for a reminder, or a follow-up three days later.',
     auth: 'none',
     parameters: {
-      amount: { type: 'number', description: 'How long to wait, e.g. 3', required: true },
+      amount: { type: 'number', description: 'How long to wait, e.g. 3', required: true, literal: true },
       unit: {
         type: 'string',
         description: 'One of: minutes, hours, days',
         required: true,
         options: ['minutes', 'hours', 'days'].map((value) => ({ label: value, value })),
+        literal: true,
       },
     },
   },
@@ -105,8 +108,14 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
         type: 'string',
         description: 'Event name the run waits for, e.g. manager_approval',
         required: true,
+        literal: true,
       },
-      timeout_ms: { type: 'number', description: 'How long to wait, in milliseconds', required: false },
+      timeout_ms: {
+        type: 'number',
+        description: 'How long to wait, in milliseconds',
+        required: false,
+        literal: true,
+      },
     },
   },
   {

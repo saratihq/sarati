@@ -92,6 +92,25 @@ describe('control-node schema parity — palette (node-types controller) vs comp
     },
   );
 
+  it('marks what a wait is saved with, which no step can fill', () => {
+    const literal = (type: string): string[] =>
+      Object.entries(CONTROL_NODE_SCHEMAS.find((s) => s.type === type)?.parameters ?? {})
+        .filter(([, param]) => param.literal)
+        .map(([name]) => name);
+    const filled = (type: string, parameters: Record<string, unknown>): RunNode =>
+      mapNode({ id: 'wait', name: 'Wait', node_type: type, parameters } as unknown as IRNode, () => 5);
+
+    expect(literal('orchestr:wait_for_duration')).toEqual(['amount', 'unit']);
+    expect(() => filled('orchestr:wait_for_duration', { amount: '{{a.n}}', unit: 'days' })).toThrow(
+      '"amount"',
+    );
+    expect(literal('orchestr:wait_for_event')).toEqual(['topic', 'timeout_ms']);
+    expect(filled('orchestr:wait_for_event', { topic: '{{a.id}}', timeout_ms: 7 })).toMatchObject({
+      topic: '{{a.id}}',
+      timeoutMs: 7,
+    });
+  });
+
   it('offers for a wait exactly the units a wait is saved with', () => {
     const unit = CONTROL_NODE_SCHEMAS.find((s) => s.type === 'orchestr:wait_for_duration')?.parameters.unit;
     const wait = (value: string): RunNode =>

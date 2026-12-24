@@ -4831,8 +4831,24 @@ export default function IrNodeInspector({
     const asTyped = typedJson?.key === key && irCanvasKey(typedJson.json) === irCanvasKey(value);
     return asTyped ? typedJson.text : JSON.stringify(value);
   };
+  /** Whether data from an earlier step can't fill the param: nothing then offers it any. */
+  const isLiteral = (key: string): boolean => schema?.parameters?.[key]?.literal === true;
+
   // The default control, the dropdown's degrade path, and the fx-mode widget.
   const textInputFor = (key: string, multiline = false) => {
+    if (isLiteral(key)) {
+      const text = shownText(key);
+      return (
+        <>
+          <input value={text} onChange={(e) => commit(key, e.target.value)} aria-label={key} className={FIELD_CLASS} style={FIELD_STYLE} />
+          {text.includes("{{") && (
+            <p className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+              Data from an earlier step can&apos;t be used here.
+            </p>
+          )}
+        </>
+      );
+    }
     return (
       <ReferenceTextInput
         value={shownText(key)}
@@ -4886,7 +4902,7 @@ export default function IrNodeInspector({
     return fxKeys[key] ?? value.includes("{{");
   };
   const fxCapable = (key: string): boolean =>
-    FX_KINDS.has(fieldKindFor(key)) && (upstream.length > 0 || fxActive(key));
+    FX_KINDS.has(fieldKindFor(key)) && ((upstream.length > 0 && !isLiteral(key)) || fxActive(key));
   const toggleFx = (key: string) => {
     const turningOn = !fxActive(key);
     if (!turningOn) {
@@ -5409,7 +5425,7 @@ export default function IrNodeInspector({
           </p>
         )}
         {/* Only explained when the {} button is actually on screen, i.e. when earlier steps exist. */}
-        {!isBroken && !isCode && upstream.length > 0 && (
+        {!isBroken && !isCode && upstream.length > 0 && !(keys.length > 0 && keys.every(isLiteral)) && (
           <p className="text-[10px] mt-2 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                 containing an HTML entity (swc #11568). */}

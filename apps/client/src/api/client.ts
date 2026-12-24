@@ -2549,6 +2549,8 @@ export interface NodeParamSchema {
   defaultValue?: unknown;
   /** Static dropdown choices, inlined by the catalog: `[{ label, value }]`. */
   options?: unknown[];
+  /** Read when the workflow is saved, so data from an earlier step can't fill it. */
+  literal?: boolean;
   /** Array element schema (catalog `items`) — sharpens the JSON textarea's example placeholder. */
   items?: { type?: string; enum?: unknown[] };
   /** Catalog-published numeric bounds; absent → the inspector falls back to a per-field default band. */

@@ -14,12 +14,13 @@ const WAIT = {
   name: "Wait",
   description: "Pauses the run.",
   parameters: {
-    amount: { type: "number", description: "How long to wait, e.g. 3", required: true },
+    amount: { type: "number", description: "How long to wait, e.g. 3", required: true, literal: true },
     unit: {
       type: "string",
       description: "One of: minutes, hours, days",
       required: true,
       options: ["minutes", "hours", "days"].map((value) => ({ label: value, value })),
+      literal: true,
     },
   },
 } as unknown as NodeTypeEntry;
@@ -64,5 +65,45 @@ describe("a wait's unit", () => {
     await open({ amount: 3, unit: "{{fetch.unit}}" });
     expect(screen.getByRole("textbox", { name: "unit" })).toHaveValue("{{fetch.unit}}");
     expect(saved()).toEqual({ amount: 3, unit: "{{fetch.unit}}" });
+  });
+});
+
+const EVENT = {
+  type: "orchestr:wait_for_event",
+  name: "Wait for event",
+  description: "Pauses the run.",
+  parameters: {
+    topic: { type: "string", description: "Event name the run waits for", required: true, literal: true },
+    timeout_ms: { type: "number", description: "How long to wait, in milliseconds", required: true, literal: true },
+  },
+} as unknown as NodeTypeEntry;
+
+describe("fields that data from an earlier step can't fill", () => {
+  const OFFER = /Insert data from an earlier step|Use an expression/;
+  const REFUSES = "Data from an earlier step can't be used here.";
+
+  it.each([
+    ["a wait", WAIT, { amount: 3, unit: "days" }],
+    ["a wait for an event", EVENT, { topic: "approval", timeout_ms: 1000 }],
+  ])("%s offers none, and doesn't explain how to insert it", async (_, entry, parameters) => {
+    await open(parameters, entry);
+    expect(screen.queryByRole("button", { name: OFFER })).not.toBeInTheDocument();
+    expect(screen.queryByText(/button on a field to insert an/)).not.toBeInTheDocument();
+    expect(screen.queryByText(REFUSES)).not.toBeInTheDocument();
+  });
+
+  it("says so under a reference that is there already, and leads back to a number", async () => {
+    await open({ amount: "{{fetch.days}}", unit: "days" });
+    expect(screen.getByRole("textbox", { name: "amount" })).toHaveValue("{{fetch.days}}");
+    expect(screen.getByText(REFUSES)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Use a fixed value for amount" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "amount" }), { target: { value: "2" } });
+    expect(saved()).toEqual({ amount: 2, unit: "days" });
+  });
+
+  it("offers it on every other step's fields", async () => {
+    await open({ text: "Hi" }, { type: "slack.post", name: "Post", description: "Pauses the run.", parameters: { text: { type: "string" } } } as unknown as NodeTypeEntry);
+    expect(screen.getByRole("button", { name: OFFER })).toBeInTheDocument();
+    expect(screen.getByText(/button on a field to insert an/)).toBeInTheDocument();
   });
 });
