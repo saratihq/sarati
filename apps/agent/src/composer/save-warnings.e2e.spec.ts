@@ -409,7 +409,8 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
           ...more,
         ],
       }) as unknown as WorkflowIR;
-    const lost = '"Agent" can\'t use "Send mail": it is a step of the flow too. Give "Agent" its own copy.';
+    const lost =
+      '"Agent" can\'t use "Send mail": it is a step of the flow too. Give "Agent" its own copy. Until then a run ends once an error output has handled a failure.';
 
     const asTool = { op: 'connect', source_node_id: 'agent', target_node_id: 'mail', port_type: 'tool' };
     expect((await turn(drawn(), [asTool])).said).toBe(`Done. ${lost}`);

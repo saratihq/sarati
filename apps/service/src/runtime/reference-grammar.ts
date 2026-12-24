@@ -158,9 +158,12 @@ function namesStep(text: string): boolean {
   );
 }
 
+/** What begins each sentence about how a `{{…}}` of `step` is written. */
+export const usesText = (step: string, content: string): string => `"${step}" uses {{${content.trim()}}}`;
+
 /** What saving, and compiling where it is refused, says of a `{{…}}` of `step` that can't be read. */
 export const unreadableText = (step: string, content: string, why: string): string =>
-  `"${step}" uses {{${content.trim()}}}, which can't be read. ${why}`;
+  `${usesText(step, content)}, which can't be read. ${why}`;
 
 const NAMED_VARIABLE = /^\$vars\s*\.\s*(\S+)$/;
 

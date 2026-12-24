@@ -200,7 +200,7 @@ describe('the report over live versions', () => {
     expect(failureReport([sharing(300), reads]).slice(3)).toEqual([
       heading,
       '  300 steps: it was too large to run',
-      '  Reads: an error output led to a step it could not lead to',
+      '  Reads: an error output was drawn where it could not be',
     ]);
     // Fewer fit, and so do as many where other workflows call it.
     for (const ran of [sharing(200), sharing(300, called)]) {

@@ -7,6 +7,7 @@ import {
   type Reading,
   readingOf,
   unreadableText,
+  usesText,
 } from '../runtime/reference-grammar';
 import { referencesIn } from '../runtime/reference-scan';
 import { itemVarOf, namesOfAnyLoop, TRIGGER_NAME } from '../runtime/run-names';
@@ -140,7 +141,7 @@ function lintSpacing(name: string, filled: unknown, isKnown: (root: string) => b
     const spaced = meantWithSpaces(content, isKnown);
     return spaced === null
       ? []
-      : [`"${name}" uses {{${content.trim()}}}. Put a space on each side of ??: {{${spaced}}}`];
+      : [`${usesText(name, content)}. Put a space on each side of ??: {{${spaced}}}`];
   });
 }
 

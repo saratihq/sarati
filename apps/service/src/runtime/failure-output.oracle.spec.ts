@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
-import { compileWorkflowIrDag, type ErrorOutputs } from '../compiler/compile-ir-dag';
+import { compileWorkflowIrDag, type ErrorOutputs, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { validateForSave, type AuthoringFacts } from '../compose/author-validation';
 import { drawingFor, drawn, sketch, soundDrawingFor } from './failure-output.drawings.testkit';
 import {
@@ -375,6 +375,23 @@ describe('failure output: what saving says', () => {
     }
     expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
   }, 180_000);
+
+  it('says of every drawing that keeps the rule before, and handles a failure, that a run ends then', () => {
+    const silent: string[] = [];
+    let forTools = 0;
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!hasHandler(drawing) || !compilesAsLanes(seed, drawing)) continue;
+      const reason = whyNotAsPaths(compileForRun(documentOf(drawing, settingFor(seed, drawing, 'nothing'))));
+      const { refused, warned } = saved(drawing);
+      if (reason === undefined || refused.length > 0) continue;
+      if (reason instanceof ToolInTheFlow) forTools += 1;
+      const ends = warned.filter((words) => /the run ends there|a run ends once an error output/.test(words));
+      if (ends.length === 0) silent.push(`seed ${seed}: ${sketch(drawing)}: ${warned.join(' ')}`);
+    }
+    expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+    expect(forTools).toBeGreaterThan(50);
+  }, 300_000);
 
   it('refuses of the drawings that run only the ones that run without an agent’s tools whatever happens', () => {
     const wrong: string[] = [];

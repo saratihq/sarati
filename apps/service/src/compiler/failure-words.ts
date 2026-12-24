@@ -60,7 +60,7 @@ const INTRODUCTION = [
 
 const KEPT: Readonly<Record<Kept, string>> = {
   size: 'it was too large to run',
-  wires: 'an error output led to a step it could not lead to',
+  wires: 'an error output was drawn where it could not be',
 };
 
 const changesOf = (found: Found): FailureChange[] => ('changes' in found ? found.changes : []);

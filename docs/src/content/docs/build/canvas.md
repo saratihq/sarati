@@ -128,16 +128,16 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 
 ### Where an error output can't lead
 
-Saving warns you about each of these or refuses it, and says what to change.
+Saving warns you about each of these or refuses it, and says what to change. With some of them a run ends
+once any error output of that workflow has handled a failure. The warning then says so.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
   the step.
 - **To an agent's tool.** That wire isn't followed either. An AI Agent in a loop, or on an error output,
   can't use a step of the flow around it as its tool: give it a copy.
-- **Back to the failed step, or to one before it.** Saving mostly refuses this. Where it only warns, the run
-  ends once the failure is handled, and so it does after every other error output of that workflow. To try a
-  step again, use *Retry on failure*.
+- **Back to the failed step, or to one before it.** Saving mostly refuses this. To try a step again, use
+  *Retry on failure*.
 
 ## Save
 

@@ -26,8 +26,8 @@ export interface FailedReading {
   reads: string;
   /** The reference it reads it in, with a value to use instead. */
   withFallback: string;
-  /** Whether a `??` in that reference can't be read, which saving says of the reference itself. */
-  misread: boolean;
+  /** That reference, whole and as a person wrote it. */
+  written: string;
   message: string;
 }
 
@@ -122,7 +122,7 @@ class PlanFailures {
           by,
           reads,
           withFallback: `{{${read} ?? "none"}}`,
-          misread: instead !== null,
+          written,
           message: `"${by}" reads ${reads}, which failed. ${instead ?? fallback}`,
         };
       },

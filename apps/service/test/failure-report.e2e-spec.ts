@@ -157,7 +157,7 @@ describe('what changed for error outputs (e2e, isolated DB)', () => {
       '  Prices (production): "Update sheet" reads "result" from "Get price", which failed. Write {{A.result ?? ...}} to say what to use then.',
       '',
       'Every run of these failed at its start before, and now they run. To keep one from running, remove its version from the environment:',
-      '  Stock (production): an error output led to a step it could not lead to',
+      '  Stock (production): an error output was drawn where it could not be',
       '',
       'These steps now run as well, where before the failure could cut them off. To keep them from running, lead a wire from the failed step to each one in brackets:',
       `  Orders ${other} (production): after "Get price" fails, "Update sheet" ("Update sheet")`,

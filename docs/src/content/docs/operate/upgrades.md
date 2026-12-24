@@ -441,8 +441,8 @@ A step that then asks for a value the failed step never gave fails too. So a run
 end as failed, and whoever made the workflow is then [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
 
 **A live workflow whose every run failed at its start may begin to run.** That is one that was *too large to run*,
-or whose error output led to a step of the normal path. If you no longer want it to run, open **Promote** at its
-live version and choose **Remove from production** before you upgrade.
+or whose error output led to a step of the normal path, or left a step that handles a failure. If you no longer
+want it to run, open **Promote** at its live version and choose **Remove from production** before you upgrade.
 
 From v0.2.41 on, this lists what it means for the workflows that are live:
 

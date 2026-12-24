@@ -271,7 +271,9 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
       ['agent', 'tool', 'tool'],
     ];
     expect(await savedAndRun(price, wires('tool'))).toEqual({
-      warnings: ['"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.'],
+      warnings: [
+        '"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy. Until then a run ends once an error output has handled a failure.',
+      ],
       offered: [[]],
       ran: ['price', 'agent'],
     });

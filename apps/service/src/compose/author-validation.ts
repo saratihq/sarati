@@ -24,6 +24,7 @@ import {
 } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
+import { usesText } from '../runtime/reference-grammar';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
@@ -511,16 +512,18 @@ function wireWarning(
   return warnAt([source], code, message).map((warning) => [warning, wire]);
 }
 
-/** That a run ends once an error output has handled a failure, where that can't be a path of the flow; none where a tool keeps it from being one and another warning says what to do about that. */
-function endsOnError(
-  ir: Record<string, unknown>,
-  plan: DagPlan,
-  lost: LostTools[],
-  nodes: DocNode[],
-): Told[] {
+const RUNS_END = 'a run ends once an error output has handled a failure';
+
+/** The agent's tool for which the error outputs of `plan` can't be paths of the flow, where one of them handles a failure; null for none. */
+function toolEndingRuns(plan: DagPlan): string | null {
   const reason = whyNotAsPaths(plan);
-  if (reason === undefined) return [];
-  if (reason instanceof ToolInTheFlow && isToldOf(reason.id, ir, plan, lost)) return [];
+  return reason instanceof ToolInTheFlow && handledInside(plan).size > 0 ? reason.id : null;
+}
+
+/** That a run ends once an error output has handled a failure, where that can't be a path of the flow; none where one `ofTools` says so of the tool it is for. */
+function endsOnError(plan: DagPlan, nodes: DocNode[], ofTools: Told[]): Told[] {
+  const reason = whyNotAsPaths(plan);
+  if (reason === undefined || ofTools.some(([{ message }]) => message.includes(RUNS_END))) return [];
   const failing = handledInside(plan);
   return warnAt(
     nodes.filter(({ id }) => failing.has(id)).slice(0, 1),
@@ -552,12 +555,16 @@ function unlessTooMuch<T>(found: () => T[]): T[] {
   }
 }
 
-/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave, but for one whose `??` can't be read, which is told of the reference; none where a workflow has too many ways to run to say. */
-function failedReads(plan: DagPlan, nodes: DocNode[]): Told[] {
+/** Each step that fails too once an error output has handled a failure, as it reads what the failed step never gave, but for one that `refWarnings` say how to write the `??` of; none where a workflow has too many ways to run to say. */
+function failedReads(plan: DagPlan, nodes: DocNode[], refWarnings: string[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
   return unlessTooMuch(() => readsOfFailed(plan, MOST_FOR_A_SAVE))
-    .filter(({ why }) => !why.misread)
+    .filter(({ why: { by, written } }) => {
+      if (!written.includes('??')) return true;
+      const misread = usesText(by, written);
+      return !refWarnings.some((warning) => warning.startsWith(misread));
+    })
     .flatMap(({ failing, step, why }) =>
       warnAt(
         [byId.get(step)!],
@@ -675,16 +682,6 @@ function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): T
   });
 }
 
-/** Whether {@link toolsNotGiven} or {@link wiresIntoTools} says what to do about `tool`. */
-function isToldOf(tool: string, ir: Record<string, unknown>, plan: DagPlan, lost: LostTools[]): boolean {
-  if (lost.some(({ steps, inLoop, astray }) => [...steps, ...inLoop, astray?.first].includes(tool)))
-    return true;
-  const wired = edgesOf(ir).some(
-    (edge) => edge.target_node_id === tool && edgePortType(edge) !== AGENT_TOOL_PORT_TYPE,
-  );
-  return wired && onlyTools(ir as unknown as WorkflowIR, plan, lost).has(tool);
-}
-
 /** Each wire that leads to a step as if it were one of the flow, while it is only an agent's tool. */
 function wiresIntoTools(
   ir: Record<string, unknown>,
@@ -694,16 +691,21 @@ function wiresIntoTools(
 ): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const holders = onlyTools(ir as unknown as WorkflowIR, plan, lost);
+  const ending = toolEndingRuns(plan);
   return edgesOf(ir).flatMap((edge) => {
     const [source, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
     const agent = tool && byId.get(holders.get(tool.id) ?? '');
     if (!source || !agent || edgePortType(edge) === AGENT_TOOL_PORT_TYPE) return [];
+    const endsRuns = tool.id === ending;
+    const change = endsRuns
+      ? `Remove the wire. If "${stepName(tool)}" should run as a step too, give "${stepName(agent)}" its own copy instead.${untilThen([RUNS_END])}`
+      : `If it should run as a step too, give "${stepName(agent)}" its own copy.`;
     return wireWarning(
       edge,
       source,
       'wire_not_followed',
       () =>
-        `The wire from "${stepName(source)}" to "${stepName(tool)}" isn't followed: "${stepName(tool)}" is a tool of "${stepName(agent)}" and runs only when the agent asks. If it should run as a step too, give "${stepName(agent)}" its own copy.`,
+        `The wire from "${stepName(source)}" to "${stepName(tool)}" isn't followed: "${stepName(tool)}" is a tool of "${stepName(agent)}" and runs only when the agent asks. ${change}`,
     );
   });
 }
@@ -744,8 +746,11 @@ function innermostLoops(plan: DagPlan): Map<string, string> {
 }
 
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
-function toolsNotGiven(lost: LostTools[], nodes: DocNode[]): Told[] {
+function toolsNotGiven(plan: DagPlan, lost: LostTools[], nodes: DocNode[]): Told[] {
+  if (lost.length === 0) return [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const ending = toolEndingRuns(plan);
+  const runsEnd = (tool: string): string[] => (tool === ending ? [RUNS_END] : []);
   const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
   return lost.flatMap(({ agent, steps, inLoop, astray }) => {
     const warn = (message: string, ...about: unknown[]): Told[] =>
@@ -754,10 +759,11 @@ function toolsNotGiven(lost: LostTools[], nodes: DocNode[]): Told[] {
     const taken = (tool: string, why: string): Told[] => {
       const own = astrayBy(tool);
       return warn(
-        `${named(agent)} can't use ${named(tool)}: ${why}. Give ${named(agent)} its own copy.${own ? untilThen(own, true, named) : ''}`,
+        `${named(agent)} can't use ${named(tool)}: ${why}. Give ${named(agent)} its own copy.${untilThen([...(own ? doesInstead(own, true, named) : []), ...runsEnd(tool)])}`,
         tool,
         own?.alone,
         own?.emptiesLoop,
+        ending !== null,
       );
     };
     const told = [
@@ -766,28 +772,29 @@ function toolsNotGiven(lost: LostTools[], nodes: DocNode[]): Told[] {
     ];
     if (!astray || astray.toolOf === agent || astray.others.length === 0) return told;
     const { first, toolOf, others } = astray;
-    const text = `${named(agent)} can't use its tools: ${named(first)} is a step of the flow and a tool of ${named(toolOf)} at once. Give ${named(toolOf)} its own copy.${untilThen(astray, false, named)}`;
+    const text = `${named(agent)} can't use its tools: ${named(first)} is a step of the flow and a tool of ${named(toolOf)} at once. Give ${named(toolOf)} its own copy.${untilThen(doesInstead(astray, false, named))}`;
     return [...told, ...warn(text, first, others)];
   });
 }
 
 /** What a run does otherwise than drawn while the first step on the way to an agent is a tool too. */
-function untilThen(
+function doesInstead(
   { others, alone, emptiesLoop }: Astray,
   saysNone: boolean,
   named: (id: string) => string,
-): string {
+): string[] {
   const shown =
     alone.length > 3 ? [...alone.slice(0, 2).map(named), `${alone.length - 2} more`] : alone.map(named);
-  const does = [
+  return [
     ...(saysNone && others.length > 0 ? ['the agent gets none of its tools'] : []),
     ...(alone.length > 0
       ? [`${inOneSentence(shown)} ${alone.length > 1 ? 'run' : 'runs'} without being asked`]
       : []),
     ...(emptiesLoop ? ['the steps of a loop run outside it'] : []),
   ];
-  return does.length > 0 ? ` Until then ${inOneSentence(does)}.` : '';
 }
+
+const untilThen = (does: string[]): string => (does.length > 0 ? ` Until then ${inOneSentence(does)}.` : '');
 
 const inOneSentence = (parts: string[]): string =>
   parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
@@ -1078,19 +1085,23 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
   const keptOut = plan && whyNotAsPaths(plan) !== undefined ? toolNoAgentMayHave(plan, lost) : null;
+  const ref_warnings = everyRefWarning(ir, facts);
+  const [intoTools, notGiven] = plan
+    ? [wiresIntoTools(ir, plan, lost, nodes), toolsNotGiven(plan, lost, nodes)]
+    : [[], []];
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
-          ...endsOnError(ir, plan, lost, nodes),
+          ...endsOnError(plan, nodes, [...intoTools, ...notGiven]),
           ...wiresNotFollowed(ir, plan, nodes),
-          ...failedReads(plan, nodes),
+          ...failedReads(plan, nodes, ref_warnings),
           ...lateSteps(plan, nodes),
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
-          ...wiresIntoTools(ir, plan, lost, nodes),
+          ...intoTools,
           ...wiresIntoInnerLoops(ir, plan, nodes),
-          ...toolsNotGiven(lost, nodes),
+          ...notGiven,
           ...racingAnswers(ir, plan, nodes),
         ]
       : [],
@@ -1109,7 +1120,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     valid: errors.length === 0,
     errors,
     warnings,
-    ref_warnings: everyRefWarning(ir, facts),
+    ref_warnings,
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
   const [toolOfNone = null] = warnAt(
