@@ -868,7 +868,7 @@ export default function ActivityFeed({
   // Deep-link scroll (?review= / ?v=), consumed once after first load.
   const scrolledRef = useRef(false);
   useEffect(() => {
-    if (loading || scrolledRef.current) return;
+    if (loading || versions === null || scrolledRef.current) return;
     scrolledRef.current = true;
     const targetId =
       initialReviewId != null
@@ -881,7 +881,7 @@ export default function ActivityFeed({
     // Centred, a tall card would open with its title out of sight.
     const block = card && card.offsetHeight > window.innerHeight / 2 ? "start" : "center";
     card?.scrollIntoView({ behavior: "smooth", block });
-  }, [loading, initialReviewId, initialVersion]);
+  }, [loading, versions, initialReviewId, initialVersion]);
 
   // One confirm dialog for merges, closing a review and removing an environment's pointer.
   const [confirm, setConfirm] = useState<ConfirmOptions | null>(null);

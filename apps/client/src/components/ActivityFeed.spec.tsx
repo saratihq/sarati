@@ -149,6 +149,15 @@ describe("ActivityFeed review card", () => {
     measured.mockRestore();
   });
 
+  it("opens a linked review once Retry has loaded the feed, when the first load failed", async () => {
+    vi.mocked(api.listVersions).mockRejectedValueOnce(new Error("down"));
+    vi.mocked(api.getReview).mockResolvedValue(approvedDetail);
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+    await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalledOnce());
+  });
+
   it("reads whether a review is still open from the same answer as its merge gate", async () => {
     // The list still says open; the detail — the gate's own answer — says it was closed since.
     vi.mocked(api.getReview).mockResolvedValue({
