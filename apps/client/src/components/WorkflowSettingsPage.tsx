@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useWorkflowContext } from "./WorkflowDetail";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ export default function WorkflowSettingsPage() {
   const { workflowId, workflowName, setWorkflowName } = useWorkflowContext();
   const forgetWorkflow = useWorkflow((s) => s.forgetWorkflow);
   const router = useRouter();
+  // Unknown while the list of workspaces loads: the service refuses who may not.
+  const mayDelete = useOrgs(actsAsOwner) !== false;
 
   const field = useId();
   const [name, setName] = useState(workflowName);
@@ -154,11 +157,11 @@ export default function WorkflowSettingsPage() {
       >
         <h3 className="text-[13px] font-semibold text-[var(--orchestr-danger)] m-0 mb-3">Danger zone</h3>
         <p className="text-[11px] mb-3" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Permanently delete this workflow and all its versions, branches, and reviews.
+          {mayDelete ? "Permanently delete this workflow and all its versions, branches, and reviews." : "Only an owner or admin of this organization can delete the workflow."}
         </p>
         <Button
           variant="destructive"
-          disabled={deleting}
+          disabled={deleting || !mayDelete}
           aria-busy={deleting}
           onClick={() => setConfirmingDelete(true)}
         >

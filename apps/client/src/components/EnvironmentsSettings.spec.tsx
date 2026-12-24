@@ -108,7 +108,7 @@ describe("EnvironmentsSettings for someone in an organization", () => {
 
     await act(async () => answer.resolve({ orgs: [acme(role)] }));
     expect(owners().length > 0).toBe(may);
-    expect(screen.queryAllByText(/a workspace owner curates this environment/)).toHaveLength(may ? 0 : 1);
+    expect(screen.queryAllByText(/an owner or admin assigns them/)).toHaveLength(may ? 0 : 1);
   });
 
   it("has them in a personal workspace from the start", async () => {

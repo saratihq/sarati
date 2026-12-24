@@ -476,7 +476,7 @@ function EnvironmentRow({
       {visibleApps.length === 0 && (
         <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {isMember
-            ? "No accounts assigned yet — a workspace owner curates this environment."
+            ? "No accounts assigned yet — an owner or admin assigns them."
             : canManage && slotApps.length === 0
               ? "Nothing to assign yet — connect an app under Default first."
               : "No accounts assigned yet."}

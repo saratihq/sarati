@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowSettingsPage from "@/components/WorkflowSettingsPage";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const push = vi.fn();
@@ -53,6 +54,19 @@ describe("WorkflowSettingsPage name and description", () => {
 });
 
 describe("WorkflowSettingsPage delete", () => {
+  it.each([
+    ["member", false],
+    ["admin", true],
+    ["owner", true],
+  ])("is offered to who may: %s", async (role, may) => {
+    useOrgs.setState({ orgs: [{ id: "org-1", name: "Vale Bakery", role, is_personal: false } as api.OrgSummary], loaded: true, activeOrgId: "org-1" });
+    render(<WorkflowSettingsPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Delete workflow" }).hasAttribute("disabled")).toBe(!may);
+    expect(screen.queryByText("Only an owner or admin of this organization can delete the workflow.") === null).toBe(may);
+    act(() => useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null }));
+  });
+
   it("shows the delete in progress and blocks a second one until it settles", async () => {
     const listed = ["wf-1", "wf-2"].map((id) => ({ id }) as api.WorkflowSummary);
     useWorkflow.setState({ workflows: listed, dashboardTotal: 2 });
