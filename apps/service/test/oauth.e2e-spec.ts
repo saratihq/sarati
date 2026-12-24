@@ -517,7 +517,11 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       ),
     });
     expect(refreshGrants).toBe(before); // nothing was redeemed
-    expect(await listedRow(id)).toMatchObject({ last_checked_at: null, checkable: true });
+    expect(await listedRow(id)).toMatchObject({
+      last_checked_at: null,
+      checkable: true,
+      never_checked: false,
+    });
   });
 
   it('rejects a callback with an unknown state, and a replayed (single-use) state', async () => {

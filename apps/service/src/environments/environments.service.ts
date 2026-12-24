@@ -8,7 +8,7 @@ import { accountLabel, storedAccount } from '../connections/account-identity';
 import { appName } from '../connections/app-name';
 import { accountRemedy } from '../connections/environment-account-texts';
 import { environmentPlace, type EnvironmentPlace } from '../connections/environment-place';
-import { checkable } from '../connections/key-check';
+import { checkable, neverChecked } from '../connections/key-check';
 import { providersServing } from '../connections/run-as-account';
 import { isIdShape } from '../database/ids';
 import { isUniqueViolation } from '../database/pg-errors';
@@ -44,6 +44,8 @@ export interface SlotView {
   status_reason: string | null;
   /** As the connection list's: false where nobody can say whether it works. */
   checkable: boolean;
+  /** As the connection list's: true where a test could tell and none has been made. */
+  never_checked: boolean;
   connected_at: string | null;
 }
 
@@ -153,12 +155,13 @@ export class EnvironmentsService {
       owner_email: string | null;
       status: string;
       status_reason: string | null;
+      last_checked_at: Date | null;
       created_at: Date | null;
     }>(
       em,
       `SELECT ec.environment_id, ec.app, ec.connection_id, c.display_name, c.provider, c.auth_type,
               c.account, c.user_id AS owner_user_id, ${shownEmailSql('u')} AS owner_email, c.status,
-              c.status_reason, c.created_at
+              c.status_reason, c.last_checked_at, c.created_at
          FROM environment_connections ec
          JOIN environments e ON e.id = ec.environment_id
          JOIN connections c ON c.id = ec.connection_id
@@ -182,6 +185,7 @@ export class EnvironmentsService {
           status: s.status,
           status_reason: s.status_reason,
           checkable: checkable(s.provider, s.auth_type),
+          never_checked: neverChecked({ ...s, authType: s.auth_type, lastCheckedAt: s.last_checked_at }),
           connected_at: s.created_at?.toISOString() ?? null,
         })),
       pointer_count: e.pointer_count,

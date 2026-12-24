@@ -24,7 +24,7 @@ import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
 import { environmentPlace, type EnvironmentPlace } from './environment-place';
-import { checkable, keyCheckOf } from './key-check';
+import { checkable, keyCheckOf, neverChecked } from './key-check';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
 import {
   AccountInactiveError,
@@ -100,6 +100,8 @@ export interface ConnectionSummary {
   account: AccountIdentity | null;
   /** False where a test would learn nothing: a pasted key of an app that can't be asked about it. */
   checkable: boolean;
+  /** True of a pasted key that a test could ask about and none has yet. */
+  never_checked: boolean;
   /** In the owner's list, of one made through their own OAuth app: that app, or `{}` when it can't be read. */
   oauth_client?: Partial<OwnOAuthApp>;
 }
@@ -672,6 +674,7 @@ export class ConnectionsService implements RunAsAccounts {
       last_checked_at: r.last_checked_at ? new Date(r.last_checked_at).toISOString() : null,
       account: storedAccount(r.account),
       checkable: checkable(r.provider, r.auth_type),
+      never_checked: neverChecked({ ...r, authType: r.auth_type, lastCheckedAt: r.last_checked_at }),
       environment: r.environment,
       owner: { id: r.owner_id, name: r.owner_name },
     }));
@@ -1120,6 +1123,7 @@ function toSummary(e: ConnectionEntity): ConnectionSummary {
     last_checked_at: e.lastCheckedAt ? e.lastCheckedAt.toISOString() : null,
     account: storedAccount(e.account),
     checkable: checkable(e.provider, e.authType),
+    never_checked: neverChecked(e),
   };
 }
 

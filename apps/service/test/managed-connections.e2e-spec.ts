@@ -291,6 +291,7 @@ describe('managed connections (e2e, isolated DB, stubbed Composio, mock auth)', 
     expect(row).toMatchObject({ status: 'active', status_reason: null });
     expect(typeof row.last_checked_at).toBe('string');
     expect(row.checkable).toBe(true);
+    expect(row.never_checked).toBe(false);
   });
 
   it('flips a managed row to expired (plain-language reason) when Composio reports EXPIRED', async () => {

@@ -243,6 +243,16 @@ describe("ConnectionsDialog: a pasted key", () => {
     expect(screen.getByTitle(/^Connected and active — checked .+ ago$/)).toBeInTheDocument();
   });
 
+  it("calls a key saved, not connected, until a test has asked about it", async () => {
+    const user = await open(row({ checkable: true, never_checked: true }));
+    expect(screen.getByTitle("Saved — not checked yet")).toBeInTheDocument();
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active", detail: "The app accepts this key." });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: [row({ checkable: true, never_checked: false, last_checked_at: new Date().toISOString() })] } as never);
+    await user.click(screen.getByRole("button", { name: "Test Sales" }));
+    expect(await screen.findByTitle(/^Connected and active — checked /)).toBeInTheDocument();
+    expect(screen.queryByTitle("Saved — not checked yet")).not.toBeInTheDocument();
+  });
+
   it("is only called working once somebody was asked: about its sign-in, or whose account it is", async () => {
     const NOT_ASKED = "We can't check this sign-in, because the app gave no way to renew it.";
     const user = await open(row({ auth_type: "oauth2", checkable: true }));

@@ -212,10 +212,12 @@ describe("connectionHealth", () => {
     expect([trouble?.label, dot, why]).toEqual([label, `var(--orchestr-${colour})`, reason]);
   });
 
-  it("calls a key nobody can check saved, not connected, and lets a reason stand before both", () => {
+  it("calls a key nobody can check, or has checked yet, saved and not connected, and lets a reason stand before both", () => {
     const says = (health: Parameters<typeof connectionHealth>[0]) => connectionHealth({ status: "active", status_reason: null, ...health }).says;
     expect(says({})).toBe("Connected and active");
-    expect(says({ checkable: true })).toBe("Connected and active");
+    expect(says({ checkable: true, never_checked: false })).toBe("Connected and active");
+    expect(says({ checkable: true, never_checked: true })).toBe("Saved — not checked yet");
+    expect(says({ checkable: true, never_checked: true, status_reason: "This key couldn't be checked." })).toBe("This key couldn't be checked.");
     expect(says({ checkable: false })).toBe("Saved — its key can't be checked");
     expect(says({ checkable: false, status: "failed", status_reason: "It can no longer be read." })).toBe("It can no longer be read.");
   });

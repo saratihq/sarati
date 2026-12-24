@@ -21,6 +21,7 @@ type Listed = {
   status_reason: string | null;
   last_checked_at: string | null;
   checkable: boolean;
+  never_checked: boolean;
 };
 
 /** A pasted key is asked about at its app: only a clear refusal marks the connection, and the key is always saved. */
@@ -86,7 +87,12 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
     answers(200, { results: [] });
     const id = await connect('hubspot', { value: 'key-1' });
     expect(asked).toEqual([]);
-    expect(await listed(id)).toMatchObject({ status: 'active', status_reason: null, last_checked_at: null });
+    expect(await listed(id)).toMatchObject({
+      status: 'active',
+      status_reason: null,
+      last_checked_at: null,
+      never_checked: true,
+    });
 
     expect(await test(id)).toEqual({ ok: true, status: 'active', detail: 'The app accepts this key.' });
     expect(asked).toEqual([
@@ -96,6 +102,7 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
       status: 'active',
       status_reason: null,
       last_checked_at: expect.any(String),
+      never_checked: false,
     });
   });
 
@@ -207,14 +214,22 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
       .post('/api/connections')
       .send({ provider, credential: { value: 'key-21' } })
       .expect(201);
-    expect(body).toMatchObject({ checkable });
-    expect(await listed(body.id)).toMatchObject({ checkable });
+    expect(body).toMatchObject({ checkable, never_checked: checkable });
+    expect(await listed(body.id)).toMatchObject({ checkable, never_checked: checkable });
   });
 
   it('lists a key as checkable where a step of ours asks whose account it is', async () => {
     const id = await connect('github', { value: 'key-22' });
     await app.get(DataSource).query(`UPDATE connections SET provider = 'gmail' WHERE id = $1`, [id]);
-    expect(await listed(id)).toMatchObject({ checkable: true });
+    expect(await listed(id)).toMatchObject({ checkable: true, never_checked: true });
+
+    await app
+      .get(DataSource)
+      .query(`UPDATE connections SET account = $2 WHERE id = $1`, [
+        id,
+        { subject: 'user', email: 'nina@example.com' },
+      ]);
+    expect(await listed(id)).toMatchObject({ last_checked_at: null, never_checked: false });
   });
 
   /** Puts `credential` in the place of the one kept for `id`, as an earlier release wrote it. */

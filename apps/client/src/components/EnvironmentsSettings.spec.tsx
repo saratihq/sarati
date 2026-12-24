@@ -240,22 +240,27 @@ describe("EnvironmentsSettings: an account taken out of an environment", () => {
   });
 });
 
-describe("EnvironmentsSettings: an account whose key can't be checked", () => {
+describe("EnvironmentsSettings: an account whose key nobody asked about", () => {
+  const cannot = { checkable: false, never_checked: false };
+  const notYet = { checkable: true, never_checked: true };
+  const own = { id: "c-1", provider: "mailchimp", display_name: null, auth_type: "token", status: "active" };
   it.each([
-    ["another member's, as its slot tells", []],
-    ["one's own, as the list has it", [{ id: "c-1", provider: "mailchimp", display_name: null, auth_type: "token", status: "active", checkable: false }]],
-  ])("is called saved, not connected: %s", async (_whose, connections) => {
+    ["another member's that can't be checked", cannot, [], "Saved — its key can't be checked"],
+    ["one's own that can't be checked", cannot, [{ ...own, ...cannot }], "Saved — its key can't be checked"],
+    ["another member's not checked yet", notYet, [], "Saved — not checked yet"],
+    ["one's own not checked yet", notYet, [{ ...own, ...notYet }], "Saved — not checked yet"],
+  ])("is called saved, not connected: %s", async (_whose, says, connections, title) => {
     vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
     listEnvironments.mockResolvedValue({
       environments: [
         {
           ...qa,
-          slots: [{ app: "mailchimp", connection_id: "c-1", account_label: "News", owner_user_id: "u1", owner_label: "nina@e2e.local", status: "active", status_reason: null, checkable: false, connected_at: null }],
+          slots: [{ app: "mailchimp", connection_id: "c-1", account_label: "News", owner_user_id: "u1", owner_label: "nina@e2e.local", status: "active", status_reason: null, ...says, connected_at: null }],
         },
       ],
     });
     render(<EnvironmentsSettings />);
-    expect(await screen.findByTitle("Saved — its key can't be checked")).toBeInTheDocument();
+    expect(await screen.findByTitle(title)).toBeInTheDocument();
     expect(screen.queryByTitle("Connected and active")).not.toBeInTheDocument();
   });
 });

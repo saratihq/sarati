@@ -171,6 +171,9 @@ asks the app at once whether it takes the key, with one request that only reads.
 The form says which of these it was. Enter another key there, and it takes the place of the one the app refused.
 With the same key the button reads **Check again**: that repeats the check and adds nothing.
 
+A key you added over the API, or before Sarati checked keys, hasn't been asked about. Its dot in the list says
+*Saved — not checked yet* until you press **Test**.
+
 Over the API, `POST /api/connections/<id>/test` does the same:
 
 ```json

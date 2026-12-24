@@ -2686,6 +2686,8 @@ export interface Connection {
   account?: AccountIdentity | null;
   /** False where a test would learn nothing: a pasted key of an app that can't be asked about it. */
   checkable?: boolean;
+  /** True of a pasted key that a test could ask about and none has yet. */
+  never_checked?: boolean;
   /** Of one made through the person's own OAuth app: that app without its secret, or `{}` when it can't be read. */
   oauth_client?: Partial<Omit<ByoOAuthClient, "client_secret">>;
 }
