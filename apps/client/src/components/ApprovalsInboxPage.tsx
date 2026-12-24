@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronDown, ChevronRight, Inbox, User, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { WaitingRun } from "@/api/client";
 import { Button } from "@/components/ui/button";
+import { focusContainer } from "@/lib/focusReturn";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { useAuth } from "@/store/useAuth";
@@ -34,7 +35,7 @@ function timeoutCountdown(timeoutAt: string | null, now: number): string | null 
 }
 
 // Drops optimistically and rolls back on failure; Reject is held behind an Undo toast.
-function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: boolean }) {
+function WaitingRow({ run, now, mine, onAnswered }: { run: WaitingRun; now: number; mine: boolean; onAnswered: () => void }) {
   const remove = useApprovals((s) => s.remove);
   const restore = useApprovals((s) => s.restore);
   const settle = useApprovals((s) => s.settle);
@@ -64,6 +65,7 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
 
   const send = (payload: unknown, doneTitle: string) => {
     remove(run);
+    onAnswered();
     void deliver(payload).then((ok) => {
       if (ok) toast.success(doneTitle, run.workflow_name ?? undefined);
     });
@@ -73,6 +75,7 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
 
   const reject = () => {
     remove(run);
+    onAnswered();
     // A sign-out or workspace switch changes the session before the page unloads, so the send goes as decided here.
     const decidedAs = api.currentSender();
     toast.undoable("Rejected", run.workflow_name ?? undefined, {
@@ -99,7 +102,7 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             {run.workflow_id ? (
               <Link
-                href={`/workflows/${run.workflow_id}/runs`}
+                href={`/workflows/${run.workflow_id}/runs?run=${encodeURIComponent(run.run_id)}`}
                 className="text-[13px] font-semibold md:truncate hover:underline underline-offset-2"
                 style={{ color: "var(--orchestr-ink)" }}
               >
@@ -164,7 +167,9 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
       {/* Custom payload — for topics that aren't a plain approve/reject. */}
       <div className="mt-2">
         <button
+          type="button"
           onClick={() => setCustomOpen((v) => !v)}
+          aria-expanded={customOpen}
           className="flex items-center gap-1 bg-transparent border-none cursor-pointer p-0 text-[11px]"
           style={{ color: "var(--orchestr-ink-subtle)" }}
         >
@@ -217,6 +222,12 @@ export default function ApprovalsInboxPage() {
   const fetchWaiting = useApprovals((s) => s.fetchWaiting);
   const list = useRef<HTMLDivElement>(null);
   const handBack = useRetryHandBack(!outOfDate, () => list.current);
+  // The answered row takes its focused button with it.
+  const keepFocus = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body && list.current) focusContainer(list.current);
+    });
+  }, []);
   const userId = useAuth((s) => s.user?.id ?? null);
   const [scope, setScope] = useState<"all" | "mine">("all");
 
@@ -317,7 +328,7 @@ export default function ApprovalsInboxPage() {
             ) : (
               <ul className="list-none m-0 p-0 space-y-3">
                 {visible.map((run) => (
-                  <WaitingRow key={waitKeyOf(run)} run={run} now={now} mine={isMine(run)} />
+                  <WaitingRow key={waitKeyOf(run)} run={run} now={now} mine={isMine(run)} onAnswered={keepFocus} />
                 ))}
               </ul>
             )}

@@ -70,6 +70,25 @@ describe("ApprovalsInboxPage", () => {
     expect(screen.getByRole("group", { name: "Approvals" })).toHaveFocus();
   });
 
+  it("leads from each row to the very run that waits", async () => {
+    listWaitingRuns.mockResolvedValue({ runs: [wait({}), wait({ id: "u-1:r-2", run_id: "r-2" })] });
+    render(<ApprovalsInboxPage />);
+    const links = await screen.findAllByRole("link", { name: "Purchase order" });
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/workflows/wf-1/runs?run=r-1", "/workflows/wf-1/runs?run=r-2"]);
+  });
+
+  it.each(["Approve", "Reject"])("keeps the focus in the list once %s takes its row away", async (answer) => {
+    listWaitingRuns.mockResolvedValue({ runs: ["a", "b"].map((n) => wait({ id: `u-1:${answer}-${n}`, run_id: `${answer}-${n}` })) });
+    sendRunEvent.mockResolvedValue();
+    render(<ApprovalsInboxPage />);
+    const [first] = await screen.findAllByRole("button", { name: answer });
+    act(() => first.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getAllByRole("button", { name: answer })).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole("group", { name: "Approvals" })).toHaveFocus());
+    act(() => useToasts.setState({ toasts: [] }));
+  });
+
   it("says only why when it never loaded", async () => {
     listWaitingRuns.mockRejectedValue(new Error("Can't reach the Sarati server."));
     render(<ApprovalsInboxPage />);
