@@ -146,6 +146,13 @@ function parseA1(range: unknown): { sheetName?: string; firstCell?: string } {
   return { sheetName, firstCell };
 }
 
+/** `text` as the one edit that puts it at a document's end; anything but a text is refused, as the SDK action does. */
+function appended(text: unknown): unknown[] | undefined {
+  if (text === undefined || text === null) return undefined;
+  if (typeof text !== 'string') throw new DomainError('Text must be text, not a number or a list', 400);
+  return [{ insertText: { endOfSegmentLocation: {}, text } }];
+}
+
 /** RFC3339 start/end → CREATE_EVENT's duration args: left out without an end, and refused where the tool would make up a length. */
 function eventDuration(start: unknown, end: unknown): Record<string, unknown> {
   if (typeof start !== 'string' || typeof end !== 'string') return {};
@@ -296,8 +303,14 @@ const OVERRIDES = new Map<string, DirectToolOverride | null>([
     'docs.read_document',
     { toolSlug: 'GOOGLEDOCS_GET_DOCUMENT_BY_ID', toArguments: (p) => compact({ id: p.documentId }) },
   ],
-  // No faithful equivalent: appending needs the document's end index, which the tool requires as an input.
-  ['docs.append_text', null],
+  [
+    // The insert tool wants the document's end index; this one takes the SDK action's own edit, which needs none.
+    'docs.append_text',
+    {
+      toolSlug: 'GOOGLEDOCS_UPDATE_EXISTING_DOCUMENT',
+      toArguments: (p) => compact({ document_id: p.documentId, editDocs: appended(p.text) }),
+    },
+  ],
   [
     'calendar.create_google_calendar_event',
     {
@@ -416,6 +429,18 @@ const OVERRIDES = new Map<string, DirectToolOverride | null>([
 /** A tool mapping, `null` for a known-unmappable action (honest 400), or `undefined` → the generic matcher resolves it. */
 export function directOverride(publicType: string): DirectToolOverride | null | undefined {
   return OVERRIDES.get(publicType);
+}
+
+/** How a step fails on a managed connection whatever its run brings, for whoever saves it: no tool does it, or none does what `settings` say as written. */
+export function failsOnManaged(
+  publicType: string,
+  settings: Record<string, unknown>,
+  filledByRun: (value: unknown) => boolean,
+): string | null {
+  const override = directOverride(publicType);
+  if (override === null)
+    return "fails. A managed connection can't run this action yet: use your own credentials";
+  return override?.failsAsWritten?.(settings, filledByRun) ?? null;
 }
 
 /** Every overridden type — the catalog-consistency spec's input. */

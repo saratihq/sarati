@@ -11,7 +11,7 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { cut, nameSaid } from '../common/said';
-import { directOverride } from '../connections/composio-direct-overrides';
+import { failsOnManaged } from '../connections/composio-direct-overrides';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
@@ -846,14 +846,11 @@ function timeLimitsNotUsed(nodes: DocNode[]): ValidationError[] {
   });
 }
 
-/** Each step whose settings a one-click account can't carry out, wherever the workspace has those: which account runs it is decided when it runs. */
+/** Each step that a one-click account can't run, or not with its settings, wherever the workspace has those: which account runs it is decided when it runs. */
 function failingOnOneClick(nodes: DocNode[], facts: AuthoringFacts): ValidationError[] {
   if (!facts.oneClick) return [];
   return nodes.flatMap((node) => {
-    const fails = directOverride(node.node_type)?.failsAsWritten?.(
-      node.parameters,
-      (setting) => writtenIn(setting).length > 0,
-    );
+    const fails = failsOnManaged(node.node_type, node.parameters, (setting) => writtenIn(setting).length > 0);
     if (!fails) return [];
     return warnAt([node], 'fails_on_one_click', (name) => `On a one-click account, "${name}" ${fails}.`);
   });

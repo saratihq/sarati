@@ -161,7 +161,6 @@ describe('composio-direct-overrides — catalog consistency', () => {
   });
 
   it('marks the known-unmappable actions as unsupported (never a silently wrong tool)', () => {
-    expect(directOverride('docs.append_text')).toBeNull();
     expect(directOverride('calendar.google_calendar_get_event_by_id')).toBeNull();
     expect(directOverride('slack.listUsers')).toBeUndefined(); // non-direct apps stay on the matcher
   });
@@ -313,6 +312,21 @@ describe('composio-direct-overrides — argument mapping', () => {
     for (const wrong of [{ email: 'ann@example.com' }, [7], [{ name: 'Ann' }]]) {
       expect(() => guestsOf(wrong)).toThrow('Attendees must be a list of email addresses');
     }
+  });
+
+  it("docs.append_text hands the tool the SDK action's own edit, which finds the document's end itself", async () => {
+    const props = { documentId: 'd1', text: 'One line\n' };
+    const append = directOverride('docs.append_text')!;
+    const { body } = await sdkRequest('docs.append_text', props);
+    expect(append.toArguments(props)).toEqual({
+      document_id: 'd1',
+      editDocs: (body as { requests: unknown[] }).requests,
+    });
+    expect(append.toArguments({ documentId: 'd1' })).toEqual({ document_id: 'd1' });
+    await expect(sdkRequest('docs.append_text', { ...props, text: 5 })).rejects.toThrow('must be a string');
+    expect(() => append.toArguments({ ...props, text: 5 })).toThrow(
+      'Text must be text, not a number or a list',
+    );
   });
 
   it("calendar.list_calendars asks for Google's own page of 100, not the tool's 10", async () => {

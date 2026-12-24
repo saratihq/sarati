@@ -44,6 +44,7 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
   let asanaConnId = '';
   let githubConnId = '';
   let calendarConnId = '';
+  let docsConnId = '';
 
   beforeAll(async () => {
     const e2eUrl = await createE2eDatabase(ADMIN_URL);
@@ -76,6 +77,12 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
         if (req.method === 'POST' && typed) {
           const body = JSON.parse(raw) as { arguments?: Record<string, unknown> };
           toolCalls.push({ tool: typed[1]!, args: body.arguments ?? {} });
+          if (typed[1] === 'GOOGLEDOCS_UPDATE_EXISTING_DOCUMENT') {
+            const documentId = body.arguments?.document_id;
+            const replies = documentId === 'untouched' ? [] : [{}];
+            json(200, { successful: true, error: null, data: { documentId, replies } });
+            return;
+          }
           const refuse = (body.arguments ?? {}).subject === 'REFUSE';
           json(200, {
             successful: true,
@@ -117,6 +124,8 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     await connections.setStatus(githubConnId, 'active');
     calendarConnId = (await connections.createManaged(userA, 'calendar', CA_CALENDAR)).id;
     await connections.setStatus(calendarConnId, 'active');
+    docsConnId = (await connections.createManaged(userA, 'docs', 'ca_argmap_docs')).id;
+    await connections.setStatus(docsConnId, 'active');
   }, 30_000);
 
   afterAll(async () => {
@@ -291,7 +300,29 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     );
   });
 
-  it('(vii) saving a workflow tells of a setting its step would fail by on a one-click account', async () => {
+  it("(vii) appended text reaches the document's end, and the step answers as with your own credentials", async () => {
+    const { body } = await testStep('docs.append_text', {
+      connectionId: docsConnId,
+      documentId: 'd1',
+      text: 'One line',
+    }).expect(201);
+    expect(toolCalls).toEqual([
+      {
+        tool: 'GOOGLEDOCS_UPDATE_EXISTING_DOCUMENT',
+        args: {
+          document_id: 'd1',
+          editDocs: [{ insertText: { endOfSegmentLocation: {}, text: 'One line' } }],
+        },
+      },
+    ]);
+    expect(body.outputs.step).toEqual({ documentId: 'd1' });
+
+    const untouched = { connectionId: docsConnId, documentId: 'untouched', text: 'One line' };
+    const nothing = await testStep('docs.append_text', untouched).expect(201);
+    expect(nothing.body.outputs.step).toEqual({ documentId: 'untouched', replies: [] });
+  });
+
+  it('(viii) saving a workflow tells of a setting its step would fail by on a one-click account', async () => {
     const step = (id: string, name: string, node_type: string, parameters: object, x: number) => ({
       id,
       name,

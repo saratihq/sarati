@@ -2564,6 +2564,21 @@ describe('a setting that a one-click account cannot carry out', () => {
     }
   });
 
+  it('is told of a step that no managed action does, whatever its settings', () => {
+    const look = node({
+      id: 'look',
+      name: 'Look up',
+      node_type: 'calendar.google_calendar_get_event_by_id',
+      parameters: { calendarId: 'primary', eventId: '{{trigger.id}}' },
+    });
+    expect(said(look)).toEqual([
+      'On a one-click account, "Look up" fails. A managed connection can\'t run this action yet: use your own credentials.',
+    ]);
+    expect(said(look, KEYLESS)).toEqual([]);
+    const append = { documentId: 'd1', text: 'Hi' };
+    expect(said(node({ node_type: 'docs.append_text', parameters: append }))).toEqual([]);
+  });
+
   it('is not told in a workspace where one-click accounts do not work', () => {
     expect(said(change('Sheet1'), KEYLESS)).toEqual([]);
     expect(said(invite({ sendUpdates: 'externalOnly', attendees: ['ann@example.com'] }), KEYLESS)).toEqual(

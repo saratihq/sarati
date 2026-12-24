@@ -441,10 +441,10 @@ wired to fails. Saving still tells you of a wire that isn't followed.
 There is nothing to do. Runs under way finish the old way; a called workflow that the upgrade cuts off starts again
 the new way.
 
-#### One-click Google Calendar and Sheets steps: what changes
+#### One-click Google steps: what changes
 
-This is about you if a workflow uses Google Calendar or Google Sheets through one-click sign-in. With your own Google
-credentials nothing changes.
+This is about you if a workflow uses Google Calendar, Google Sheets or Google Docs through one-click sign-in. With your
+own Google credentials nothing changes.
 
 - **Create event emails nobody** when *Notify guests* is *No one*. *External guests only* isn't possible for a new
   event there: with guests, the step now fails and says so, instead of emailing all of them. Saving tells you too. And
@@ -456,6 +456,8 @@ credentials nothing changes.
   fails and says so, and saving tells you. The same goes for whole columns or rows, such as `Sheet1!A:C`. To add rows,
   use *Add row*.
 - **List calendars gives up to 100 calendars,** not 10.
+- **Append text in Google Docs is now sent to Google.** Until now the step always failed without asking. *Get event by id*
+  still can't run there, and saving now tells you.
 - **Update event** still doesn't pass *Notify guests* on. That hasn't changed.
 
 ### v0.2.42
