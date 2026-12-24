@@ -76,9 +76,8 @@ branch has moved on:
 
 ```
 ✓ Passed     Tested your-branch v1 against main v2 · just now
-fetch_top_stories · count         45 → 7
-fetch_top_stories · stories[7]    {…} → not set
-fetch_top_stories · stories[8]    {…} → not set
+Fetch Top Stories · count           25 → 10
+Fetch Top Stories · stories[10…24]  15 entries removed
 ```
 
 :::caution

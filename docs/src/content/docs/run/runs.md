@@ -21,8 +21,8 @@ to.
 Every run records the version it executed, so a run from last week is still explainable after the
 workflow has moved on.
 
-<img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run expanded to show its step log and output." />
-<img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run expanded to show its step log and output." />
+<img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run opened: its step by name, how long it took, and the output it returned." />
+<img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run opened: its step by name, how long it took, and the output it returned." />
 
 ## One run
 
@@ -61,9 +61,9 @@ Completed — it sent nothing, so it never reads as a run that did. Open it and 
 carry out says what it did instead:
 
 ```
-post_summary   Not sent — would call POST https://slack.com/api/chat.postMessage
-pause          Wait skipped — 48h 0m
-approve        Not waited for — a dry run does not pause for an event
+Post summary   Not sent — would call POST https://slack.com/api/chat.postMessage
+Pause          Wait skipped — 48h 0m
+Approve        Not waited for — a dry run does not pause for an event
 ```
 
 Over the API the run carries `dry_run: true`, and each such step's output carries `withheld`:

@@ -5,13 +5,14 @@ description: The built-in control steps, and where app actions come from.
 
 **+ Add step** opens the catalog. Search matches app names, action names and descriptions.
 
-Each entry is badged:
+Each entry names its app, or **Control** for the steps below. Hover one to see what it needs, such as
+*No account needed* or *One-click managed sign-in available*. Two kinds carry a badge as well:
 
-- **No account needed** — runs in-process, no credentials.
-- **One-click managed sign-in available** — sign into the app once, then use it anywhere.
+- **Needs setup** — connect the app with your own OAuth app or API key first.
+- **Limited** — doesn't run on a one-click (managed) connection yet.
 
-<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog, each entry badged with whether it needs an account." />
-<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog, each entry badged with whether it needs an account." />
+<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog open beside the canvas, with a search box and the control steps first." />
+<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog open beside the canvas, with a search box and the control steps first." />
 
 ## Control steps
 
@@ -21,6 +22,7 @@ Each entry is badged:
 | Switch | Routes by condition. N outputs, first match wins. |
 | Loop | Repeats a body sub-flow. |
 | Code | Runs a JavaScript or TypeScript snippet in a sandbox to transform data — up to 5 seconds and 128 MB, the run data it is given included. |
+| Wait | Pauses the run for minutes, hours or days, then carries on. |
 | Wait for event | Pauses the run until an event arrives — including a human decision. |
 | AI Agent | A durable tool-calling agent. |
 | Call workflow | Calls another workflow, and can be bound as an agent's tool. That workflow can't have a **Wait for event** step. |
