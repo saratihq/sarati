@@ -134,6 +134,8 @@ it.each([
   ["orchestr:agent", false],
   ["orchestr:call_workflow", false],
   ["orchestr:loop", false],
+  ["orchestr:wait_for_duration", false],
+  ["orchestr:wait_for_event", false],
 ])("%s has a test of its own: %s", (node_type, expected) => {
   expect(canTestAlone(step("a", {}, node_type))).toBe(expected);
 });
