@@ -512,8 +512,8 @@ describe("ActivityFeed promote menu", () => {
     await user.keyboard("{Enter}");
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(menu).toHaveFocus();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(menu).toHaveFocus());
   });
 
   it("promotes to the environment it lists by its id", async () => {
@@ -873,7 +873,7 @@ describe("ActivityFeed merges what it showed", () => {
     await press(user, button);
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(screen.getByText(/has changed since you loaded it/)).toBeInTheDocument();
+    expect(await screen.findByText(/has changed since you loaded it/)).toBeInTheDocument();
   });
 
   it("closes the resolver when a branch moves under it: its picks were made on other versions", async () => {
@@ -883,8 +883,8 @@ describe("ActivityFeed merges what it showed", () => {
     await complete(user);
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(screen.queryByText("Resolve merge conflicts")).not.toBeInTheDocument();
-    expect(screen.getByText(/has changed since you loaded it/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Resolve merge conflicts")).not.toBeInTheDocument());
+    expect(await screen.findByText(/has changed since you loaded it/)).toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("Couldn't merge", moved.message);
   });
 });
@@ -893,7 +893,7 @@ describe("ActivityFeed tests what it showed", () => {
   const press = async (user: ReturnType<typeof userEvent.setup>) => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Test this branch" }));
-    await user.click(screen.getByRole("button", { name: "Run test" }));
+    await user.click(await screen.findByRole("button", { name: "Run test" }));
   };
   const show = () => {
     vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
@@ -925,7 +925,7 @@ describe("ActivityFeed tests what it showed", () => {
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(vi.mocked(api.testReviewBranch).mock.calls).toEqual([["wf", "r1", { source: "v-lane-2", target: "v-main" }, {}]]);
-    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("Couldn't test this branch", reason);
 
     await press(user);
@@ -969,6 +969,7 @@ describe("ActivityFeed keeps the versions a person read", () => {
     vi.mocked(api.getReview).mockResolvedValue(detail);
     const { rerender } = render(feed());
     await vi.waitFor(() => expect(shownDiffs()).toEqual([["v-main", "v-lane-2"]]));
+    await waitFor(() => expect(within(changes()).queryByLabelText(/loading/i)).not.toBeInTheDocument());
     return { user: userEvent.setup(), refresh: () => rerender(feed(1)) };
   };
 
@@ -1242,11 +1243,11 @@ describe("ActivityFeed protected merges", () => {
       <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId="r1" />,
     );
 
-    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    await user.click(await ready("Approve"));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(api.approveReview).toHaveBeenCalledWith("wf", "r1", "approved", undefined, "v-lane-2");
-    expect(screen.getByText(/has changed since you loaded this review/)).toBeInTheDocument();
+    expect(await screen.findByText(/has changed since you loaded this review/)).toBeInTheDocument();
   });
 
   it.each([
@@ -1341,7 +1342,7 @@ describe("ActivityFeed protected merges", () => {
       <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId="r1" />,
     );
 
-    await user.click(await screen.findByRole("button", { name: button }));
+    await user.click(await ready(button));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(...said);
@@ -1492,7 +1493,7 @@ describe("ActivityFeed says why a press was refused", () => {
     if (confirm) await confirmWith(user, confirm);
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(title, reason));
-    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledOnce();
   });
 
