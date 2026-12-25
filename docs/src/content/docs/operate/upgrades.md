@@ -481,6 +481,12 @@ nothing is left behind. **Save** makes it a workflow, with the change to review.
 It's about the assistant you already use, such as Claude Code, not about the *AI Agent* step. The list in
 **Settings → Keys** is now called **Connected assistants**. Everything that is connected stays connected.
 
+#### Some fields have a clearer name
+
+Fields of Sarati's own steps were named after their key: Google Calendar's *Notify guests* read *Send Updates*, Slack's
+*Message* read *Text*, Linear's *Team* read *Team ID*. The form, the warnings and a failed run now all say the clearer
+name. Nothing in your workflows changes, and there is nothing to do.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure

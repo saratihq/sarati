@@ -471,7 +471,7 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
         ...event,
         calendarId: '',
       }).expect(400);
-      expect(res.body.detail).toContain('missing required input(s): Calendar ID');
+      expect(res.body.detail).toContain('missing required input(s): Calendar');
       expect(toolCalls).toEqual([]);
 
       await testStep('calendar.create_google_calendar_event', {
