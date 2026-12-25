@@ -708,7 +708,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
   );
   const merge = () => screen.getByRole("button", { name: "Merge into main" });
   const review = () => screen.getByRole("button", { name: "New review" });
-  const KEPT = '"lane" is protected, so it is kept.';
+  const RULE = 'Then "lane" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way.';
 
   beforeEach(() => {
     vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
@@ -719,7 +719,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
 
   it.each([
     ["the versions are", ["versions"]],
-    ["whether it is protected is", ["branches"]],
+    ["when it was branched is", ["branches"]],
     ["both are", ["branches", "versions"]],
   ])("not while %s still on the way, saying so; the press right after names what it showed", async (_, slow) => {
     const [versions, list] = [later<typeof laneVersions>(), later<ReturnType<typeof branches>>()];
@@ -737,7 +737,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
     expect(screen.queryByText('Loading "lane"…')).not.toBeInTheDocument();
     fireEvent.click(merge());
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent(KEPT);
+    expect(dialog).toHaveTextContent(RULE);
     fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
     expect(api.mergeBranch).toHaveBeenCalledExactlyOnceWith("wf", "lane", "main", { source: "v-lane" });
     await act(async () => {});
@@ -758,19 +758,31 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("not when only whether it is protected couldn't be read, though its versions and a review of it are offered", async () => {
+  it("though when it was branched couldn't be read, which a merge doesn't rely on", async () => {
     vi.mocked(api.listBranches).mockRejectedValueOnce(new Error("down"));
-    const user = userEvent.setup();
     render(feed());
 
-    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t check whether "lane" is protected, so you can\'t merge it yet.');
-    expect(screen.getByRole("button", { name: /^Promote v\d+$/ })).toBeInTheDocument();
-    expect(review()).toBeEnabled();
-    expect(merge()).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await ready("Merge into main")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 
-    await user.click(await ready("Merge into main"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent(KEPT);
+  it.each([
+    ["protected", "it no longer is", true],
+    ["not protected", "it is", false],
+  ])("a branch that was %s when the page loaded, saying only what still holds once %s", async (_, __, was) => {
+    vi.mocked(api.listBranches).mockResolvedValue(branches(was));
+    const { rerender } = render(feed());
+    await ready("Merge into main");
+    const list = later<ReturnType<typeof branches>>();
+    vi.mocked(api.listBranches).mockReturnValue(list.answer);
+    rerender(feed(1));
+
+    fireEvent.click(merge());
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(RULE);
+    expect(dialog).not.toHaveTextContent("so it is kept");
+    await list.resolve(branches(!was));
+    expect(dialog).toHaveTextContent(RULE);
   });
 
   it.each([
@@ -1472,23 +1484,6 @@ describe("ActivityFeed protected merges", () => {
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(...said);
     expect(toast[kind === "info" ? "success" : "info"]).not.toHaveBeenCalled();
-  });
-
-  it("keeps a protected branch after merging it into main, and says so", async () => {
-    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
-    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
-    vi.mocked(api.listBranches).mockResolvedValue({
-      workflow_id: "wf",
-      branches: [{ id: "b-lane", name: "lane", is_default: false, is_protected: true }],
-    });
-    const user = userEvent.setup();
-    render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
-
-    await user.click(await ready("Merge into main"));
-
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent('"lane" is protected, so it is kept.');
-    expect(dialog).not.toHaveTextContent("is deleted");
   });
 
   it("offers no update when the source is protected too, since it takes changes only through a review", async () => {
