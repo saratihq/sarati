@@ -15,12 +15,14 @@ import {
   X,
 } from "lucide-react";
 import * as api from "@/api/client";
-import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
+import type { AgainOffer, ListedRun, RunDetail, RunStepInfo } from "@/api/client";
 import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
+import { whyNotAgain } from "@/lib/runAgain";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
+import { RunAgainButton, RunAgainLinks } from "./RunAgain";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
@@ -92,7 +94,11 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
       {withheld ? (
         <CircleDashed size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
       ) : succeeded ? (
-        <Check size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-success)" }} />
+        <Check
+          size={14}
+          className="mt-0.5 shrink-0"
+          style={{ color: step.taken_over ? "var(--orchestr-ink-subtle)" : "var(--orchestr-success)" }}
+        />
       ) : failed ? (
         <X size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-danger)" }} />
       ) : (
@@ -112,9 +118,9 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           >
             {name}
           </span>
-          {duration && (
+          {(duration || step.taken_over) && (
             <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {duration}
+              {step.taken_over ? "from the earlier run" : duration}
             </span>
           )}
           {step.has_output && !withheld && (
@@ -237,7 +243,21 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
 }
 
 // The expanded panel under a clicked run — its step log.
-function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDetail | null; error: string | null }) {
+function RunDetailPanel({
+  runId,
+  detail,
+  error,
+  notAgain,
+  onOpenRun,
+}: {
+  runId: string;
+  detail: RunDetail | null;
+  error: string | null;
+  /** Why the run can't be run again, where that has to be said. */
+  notAgain: string | null;
+  /** Opens a run of this page; false for one it doesn't hold. */
+  onOpenRun: (runId: string) => boolean;
+}) {
   if (error) {
     return (
       <div
@@ -261,6 +281,12 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
         {detail.dry_run && (
           <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }}>
             A dry run. {DRY_RUN_EXPLAINED}
+          </p>
+        )}
+        <RunAgainLinks detail={detail} onOpen={onOpenRun} />
+        {notAgain && (
+          <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }}>
+            {notAgain}
           </p>
         )}
         {detail.waiting && (
@@ -314,10 +340,12 @@ const STARTED_BY_A_PERSON: ReadonlySet<string | null> = new Set(["manual", "api"
 
 /** "Ada", "Ada’s key Nightly" or "your agent Cursor"; null for a run you started yourself. */
 function whoStarted(run: ListedRun, userId: string | null): string | null {
+  const by = run.started_by;
+  // Whoever ran it again, whatever started the run before it.
+  if (by?.kind === "person" && by.id) return by.id === userId ? null : by.name || by.email || "a teammate";
   if (userId === null || !STARTED_BY_A_PERSON.has(run.source)) return null;
   const yours = run.triggered_by.id === userId;
   const person = run.triggered_by.name || run.triggered_by.email || "a teammate";
-  const by = run.started_by;
   if (!by || by.kind === "person") return yours ? null : person;
   const what = by.kind === "agent" ? "agent" : "key";
   return [yours ? "your" : `${person}’s`, what, by.name].filter(Boolean).join(" ");
@@ -339,6 +367,10 @@ function RunRow({
   onToggle,
   detail,
   error,
+  again,
+  onAgain,
+  onStale,
+  onOpenRun,
 }: {
   run: ListedRun;
   handle: string;
@@ -347,9 +379,14 @@ function RunRow({
   onToggle: () => void;
   detail: RunDetail | null;
   error: string | null;
+  again: AgainOffer | null;
+  onAgain: (newRunId: string) => void;
+  onStale: () => void;
+  onOpenRun: (runId: string) => boolean;
 }) {
+  const offer = isOpen && again?.refusal === null ? again : null;
   return (
-    <li id={`run-${run.id}`} style={{ borderColor: "var(--orchestr-line)" }}>
+    <li id={`run-${run.id}`} className="relative" style={{ borderColor: "var(--orchestr-line)" }}>
       <button
         onClick={onToggle}
         className={`w-full flex flex-wrap gap-x-2.5 gap-y-1.5 md:grid ${COLUMNS} md:gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors`}
@@ -409,7 +446,7 @@ function RunRow({
           {formatDuration(run.duration_ms)}
         </span>
         <span
-          className="order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden"
+          className={`order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden ${offer ? "md:mr-20" : ""}`}
           style={{ color: "var(--orchestr-danger)" }}
           title={run.error ?? undefined}
         >
@@ -421,7 +458,8 @@ function RunRow({
           <ChevronRight size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
         )}
       </button>
-      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} />}
+      {offer && <RunAgainButton runId={run.id} offer={offer} onStarted={onAgain} onStale={onStale} />}
+      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again && whyNotAgain(again)} onOpenRun={onOpenRun} />}
     </li>
   );
 }
@@ -452,15 +490,17 @@ export default function WorkflowRunsPage() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [again, setAgain] = useState<AgainOffer | null>(null);
   const [shown, setShown] = useState<Shown>("everyone");
   const [count, setCount] = useState(PAGE);
   const [more, setMore] = useState<"loading" | "failed" | null>(null);
   const workspace = useWorkspace();
 
-  // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
   const runParam = searchParams.get("run");
-  const deepLinkConsumed = useRef(false);
+  // The run to open and scroll to, once the list holds it: at first the one the ?run=<id> link names.
+  const [wanted, setWanted] = useState<string | null>(runParam);
+  useEffect(() => setWanted(runParam), [runParam]);
   // The linked run when the list doesn't hold it.
   const [linked, setLinked] = useState<ListedRun | "gone" | null>(null);
   const latestLoad = useRef(0);
@@ -518,15 +558,17 @@ export default function WorkflowRunsPage() {
   }, [anyActive, load, count]);
 
   useEffect(() => {
-    if (deepLinkConsumed.current || !runParam || !runs) return;
-    const target = runNamed(runs, runParam) ?? linkedRun;
+    if (!wanted || !runs) return;
+    const target = runNamed(runs, wanted) ?? (wanted === runParam ? linkedRun : null);
     if (!target) return;
-    deepLinkConsumed.current = true;
+    setWanted(null);
+    setDetail(null);
+    setDetailError(null);
     setExpanded(target.id);
     requestAnimationFrame(() => {
       document.getElementById(`run-${target.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     });
-  }, [runParam, runs, linkedRun]);
+  }, [wanted, runParam, runs, linkedRun]);
 
   // Expanded run: fetch its step log, and keep re-fetching until it has ended.
   useEffect(() => {
@@ -556,6 +598,35 @@ export default function WorkflowRunsPage() {
     };
   }, [expanded]);
 
+  const mayRunAgain =
+    detail !== null && (detail.status === "error" || detail.status === "cancelled") && !detail.dry_run && !detail.run_again;
+  const askAgain = useCallback(async (id: string) => {
+    try {
+      setAgain(await api.getRunAgainOffer(id));
+    } catch {
+      setAgain(null);
+    }
+  }, []);
+  useEffect(() => {
+    setAgain(null);
+    if (!expanded || !mayRunAgain) return;
+    let cancelled = false;
+    api.getRunAgainOffer(expanded).then(
+      (offer) => !cancelled && setAgain(offer),
+      // Without an answer the run reads as it did before it could be run again.
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, mayRunAgain]);
+
+  const openRun = (runId: string): boolean => {
+    if (!runs || !runNamed(runs, runId)) return false;
+    setWanted(runId);
+    return true;
+  };
+
   const toggle = (id: string) => {
     setDetail(null);
     setDetailError(null);
@@ -570,6 +641,14 @@ export default function WorkflowRunsPage() {
     onToggle: () => toggle(run.id),
     detail,
     error: detailError,
+    again: expanded === run.id ? again : null,
+    onAgain: (newRunId: string) => {
+      setAgain(null);
+      setWanted(newRunId);
+      void load(count);
+    },
+    onStale: () => void askAgain(run.id),
+    onOpenRun: openRun,
   });
 
   return (

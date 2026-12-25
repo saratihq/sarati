@@ -2329,7 +2329,7 @@ export interface ListedRun extends RunSummary {
   /** Whose run it is: who started it, or who set up the trigger that did. */
   triggered_by: { id: string; email: string | null; name: string | null };
   /** Whether they started it themselves or a key or agent of theirs did; null for a trigger's, or where nobody recorded it. */
-  started_by?: Pick<MadeBy, "kind" | "name"> | null;
+  started_by?: (Pick<MadeBy, "kind" | "name"> & { id?: string | null; email?: string | null }) | null;
 }
 
 export interface RunStepInfo {
@@ -2341,6 +2341,8 @@ export interface RunStepInfo {
   status: string;
   /** Whether the run went on after its error. */
   continued?: boolean;
+  /** Whether its result is the earlier run's, which this run goes on from. */
+  taken_over?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */
@@ -2379,6 +2381,64 @@ export interface SubWorkflowRunLink {
   status: string;
 }
 
+/** A run that runs another again, or is run again by one. */
+export interface RunLink {
+  /** Null once it is deleted. */
+  run_id: string | null;
+  status: RunStatus | null;
+  started_at: string | null;
+}
+
+/** An unfinished step of a run, with what of its work is done. */
+export interface AgainPart {
+  name: string;
+  parts: string[];
+}
+
+/** One version a failed run can be run again with. */
+export interface AgainVersion {
+  /** Null for a run of a draft, which has no version. */
+  version_id: string | null;
+  version_number: number | null;
+  live: boolean;
+  /** What is different in going on from where the run stopped; null where it can only start over. */
+  goes_on: { changed: string[]; added: string[]; gone: string[]; asked_again: string[] } | null;
+  /** The step this version can't go on for. */
+  in_the_way: { why: "changed" | "moved" | "asked_again"; step: string; rounds: number | null } | null;
+  /** The variables whose values are others than the run had. */
+  variables: string[];
+  /** Why no run of it can start now. */
+  cannot_start: string | null;
+}
+
+/** What running a failed run again would do, or why it can't be. */
+export interface AgainOffer {
+  refusal:
+    | "not_failed"
+    | "again"
+    | "called"
+    | "test"
+    | "no_right"
+    | "no_workflow"
+    | "personal"
+    | "environment_deleted"
+    | "no_data"
+    | "cannot_tell"
+    | null;
+  /** The live one first. */
+  versions: AgainVersion[];
+  /** What is done, in the order it began: a step, or so many rounds of a loop. */
+  done: { name: string; rounds: number | null }[];
+  /** The step it goes on from, and the round of its loop. */
+  from: { name: string; round: number | null } | null;
+  /** The unfinished steps that may have worked all the same; `app` is what they write to. */
+  unsure: { name: string; app: string | null; no_answer: boolean }[];
+  /** The called workflows that start over, with their steps that are done. */
+  called: AgainPart[];
+  /** The AI Agents that go on half-way, with their calls that are done. */
+  agents: AgainPart[];
+}
+
 /** Someone who decided a wait; `name` and `email` are null once their account is gone. */
 export interface RunDecider {
   id: string;
@@ -2405,6 +2465,10 @@ export interface RunDetail extends RunSummary {
   unattributed_decision?: { decided_by: RunDecider | null; decided_at: string | null } | null;
   /** Set while the run is waiting: a decision a person owes before a timer, then whichever is due first. */
   waiting?: RunWaiting | null;
+  /** The run this one runs again. */
+  again_of?: RunLink | null;
+  /** The run that runs this one again; null while none does, or it was cancelled. */
+  run_again?: RunLink | null;
   /** The run that called this one, when another workflow started it. */
   called_by?: SubWorkflowRunLink | null;
   /** The runs this one started by calling other workflows. */
@@ -2452,6 +2516,16 @@ export async function listRuns(params?: {
 /** A run and its steps; `stepOutputs: false` leaves out everything the steps returned, `outputs` too. */
 export async function getRun(runId: string, opts?: { stepOutputs: boolean }): Promise<RunDetail> {
   return request(`/runs/${encodeURIComponent(runId)}${opts?.stepOutputs === false ? "?step_outputs=false" : ""}`);
+}
+
+/** What running a failed run again would do; `runId` is its handle in the list. */
+export async function getRunAgainOffer(runId: string): Promise<AgainOffer> {
+  return request(`/runs/${encodeURIComponent(runId)}/again`);
+}
+
+/** Runs a failed run again as a new run: from where it stopped, or from the beginning. */
+export async function runAgain(runId: string, choice: { version_id: string | null; from: "failure" | "beginning" }): Promise<{ run_id: string }> {
+  return request(`/runs/${encodeURIComponent(runId)}/again`, { method: "POST", body: JSON.stringify(choice) });
 }
 
 export async function getStepOutput(runId: string, stepKey: string): Promise<StepOutput> {

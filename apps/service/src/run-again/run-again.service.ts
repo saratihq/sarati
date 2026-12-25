@@ -380,8 +380,8 @@ export class RunAgainService {
 
   private async told({ row, walked, plan, nameOf }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'versions'>> {
     if (!walked || !plan) {
-      const { done, steps_done, from, unsure, called, agents } = refused('no_data');
-      return { done, steps_done, from, unsure, called, agents };
+      const { done, from, unsure, called, agents } = refused('no_data');
+      return { done, from, unsure, called, agents };
     }
     const calls = [...walked.steps].filter(([, { kind, state }]) => kind === 'callWorkflow' && state === 'open');
     const parts = calls.length > 0 ? await this.partsOfCalls(row.id, calls.map(([key]) => key)) : new Map();

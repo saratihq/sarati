@@ -28,8 +28,8 @@ export interface DonePart {
 export interface UnsureStep {
   name: string;
   app: string | null;
-  /** Whether an answer came, which didn't say what became of it. */
-  answered: boolean;
+  /** Whether it is known that no answer came; else it failed in a way that doesn't tell. */
+  no_answer: boolean;
 }
 
 /** An unfinished step that did a part of its work: a called workflow does it again, an AI Agent doesn't. */
@@ -58,8 +58,6 @@ export interface AgainOffer {
   /** The version that is live first. */
   versions: AgainVersion[];
   done: DonePart[];
-  /** How many steps finished, each round's of a loop counted. */
-  steps_done: number;
   /** The step it goes on from, and the round of its loop; null where no step was left unfinished. */
   from: { name: string; round: number | null } | null;
   unsure: UnsureStep[];
@@ -70,7 +68,6 @@ export interface AgainOffer {
 const NOTHING: Omit<AgainOffer, 'refusal'> = {
   versions: [],
   done: [],
-  steps_done: 0,
   from: null,
   unsure: [],
   called: [],
@@ -142,7 +139,7 @@ export function whatHappened(
     if (sent === undefined || sent === 'nothing' || sent === 'refused') return [];
     const node = nodes.get(nodeId);
     const app = kind === 'action' && node?.kind === 'action' ? appName(node.actionId.split('.')[0]!) : null;
-    return [{ name: nameOf(nodeId), app, answered: sent === null }];
+    return [{ name: nameOf(nodeId), app, no_answer: sent === 'unanswered' }];
   });
   const inPart = (kind: WalkedStep['kind'], parts: (key: string) => string[]): PartDone[] =>
     open
@@ -151,7 +148,6 @@ export function whatHappened(
       .filter((step) => step.parts.length > 0);
   return {
     done: doneParts(walked.steps, nameOf),
-    steps_done: [...walked.steps.values()].filter(isOver).length,
     from: first ? { name: nameOf(first[1].nodeId), round: round && round > 1 ? round : null } : null,
     unsure,
     called: inPart('callWorkflow', (key) => partsOf.get(key) ?? []),
