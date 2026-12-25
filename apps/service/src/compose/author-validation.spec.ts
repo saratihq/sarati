@@ -1257,7 +1257,7 @@ describe('an error output wired to a step that is not its own', () => {
         'makes a step wait',
         'waits_when_nothing_fails',
         [
-          ...steps('log', 'pay', 'alert'),
+          ...steps('get', 'log', 'pay', 'alert'),
           node({
             id: 'ok',
             name: 'ok',
@@ -1265,7 +1265,7 @@ describe('an error output wired to a step that is not its own', () => {
             parameters: { topic: 'approval' },
           }),
         ],
-        'start>log start>ok ok>pay pay>alert:0:error alert>log',
+        'start>get get>log start>ok ok>pay pay>alert:0:error alert>log',
       ],
     ])(
       'is told of as at its save, and keeps no version from going live, where it %s',

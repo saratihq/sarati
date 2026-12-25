@@ -366,8 +366,8 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
       ],
       [
         'makes a step wait',
-        [step('log'), approve, step('pay'), step('alert')],
-        'start>log start>approve approve>pay pay!alert alert>log',
+        [step('get'), step('log'), approve, step('pay'), step('alert')],
+        'start>get get>log start>approve approve>pay pay!alert alert>log',
         'waits_when_nothing_fails',
         '"log" waits for "alert", which comes after "approve", also when nothing fails.',
       ],
