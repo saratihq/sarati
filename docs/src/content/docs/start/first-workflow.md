@@ -100,7 +100,7 @@ The view switches to the branch and tells you where it came from:
 ## 10. Change one field
 
 Click **Open in the editor**. Open **Fetch Top Stories**, set
-**Limit** to `25`, and **Save to more-stories**.
+**Number of stories** to `25`, and **Save to more-stories**.
 
 > **v1 saved on "more-stories"**\
 > It stays on this branch until you merge it into main

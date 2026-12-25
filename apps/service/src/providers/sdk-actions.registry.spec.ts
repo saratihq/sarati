@@ -55,6 +55,19 @@ describe('sdk-actions registry', () => {
     expect(JSON.stringify(entries)).not.toMatch(/activepieces|composio/i);
   });
 
+  it('gives each field its own name, and no two of a step the same one', () => {
+    for (const { type, parameters } of sdkCatalogEntries()) {
+      const names = Object.entries(parameters as Record<string, { label: string }>).map(([key, field]) => {
+        expect([type, key, field.label]).toEqual([type, key, declaredProps(String(type)).get(key)!.label]);
+        expect(field.label).toMatch(/\S/);
+        return field.label;
+      });
+      expect(new Set(names).size).toBe(names.length);
+    }
+    const fields = sdkCatalogEntries().find((e) => e.type === 'calendar.create_google_calendar_event')!;
+    expect(fields.parameters).toMatchObject({ sendUpdates: { label: 'Notify guests' } });
+  });
+
   it('exposes the full BYO-authable auth scheme per row (BYO-auth track)', () => {
     const entries = sdkCatalogEntries();
     // Every row carries a serialized scheme with a recognised type.

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { isNativeOrTriggerType, opDropsRight } from "@/lib/constants";
-import { humanizeKey } from "@/lib/format";
+import { fieldName } from "@/lib/format";
 import { stepNameProblem } from "@/lib/stepName";
 import type { NodeParamSchema } from "@/api/client";
 
@@ -172,7 +172,7 @@ export async function collectMissingRequired(
     }
     for (const key of requiredKeys(entry.parameters ?? {})) {
       if (owned.has(key) || !isEmpty(params[key])) continue;
-      missing.push({ nodeId: node.id, nodeName, field: key, label: entry.parameters?.[key]?.label ?? humanizeKey(key) });
+      missing.push({ nodeId: node.id, nodeName, field: key, label: fieldName(key, entry.parameters?.[key]) });
     }
   }
   return missing;
