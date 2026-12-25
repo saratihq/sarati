@@ -7,6 +7,7 @@ import { draftOnScreen, type OwnDraft } from "@/lib/useDraftAutosave";
 import { localSessionUserId, readLocalSession } from "@/lib/localSession";
 import { firstAndMore, warnSaved } from "@/lib/save-warnings";
 import { nameForNewStep } from "@/lib/stepName";
+import { atNoStep } from "@/lib/stepWarnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irCanvasKey, irContentKey } from "@/lib/irCompare";
@@ -15,6 +16,7 @@ import { namesLeftBehind, referToCopies } from "@/lib/copiedReferences";
 import { freeStepId } from "@/lib/stepIds";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
+import { shownAtSteps } from "@/store/useStepWarnings";
 import type {
   ExtractionResult,
   DiscoveredNode,
@@ -261,6 +263,18 @@ function saidOfSaving(workflowId: string, branch: string) {
 function warnBrokenRefs(warnings: string[] | undefined): number | undefined {
   if (!warnings || warnings.length === 0) return undefined;
   return toast.warning("Saved, but a data reference looks broken", firstAndMore(warnings));
+}
+
+/** Says what the service flagged about the saved `doc`, but for what the editor `onScreen` shows at its steps. */
+function sayFlagged(
+  doc: Record<string, unknown>,
+  { warnings, ref_warnings }: Pick<api.DeployResult, "warnings" | "ref_warnings">,
+  said: ReturnType<typeof saidOfSaving>,
+  onScreen: boolean,
+): void {
+  const atSteps = onScreen && shownAtSteps(doc);
+  if (!atSteps) said.keep(warnBrokenRefs(ref_warnings));
+  said.keep(warnSaved("Saved, with a warning", atSteps ? atNoStep(doc, warnings) : warnings));
 }
 
 /** The workflow was created — but its trigger never came up, so nothing will fire it yet. */
@@ -675,9 +689,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           step: "execute",
         });
       }
-      const said = saidOfSaving(deployResult.workflow_id, "main");
-      said.keep(warnBrokenRefs(deployResult.ref_warnings));
-      said.keep(warnSaved("Saved, with a warning", deployResult.warnings));
+      sayFlagged(workflowJson, deployResult, saidOfSaving(deployResult.workflow_id, "main"), !left());
       if (deployResult.is_live === false) {
         toast.success(
           templateSlug ? "Saved as a draft" : "Saved on Sarati",
@@ -1212,8 +1224,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     }
 
     said.takeDown();
-    said.keep(warnBrokenRefs(version.ref_warnings));
-    said.keep(warnSaved("Saved, with a warning", version.warnings));
+    sayFlagged(workflowJson, version, said, !left());
     if (!left()) set({ step: "execute", stripReady: false });
     const saved = left() ? `v${version.version_number} of "${String(workflowJson.name)}" saved` : `v${version.version_number} saved`;
     if (!onMain) {

@@ -17,12 +17,14 @@ import { dropDraft, dropDraftsOf, loadDrafts, withBase, type StoredDraft } from 
 import { irContentKey } from "@/lib/irCompare";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { useWarningCheck } from "@/lib/useWarningCheck";
 import { useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { composerCovers } from "@/lib/composerCovers";
 import { SaratiLoader } from "./SaratiLogo";
 import ComposerCanvas from "./ComposerCanvas";
 import MissingFields from "./MissingFields";
+import { WarningsInHeader } from "./StepWarnings";
 import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
 import ExampleStrip from "@/components/ExampleStrip";
 import SetupChecklist from "./SetupChecklist";
@@ -161,6 +163,7 @@ export default function WorkflowEditPage() {
   // Deploy gate: the same per-node required-field walk the compose page's
   // Create gate uses, so an incomplete node is caught here, not at run time.
   const missing = useMissingToSave(workflowJson);
+  useWarningCheck(id ?? null, state === "ready" ? workflowJson : null);
   const canvas = useRef<CanvasHandle>(null);
 
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
@@ -341,8 +344,10 @@ export default function WorkflowEditPage() {
               }}
             />
           )}
-          {dirty && missing.length > 0 && !branchProtected && (
+          {dirty && missing.length > 0 && !branchProtected ? (
             <MissingFields missing={missing} onOpen={openStep} />
+          ) : (
+            state === "ready" && <WarningsInHeader onOpen={openStep} />
           )}
           <Button
             ref={saveButton}

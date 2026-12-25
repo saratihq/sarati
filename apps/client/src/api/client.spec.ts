@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  checkWorkflow,
   deployWorkflow,
   ApiError,
   absoluteApiUrl,
@@ -102,6 +103,24 @@ beforeEach(() => {
 afterEach(() => {
   Object.defineProperty(globalThis, "location", { configurable: true, value: realLocation });
   setActiveOrgId(null);
+});
+
+describe("checkWorkflow", () => {
+  it.each([
+    ["wf-1", `${API}/workflows/wf-1/check`],
+    [null, `${API}/workflows/check`],
+  ])("asks about %s at its own address", async (id, url) => {
+    const fetchMock = mockFetch(jsonResponse(200, { warnings: [] }));
+    expect(await checkWorkflow(id, { nodes: [] })).toEqual({ warnings: [] });
+    expect(requestedUrl(fetchMock)).toBe(url);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST", body: '{"workflow_json":{"nodes":[]}}' });
+  });
+
+  it("never takes the person typing to the sign-in page", async () => {
+    mockFetch(jsonResponse(401, { detail: "Signed out" }));
+    await expect(checkWorkflow("wf-1", {})).rejects.toMatchObject({ status: 401 });
+    expect(navigatedTo).toEqual([]);
+  });
 });
 
 describe("absoluteApiUrl", () => {

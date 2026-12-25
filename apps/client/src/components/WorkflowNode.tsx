@@ -12,6 +12,7 @@ import { useComposerConnectShows } from "@/store/useStepAccounts";
 import { useStepSamples } from "@/store/useStepSamples";
 import { ComposerConnectChip, QuestionChip } from "./ComposerBar";
 import NodeIcon, { nodeIconKind } from "./NodeIcon";
+import { WarningLabel } from "./StepWarnings";
 
 type DiffStatus = "unchanged" | "added" | "removed" | "modified-old" | "modified-new";
 
@@ -355,41 +356,43 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
           />
         )}
       </div>
-      {(pinnedQuestion || connectionNeed || (nodeAssumptions && nodeAssumptions.length > 0)) && (
-        <div
-          className="nodrag nopan absolute top-full left-0 mt-1.5 flex flex-col gap-1 z-20"
-          style={{ width: NODE_WIDTH }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {pinnedQuestion && <QuestionChip questionId={pinnedQuestion.questionId} compact />}
-          {connectionNeed && (
-            <div className="self-start">
-              <ComposerConnectChip
-                provider={connectionNeed.provider}
-                providerLabel={connectionNeed.providerLabel}
-                compact
-              />
-            </div>
-          )}
-          {nodeAssumptions?.map((text) => (
-            <button
-              key={text}
-              type="button"
-              onClick={() => requestPrefill(`Change ${text.replace(/^assumed:\s*/i, "")} to `)}
-              className="self-start text-[10.5px] rounded-full px-2 py-0.5 cursor-pointer"
-              style={{
-                border: "1px solid var(--orchestr-warning)",
-                color: "var(--orchestr-warning)",
-                background: "var(--orchestr-surface-card)",
-              }}
-              title="Tap to change this assumption"
-              data-testid="node-assumption"
-            >
-              {text}
-            </button>
-          ))}
-        </div>
-      )}
+      <div
+        className="nodrag nopan absolute top-full left-0 mt-1.5 flex flex-col gap-1 z-20 empty:hidden"
+        style={{ width: NODE_WIDTH }}
+      >
+        <WarningLabel nodeId={stepId} />
+        {(pinnedQuestion || connectionNeed || (nodeAssumptions && nodeAssumptions.length > 0)) && (
+          <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
+            {pinnedQuestion && <QuestionChip questionId={pinnedQuestion.questionId} compact />}
+            {connectionNeed && (
+              <div className="self-start">
+                <ComposerConnectChip
+                  provider={connectionNeed.provider}
+                  providerLabel={connectionNeed.providerLabel}
+                  compact
+                />
+              </div>
+            )}
+            {nodeAssumptions?.map((text) => (
+              <button
+                key={text}
+                type="button"
+                onClick={() => requestPrefill(`Change ${text.replace(/^assumed:\s*/i, "")} to `)}
+                className="self-start text-[10.5px] rounded-full px-2 py-0.5 cursor-pointer"
+                style={{
+                  border: "1px solid var(--orchestr-warning)",
+                  color: "var(--orchestr-warning)",
+                  background: "var(--orchestr-surface-card)",
+                }}
+                title="Tap to change this assumption"
+                data-testid="node-assumption"
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </motion.div>
   );
 }

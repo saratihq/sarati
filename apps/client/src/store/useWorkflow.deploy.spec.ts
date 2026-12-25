@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { useToasts } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
+import { NO_WARNINGS, useStepWarnings } from "@/store/useStepWarnings";
 import { useWorkflow } from "@/store/useWorkflow";
+import { irContentKey } from "@/lib/irCompare";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -137,6 +139,47 @@ describe("deploy: what the service flagged about the document it saved", () => {
 
     expect(await useWorkflow.getState().saveDeployedEdits()).toMatchObject({ kind: "committed" });
     expect(warnings()).toMatchObject([{ title: "Saved, with a warning", description: unchecked.message }]);
+  });
+});
+
+describe("a save of what the editor shows at its steps", () => {
+  const doc = { nodes: [{ id: "start" }], edges: [] };
+  const atStep: api.SaveWarning = { code: "reads_failed_step", message: "fails too", node_id: "start" };
+  const nowhere: api.SaveWarning = { code: "variables_not_set", message: "production lacks channel" };
+  const flagged = { warnings: [atStep, nowhere], ref_warnings: ["{{gone.x}}"] };
+  const said = () => warnings().map(({ description }) => description);
+  const save = () => {
+    useWorkflow.setState({ workflowId: "wf-1", workflowJson: doc, lastGeneratedJson: { nodes: [], edges: [] }, editBranch: "main", baseVersionId: "v1" });
+    commitVersion.mockResolvedValue({ id: "v2", version_number: 2, ...flagged } as api.WorkflowVersionSummary);
+    return useWorkflow.getState().saveDeployedEdits();
+  };
+  const first = () => {
+    useWorkflow.setState({ workflowJson: doc });
+    deployWorkflow.mockResolvedValue(result(flagged));
+    return useWorkflow.getState().deploy();
+  };
+  afterEach(() => useStepWarnings.setState(NO_WARNINGS));
+
+  describe.each([["a later save", save], ["the first one", first]])("%s", (_, act) => {
+    it.each([["shows", { of: irContentKey(doc) }], ["is about to show", { asking: irContentKey(doc) }]])("repeats none of what it %s, only what has no step", async (_, state) => {
+      useStepWarnings.setState(state);
+      await act();
+      expect(said()).toEqual(["production lacks channel"]);
+    });
+
+    it("says it all when they are about another document", async () => {
+      useStepWarnings.setState({ of: irContentKey({ nodes: [], edges: [] }) });
+      await act();
+      expect(said()).toEqual(["{{gone.x}}", "fails too (+1 more)"]);
+    });
+
+    it("says it all once the editor was left, where nothing shows it", async () => {
+      useStepWarnings.setState({ of: irContentKey(doc) });
+      const saving = act();
+      useWorkflow.getState().reset();
+      await saving;
+      expect(said()).toEqual(["{{gone.x}}", "fails too (+1 more)"]);
+    });
   });
 });
 
