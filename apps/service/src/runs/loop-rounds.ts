@@ -2,6 +2,8 @@ import type { EntityManager } from 'typeorm';
 
 import { isRecord } from '../common/json-util';
 import { nameSaid } from '../common/said';
+import { cutText } from '../common/whole-json';
+import { writtenIn } from '../compiler/ref-lint';
 import type { RuntimeRunEntity } from '../database/entities/runtime-run.entity';
 import { rawQuery } from '../database/raw-query';
 import type { DagForEachNode, DagNode, DagPlan, DagWhileNode } from '../runtime/dag-plan';
@@ -9,7 +11,6 @@ import { childPlans } from '../runtime/event-wait';
 import { failureReader } from '../runtime/failed-reads';
 import { readingInPlan } from '../runtime/reference-grammar';
 import { resolveReference } from '../runtime/reference-resolver';
-import { referencesIn } from '../runtime/reference-scan';
 import { itemRound, TRIGGER_NAME, VARS_NAME, whileRound } from '../runtime/run-names';
 import { stepNameIn, type TruncatedValue, truncatedValueOf } from '../runtime/run-recorder.service';
 
@@ -107,7 +108,7 @@ export function wordFor(item: unknown): string | null {
 
 function printed(value: unknown): string | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const line = String(value).slice(0, 1000).replace(/\s+/g, ' ').trim();
+  const line = cutText(String(value), 1000).replace(/\s+/g, ' ').trim();
   return line === '' ? null : nameSaid(line);
 }
 
@@ -209,8 +210,8 @@ function listOf(plan: DagPlan, loop: DagForEachNode, scope: Scope): unknown[] | 
 
 /** The first name of everything `items` reads: a step's id, the trigger, the variables, or what a loop fills in. */
 function namesReadIn(items: unknown): string[] {
-  return [...referencesIn(items)].flatMap(({ content }) =>
-    readingInPlan(content).alternatives.flatMap((one) => ('path' in one ? [one.path[0]?.name ?? ''] : [])),
+  return writtenIn(items, readingInPlan).flatMap(({ alternatives }) =>
+    alternatives.flatMap((one) => ('path' in one ? [one.path[0]?.name ?? ''] : [])),
   );
 }
 

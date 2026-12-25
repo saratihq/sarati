@@ -1,4 +1,4 @@
-import { Injectable, type OnModuleDestroy, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DBOS, Error as DbosErrors, StatusString, type WorkflowStatus } from '@dbos-inc/dbos-sdk';
 
@@ -21,7 +21,6 @@ import { RecoveryGuard } from './recovery-guard';
 import { RUN_PLAN_V2_WORKFLOW, RUN_PLAN_WORKFLOW, RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
 import { RunsUnderWay } from './runs-under-way';
 import { SequencedDurableStep, dbosOps } from './sequenced-durable-step';
-import { systemDatabaseUrlOf } from './system-db-url';
 
 /**
  * Runs the `DagInterpreter` as a registered DBOS workflow; registration is at module load
@@ -202,15 +201,13 @@ function alreadyHeld(err: unknown): boolean {
 
 /** Every call waits for DBOS to launch, whatever made it and whenever it booted, and fails if it never will. */
 @Injectable()
-export class DbosRuntime implements OnModuleDestroy {
+export class DbosRuntime {
   /** The durable runs of this process, as its stop meets them. */
   readonly underWay: RunsUnderWay;
   private readonly launch: Promise<void>;
   private settleLaunch!: { launched: () => void; refused: (reason: Error) => void };
   // Bare, outside the app, no byte limit is set.
   private readonly maxBytes: number;
-  // Null bare, outside the app.
-  private readonly ops: RecordedOps | null;
 
   constructor(
     interpreter: DagInterpreter,
@@ -219,10 +216,9 @@ export class DbosRuntime implements OnModuleDestroy {
     @Optional() config?: ConfigService<{ env: EnvConfig }, true>,
     @Optional() held?: HeldData,
     @Optional() deadline?: ShutdownDeadline,
+    @Optional() private readonly ops?: RecordedOps,
   ) {
-    const env = config?.get('env', { infer: true });
-    this.maxBytes = env?.maxRequestBodyBytes ?? 0;
-    this.ops = env ? new RecordedOps(systemDatabaseUrlOf(env)) : null;
+    this.maxBytes = config?.get('env', { infer: true }).maxRequestBodyBytes ?? 0;
     activeInterpreter = interpreter;
     activeRecorder = recorder ?? null;
     activeGuard = guard ?? null;
@@ -362,11 +358,11 @@ export class DbosRuntime implements OnModuleDestroy {
   /** What a step made of one op returned in a run, whole, as a replay reads it; null when that isn't recorded. */
   async stepReturned(runId: string, planId: string, stepKey: string): Promise<{ value: unknown } | null> {
     await this.outsideWorkflowOnceLaunched();
-    return (await this.ops?.returned(runId, `step|${planId}:${stepKey}`)) ?? null;
-  }
-
-  async onModuleDestroy(): Promise<void> {
-    await this.ops?.close();
+    const name = `step|${planId}:${stepKey}`;
+    // Bare, outside the app, every op is read.
+    const ops = await DBOS.listWorkflowSteps(runId, await this.ops?.placeOf(runId, name));
+    const op = ops?.find((one) => one.name === name);
+    return op && !op.error ? { value: op.output } : null;
   }
 
   private async outsideWorkflowOnceLaunched(): Promise<void> {

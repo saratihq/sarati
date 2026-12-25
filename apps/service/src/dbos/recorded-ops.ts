@@ -1,36 +1,38 @@
-import { Logger } from '@nestjs/common';
-import { DBOS } from '@dbos-inc/dbos-sdk';
+import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
 
 import { errorMessage } from '../common/error-message';
+import type { EnvConfig } from '../config/env.config';
+import { systemDatabaseUrlOf } from './system-db-url';
 
-/** Reads back what one op of a durable run recorded, without loading the others. */
-export class RecordedOps {
+/** Where one op of a durable run stands among those DBOS recorded, so that it can be read without the others. */
+@Injectable()
+export class RecordedOps implements OnModuleDestroy {
   private readonly logger = new Logger(RecordedOps.name);
   private pool: Pool | null = null;
 
-  constructor(private readonly systemUrl: string) {}
+  constructor(private readonly config: ConfigService<{ env: EnvConfig }, true>) {}
 
-  /** What the op `name` of a run returned, as a replay reads it; null when none that ended well is recorded. */
-  async returned(runId: string, name: string): Promise<{ value: unknown } | null> {
+  /** The one place in a run's list of ops at which the op `name` stands, if it is there at all. */
+  async placeOf(runId: string, name: string): Promise<{ limit: number; offset: number }> {
     const { rows } = await this.connection().query<{ before: number }>(
       `SELECT count(*)::int AS before FROM dbos.operation_outputs
         WHERE workflow_uuid = $1 AND function_id < (
           SELECT min(function_id) FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = $2)`,
       [runId, name],
     );
-    const [op] = (await DBOS.listWorkflowSteps(runId, { limit: 1, offset: rows[0]!.before })) ?? [];
-    return op?.name === name && !op.error ? { value: op.output } : null;
+    return { limit: 1, offset: rows[0]!.before };
   }
 
-  async close(): Promise<void> {
+  async onModuleDestroy(): Promise<void> {
     await this.pool?.end();
   }
 
   private connection(): Pool {
     if (!this.pool) {
       this.pool = new Pool({
-        connectionString: this.systemUrl,
+        connectionString: systemDatabaseUrlOf(this.config.get('env', { infer: true })),
         max: 2,
         idleTimeoutMillis: 10_000,
         application_name: 'sarati-recorded-ops',

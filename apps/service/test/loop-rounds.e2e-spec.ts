@@ -25,7 +25,7 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
 
   afterAll(async () => {
     await limits.close();
-  });
+  }, 60_000);
 
   const run = async (runId: string, nodes: unknown[], edges: unknown[], more: object = {}) => {
     const res = await http()
@@ -144,6 +144,8 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
       .expect(201);
     await untilWaiting('parked');
     expect(await told('parked', asked)).toEqual(both);
+    // Left waiting, it would hold up the stop at the end.
+    await http().post('/api/runs/parked/cancel').expect(200);
 
     expect(
       await run('broke', [each, code('no', 'throw new Error("no");')], chain(['each', 'no']), trigger),
