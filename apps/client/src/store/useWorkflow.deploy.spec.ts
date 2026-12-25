@@ -220,7 +220,7 @@ describe("deploy: a new workflow that is saved, not live", () => {
     ["an admin", acme("admin"), "publish it to make it live"],
     ["the only one in a personal workspace", { activeOrgId: null, orgs: [] }, "publish it to make it live"],
     ["someone whose role isn't known", { activeOrgId: "acme", orgs: [] }, "it isn't live yet"],
-  ])("tells %s who turns it on, and does not warn about the trigger", async (_, orgs, whoTurnsItOn) => {
+  ])("tells %s who makes it live, and does not warn about the trigger", async (_, orgs, whoTurnsItOn) => {
     useOrgs.setState(orgs);
     deployWorkflow.mockResolvedValue(result({ is_live: false, activated: false, activation_error: null }));
     await useWorkflow.getState().deploy();
@@ -239,7 +239,7 @@ describe("deploy: a new workflow that is saved, not live", () => {
 
     expect(useToasts.getState().toasts).toMatchObject([
       { kind: "warning", description: message },
-      { kind: "success", description: '"Blog watcher" v1 is saved on main — publish it to turn it on' },
+      { kind: "success", description: '"Blog watcher" v1 is saved on main — publish it to make it live' },
     ]);
   });
 
