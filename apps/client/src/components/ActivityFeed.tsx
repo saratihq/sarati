@@ -775,10 +775,8 @@ export default function ActivityFeed({
   const [warning, setWarning] = useState<string | null>(null);
   // When this branch was forked (branch row created_at) — null on main/unknown.
   const [branchedAt, setBranchedAt] = useState<string | null>(null);
-  // A protected branch is kept after a merge into main.
-  const [branchProtected, setBranchProtected] = useState(false);
-  // What of the page couldn't be loaded, with the reason unless only the branch's protection is missing.
-  const [failedLoad, setFailedLoad] = useState<{ reason: string | null } | null>(null);
+  // Why the page couldn't be loaded.
+  const [failedLoad, setFailedLoad] = useState<string | null>(null);
 
   // Active conflict-resolution modal; `onResolve` re-POSTs the merge endpoint with the resolutions.
   const [resolver, setResolver] = useState<{
@@ -807,7 +805,6 @@ export default function ActivityFeed({
     setResolver(null);
     setUpdateOffer(null);
     setBranchedAt(null);
-    setBranchProtected(false);
     setFailedLoad(null);
   }
 
@@ -826,12 +823,10 @@ export default function ActivityFeed({
       setNothingNew(v.up_to_date === true);
       setEnvPointers(v.env_pointers ?? []);
       setReviews(r.reviews);
-      const row = b?.branches.find((entry) => entry.name === branch);
-      setBranchedAt(row?.created_at ?? null);
-      setBranchProtected(row?.is_protected ?? false);
-      setFailedLoad(isMain || b ? null : { reason: null });
+      setBranchedAt(b?.branches.find((entry) => entry.name === branch)?.created_at ?? null);
+      setFailedLoad(null);
     } catch (e) {
-      if (mine === asked.current) setFailedLoad({ reason: e instanceof Error ? e.message : "Something went wrong" });
+      if (mine === asked.current) setFailedLoad(e instanceof Error ? e.message : "Something went wrong");
     }
   }, [workflowId, branch, isMain]);
 
@@ -845,8 +840,7 @@ export default function ActivityFeed({
 
   // The error row replaces the spinner — a failed load must not sit under one forever.
   const loading = failedLoad === null && (versions === null || reviews === null);
-  const loadError = (reason: string | null) => {
-    if (reason === null) return `Couldn't check whether "${branch}" is protected, so you can't merge it yet.`;
+  const loadError = (reason: string) => {
     if (isMain) return `Couldn't load the activity on main: ${reason}`;
     return versions === null
       ? `Couldn't load "${branch}", so you can't review or merge it yet: ${reason}`
@@ -1192,15 +1186,14 @@ export default function ActivityFeed({
   };
 
   /** What a merge of this branch names as its source; none until the page has loaded all that merge and its dialog rely on. */
-  const shownVersionId = nothingNew || failedLoad ? undefined : newestVersion(versions ?? [])?.id;
+  const shownVersionId = nothingNew || failedLoad !== null ? undefined : newestVersion(versions ?? [])?.id;
 
   const handleMergeBranchRequest = (source: string) => {
     showConfirm(
       {
         title: "Merge into main?",
-        message: branchProtected
-          ? `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. "${branch}" is protected, so it is kept.`
-          : `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. Then "${branch}" is deleted along with its reviews — unless a review of it into "main" is still under way; that review is marked merged and the branch is kept.`,
+        // The rule, not whether the branch is protected now: anybody can change that until the press.
+        message: `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. Then "${branch}" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way. Such a review is marked merged.`,
         consequence: "There is no undo. To go back, open the version of main before it and save that again.",
         confirmLabel: "Merge",
         landOnCancel: true,
@@ -1727,9 +1720,9 @@ export default function ActivityFeed({
         </div>
       )}
 
-      {failedLoad && (
+      {failedLoad !== null && (
         <div className="mb-4">
-          <InlineError message={loadError(failedLoad.reason)} retry={{ handBack: loadBack, load }} />
+          <InlineError message={loadError(failedLoad)} retry={{ handBack: loadBack, load }} />
         </div>
       )}
 
