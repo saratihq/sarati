@@ -33,7 +33,7 @@ loop run only in its rounds, an agent's tools only when the agent calls them, an
 output only after that failure.
 
 With a loop inside another, a wire from the outer loop straight to a step of the inner one isn't
-followed: that step runs only in the inner loop's rounds. Saving warns you about it.
+followed: that step runs only in the inner loop's rounds. The editor [warns you](#warnings) about it.
 
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
@@ -128,8 +128,8 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 
 ### Where an error output can't lead
 
-Saving warns you about each of these or refuses it, and says what to change. With some of them a run ends
-once any error output of that workflow has handled a failure. The warning then says so.
+The editor [warns you](#warnings) about each of these, or saving refuses it, and either says what to change. With
+some of them a run ends once any error output of that workflow has handled a failure. The warning then says so.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
@@ -138,6 +138,18 @@ once any error output of that workflow has handled a failure. The warning then s
   can't use a step of the flow around it as its tool: give it a copy.
 - **Back to the failed step, or to one before it.** Saving mostly refuses this. To try a step again, use
   *Retry on failure*.
+
+## Warnings
+
+While you edit, Sarati checks what a run would trip over: a reference to a step that is gone, a wire nothing
+follows, a step that waits longer than you'd think. It asks a moment after you stop typing, and nothing is saved.
+
+- Under the step's card, a few words in amber, such as *Value may be missing*.
+- On top of the step's settings, the whole sentence, with what to change.
+- Beside the save button, how many there are and at which steps. Press it to open the first.
+
+A warning never stops you from saving. It goes once the step is right. When Sarati can't be asked, say while you
+are offline, the save tells you instead.
 
 ## Save
 
