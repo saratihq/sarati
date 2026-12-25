@@ -81,6 +81,7 @@ import {
 import { givenUpError } from '../runs/run-failure';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
+import { isSwitchedOff, switchedOff, switchedOffAtTheDoor } from '../runtime/workflow-switch';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
   CHAT_RUN_TIMEOUT_MS,
@@ -221,9 +222,17 @@ export class TriggersService implements OnModuleInit {
 
   /**
    * Per-`(workflow, env)` webhook intake: resolve the env pointer → PINNED
-   * version → its webhook node, and fire ONLY that version. Inert (404) when unpromoted.
+   * version → its webhook node, and fire ONLY that version. Inert (404) when unpromoted or switched off, which it says.
    */
-  async fireWorkflowEnvWebhook(
+  fireWorkflowEnvWebhook(
+    workflowId: string,
+    environmentName: string,
+    inbound: InboundWebhook,
+  ): Promise<{ runIds: string[]; waiting: number }> {
+    return atTheDoor(this.fireWebhook(workflowId, environmentName, inbound));
+  }
+
+  private async fireWebhook(
     workflowId: string,
     environmentName: string,
     inbound: InboundWebhook,
@@ -238,6 +247,7 @@ export class TriggersService implements OnModuleInit {
     const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
     const node = ir ? this.findInboundWebhookNode(ir) : null;
     if (!ir || !node) throw new DomainError('Webhook not found', 404);
+    if (wf.switchedOffAt) throw switchedOff(wf.name);
 
     // A registered-webhook node MUST route to the SDK's handleRequest — the native path
     // below skips its signature verify, envelope transform, and retry dedupe.
@@ -277,7 +287,11 @@ export class TriggersService implements OnModuleInit {
    * version → its `orchestr:chat` node, AWAITS the run, and returns the terminal-node
    * output as the reply. Auth is `none` — the unguessable URL is the capability.
    */
-  async fireWorkflowChat(
+  fireWorkflowChat(workflowId: string, environmentName: string, inbound: InboundChat): Promise<ChatReply> {
+    return atTheDoor(this.answerChat(workflowId, environmentName, inbound));
+  }
+
+  private async answerChat(
     workflowId: string,
     environmentName: string,
     inbound: InboundChat,
@@ -292,6 +306,7 @@ export class TriggersService implements OnModuleInit {
     const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
     const chatNode = ir ? this.findChatNode(ir) : null;
     if (!ir || !chatNode) throw new DomainError('Chat workflow not found', 404);
+    if (wf.switchedOffAt) throw switchedOff(wf.name);
 
     const sessionId =
       typeof inbound.sessionId === 'string' && inbound.sessionId.trim() ? inbound.sessionId : newId();
@@ -339,7 +354,7 @@ export class TriggersService implements OnModuleInit {
     try {
       run = await this.runs.startIr(ir, opts);
     } catch (err) {
-      const theVisitorsOwn = isDataRefusal(err) || isWorkspaceRunLimit(err);
+      const theVisitorsOwn = isDataRefusal(err) || isWorkspaceRunLimit(err) || isSwitchedOff(err);
       throw err instanceof DomainError && !theVisitorsOwn ? chatRunFailed(opts.runId) : err;
     }
     return run.outcome().catch(() => {
@@ -710,6 +725,7 @@ export class TriggersService implements OnModuleInit {
       await this.letWait(row, waiting, refusal);
       return { waits: refusal };
     } catch (error) {
+      if (isSwitchedOff(error)) return null;
       const refused = isWorkspaceRunLimit(error) || isRoomToWaitRefusal(error);
       if (!refused && !(error instanceof VersionCannotRun)) throw error;
       return this.notFired(row, error);
@@ -829,6 +845,7 @@ export class TriggersService implements OnModuleInit {
     try {
       await this.admitWaiting(row, target, plan, { runId, payload: marked.payload });
     } catch (err) {
+      if (isSwitchedOff(err)) return 'trigger_over';
       if (!isWorkspaceRunLimit(err)) throw err;
       await this.waits.unmark(runId);
       await this.noteWait(row.id, err);
@@ -1134,6 +1151,8 @@ export class TriggersService implements OnModuleInit {
     } catch (err) {
       // A stop leaves the activation as it was, its cursor unmoved, for the next boot to poll.
       if (err instanceof ShuttingDown) throw err;
+      // Switched off while it was checked: nothing is wrong with it, and switching on sets it up from then.
+      if (isSwitchedOff(err)) return null;
       const at = now();
       await em.update(
         RuntimeTriggerActivationEntity,
@@ -1499,6 +1518,13 @@ export class TriggersService implements OnModuleInit {
     }
     return notes;
   }
+}
+
+// Whoever calls a workflow's address hears that it is switched off without being told its name.
+function atTheDoor<T>(answer: Promise<T>): Promise<T> {
+  return answer.catch((err: unknown) => {
+    throw isSwitchedOff(err) ? switchedOffAtTheDoor() : err;
+  });
 }
 
 // An app's event refused for its own data, or for a variable with no value, is done too: its run is recorded as failed, and a resend or the next poll can't change it.

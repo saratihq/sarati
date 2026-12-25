@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   Logger,
   Param,
   ParseIntPipe,
@@ -36,6 +37,7 @@ import type { PolicyAction } from '../policy/policy.service';
 import { EnvPointersService, type PromoteTarget } from './env-pointers.service';
 import { VersionsWriteService } from './versions-write.service';
 import { WorkflowLifecycleService } from './workflow-lifecycle.service';
+import { type SwitchOffEffects, WorkflowSwitchService } from './workflow-switch.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { versionResponse } from './workflow-responses';
 import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
@@ -119,6 +121,11 @@ class RestoreDto {
   version_number!: number;
 }
 
+class SwitchDto {
+  @IsIn([true, false])
+  on!: boolean;
+}
+
 class PromoteDto {
   /** The environment by id, which a rename cannot redirect. */
   @IsOptional()
@@ -158,6 +165,7 @@ export class WorkflowsWriteController {
     private readonly versionsWrite: VersionsWriteService,
     private readonly access: WorkflowAccessService,
     private readonly envPointers: EnvPointersService,
+    private readonly switches: WorkflowSwitchService,
   ) {}
 
   @Scope('workflow:write')
@@ -290,6 +298,31 @@ export class WorkflowsWriteController {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'deploy');
     return this.envPointers.removePointer(workflowId, environmentId, principal);
+  }
+
+  /** What switching the workflow off now would leave running and throw away. */
+  @Scope('workflow:read')
+  @Get(':workflowId/switch')
+  async switchOffEffects(
+    @Req() req: Request,
+    @Param('workflowId') workflowId: string,
+  ): Promise<SwitchOffEffects> {
+    await this.authorize(req, workflowId, 'read');
+    return this.switches.effectsOfOff(workflowId);
+  }
+
+  /** The on/off switch, one for every environment. Org workflows need an owner/admin, enforced in the service. */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Scope('workflow:deploy')
+  @Put(':workflowId/switch')
+  async turn(
+    @Req() req: Request,
+    @Param('workflowId') workflowId: string,
+    @Body() body: SwitchDto,
+  ): Promise<Record<string, unknown>> {
+    const principal = requirePrincipal(req);
+    await this.authorize(req, workflowId, 'deploy');
+    return this.switches.turn(workflowId, body.on, principal);
   }
 
   /** Restore: instant live-pointer move to an older version — distinct from rollback, which appends a new one. */

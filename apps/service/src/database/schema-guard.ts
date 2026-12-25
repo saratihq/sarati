@@ -405,6 +405,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     // Data canary, read off the index 087 makes: it holds just the plans 087 repairs.
     probe: String.raw`SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_runs_plan_broken' AND NOT EXISTS (SELECT 1 FROM runtime_runs WHERE plan::text LIKE '%\\u%' AND plan::text ~* '(?<!\\)((?:\\\\)*)\\u(?:0000|d[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})')`,
   },
+  {
+    migration: '088_workflow_switch.sql',
+    probe:
+      "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_domain_events_switched_off' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='workflows' AND column_name='switched_off_at')",
+  },
 ];
 
 /**

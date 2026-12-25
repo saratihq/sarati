@@ -18,12 +18,15 @@ import { type ActivationHealth, healthToldToTeam, type TeamToldHealth } from '..
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import { BranchService } from './branch.service';
 import { EnvPointersService, type EnvPointerView } from './env-pointers.service';
+import { WorkflowSwitchService } from './workflow-switch.service';
 
 /** One row of the workflow list. */
 export type WorkflowSummary = {
   id: string;
   name: string;
   active: boolean;
+  /** Since when it is switched off, in every environment; null while it is on. */
+  off_since: string | null;
   source: string;
   node_count: number;
   node_types: string[];
@@ -74,6 +77,8 @@ export type BranchHeadView = {
   head: BranchHeadVersionView | null;
   branches: BranchView[];
   env_pointers: EnvPointerView[];
+  /** Since when the workflow is switched off, in every environment; null while it is on. */
+  off_since: string | null;
 };
 
 /** Whether a workflow is live: the pointer IS the deployment, so the active version pointer is the signal. */
@@ -116,6 +121,7 @@ export class WorkflowsReadService {
     private readonly branches: BranchService,
     private readonly catalog: ComposeCatalogService,
     private readonly triggerSignals: TriggerSignalsService,
+    private readonly switches: WorkflowSwitchService,
   ) {}
 
   async getWorkflowEntity(workflowId: string): Promise<WorkflowEntity> {
@@ -198,6 +204,7 @@ export class WorkflowsReadService {
       head: head ? this.headView(head) : null,
       branches: (await this.branches.listBranches(wf.id)).map(branchView),
       env_pointers: await this.envPointers.listPointers(wf),
+      off_since: wf.switchedOffAt?.toISOString() ?? null,
     };
   }
 
@@ -308,6 +315,7 @@ export class WorkflowsReadService {
         id: wf.id,
         name: wf.name,
         active: isWorkflowLive(wf),
+        off_since: wf.switchedOffAt?.toISOString() ?? null,
         source: wf.source,
         node_count: nodes.length,
         node_types: nodeTypes,
@@ -347,6 +355,7 @@ export class WorkflowsReadService {
       org_id: wf.orgId,
       source: wf.source,
       active: isWorkflowLive(wf),
+      ...(await this.switches.viewOf(wf)),
       nodes: docList(doc?.nodes),
       edges: edgeList(doc?.edges),
       version_count: versionCount,

@@ -112,11 +112,15 @@ interface PointerRow {
   version_id: string;
 }
 
-// An activation insert re-checks the pointer it serves, waiting out a removal in flight, so a plan read before the removal inserts nothing (constitution row 11).
+// Of a pointer's workflow `w`: a switched-off one's pointers have no trigger set up, as if each were removed, until it is on again (constitution row 11).
+const ANSWERS = 'w.switched_off_at IS NULL';
+
+// An activation insert re-checks the pointer it serves and its workflow's switch, waiting out a change in flight, so a plan read before it inserts nothing (constitution row 11).
 async function pointerStillServes(em: EntityManager, key: DesiredActivation['key']): Promise<boolean> {
   const rows = await rawQuery(
     em,
-    `SELECT 1 FROM workflow_env_pointers WHERE workflow_id = $1 AND environment_id = $2 FOR KEY SHARE`,
+    `SELECT 1 FROM workflow_env_pointers p JOIN workflows w ON w.id = p.workflow_id
+      WHERE p.workflow_id = $1 AND p.environment_id = $2 AND ${ANSWERS} FOR KEY SHARE OF p`,
     [key.workflowId, key.environmentId],
   );
   return rows.length > 0;
@@ -197,7 +201,8 @@ export class TriggerReconcilerService {
          FROM workflow_env_pointers p
          JOIN environments e ON e.id = p.environment_id
          JOIN organizations o ON o.id = e.org_id
-        WHERE p.workflow_id = $1`,
+         JOIN workflows w ON w.id = p.workflow_id
+        WHERE p.workflow_id = $1 AND ${ANSWERS}`,
       [workflowId],
     );
 
@@ -352,7 +357,9 @@ export class TriggerReconcilerService {
       this.dataSource.manager,
       `SELECT p.workflow_id, p.environment_id, p.version_id
          FROM workflow_env_pointers p
-         JOIN environments e ON e.id = p.environment_id`,
+         JOIN environments e ON e.id = p.environment_id
+         JOIN workflows w ON w.id = p.workflow_id
+        WHERE ${ANSWERS}`,
     );
     const irByVersion = await this.loadIrs(pointers.map((p) => p.version_id));
     const desired = pointers.flatMap((p) => {

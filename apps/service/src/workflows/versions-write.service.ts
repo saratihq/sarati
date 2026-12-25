@@ -270,7 +270,7 @@ export class VersionsWriteService {
     });
     await em.save(WorkflowBranchEntity, branch);
     wf.defaultBranchId = branch.id;
-    await em.save(WorkflowEntity, wf);
+    await em.update(WorkflowEntity, { id: wf.id }, { defaultBranchId: branch.id });
     return branch;
   }
 
@@ -598,7 +598,13 @@ export class VersionsWriteService {
       }
 
       return {
-        result: { status: opts.status, workflow_id: wf.id, live_version: target.versionNumber, warnings },
+        result: {
+          status: opts.status,
+          workflow_id: wf.id,
+          live_version: target.versionNumber,
+          switched_off: wf.switchedOffAt !== null,
+          warnings,
+        },
         environmentId: typeof production === 'string' ? null : production.id,
       };
     });

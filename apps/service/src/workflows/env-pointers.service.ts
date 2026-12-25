@@ -38,8 +38,8 @@ export type PointerEnvironment = EnvironmentEntity | string;
 /** Environments that may only be promoted from the default branch. */
 const MAIN_ONLY_ENVS = new Set([PROD_ENV, 'uat']);
 
-/** What a caller does under an environment that takes the right to promote to it: move its pointer, or test a branch on its accounts. */
-export type PromoteAct = 'move' | 'test';
+/** What a caller does that takes the right to promote: move an environment's pointer, test a branch on its accounts, or switch the workflow on or off, which every environment follows. */
+export type PromoteAct = 'move' | 'test' | 'switch';
 
 /** What the right to promote is missing: a key's scope, or in a shared org an owner's or admin's role. */
 export type PromoteRightMissing = 'scope' | 'role';
@@ -50,6 +50,7 @@ const PROMOTE_ACTS: Record<PromoteAct, { doing: (env: string) => string; instead
     doing: (env) => `test a branch under '${env}'`,
     instead: ', the same as promoting to it — test it on Default (your connections)',
   },
+  switch: { doing: () => 'switch a workflow on or off', instead: '' },
 };
 
 /** One pointer as the workflow-detail response carries it. */
@@ -301,6 +302,7 @@ export class EnvPointersService {
           environment,
           version_id: version.id,
           version_number: version.versionNumber,
+          switched_off: wf.switchedOffAt !== null,
           // What the env ran before this call (equals version_number on an idempotent re-promote).
           previous_version_number: previous?.versionNumber ?? null,
           warnings,
