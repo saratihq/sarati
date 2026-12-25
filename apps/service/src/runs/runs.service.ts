@@ -99,6 +99,7 @@ import {
   visibleRunParams,
   type RunAccess,
 } from './run-access';
+import { loopNames, type LoopRounds, loopRounds, type RoundsAsked } from './loop-rounds';
 import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
@@ -358,6 +359,8 @@ export type RunDetail = RunStatus & {
   unattributed_decision: { decided_by: Decider | null; decided_at: string | null } | null;
   /** Set while the run is `waiting`: what it waits for, and until when. */
   waiting: RunWaiting | null;
+  /** The names of the loops its steps ran in, by id; absent where the caller is not shown its steps. */
+  loop_names?: Record<string, string>;
   /** Set for a key or agent of a team workspace that is not shown the run whole: what it is told instead. */
   told?: TeamRunTold;
 };
@@ -1538,6 +1541,10 @@ export class RunsService implements OnApplicationShutdown {
         ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
         withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
       })),
+      loop_names: loopNames(
+        steps.map((s) => s.stepKey),
+        stepNames,
+      ),
       ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
       ...facts,
       variables: row.vars,
@@ -1548,13 +1555,43 @@ export class RunsService implements OnApplicationShutdown {
   async stepOutput(runId: string, stepKey: string, access: RunAccess): Promise<StepOutput | null> {
     const em = this.dataSource?.manager;
     if (!em) return null;
-    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    const row = await this.runShowingSteps(em, runId, access);
     if (!row) return null;
-    if (access.teamKey && !seesSteps(access.teamKey, row)) {
-      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
-    }
     const step = await em.findOne(RuntimeRunStepEntity, { where: { runId: row.id, stepKey } });
     return step ? { step_key: step.stepKey, ...outputOf(step.output) } : null;
+  }
+
+  /** The rounds of a loop of a run; null when the caller can't read the run, or it holds no such loop. */
+  async loopRounds(
+    runId: string,
+    loopKey: string,
+    asked: RoundsAsked,
+    access: RunAccess,
+  ): Promise<LoopRounds | null> {
+    const em = this.dataSource?.manager;
+    if (!em) return null;
+    const row = await this.runShowingSteps(em, runId, access);
+    if (!row) return null;
+    const run = {
+      row,
+      startedWith: async () => (this.dbosEnabled ? this.dbos.startedWith(row.id) : null),
+      stepReturned: async (key: string) =>
+        this.dbosEnabled ? this.dbos.stepReturned(row.id, row.planId, key) : null,
+    };
+    return loopRounds(em, run, loopKey, asked);
+  }
+
+  /** The run, without what it ended with, for a caller who may see what its steps returned; null when they can't read it. */
+  private async runShowingSteps(
+    em: EntityManager,
+    runId: string,
+    access: RunAccess,
+  ): Promise<RuntimeRunEntity | null> {
+    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    if (row && access.teamKey && !seesSteps(access.teamKey, row)) {
+      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
+    }
+    return row;
   }
 
   /**
