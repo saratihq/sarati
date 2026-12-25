@@ -68,7 +68,14 @@ import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { RunAnswers } from './run-answers';
 import { StepWarnings } from './step-warnings';
 import { HeldData, heldIn } from './held-data';
-import { beforeSending, bothSent, havingSent, type Sent, sentBefore } from './what-was-sent';
+import {
+  beforeSending,
+  BegunBeforeDurableStep,
+  bothSent,
+  havingSent,
+  type Sent,
+  sentBefore,
+} from './what-was-sent';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
 import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
 import { stepIs, tracedSteps } from '../tracing/load';
@@ -183,6 +190,8 @@ export interface RunContext {
   answeredBy: string | null;
   /** The steps that had begun before a restart: what one sent then may have worked, whatever its next try says. */
   begunBefore: Set<string>;
+  /** Their ops, by name. */
+  opsBegunBefore: Set<string>;
 }
 
 const ALREADY_ANSWERED = 'This run had already answered, so nobody gets this reply.';
@@ -415,7 +424,11 @@ export abstract class BasePlanInterpreter {
       called ? () => 0 : startSize,
       called ? { root: subWorkflowRoot, again: opts.calledAgain === true } : undefined,
     );
-    const capped = new OutputCappedDurableStep(tracedSteps(substrate), this.stepOutputMaxBytes, heldRun);
+    const opsBegunBefore = new Set<string>();
+    const capped = new BegunBeforeDurableStep(
+      new OutputCappedDurableStep(tracedSteps(substrate), this.stepOutputMaxBytes, heldRun),
+      opsBegunBefore,
+    );
     const ctx: RunContext = {
       durable: meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped,
       externalUserId: opts.externalUserId,
@@ -450,6 +463,7 @@ export abstract class BasePlanInterpreter {
       calledRunsData: opts.calledRunsData ?? { bytes: 0, cost: 0 },
       answeredBy: null,
       begunBefore: new Set(),
+      opsBegunBefore,
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
     this.logger.log(
@@ -965,7 +979,9 @@ export abstract class BasePlanInterpreter {
 
   // One op of a step: refused in its recorded body once the service has gone down too often while the step ran, so a replay says the same. `agentKey` names the agent a model turn or tool call is part of, whose strikes are counted anew once one ends.
   private inStep<T>(ctx: RunContext, opKey: string, body: () => Promise<T>, agentKey?: string): Promise<T> {
-    return ctx.durable.run(`${ctx.planId}:${opKey}`, async () => {
+    const name = `${ctx.planId}:${opKey}`;
+    if (ctx.begunBefore.has(agentKey ?? opKey)) ctx.opsBegunBefore.add(name);
+    return ctx.durable.run(name, async () => {
       if (!ctx.record) return body();
       const { runId, recorder } = ctx.record;
       const refused = await recorder.stepRefusal({
@@ -977,8 +993,6 @@ export abstract class BasePlanInterpreter {
       if (refused !== null) throw new Error(refused);
       try {
         return await body();
-      } catch (err) {
-        throw ctx.begunBefore.has(agentKey ?? opKey) ? havingSent(err, undefined) : err;
       } finally {
         if (agentKey !== undefined) await recorder.stepMovedOn(runId, agentKey);
       }

@@ -1,3 +1,6 @@
+import { ForwardingDurableStep } from '../providers/durable-step';
+import type { DurableStep } from '../providers/durable-step';
+
 /** What is known of what a failed step sent to the app it writes to: nothing that changes anything, only what the app refused, or something no answer ever came to. */
 export type Sent = 'nothing' | 'refused' | 'unanswered';
 
@@ -28,5 +31,26 @@ export async function beforeSending<T>(prepare: () => T | Promise<T>): Promise<T
     return await prepare();
   } catch (err) {
     throw havingSent(err, 'nothing');
+  }
+}
+
+/** A run's substrate that says nothing of what an op sent, whatever refused it, where the op had `begun` before a restart. */
+export class BegunBeforeDurableStep extends ForwardingDurableStep {
+  constructor(
+    inner: DurableStep,
+    private readonly begun: ReadonlySet<string>,
+  ) {
+    super(inner);
+  }
+
+  override run<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    if (!this.begun.has(name)) return this.inner.run(name, fn);
+    return this.inner.run(name, async () => {
+      try {
+        return await fn();
+      } catch (err) {
+        throw havingSent(err, undefined);
+      }
+    });
   }
 }

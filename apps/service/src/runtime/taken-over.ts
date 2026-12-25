@@ -1,0 +1,100 @@
+import { createHash } from 'node:crypto';
+
+import { DomainError } from '../common/domain-error';
+import { type EventWait, ForwardingDurableStep, type ParkHooks, type Pause } from '../providers/durable-step';
+import type { DurableStep } from '../providers/durable-step';
+import { PARK_DELAY_ABOVE_MS } from './timer-wait';
+import type { Sent } from './what-was-sent';
+
+/** What a step's op came to: what it returned, or the failure the run went on from. */
+export type TakenOp =
+  | { output: unknown }
+  | { error: { message: string; status?: number; details?: Record<string, unknown> } };
+
+/** A step an earlier run left unfinished, as the run that goes on from there runs it again. */
+export interface BegunBefore {
+  /** What is known of what every run before this one sent for it; null where some of it may have worked. */
+  sent: Sent | null;
+  /** The key its first request went out with, and what it was filled in with: the same request goes out with the same key. */
+  request?: { key: string; fields: string };
+}
+
+/** What a run takes over from the run it goes on from; plain data, kept in the run's durable arguments. */
+export interface TakenOver {
+  /** The run it goes on from. */
+  runId: string;
+  /** What each op came to, by its step's key, an agent's turn or call included, or by {@link waitOp} or {@link delayOp}. */
+  ops: Record<string, TakenOp>;
+  /** The output each If and Switch left by, and whether each round of a While was followed by another (0) or the last (1), by key. */
+  routes: Record<string, number>;
+  /** The Ifs and Switches decided anew that have steps taken over behind them, and the output those stand behind. */
+  held?: Record<string, number>;
+  /** The keys of the steps that are over. */
+  steps: string[];
+  /** The steps that had begun and run again, by key. */
+  begun: Record<string, BegunBefore>;
+}
+
+/** The op an event a wait took is kept under. */
+export const waitOp = (stepKey: string): string => `wait|${stepKey}`;
+
+/** The op the time a delay ended is kept under. */
+export const delayOp = (stepKey: string): string => `deadline|${stepKey}`;
+
+/** What a request to an app is made of, as one short text: the same for the same action, fields and account. */
+export function fieldsOf(actionId: string, props: unknown, auth: unknown): string {
+  return createHash('sha256')
+    .update(JSON.stringify([actionId, props ?? null, auth ?? null]) ?? '')
+    .digest('hex');
+}
+
+const own = <T>(kept: Record<string, T> | undefined, key: string): T | undefined =>
+  kept !== undefined && Object.hasOwn(kept, key) ? kept[key] : undefined;
+
+/** What `taken` holds of the router or the While round `key`. */
+export const routeTaken = (taken: TakenOver | undefined, key: string): number | undefined =>
+  own(taken?.routes, key);
+
+/** The output `key` has to leave by for the steps taken over behind it, where it is decided anew. */
+export const routeHeld = (taken: TakenOver | undefined, key: string): number | undefined =>
+  own(taken?.held, key);
+
+/** The key a request for the step goes out with: the one an earlier run sent, where that one got no answer and this one is the same. */
+export function requestKey(taken: TakenOver | undefined, stepKey: string, fresh: string, fields: () => string): string {
+  const before = own(taken?.begun, stepKey);
+  if (before?.sent !== 'unanswered' || !before.request) return fresh;
+  return before.request.fields === fields() ? before.request.key : fresh;
+}
+
+/** A run's substrate that answers what an earlier run already did from what it took over: nothing is run, charged or recorded again. */
+export class TakenOverDurableStep extends ForwardingDurableStep {
+  constructor(
+    inner: DurableStep,
+    private readonly planId: string,
+    private readonly taken: TakenOver,
+  ) {
+    super(inner);
+  }
+
+  override run<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const done = own(this.taken.ops, name.slice(this.planId.length + 1));
+    if (done === undefined) return this.inner.run(name, fn);
+    return 'error' in done ? Promise.reject(failureOf(done.error)) : Promise.resolve(done.output as T);
+  }
+
+  override delay(pause: Pause, hooks: ParkHooks): Promise<Date | null> {
+    const done = own(this.taken.ops, delayOp(pause.stepKey));
+    if (done === undefined || 'error' in done) return this.inner.delay(pause, hooks);
+    return Promise.resolve(pause.ms > PARK_DELAY_ABOVE_MS ? new Date(done.output as number) : null);
+  }
+
+  override waitForEvent<T = unknown>(wait: EventWait, hooks: ParkHooks): Promise<T | null> {
+    const done = own(this.taken.ops, waitOp(wait.stepKey));
+    if (done === undefined || 'error' in done) return this.inner.waitForEvent<T>(wait, hooks);
+    return Promise.resolve((done.output ?? null) as T | null);
+  }
+}
+
+function failureOf({ message, status, details }: { message: string; status?: number; details?: Record<string, unknown> }): Error {
+  return typeof status === 'number' ? new DomainError(message, status, details) : new Error(message);
+}
