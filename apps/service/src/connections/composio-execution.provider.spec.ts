@@ -436,7 +436,7 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
 
       // With only those filled in, the step runs: nothing else is demanded of one that works today.
       const filled = Object.fromEntries(
-        fields.split(', ').map((name) => [name, name === 'values' ? [['1']] : 'A1']),
+        fields.split(', ').map((name) => [name, name === 'values' ? [['1']] : 'Sheet1!A1']),
       );
       await run(filled);
       expect(executeCalls).toHaveLength(1);
@@ -564,6 +564,60 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       },
     });
     expect(result.warnings!.some((w) => w.includes('opt_fields') && w.includes('declared type'))).toBe(true);
+  });
+
+  it('says nothing of a list it sends properly, such as addresses in Cc and Bcc parted by commas', async () => {
+    const result = await provider.execute({
+      scope: SCOPE,
+      appSlug: 'gmail',
+      actionName: 'send_email',
+      props: { to: 'to@x.com', subject: 'S', body: 'yo', cc: 'a@x.com, b@y.com', bcc: 'c@x.com' },
+      connectedAccountId: 'ca__stub',
+      userId: 'user-1',
+      tool: composioToolFor('gmail.send_email')!,
+    });
+    expect(gmailArgs()).toMatchObject({ cc: ['a@x.com', 'b@y.com'], bcc: ['c@x.com'] });
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('still says it of a field that only the tool knows, and which goes out as it was written', async () => {
+    const result = await provider.execute({
+      scope: SCOPE,
+      appSlug: 'gmail',
+      actionName: 'send_email',
+      props: { to: 'to@x.com', subject: 'S', body: 'yo', cc: 'a@x.com', is_html: 'abc' },
+      connectedAccountId: 'ca__stub',
+      userId: 'user-1',
+      tool: composioToolFor('gmail.send_email')!,
+    });
+    expect(gmailArgs().is_html).toBe('abc');
+    expect(result.warnings).toEqual([
+      `Input "is_html" couldn't be converted to its declared type; GMAIL_SEND_EMAIL may reject it.`,
+    ]);
+  });
+
+  it('says that the guests of a deleted event may not hear of it, unless nobody was to', async () => {
+    const deleting = async (props: Record<string, unknown>, named = true) => {
+      const { warnings } = await provider.execute({
+        scope: SCOPE,
+        appSlug: 'calendar',
+        actionName: 'delete_event',
+        props: { calendarId: 'c1', eventId: 'e1', ...props },
+        connectedAccountId: 'ca__stub',
+        userId: 'user-1',
+        tool: named ? composioToolFor('calendar.delete_event') : undefined,
+      });
+      return warnings;
+    };
+    const lost = [expect.stringContaining('Notify guests was not passed on')];
+    expect(await deleting({})).toEqual(lost);
+    expect(await deleting({}, false)).toEqual(lost);
+    for (const sendUpdates of ['', 'all', 'externalOnly']) {
+      expect(await deleting({ sendUpdates })).toEqual(lost);
+    }
+    expect(await deleting({ sendUpdates: 'none' })).toBeUndefined();
+    expect(executeCalls.map(({ slug }) => slug)).toEqual(Array(6).fill('GOOGLECALENDAR_DELETE_EVENT'));
+    expect(gmailArgs()).toEqual({ calendar_id: 'c1', event_id: 'e1' });
   });
 
   it('a clean run carries no warnings field', async () => {

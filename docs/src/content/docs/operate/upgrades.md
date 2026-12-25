@@ -431,6 +431,38 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.43
+
+#### A step behind an error output runs only when its own step fails
+
+This is about the few workflows in which a run still
+[ends once an error output has handled a failure](/build/canvas/#where-an-error-output-cant-lead); saving tells you
+when yours is one. In some of them a step behind an error output also ran when another step failed, or in every round
+of a loop, and not always when its own step did. Now it runs only when the step it is
+wired to fails. Saving still tells you of a wire that isn't followed.
+
+There is nothing to do. Runs under way finish the old way; a called workflow that the upgrade cuts off starts again
+the new way.
+
+#### One-click Google steps: what changes
+
+This is about you if a workflow uses Google Calendar, Google Sheets or Google Docs through one-click sign-in. With your
+own Google credentials nothing changes.
+
+- **Create event emails nobody** when *Notify guests* is *No one*. *External guests only* isn't possible for a new
+  event there: with guests, the step now fails and says so, instead of emailing all of them. Saving tells you too. And
+  the account's owner is no longer added as a guest.
+- **Create event fails when End is before Start.** It made an event of 30 minutes.
+- **Delete event can't email the guests there,** whatever *Notify guests* says. That hasn't changed, but the run now
+  tells you, unless you chose *No one*.
+- **Update row needs a cell in its range**, such as `Sheet1!A2`. With only a tab's name it added rows at the end; now it
+  fails and says so, and saving tells you. The same goes for whole columns or rows, such as `Sheet1!A:C`. To add rows,
+  use *Add row*.
+- **List calendars gives up to 100 calendars,** not 10.
+- **Append text in Google Docs is now sent to Google.** Until now the step always failed without asking. *Get event by id*
+  still can't run there, and saving now tells you.
+- **Update event** still doesn't pass *Notify guests* on. That hasn't changed.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure

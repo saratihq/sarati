@@ -4,6 +4,7 @@ import { mapNode } from '../compiler/compile-ir';
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import type { VectorStore } from '../generation/vector-store';
 import type { IRNode } from '../ir/models';
+import type { ComposioProvider } from '../connections/composio.provider';
 import type { PlatformKeysService } from '../platform/platform-keys.service';
 import type { RunNode } from '../runtime/run-plan';
 import type { TriggerCatalogService } from '../triggers/trigger-catalog.service';
@@ -62,6 +63,7 @@ describe('control-node schema parity — palette (node-types controller) vs comp
     stubVectorStore,
     stubTriggerCatalog,
     {} as PlatformKeysService,
+    {} as ComposioProvider,
     {} as DataSource,
   );
 

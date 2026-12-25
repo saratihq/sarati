@@ -2,6 +2,7 @@ import { Client, Pool } from 'pg';
 
 import { compileWorkflowIrDag, type ErrorOutputs } from '../src/compiler/compile-ir-dag';
 import type { WorkflowIR } from '../src/ir/models';
+import { failedNodeIdSql } from '../src/runs/run-failure';
 import { ir, irNode } from './support/golden-docs';
 import { edgeOn, HitFixture, MOCK_USER_ID, until } from './support/limits-fixture';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
@@ -98,7 +99,12 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
     post('/api/runs/async', { run_id: runId, workflow_ir: drawn(runId, retry) });
 
   /** Kills the service while the run's first step is at work, and leaves the run as a release before error outputs were paths would have started it, where `kind` says so. */
-  const cutOff = async (runId: string, kind: ErrorOutputs, retry?: Record<string, number>) => {
+  const cutOff = async (
+    runId: string,
+    kind: ErrorOutputs,
+    retry?: Record<string, number>,
+    document: object = drawn(runId, retry),
+  ) => {
     await service.crash();
     if (kind === 'paths') return;
     const id = `${MOCK_USER_ID}:${runId}`;
@@ -110,12 +116,7 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       json: Array<{ plan: { id: string } }>;
       meta?: { values?: Record<string, unknown> };
     };
-    const lanes = compileWorkflowIrDag(
-      drawn(runId, retry) as unknown as WorkflowIR,
-      undefined,
-      undefined,
-      kind,
-    );
+    const lanes = compileWorkflowIrDag(document as WorkflowIR, undefined, undefined, kind);
     held.json[0]!.plan = { ...lanes, id: held.json[0]!.plan.id };
     // It names the fields of the plan taken out that were undefined, a handler's among them.
     const undefinedFields = held.meta?.values ?? {};
@@ -211,6 +212,46 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
     });
   }, 240_000);
 
+  it('keeps the handlers an earlier release gave a run under way, and gives the next run each only where its own step fails', async () => {
+    const call = (runId: string, id: string) =>
+      irNode(id, 'http.send_request', { method: 'POST', body: {}, url: `${fixture.base}/${runId}/${id}` });
+    // The loop behind the error output of "ask" is around "tell", a step of the flow with a handler of its own.
+    const sharing = (runId: string) =>
+      ir(
+        [
+          ...['ask', 'tell', 'sorry'].map((id) => call(runId, id)),
+          irNode('each', 'orchestr:loop', { items: '[1]' }),
+        ],
+        [
+          edgeOn('ask', 'tell'),
+          edgeOn('ask', 'each', 0, 'error'),
+          edgeOn('each', 'tell'),
+          edgeOn('tell', 'sorry', 0, 'error'),
+        ],
+      );
+    const failedAsk = async (runId: string, startedAs?: ErrorOutputs) => {
+      const ask = `/${runId}/ask`;
+      if (startedAs) fixture.hold(ask);
+      else fixture.fail(ask);
+      await post('/api/runs/async', { run_id: runId, workflow_ir: sharing(runId) });
+      await fixture.untilHit(ask);
+      if (startedAs) {
+        await cutOff(runId, startedAs, undefined, sharing(runId));
+        fixture.fail(ask);
+        fixture.release(ask);
+        await boot();
+      }
+      await ends(runId, 'completed');
+      return { sent: count(runId, 'tell', 'sorry'), steps: await stepsOf(runId) };
+    };
+
+    expect(await failedAsk('underway', 'lanes')).toEqual({
+      sent: [0, 1],
+      steps: { ask: 'error', 'ask#error/sorry': 'completed' },
+    });
+    expect(await failedAsk('next')).toEqual({ sent: [0, 0], steps: { ask: 'error' } });
+  }, 180_000);
+
   it('takes the error output only after the last try, also when the service ends before the run took note of it', async () => {
     const twice = { maxAttempts: 2, backoffMs: 2_000 };
     fixture.hold('/spent/ask');
@@ -257,4 +298,94 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
     expect(count('stopped', 'ask', 'only', 'other')).toEqual([2, 0, 0]);
     expect((await run('stopped')).status).toBe('cancelled');
   }, 180_000);
+
+  it('ends the step a crash cut off in a called workflow that started over and went another way, and runs it as usual when that one starts over again', async () => {
+    const all = ['done', 'failed', 'cancelled'];
+    /** Deploys a workflow of `steps` that others can call, and answers the step that calls it. */
+    const callOf = async (name: string, first: string, steps: unknown[], edges: unknown[]) => {
+      const inputs = { tool_name: name, description: name, inputs: [] };
+      const drawn = ir(
+        [irNode('trigger', 'orchestr:tool_trigger', inputs), ...steps],
+        [edgeOn('trigger', first), ...edges],
+      );
+      const res = await fetch(`${service.base}/api/deploy`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflow_json: { ...drawn, name } }),
+      });
+      const { workflow_id } = (await res.json()) as { workflow_id: string };
+      return irNode('call', 'orchestr:call_workflow', { workflow_id });
+    };
+    /** Asks and sends, and when it can't ask sends nothing, tells and notes it; its caller goes on to `after`. */
+    const begin = async (name: string) => {
+      const at = (id: string) =>
+        irNode(id, 'http.send_request', { method: 'POST', body: {}, url: `${fixture.base}/${name}/${id}` });
+      const inner = await callOf(
+        `${name} inner`,
+        'ask',
+        [at('ask'), at('send'), at('tell'), at('note')],
+        [edgeOn('ask', 'send'), edgeOn('ask', 'tell', 0, 'error'), edgeOn('tell', 'note')],
+      );
+      const middle = await callOf(`${name} middle`, 'call', [inner, at('after')], [edgeOn('call', 'after')]);
+      fixture.hold(`/${name}/send`);
+      await post('/api/runs/async', { run_id: name, workflow_ir: ir([middle], []) });
+      await fixture.untilHit(`/${name}/send`);
+    };
+    const inner = async (name: string) => {
+      const { rows } = await db.query<{ id: string; status: string; failed_at: string | null }>(
+        `SELECT r.id, r.status, ${failedNodeIdSql('r.id', '$2')} AS failed_at FROM runtime_runs r
+          WHERE r.parent_run_id = (SELECT id FROM runtime_runs WHERE parent_run_id = $1)`,
+        [`${MOCK_USER_ID}:${name}`, ''],
+      );
+      return rows[0]!;
+    };
+    const send = async (name: string) => {
+      const { rows } = await db.query(
+        `SELECT status, error, continued, finished_at IS NOT NULL AS has_end FROM runtime_run_steps
+          WHERE run_id = $1 AND step_key = 'send'`,
+        [(await inner(name)).id],
+      );
+      return rows[0] as unknown;
+    };
+    const cutOffStep = {
+      status: 'error',
+      error: 'Cut off when the service restarted. The run then started over and ended without this step.',
+      continued: true,
+      has_end: false,
+    };
+
+    for (const name of all) await begin(name);
+    await service.crash();
+    for (const name of all) fixture.fail(`/${name}/ask`);
+    fixture.fail('/failed/tell');
+    fixture.hold('/cancelled/tell');
+    fixture.hold('/done/after');
+    await boot();
+
+    await fixture.untilHit('/cancelled/tell');
+    expect(await send('cancelled')).toMatchObject({ status: 'running', has_end: false });
+    await post('/api/runs/cancelled/cancel', {});
+    fixture.release('/cancelled/tell');
+    await fixture.untilHit('/done/after');
+    await ends('failed', 'error');
+    await until(
+      async () => ((await send('cancelled')) as { status: string }).status !== 'running',
+      'the cancelled run unwound',
+    );
+    for (const name of all) expect({ name, send: await send(name) }).toEqual({ name, send: cutOffStep });
+    expect(await inner('done')).toMatchObject({ status: 'completed', failed_at: null });
+    expect(await inner('failed')).toMatchObject({ status: 'error', failed_at: 'tell' });
+    expect(await inner('cancelled')).toMatchObject({ status: 'cancelled' });
+
+    await service.crash();
+    fixture.mend('/done/ask');
+    await boot();
+    await fixture.untilHit('/done/send', 2);
+    expect(await send('done')).toEqual({ status: 'running', error: null, continued: false, has_end: false });
+    fixture.release('/done/send');
+    await fixture.untilHit('/done/after', 2);
+    expect(await send('done')).toEqual({ status: 'completed', error: null, continued: false, has_end: true });
+    fixture.release('/done/after');
+    await ends('done', 'completed');
+  }, 240_000);
 });

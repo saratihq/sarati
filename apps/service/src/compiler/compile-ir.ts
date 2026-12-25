@@ -86,6 +86,18 @@ export function retryPolicyOf(
   };
 }
 
+const isTimeLimit = (written: unknown): boolean => Number.isFinite(Number(written)) && Number(written) > 0;
+
+/** What a Wait for event has as its time limit though it is none, so that it waits an hour; undefined for a time, for none written, and for every other step. */
+export function unusedTimeLimit({
+  node_type,
+  parameters,
+}: Pick<IRNode, 'node_type' | 'parameters'>): unknown {
+  const written = parameters?.timeout_ms ?? '';
+  if (node_type !== ORCHESTR_WAIT || isTimeLimit(written)) return undefined;
+  return typeof written === 'string' && written.trim() === '' ? undefined : written;
+}
+
 /** The ONE IR-node → RunNode payload mapping (retry caps, onError, connectionId) — never duplicate it. */
 export function mapNode(node: IRNode, translate: (value: unknown) => unknown): RunNode {
   if (node.node_type === ORCHESTR_WAIT_FOR) {
@@ -106,12 +118,13 @@ export function mapNode(node: IRNode, translate: (value: unknown) => unknown): R
     const topic =
       typeof node.parameters.topic === 'string' && node.parameters.topic ? node.parameters.topic : node.id;
     assertAnswerableTopic(node.name, topic);
-    const rawTimeout = Number(node.parameters.timeout_ms);
     return {
       kind: 'waitForEvent',
       id: node.id,
       topic,
-      timeoutMs: Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_WAIT_TIMEOUT_MS,
+      timeoutMs: isTimeLimit(node.parameters.timeout_ms)
+        ? Number(node.parameters.timeout_ms)
+        : DEFAULT_WAIT_TIMEOUT_MS,
     };
   }
   if (isCodeNode(node)) return buildCodeNode(node);

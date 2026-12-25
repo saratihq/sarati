@@ -8,6 +8,7 @@ import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
 import { focusAsShown } from "@/components/focusAsShown.testing";
 import * as flow from "@/lib/providerFlow";
 import { EMAIL_PAUSE_LOOK_MS, EMAIL_PAUSE_WATCH_MS } from "@/lib/useEmailPause";
+import { keepSecondFactorStep } from "@/lib/secondFactor";
 import { offeredResetEmail } from "@/lib/resetEmail";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -629,6 +630,24 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     expect(window.sessionStorage.getItem("sarati.sign-up-code")).toBeNull();
   });
 
+  it("goes back to the open form where providers lead, after a reload too", async () => {
+    renderJoin({ providers: ["google"], providersLead: true });
+    await user.click(screen.getByRole("button", { name: "Continue with email" }));
+    await reachCodeStep();
+    await user.click(screen.getByRole("button", { name: "Use a different email" }));
+    expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
+    await user.type(screen.getByLabelText("Password"), PASSWORD);
+    await user.click(screen.getByRole("button", { name: "Create account & join" }));
+    await screen.findByRole("heading", { name: "Check your email" });
+    cleanup();
+
+    renderJoin({ providers: ["google"], providersLead: true });
+    expect(screen.getByRole("heading", { name: "Check your email" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Use a different email" }));
+    expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+  });
+
   it("comes back to the code step after a reload for the same invite only, its name and address still there to go back to", async () => {
     renderJoin();
     await reachCodeStep();
@@ -974,6 +993,19 @@ describe("AuthScreen: while this Sarati can't send email", () => {
     expect(await screen.findByRole("alert")).not.toHaveTextContent("needs no email");
   });
 
+  it("says so where providers lead and email was asked for, Google still starting beside it", async () => {
+    beginFlow.mockResolvedValue();
+    register.mockRejectedValue(limitRefusal(3600));
+    renderJoin({ providers: ["google", "github"], providersLead: true });
+    await user.click(screen.getByRole("button", { name: "Continue with email" }));
+    await signUp();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Email limit reached");
+    expect(alert).toHaveTextContent("Continuing with Google or GitHub above needs no email.");
+    await user.click(screen.getByRole("button", { name: "Continue with Google" }));
+    expect(beginFlow).toHaveBeenCalledWith("google", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+  });
+
   it("says a resend refused for it once, holding Resend for the wait, and still offers the providers", async () => {
     emailPause.mockResolvedValue(LIMIT_SPENT);
     resend.mockRejectedValueOnce(limitRefusal(5 * 3600));
@@ -1173,10 +1205,21 @@ describe("AuthScreen: an account with two-step verification on", () => {
     await user.click(await screen.findByRole("button", { name: "Back to sign in" }));
 
     expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
+    expect(screen.getByLabelText("Email")).toHaveFocus();
     expect(screen.getByLabelText("Password")).toHaveValue("");
     view.unmount();
     renderSignIn();
     expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  });
+
+  it("goes back after a reload to the heading where providers lead, then to Email once the form is asked for", async () => {
+    keepSecondFactorStep(STEP, "password");
+    renderJoin({ providers: ["google", "github"], providersLead: true });
+    await user.click(await screen.findByRole("button", { name: "Back to sign in" }));
+
+    expect(screen.getByRole("heading", { name: "Join Acme" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Continue with email" }));
+    expect(screen.getByLabelText("Email")).toHaveFocus();
   });
 
   it("takes the step up again after a reload, first looking for a session a code already opened", async () => {

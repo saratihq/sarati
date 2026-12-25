@@ -13,8 +13,8 @@ Configure the step with a topic and how long to wait:
 
 | Field | |
 |---|---|
-| `topic` | The event name the run waits for, e.g. `manager_approval`. Names starting `orchestr:timer:` or `orchestr:wait:` are reserved: a workflow or raw plan that uses one is refused before any step runs. |
-| `timeout_ms` | How long to wait before giving up |
+| `topic` | The event name the run waits for, e.g. `manager_approval`. Write it out: data from an earlier step can't be used here. Saving warns you, and the run then waits for the text just as you wrote it. Names starting `orchestr:timer:` or `orchestr:wait:` are reserved: a workflow or raw plan that uses one is refused before any step runs. |
+| `timeout_ms` | How long to wait before giving up, as a number of milliseconds. Without one, the step waits an hour. Data from an earlier step can't be used here: saving warns you, and the step waits an hour. |
 
 ## While it waits
 

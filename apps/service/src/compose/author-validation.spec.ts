@@ -48,6 +48,7 @@ const FACTS: AuthoringFacts = {
   isTriggerType: (type) => type === 'rss.new_item',
   offersTrigger: (type) => OFFERED.has(type),
   variables: new Set(['channel']),
+  oneClick: true,
 };
 
 /** One whose Composio listing failed or ran late: only what is offered without it is decided. */
@@ -59,6 +60,7 @@ const UNLISTED: AuthoringFacts = {
 /** One with no Composio key: likewise, for another reason. */
 const KEYLESS: AuthoringFacts = {
   ...FACTS,
+  oneClick: false,
   offersTrigger: (type) => (OFFERED.has(type) && type !== 'gmail.new_email' ? true : 'no_composio_key'),
 };
 
@@ -893,6 +895,69 @@ describe('a chat that ends in a loop', () => {
       flagged([trigger(), ...steps, node({ id: 'reply' })], [...body, wire('loop', 'reply', 1)]),
     ).toEqual([]);
     expect(flagged([trigger('orchestr:webhook'), ...steps], body)).toEqual([]);
+  });
+});
+
+describe('a Wait for event whose time limit is none', () => {
+  const HOUR = 3_600_000;
+  const saved = (parameters: object) => {
+    const ask = node({ id: 'ask', name: 'Ask', node_type: 'orchestr:wait_for_event', parameters });
+    const ir = doc({ nodes: [ask], edges: [] });
+    const { errors, warnings, ref_warnings } = validateForSave(ir, FACTS);
+    expect(errors).toEqual([]);
+    const [wait] = compileForRun(ir as unknown as WorkflowIR).nodes;
+    return { warnings, ref_warnings, waits: wait?.kind === 'waitForEvent' ? wait.timeoutMs : null };
+  };
+  const says = (written: string) =>
+    `"Ask" waits one hour: its "timeout_ms" must be a number of milliseconds above 0, and ${written} isn't one. Write the number itself: a reference isn't filled in there.`;
+
+  it.each([
+    ['{{trigger.limit}}', '{{trigger.limit}}'],
+    ['{{$vars.channel}}', '{{$vars.channel}}'],
+    ['2h', '2h'],
+    [0, '0'],
+    [-5, '-5'],
+    [{ hours: 2 }, '{"hours":2}'],
+  ])('is saved with one warning, and waits an hour: %j', (timeout_ms, written) => {
+    const { warnings, ref_warnings, waits } = saved({ topic: 'approval', timeout_ms });
+    expect(waits).toBe(HOUR);
+    expect(ref_warnings).toEqual([]);
+    expect(warnings).toEqual([
+      {
+        code: 'time_limit_not_used',
+        node_id: 'ask',
+        node_name: 'Ask',
+        node_type: 'orchestr:wait_for_event',
+        message: says(written),
+      },
+    ]);
+  });
+
+  it('is not warned about where it is a time, or none is written', () => {
+    expect(saved({ topic: 'approval', timeout_ms: 20_000 })).toMatchObject({ warnings: [], waits: 20_000 });
+    expect(saved({ topic: 'approval', timeout_ms: ' 20000 ' })).toMatchObject({
+      warnings: [],
+      waits: 20_000,
+    });
+    for (const parameters of [{}, { timeout_ms: '' }, { timeout_ms: null }]) {
+      expect(saved({ topic: 'approval', ...parameters })).toMatchObject({ warnings: [], waits: HOUR });
+    }
+  });
+
+  it('has a warning of its own beside the one of its topic', () => {
+    const { warnings, ref_warnings } = saved({ topic: '{{$vars.channel}}', timeout_ms: '{{$vars.channel}}' });
+    expect(warnings.map(({ code }) => code)).toEqual(['time_limit_not_used']);
+    expect(ref_warnings).toEqual([
+      '"Ask" has {{$vars.channel}} in its topic, where references are not filled in — write the topic itself, as nobody can answer it under the value you meant',
+    ]);
+  });
+
+  it('says nothing of an app’s step whose own setting has that name', () => {
+    const post = node({ parameters: { texts: ['a'], timeout_ms: '{{$vars.channel}}' } });
+    expect(validateForSave(doc({ nodes: [post], edges: [] }), FACTS)).toMatchObject({
+      warnings: [],
+      ref_warnings: [],
+    });
   });
 });
 
@@ -2522,5 +2587,83 @@ describe('what a report says of a large document', () => {
       FACTS,
     );
     expect(ref_warnings).toHaveLength(1);
+  });
+});
+
+describe('a setting that a one-click account cannot carry out', () => {
+  const event = { calendarId: 'primary', title: 'S', start: '2027-01-04T10:00:00Z' };
+  const invite = (settings: Record<string, unknown>) =>
+    node({
+      id: 'invite',
+      name: 'Invite',
+      node_type: 'calendar.create_google_calendar_event',
+      parameters: { ...event, ...settings },
+    });
+  const change = (range: unknown) =>
+    node({
+      id: 'fix',
+      name: 'Fix',
+      node_type: 'sheets.update_row',
+      parameters: { spreadsheetId: 'S', range, values: [['x']] },
+    });
+  const said = (step: Record<string, unknown>, facts = FACTS): string[] => {
+    const { errors, warnings } = validateForSave(doc({ nodes: [step] }), facts);
+    expect(errors).toEqual([]);
+    return warnings.filter(({ code }) => code === 'fails_on_one_click').map(({ message }) => message);
+  };
+  const SOME_GUESTS =
+    'On a one-click account, "Invite" fails when the event has guests. Set Notify guests to "All guests" or "No one": a managed connection can\'t email only some of the guests of a new event.';
+  const NO_CELL =
+    'On a one-click account, "Fix" fails. Range must name the sheet and its first cell, such as Sheet1!A2.';
+
+  it.each([[['ann@example.com']], ['ann@example.com'], ['{{trigger.guests}}'], [['{{trigger.guest}}']]])(
+    'is told when a new event for %j is to email only guests from outside',
+    (attendees) => {
+      expect(said(invite({ sendUpdates: 'externalOnly', attendees }))).toEqual([SOME_GUESTS]);
+    },
+  );
+
+  it('is not told of an event without guests, another choice, or one a reference makes', () => {
+    for (const attendees of [undefined, null, '', [], '[]']) {
+      expect(said(invite({ sendUpdates: 'externalOnly', attendees }))).toEqual([]);
+    }
+    for (const sendUpdates of [undefined, null, '', 'all', 'none', '{{trigger.notify}}']) {
+      expect(said(invite({ sendUpdates, attendees: ['ann@example.com'] }))).toEqual([]);
+    }
+  });
+
+  it('is told when a row to update is given without a cell, and not when a reference fills in the range', () => {
+    for (const range of ['Sheet1', 'Sheet1!', 'A2:C2']) expect(said(change(range))).toEqual([NO_CELL]);
+    for (const range of ['Sheet1!A2', "'My tab'!A2:C2", '{{trigger.tab}}', 'Sheet1!{{trigger.cell}}', '']) {
+      expect(said(change(range))).toEqual([]);
+    }
+  });
+
+  it('is told of a step that no managed action does, whatever its settings', () => {
+    const look = node({
+      id: 'look',
+      name: 'Look up',
+      node_type: 'calendar.google_calendar_get_event_by_id',
+      parameters: { calendarId: 'primary', eventId: '{{trigger.id}}' },
+    });
+    expect(said(look)).toEqual([
+      'On a one-click account, "Look up" fails. A managed connection can\'t run this action yet: use your own credentials.',
+    ]);
+    expect(said(look, KEYLESS)).toEqual([]);
+    const append = { documentId: 'd1', text: 'Hi' };
+    expect(said(node({ node_type: 'docs.append_text', parameters: append }))).toEqual([]);
+  });
+
+  it('is not told in a workspace where one-click accounts do not work', () => {
+    expect(said(change('Sheet1'), KEYLESS)).toEqual([]);
+    expect(said(invite({ sendUpdates: 'externalOnly', attendees: ['ann@example.com'] }), KEYLESS)).toEqual(
+      [],
+    );
+  });
+
+  it('is told once while the workflow is edited, whatever the step is called then', () => {
+    const known = warnedOf(doc({ nodes: [change('Sheet1')] }), FACTS);
+    const renamed = verdictSince(known, doc({ nodes: [{ ...change('Sheet1'), name: 'Row' }] }), FACTS);
+    expect(renamed).toMatchObject({ warnings: [], older_warnings: 1 });
   });
 });

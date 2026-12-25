@@ -88,6 +88,7 @@ export default defineConfig({
         {
           label: 'Operate',
           items: [
+            { label: 'Your own domain', slug: 'operate/own-domain' },
             { label: 'Configuration', slug: 'operate/configuration' },
             { label: 'Users and organizations', slug: 'operate/users' },
             { label: 'Upgrades and backups', slug: 'operate/upgrades' },

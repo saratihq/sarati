@@ -1,5 +1,7 @@
 import type { DataSource } from 'typeorm';
 
+import { FernetError } from '../common/crypto/fernet';
+import type { ComposioProvider } from '../connections/composio.provider';
 import type { VectorStore } from '../generation/vector-store';
 import type { PlatformKeysService, PlatformKeyScope } from '../platform/platform-keys.service';
 import type { TriggerCatalogService, UnreadListing } from '../triggers/trigger-catalog.service';
@@ -17,7 +19,10 @@ const docWith = (triggerType: string): Record<string, unknown> => ({
   edges: [],
 });
 
-function catalogListing(live: ReadonlySet<string> | UnreadListing): {
+function catalogListing(
+  live: ReadonlySet<string> | UnreadListing,
+  hasKey = (scope: PlatformKeyScope) => Promise.resolve(scope === WORKFLOW_SCOPE),
+): {
   catalog: ComposeCatalogService;
   asked: PlatformKeyScope[];
 } {
@@ -39,7 +44,8 @@ function catalogListing(live: ReadonlySet<string> | UnreadListing): {
   const dataSource = {
     manager: { query: () => Promise.resolve([{ name: 'channel' }]) },
   } as unknown as DataSource;
-  return { catalog: new ComposeCatalogService(vectors, triggers, keys, dataSource), asked };
+  const composio = { isConfigured: hasKey } as unknown as ComposioProvider;
+  return { catalog: new ComposeCatalogService(vectors, triggers, keys, composio, dataSource), asked };
 }
 
 /** The author gate's facts ask Composio only for what nothing in-process decides, so a save that needs no listing never waits on one. */
@@ -90,6 +96,26 @@ describe('ComposeCatalogService.authoringFacts', () => {
       expect(facts.offersTrigger('gmail.new_email')).toBe(why);
       expect(facts.offersTrigger('rss.new_item')).toBe(true);
     }
+  });
+
+  it('says one-click accounts work only where the workspace has a Composio key', async () => {
+    const { catalog } = catalogListing(new Set());
+    const oneClickIn = async (at: Parameters<typeof catalog.authoringFactsFor>[1]) =>
+      (await catalog.authoringFactsFor([], at)).oneClick;
+    expect(await oneClickIn({ workflowId: 'wf' })).toBe(true);
+    expect(await oneClickIn({ userId: 'the-caller', orgId: null })).toBe(false);
+    expect(await oneClickIn({ workflowId: 'gone' })).toBe(false);
+  });
+
+  it('answers all the same when the stored Composio key cannot be decrypted, and fails as the database does', async () => {
+    const failing = (err: Error) =>
+      catalogListing(new Set(), () => Promise.reject(err)).catalog.authoringFacts(docWith('rss.new_item'), {
+        workflowId: 'wf',
+      });
+    const facts = await failing(new FernetError('could not be decrypted'));
+    expect(facts).toMatchObject({ oneClick: false, variables: new Set(['channel']) });
+    expect(facts.offersTrigger('rss.new_item')).toBe(true);
+    await expect(failing(new Error('connection lost'))).rejects.toThrow('connection lost');
   });
 
   it('has no Composio key to ask with for a workflow that is gone', async () => {

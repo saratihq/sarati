@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { AuthModule } from '../auth/auth.module';
+import { ConnectionsModule } from '../connections/connections.module';
 import { GenerationModule } from '../generation/generation.module';
 import { TriggerCatalogModule } from '../triggers/trigger-catalog.module';
 
@@ -13,7 +14,7 @@ import { ComposeController } from './compose.controller';
  * catalog per kind serves discovery, the palette, the composer, and MCP.
  */
 @Module({
-  imports: [AuthModule, GenerationModule, TriggerCatalogModule],
+  imports: [AuthModule, ConnectionsModule, GenerationModule, TriggerCatalogModule],
   controllers: [ComposeController],
   providers: [ComposeCatalogService],
   // Exported so the commit path reuses the SAME node-type allow-list apply-ops validates

@@ -100,6 +100,7 @@ export class ComposioExecutionProvider {
   ): Promise<RunActionResult> {
     const { props, emptied } = fillDeclared(input.props, declaredProps(publicType));
     const overlay = override.toArguments(props);
+    const lost = override.lost ?? {};
     const sameTool = input.tool?.slug === override.toolSlug ? input.tool : undefined;
 
     let args: Record<string, unknown> = overlay;
@@ -113,9 +114,21 @@ export class ComposioExecutionProvider {
       );
       args = { ...base.arguments, ...overlay };
       // Only a prop the base couldn't place AND the overlay didn't rescue is a genuine silent drop.
-      const genuinelyDropped = base.dropped.filter((name) => !overrideConsumes(override, name, props));
-      warnings.push(...this.warningsFromTranslation(publicType, override.toolSlug, base, genuinelyDropped));
+      const genuinelyDropped = base.dropped.filter(
+        (name) => !(name in lost) && !overrideConsumes(override, name, props),
+      );
+      // An argument the overlay sends is never the base's unconverted one.
+      const coercionSkipped = base.coercionSkipped.filter((arg) => !(arg in overlay));
+      warnings.push(
+        ...this.warningsFromTranslation(
+          publicType,
+          override.toolSlug,
+          { ...base, coercionSkipped },
+          genuinelyDropped,
+        ),
+      );
     }
+    warnings.push(...Object.entries(lost).flatMap(([name, says]) => says(props[name]) ?? []));
     const required = (sameTool ?? composioToolBySlug(override.toolSlug))?.required;
     const missing = unfilled(required, args).map((arg) => fieldFilling(override, arg, publicType, props));
     this.assertRequired(publicType, override.toolSlug, args, [...new Set([...emptied, ...missing])]);
@@ -248,8 +261,15 @@ function fieldFilling(
   props: Record<string, unknown>,
 ): string {
   const unset = [...declaredProps(publicType).keys()].filter((name) => isUnset(props[name]));
-  // A text that reads as a list too, so it fits every kind of field.
-  return unset.find((name) => !isAbsent(override.toArguments({ ...props, [name]: '["x"]' })[arg])) ?? arg;
+  const fills = (name: string, sample: string): boolean => {
+    try {
+      return !isAbsent(override.toArguments({ ...props, [name]: sample })[arg]);
+    } catch {
+      return false; // no sample of what this field takes
+    }
+  };
+  // One reads as a list, one as a sheet's cell: every kind of field takes either.
+  return unset.find((name) => fills(name, '["x"]') || fills(name, 'x!A1')) ?? arg;
 }
 
 /** Whether the override consumes prop `name`, by differential probe: re-run `toArguments` with it present vs removed. */

@@ -10,6 +10,7 @@ import { dataFile } from '../generation/data-dir';
 import { VectorStore } from '../generation/vector-store';
 import { computeDiff } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
+import type { ComposioProvider } from '../connections/composio.provider';
 import type { PlatformKeysService } from '../platform/platform-keys.service';
 import type { ComposioTriggerProvider } from '../providers/composio-trigger.provider';
 import { SdkPollingProvider } from '../providers/sdk-polling.provider';
@@ -56,7 +57,8 @@ function catalogFor(byInstance: boolean): ComposeCatalogService {
     composio,
     keys,
   );
-  return new ComposeCatalogService(new VectorStore(), triggers, keys, NO_VARIABLES);
+  const withKey = { isConfigured: () => Promise.resolve(true) } as unknown as ComposioProvider;
+  return new ComposeCatalogService(new VectorStore(), triggers, keys, withKey, NO_VARIABLES);
 }
 
 function stringsIn(value: unknown): string[] {

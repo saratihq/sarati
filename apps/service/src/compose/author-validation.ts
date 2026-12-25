@@ -1,16 +1,17 @@
-import { isTriggerNode } from '../compiler/compile-ir';
+import { isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs } from '../compiler/ref-lint';
+import { lintDataRefs, writtenIn } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { cut, nameSaid } from '../common/said';
+import { failsOnManaged } from '../connections/composio-direct-overrides';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
@@ -130,6 +131,8 @@ export interface AuthoringFacts extends CatalogFacts {
   offersTrigger: (nodeType: string) => boolean | UnreadListing;
   /** The names of the variables the workspace has. */
   variables: ReadonlySet<string>;
+  /** Whether one-click (managed) accounts work there: it has a Composio key. */
+  oneClick: boolean;
 }
 
 interface DocNode {
@@ -847,6 +850,31 @@ function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   );
 }
 
+/** Each Wait for event whose time limit is none, which then waits as long as one without any. */
+function timeLimitsNotUsed(nodes: DocNode[]): ValidationError[] {
+  return nodes.flatMap((node) => {
+    const written = unusedTimeLimit(node);
+    if (written === undefined) return [];
+    const shown = cut(typeof written === 'string' ? written : JSON.stringify(written));
+    return warnAt(
+      [node],
+      'time_limit_not_used',
+      (name) =>
+        `"${name}" waits one hour: its "timeout_ms" must be a number of milliseconds above 0, and ${shown} isn't one. Write the number itself: a reference isn't filled in there.`,
+    );
+  });
+}
+
+/** Each step that a one-click account can't run, or not with its settings, wherever the workspace has those: which account runs it is decided when it runs. */
+function failingOnOneClick(nodes: DocNode[], facts: AuthoringFacts): ValidationError[] {
+  if (!facts.oneClick) return [];
+  return nodes.flatMap((node) => {
+    const fails = failsOnManaged(node.node_type, node.parameters, (setting) => writtenIn(setting).length > 0);
+    if (!fails) return [];
+    return warnAt([node], 'fails_on_one_click', (name) => `On a one-click account, "${name}" ${fails}.`);
+  });
+}
+
 function warnAt(nodes: DocNode[], code: string, message: (name: string) => string): ValidationError[] {
   return nodes.map((node) => ({
     code,
@@ -1136,6 +1164,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   } else {
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
+    warnings.push(...timeLimitsNotUsed(nodes), ...failingOnOneClick(nodes, facts));
     warnings.push(...told.keys());
   }
 

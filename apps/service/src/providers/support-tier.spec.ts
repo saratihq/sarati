@@ -35,8 +35,9 @@ describe('support-tier', () => {
     });
 
     it('an UNSUPPORTED override marker → limited, outranking everything (real table)', () => {
-      // docs.append_text is a real `null` marker in composio-direct-overrides.
-      const s = deriveSupport({ type: 'docs.append_text', auth: 'connection' }, facts(['docs']));
+      // A real `null` marker in composio-direct-overrides.
+      const type = 'calendar.google_calendar_get_event_by_id';
+      const s = deriveSupport({ type, auth: 'connection' }, facts(['calendar']));
       expect(s).toEqual({ tier: 'limited', reason: 'Not available on managed connections yet' });
     });
 
