@@ -242,8 +242,9 @@ is for another app, it no longer works, or it is of the wrong kind — one that 
 only a one-click account runs the trigger or step, or a one-click one for a trigger that signs in
 with its own. A trigger listens as the environment's account even when it names one of its own, so
 picking an account on the trigger does not help. Pick a working account under
-**Integrations → Environments** and promote again. **Reconnect** under Integrations connects a new
-account, which the environment uses only once an owner or admin picks it there.
+**Integrations → Environments** and promote again. If the account's pasted key ran out, its owner's
+[**Replace key**](/build/connections/#replace-a-key) under Integrations is enough. **Reconnect**, for one made
+by signing in, connects a new account, which the environment uses only once an owner or admin picks it there.
 
 "This trigger starts no runs" on the workflow overview, under **Not listening**, means the trigger
 waits for the environment's account, and starts once a working one is picked. A trigger whose own account stopped
@@ -689,7 +690,8 @@ another app, the account picked on the step connects a different app — pick on
 says its account isn't active, the sign-in picked on the step was never finished or has expired —
 pick another of your accounts for the app on the step. A sign-in made without one-click can also end
 when the service or its database goes down in the moment after the app renewed it and before Sarati
-saved that: reconnect it. If it says the step runs only on a one-click (managed) account, its action
+saved that: reconnect it. If it says the app refuses its key, [replace the key](/build/connections/#replace-a-key).
+If it says the step runs only on a one-click (managed) account, its action
 runs only through one-click sign-in — connect the app that way, and pick that account if the step
 names another. See [Connections](/build/connections/#using-one-in-a-step).
 
@@ -697,9 +699,9 @@ Under an environment the message names it instead —
 `production has no Gmail account yet, so "Email me the report" can't run there`,
 `The Gmail account for production is for Slack`, `The Slack account for production uses its own
 credentials`, or `The Gmail account for production no longer works` — and an owner or admin picks a
-working account under **Integrations → Environments**. **Reconnect** connects a new account, which the
-environment uses only once it is picked there; if the old one works again by itself, its owner's
-**Test** under **Integrations** is enough.
+working account under **Integrations → Environments**. For one with a pasted key, its owner's **Replace key** under
+**Integrations** is enough, and so is **Test** if it works again by itself. **Reconnect**, for one made by signing in,
+connects a new account, which the environment uses only once it is picked there.
 
 ## An AI Agent step says it has no Claude account
 

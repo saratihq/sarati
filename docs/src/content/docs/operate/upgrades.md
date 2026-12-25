@@ -428,6 +428,21 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.44
+
+#### A pasted key is replaced in place
+
+This is about connections with a pasted key. From v0.2.44 on, **Replace key** under **Integrations** puts a new key in
+the same connection, so every step, trigger and environment that uses it goes on.
+[What happens to its triggers](/build/connections/#replace-a-key).
+
+- **Reconnect is only for connections made by signing in.** On a pasted key, **Replace key** stands in its place.
+- **A key you paste for GitHub is checked too,** and the connection says whose it is.
+- **A webhook the app won't let Sarati delete is no longer given up.** Its delete waits for the next key of that
+  connection. Until now it was dropped after the first refusal.
+
+There is nothing to do. If you go back to an earlier version, the new keys stay in place there.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

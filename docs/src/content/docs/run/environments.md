@@ -105,9 +105,10 @@ An account that no longer works is refused the same way:
 > admin of the workspace connects Gmail again and picks that account under Integrations →
 > Environments.
 
-**Reconnect** connects a new account, which the environment uses only once an owner or admin picks it
-there. If the old account works again by itself, for example after the app was down, its owner's
-**Test** under Integrations is enough.
+If the account's pasted key ran out, its owner's [**Replace key**](/build/connections/#replace-a-key) under
+Integrations is enough: it stays the same account here. **Reconnect**, for one made by signing in, connects a new
+account, which the environment uses only once an owner or admin picks it there. If the old account works again by
+itself, for example after the app was down, its owner's **Test** is enough.
 
 A run already there stops before that step calls the app, naming the step and the environment as it
 is called now.
