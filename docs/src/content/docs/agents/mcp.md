@@ -114,10 +114,12 @@ hundred ends with how many more there are.
 then a key with `workflow:write` can commit straight to it; protected, every change waits for a
 review someone else approves.
 
-<video class="shot" src="/shots/agent-review-merge.mp4" poster="/shots/agent-review-merge-poster.webp" width="1280" height="800" controls preload="metadata" playsinline aria-label="Claude Code, connected over MCP, changes a Hacker News digest on a branch, dry-runs it and opens a review; a person tests both versions, approves, merges and promotes the new version to production."></video>
+<video class="shot shot-dark" src="/shots/agent-review-merge.mp4" poster="/shots/agent-review-merge-poster.webp" width="1280" height="800" controls preload="metadata" playsinline aria-label="Claude Code, connected over MCP, changes a Hacker News digest on a branch, dry-runs it and opens a review; a person tests both versions, approves, merges and promotes the new version to production."></video>
+<video class="shot shot-light" src="/shots/agent-review-merge-light.mp4" poster="/shots/agent-review-merge-light-poster.webp" width="1280" height="800" controls preload="metadata" playsinline aria-label="Claude Code, connected over MCP, changes a Hacker News digest on a branch, dry-runs it and opens a review; a person tests both versions, approves, merges and promotes the new version to production."></video>
 
-Claude Code on a key with `workflow:read`, `workflow:write` and `run:dry`, in one take. Merging makes
-the change the head of `main`; production runs it only once it is promoted — the last step.
+Claude Code on a key with `workflow:read`, `workflow:write` and `run:dry`. The review was recorded on a
+later day, so its stories are that day's. Merging makes the change the head of `main`; production runs
+it only once it is promoted — the last step.
 
 ## Testing is dry unless you confirm
 
