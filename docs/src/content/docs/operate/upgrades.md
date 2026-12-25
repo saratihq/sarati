@@ -453,6 +453,14 @@ message told you after each save, and only the first. A new workflow has them be
 
 Merging, publishing and promoting still tell you in a message. There is nothing to do.
 
+#### A loop is one row of a run
+
+An opened run now shows a [**Loop**](/run/runs/#one-run) as one row that opens onto its rounds, the failed ones first,
+each with what it worked on. Until now every step of every round stood in one long list that didn't say the round.
+Runs from before the upgrade show this way too. The API lists the steps as it did.
+
+There is nothing to do.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

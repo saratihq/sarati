@@ -36,6 +36,16 @@ A character the history can't keep, such as half an emoji or a NUL, shows as `ï¿
 what the app sent. In what a person, a connected agent or your own program with an API key sends to Sarati,
 such as the input it starts a run with, that character becomes `ï¿½` at once, so the first step gets `ï¿½` too.
 
+**From v0.2.44 on**, a **Loop** is one row with how many rounds it had and how many failed. Open it for its
+rounds, 50 at a time: those that failed come first, each with the step and its reason, then those that wait or have
+a warning. Beside its number a round says what it worked on: the item itself if that is a text or a number, else its
+name, title, email, subject, number or id. A loop of more than 50 rounds has a field that finds a round by its number
+or that word. When a failure in a round ended the run, the run says on top which step it was, in which round, and why.
+
+Sarati reads the count and the words back from what the run kept. Where it can't, the rounds have their numbers only,
+and the count is of those in which a step ran. That is so for a loop that repeats until something is true, and it can
+be for one over a very long list in a workflow that another workflow called.
+
 **From v0.2.41 on**, a run that an API key or a connected agent started says so under its source, for example
 *by your key Nightly* or *by Adaâ€™s agent Cursor*. `GET /api/runs` gives it as `started_by`. A run from before
 the upgrade says only whose it is.
@@ -53,6 +63,12 @@ runs you started, and `run=<id or run_id>` only that one.
 `?step_outputs=false` to leave out everything the steps returned, and read one step's with
 `GET /api/runs/<run-id>/step-output?step_key=<step_key>`. A failed step's error stays, and it can
 quote what an app answered.
+
+**From v0.2.44 on**, `loop_names` in `GET /api/runs/<run-id>` names the loops its steps ran in, by id. A round is in
+a step's `step_key`, counted from 0: `each#811/send` ran in round 812 of the loop `each`. `POST
+/api/runs/<run-id>/loop-rounds` with `{"loop": "each"}` answers how many `rounds` that loop has, or `null` where that
+isn't known. Add `"rounds": [811]`, 100 at most, for the `words` of those rounds, and `"text": "ana@"` for all the
+rounds `found` whose word holds it. For a loop inside another, `loop` is the whole path: `each#811/line`.
 
 ## Dry runs
 
