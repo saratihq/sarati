@@ -20,7 +20,8 @@ import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
-import { useWorkspace } from "@/store/useOrgs";
+import { mayEditWorkflows, useOrgs, useWorkspace } from "@/store/useOrgs";
+import CancelRunDialog from "./CancelRunDialog";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
@@ -337,6 +338,7 @@ function RunRow({
   startedBy,
   isOpen,
   onToggle,
+  onCancel,
   detail,
   error,
 }: {
@@ -345,18 +347,20 @@ function RunRow({
   startedBy: string | null;
   isOpen: boolean;
   onToggle: () => void;
+  /** Asks whether to cancel it; left out where it can't be cancelled here. */
+  onCancel?: () => void;
   detail: RunDetail | null;
   error: string | null;
 }) {
   return (
-    <li id={`run-${run.id}`} style={{ borderColor: "var(--orchestr-line)" }}>
+    <li id={`run-${run.id}`} className="relative" style={{ borderColor: "var(--orchestr-line)" }}>
       <button
         onClick={onToggle}
         className={`w-full flex flex-wrap gap-x-2.5 gap-y-1.5 md:grid ${COLUMNS} md:gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors`}
         aria-expanded={isOpen}
       >
         <StatusDot status={run.status} dry={run.dry_run === true} />
-        <span className="order-2 basis-full min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 md:contents">
+        <span className={`order-2 basis-full min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 md:contents ${onCancel && !isOpen ? "pr-18" : ""}`}>
           <span className="min-w-0 max-md:flex max-md:items-baseline max-md:gap-1.5">
             {run.source && (
               <span
@@ -421,6 +425,24 @@ function RunRow({
           <ChevronRight size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
         )}
       </button>
+      {onCancel && !isOpen && (
+        <Button
+          variant="secondary"
+          size="xs"
+          className="absolute right-3.5 bottom-2 md:right-12 md:bottom-auto md:top-1/2 md:-translate-y-1/2"
+          aria-label={`Cancel the run started ${timeAgo(run.started_at)}`}
+          onClick={onCancel}
+        >
+          Cancel
+        </Button>
+      )}
+      {onCancel && isOpen && (
+        <div className="flex flex-wrap items-center gap-2 px-3.5 pb-3">
+          <Button variant="secondary" size="sm" onClick={onCancel}>
+            Cancel run
+          </Button>
+        </div>
+      )}
       {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} />}
     </li>
   );
@@ -456,6 +478,9 @@ export default function WorkflowRunsPage() {
   const [count, setCount] = useState(PAGE);
   const [more, setMore] = useState<"loading" | "failed" | null>(null);
   const workspace = useWorkspace();
+  const mayEdit = useOrgs(mayEditWorkflows);
+  const [cancelling, setCancelling] = useState<ListedRun | null>(null);
+  const [asked, setAsked] = useState(0);
 
   // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
@@ -554,12 +579,18 @@ export default function WorkflowRunsPage() {
       cancelled = true;
       clearTimeout(next);
     };
-  }, [expanded]);
+  }, [expanded, asked]);
 
   const toggle = (id: string) => {
     setDetail(null);
     setDetailError(null);
     setExpanded((cur) => (cur === id ? null : id));
+  };
+
+  const cancelled = () => {
+    setCancelling(null);
+    setAsked(asked + 1);
+    void load(count);
   };
 
   const rowOf = (run: ListedRun) => ({
@@ -568,6 +599,8 @@ export default function WorkflowRunsPage() {
     startedBy: whoStarted(run, userId),
     isOpen: expanded === run.id,
     onToggle: () => toggle(run.id),
+    // A called run ends only with the run that called it.
+    onCancel: mayEdit && isActive(run.status) && run.source !== "sub_workflow" ? () => setCancelling(run) : undefined,
     detail,
     error: detailError,
   });
@@ -681,6 +714,15 @@ export default function WorkflowRunsPage() {
             </RetryRegion>
           )}
         </RetryRegion>
+      )}
+
+      {cancelling && (
+        <CancelRunDialog
+          run={cancelling}
+          rowOf={() => document.getElementById(`run-${cancelling.id}`)?.querySelector("button")}
+          onClose={() => setCancelling(null)}
+          onCancelled={cancelled}
+        />
       )}
     </div>
   );

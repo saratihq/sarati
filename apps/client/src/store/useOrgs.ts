@@ -62,6 +62,12 @@ export function canMoveEnvPointers(s: Pick<OrgState, "orgs" | "activeOrgId">): b
   return actsAsOwner(s) ?? true;
 }
 
+/** Whether you may edit workflows in the active workspace: anyone but a viewer. True while your role isn't known, as above. */
+export function mayEditWorkflows(s: Pick<OrgState, "orgs" | "activeOrgId">): boolean {
+  const role: string | undefined = activeOrgOf(s)?.role;
+  return role !== "viewer";
+}
+
 /** Copy for a control the gate above disables: a pointer move, or a branch test under an environment. */
 export const ENV_POINTER_GATE = {
   publish: "Only owners and admins can publish to production",

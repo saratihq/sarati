@@ -174,6 +174,12 @@ step boom  : error — http.send_request failed: HTTP 500
 
 ## Cancelling
 
+**From v0.2.44 on**, press **Cancel** on a running or waiting run in the workflow's **Runs**, or **Cancel run** once it
+is open. A question says first what the run has already done, because that stays done. Anyone who may edit workflows in
+the workspace can cancel any run of them, a run that waits for an approval too. Someone who can only view can't.
+
+Over the API:
+
 ```bash
 curl -X POST http://localhost:8080/api/runs/<run-id>/cancel
 ```

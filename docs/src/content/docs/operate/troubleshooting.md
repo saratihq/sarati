@@ -340,7 +340,7 @@ on its own.
 
 The workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow,
 so the run was refused before anything was recorded: `429`, with a `Retry-After` header saying when to
-try again. Retry once one finishes, or cancel runs waiting on approvals you no longer need. A schedule
+try again. Retry once one finishes, or [cancel](/run/runs/#cancelling) runs waiting on approvals you no longer need. A schedule
 or polling trigger keeps its place and takes the event on its next poll. An event an app sends
 [waits for up to 24 hours](/build/triggers/#events-that-wait-for-room). On an instance you run,
 `WORKSPACE_MAX_RUNNING_RUNS` and `WORKSPACE_MAX_UNFINISHED_RUNS` raise the limits.
@@ -357,7 +357,7 @@ waiting for.
 Running and waiting runs keep their data in memory until they end, and together they may hold
 `UNFINISHED_RUNS_MAX_BYTES`, one workspace half of it
 ([Run limits](/operate/configuration/#run-limits)). The run was refused before anything was recorded:
-`429`, with a `Retry-After` header. Finish or cancel runs that wait with a lot of data; a cancelled one
+`429`, with a `Retry-After` header. Finish or [cancel](/run/runs/#cancelling) runs that wait with a lot of data; a cancelled one
 gives its room back within about 15 seconds. To keep each run small, start it with an id or a link and
 fetch the data in a step after the wait. On an instance you run, give the service more memory, or raise
 the variable if it has memory to spare.

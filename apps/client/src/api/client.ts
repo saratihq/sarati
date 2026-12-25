@@ -2458,6 +2458,11 @@ export async function getStepOutput(runId: string, stepKey: string): Promise<Ste
   return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
 }
 
+/** Cancels a run at its next step; the answer is how it ended, which for one that had ended already is not `cancelled`. */
+export async function cancelRun(runId: string): Promise<{ status: RunStatus }> {
+  return request(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+}
+
 /** Waits parked on a wait-for-event step (approvals inbox), oldest first. */
 export async function listWaitingRuns(
   workflowId?: string,

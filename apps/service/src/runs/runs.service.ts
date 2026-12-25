@@ -82,6 +82,7 @@ import {
 import { takesVariables, withoutVariables, withVariables } from '../runtime/run-names';
 import type { RunMeter } from '../runtime/run-meter';
 import type { SubWorkflowRunner } from '../runtime/sub-workflow-runner';
+import type { PolicySubject } from '../policy/policy.service';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
@@ -1904,7 +1905,11 @@ export class RunsService implements OnApplicationShutdown {
    * Cancel a run at its next step boundary, on either rail; a step already in flight finishes. A run another
    * run's step started is refused — its caller is what to cancel. Idempotent: a finished run answers its status.
    */
-  async cancelRun(runId: string, access: RunAccess): Promise<RunStatus> {
+  async cancelRun(
+    runId: string,
+    access: RunAccess,
+    mayEdit: (ranIn: PolicySubject) => Promise<boolean>,
+  ): Promise<RunStatus> {
     const em = this.dataSource?.manager;
     if (!em) {
       // Bare embedding (no history tables): only durable runs are addressable.
@@ -1914,6 +1919,13 @@ export class RunsService implements OnApplicationShutdown {
     }
     const { row } = await this.resolveActionableRun(em, runId, access);
     if (!row) throw new DomainError(`Run ${runId} not found`, 404);
+    if (!(await mayEdit({ orgId: await this.orgOf(em, row), ownerUserId: row.userId }))) {
+      throw new DomainError(
+        'You can see this run but not cancel it: only someone who may edit workflows in this workspace can',
+        403,
+        { code: 'may_not_cancel' },
+      );
+    }
     if (isTerminal(row.status)) return { runId, status: row.status };
     if (row.parentRunId) {
       throw new DomainError(
@@ -2024,7 +2036,7 @@ export class RunsService implements OnApplicationShutdown {
         where: { id: this.scopedRunId(access.userId, runRef) },
       }));
     if (exact) {
-      const orgId = exact.orgId ?? (exact.workflowId ? await this.workflowOrgOf(em, exact.workflowId) : null);
+      const orgId = await this.orgOf(em, exact);
       if (!reachesRun(access, { orgId, hasWorkflow: exact.workflowId !== null })) {
         return { row: null, recorded: true };
       }
@@ -2043,8 +2055,12 @@ export class RunsService implements OnApplicationShutdown {
     return { row: null, recorded: false };
   }
 
-  /** The org of a run's workflow, for a run recorded before runs kept their own; null when org-less or gone. */
-  private async workflowOrgOf(em: EntityManager, workflowId: string): Promise<string | null> {
+  /** The org a run is of: its own, else its workflow's for one recorded before runs kept it; null when org-less or gone. */
+  private async orgOf(
+    em: EntityManager,
+    { orgId, workflowId }: Pick<RuntimeRunEntity, 'orgId' | 'workflowId'>,
+  ): Promise<string | null> {
+    if (orgId !== null || workflowId === null) return orgId;
     const rows: Array<{ org_id: string | null }> = await em.query(
       `SELECT org_id FROM workflows WHERE id = $1`,
       [workflowId],

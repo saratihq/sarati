@@ -453,6 +453,7 @@ Three: `owner`, `admin`, `member`.
 | Read workflows and runs | ✅ | ✅ |
 | Create branches, commit, open reviews | ✅ | ✅ |
 | Approve a review | ✅ | ✅ |
+| Cancel a run, a teammate's too | ✅ | ✅ |
 | **Publish, promote or un-promote — to any environment** | ❌ | ✅ |
 | [Test a branch](/version-control/reviews/#review-it) under an environment — on Default, anyone can | ❌ | ✅ |
 | Delete a workflow, protect or unprotect a branch | ❌ | ✅ |

@@ -428,6 +428,17 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.44
+
+#### You can cancel a run on its page
+
+A running or waiting run has a **Cancel** button in the workflow's **Runs**. It asks first, and says what the run has
+already done, which stays done. Until now only `POST /api/runs/<run-id>/cancel` did it.
+
+**Cancelling now takes the right to edit workflows in the workspace.** Until now anyone who could see a run could cancel
+it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the code
+`may_not_cancel`, for a run of their own too.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

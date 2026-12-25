@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowRunsPage from "@/components/WorkflowRunsPage";
 import { useAuth } from "@/store/useAuth";
+import { useToasts } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -12,6 +13,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getRun: vi.fn(),
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
+  cancelRun: vi.fn(),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -25,6 +27,7 @@ vi.mock("@/components/WorkflowDetail", () => ({
 const listRuns = vi.mocked(api.listRuns);
 const getRun = vi.mocked(api.getRun);
 const getStepOutput = vi.mocked(api.getStepOutput);
+const cancelRun = vi.mocked(api.cancelRun);
 
 const ME = "u-me";
 const run = (over: Partial<api.ListedRun>): api.ListedRun => ({
@@ -226,6 +229,126 @@ describe("WorkflowRunsPage", () => {
       render(<WorkflowRunsPage />);
       await waitFor(() => expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(12));
       expect(screen.queryByText(/newest/)).toBeNull();
+    });
+  });
+
+  describe("cancelling a run", () => {
+    const steps: api.RunStepInfo[] = [
+      { step_key: "a", node_id: "a", name: "Send invite", status: "completed" },
+      { step_key: "b", node_id: "b", name: "Ask Maya", status: "waiting", waiting: { kind: "event", until: null } },
+    ];
+    const parked = run({ run_id: "parked", status: "waiting" });
+    const inTeamAs = (role: string) =>
+      useOrgs.setState({ activeOrgId: "org-1", orgs: [{ id: "org-1", name: "Acme", is_personal: false, role } as api.OrgSummary] });
+    const cancels = () => screen.queryAllByRole("button", { name: /^Cancel/ });
+
+    beforeEach(() => {
+      useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
+      useToasts.setState({ toasts: [] });
+      cancelRun.mockReset().mockResolvedValue({ status: "cancelled" });
+      listRuns.mockResolvedValue({ runs: [parked] });
+      getRun.mockImplementation(async (id) => ({ ...run({ run_id: id, status: "waiting" }), steps }));
+    });
+    afterEach(() => useOrgs.setState({ activeOrgId: null, orgs: [] }));
+
+    it("is offered in the list for a run that goes on or waits, and for no other", async () => {
+      listRuns.mockResolvedValue({
+        runs: [
+          run({ run_id: "going", status: "running" }),
+          parked,
+          run({ run_id: "called", status: "running", source: "sub_workflow" }),
+          run({ run_id: "done" }),
+          run({ run_id: "failed", status: "error" }),
+          run({ run_id: "stopped", status: "cancelled" }),
+        ],
+      });
+      render(<WorkflowRunsPage />);
+      await screen.findAllByRole("button", { expanded: false });
+      expect(cancels().map((button) => button.closest("li")!.id)).toEqual([`run-${ME}:going`, `run-${ME}:parked`]);
+    });
+
+    it("stands once for a run, in the list or, opened, under its line", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { expanded: false }));
+      expect(cancels().map((button) => button.textContent)).toEqual(["Cancel run"]);
+    });
+
+    it("says first what is done and what no longer waits, and leaves the run alone when told to", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      const dialog = screen.getByRole("dialog", { name: "Cancel this run?" });
+      expect(await within(dialog).findByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
+      expect(dialog).toHaveTextContent("No longer waiting for a decision: “Ask Maya”.");
+      expect(getRun).toHaveBeenCalledWith(parked.id, { stepOutputs: false });
+      await user.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(cancelRun).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: /^Cancel the run started/ })).toHaveFocus();
+    });
+
+    it("cancels it by the id that finds a teammate's too, shows it so at once, and leaves focus on its line", async () => {
+      const theirs = run({ run_id: "theirs", id: "u-ada:theirs", status: "running", triggered_by: { id: "u-ada", email: null, name: "Ada" } });
+      listRuns.mockResolvedValue({ runs: [theirs] });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      await screen.findByText("Done, and stays done");
+      listRuns.mockResolvedValue({ runs: [{ ...theirs, status: "cancelled" }] });
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      expect(cancelRun).toHaveBeenCalledExactlyOnceWith("u-ada:theirs");
+      expect(await screen.findByText("Cancelled")).toBeInTheDocument();
+      expect(cancels()).toEqual([]);
+      expect(screen.getByRole("button", { expanded: false })).toHaveFocus();
+      expect(useToasts.getState().toasts.map(({ kind, title }) => [kind, title])).toEqual([["success", "Run cancelled"]]);
+    });
+
+    it("an opened run's steps are asked for again once it is cancelled", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { expanded: false }));
+      await screen.findByText("Ask Maya");
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      const dialog = screen.getByRole("dialog");
+      await within(dialog).findByText("Done, and stays done");
+      const ended = "Cancelled before it finished";
+      getRun.mockResolvedValue({ ...run({ status: "cancelled" }), steps: [{ step_key: "b", node_id: "b", name: "Ask Maya", status: "error", error: ended }] });
+      await user.click(within(dialog).getByRole("button", { name: "Cancel run" }));
+      expect(await screen.findByText(ended)).toBeInTheDocument();
+    });
+
+    it("says that a run had ended by itself before", async () => {
+      cancelRun.mockResolvedValue({ status: "completed" });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      await screen.findByText("Done, and stays done");
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      expect(useToasts.getState().toasts).toMatchObject([
+        { kind: "info", title: "The run had already ended", description: "It completed before you cancelled it." },
+      ]);
+    });
+
+    it("can still cancel when what it has done can't be looked up, and stays open when the cancel fails", async () => {
+      getRun.mockRejectedValue(new Error("down"));
+      cancelRun.mockRejectedValue(new Error("The engine can't be told"));
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      expect(await screen.findByText("Couldn't look up what it has done. That stays done.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      expect(useToasts.getState().toasts).toMatchObject([{ kind: "error", title: "Couldn't cancel the run", description: "The engine can't be told" }]);
+      expect(screen.getByRole("button", { name: "Cancel run" })).toBeEnabled();
+    });
+
+    it("is there for a member, and not for a viewer, who may not edit", async () => {
+      inTeamAs("member");
+      render(<WorkflowRunsPage />);
+      await screen.findByRole("button", { expanded: false });
+      expect(cancels()).toHaveLength(1);
+      act(() => inTeamAs("viewer"));
+      expect(cancels()).toHaveLength(0);
     });
   });
 
