@@ -426,7 +426,8 @@ CREATE TABLE public.runtime_run_steps (
     strikes integer DEFAULT 0 NOT NULL,
     given_up boolean DEFAULT false NOT NULL,
     failed_tries integer DEFAULT 0 NOT NULL,
-    next_try_at timestamp with time zone
+    next_try_at timestamp with time zone,
+    handed_on json
 );
 
 
@@ -2434,6 +2435,30 @@ CREATE TABLE public.workspace_var_values (
 );
 
 CREATE INDEX ix_workspace_var_values_environment_id ON public.workspace_var_values USING btree (environment_id);
+
+--
+-- Name: trigger_waiting_events; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.trigger_waiting_events (
+    run_id uuid NOT NULL,
+    seq bigint GENERATED ALWAYS AS IDENTITY,
+    activation_id uuid NOT NULL,
+    connection_id uuid,
+    epoch text,
+    event json NOT NULL,
+    bytes integer NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    starting_at timestamp with time zone,
+    starting_as uuid,
+    CONSTRAINT trigger_waiting_events_pkey PRIMARY KEY (run_id),
+    CONSTRAINT trigger_waiting_events_activation_id_fkey FOREIGN KEY (activation_id) REFERENCES public.runtime_trigger_activations(id) ON DELETE CASCADE,
+    CONSTRAINT trigger_waiting_events_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.connections(id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_trigger_waiting_events_activation ON public.trigger_waiting_events USING btree (activation_id, seq);
+
+CREATE INDEX ix_trigger_waiting_events_connection ON public.trigger_waiting_events USING btree (connection_id);
 
 --
 -- PostgreSQL database dump complete

@@ -64,44 +64,42 @@ not yet stopped, which stays as it ended. A run can still move on between the re
 restart, so each is judged again as it resumes. On a five-container install it is
 `docker compose exec service` instead; running it by hand, `docker exec sarati`.
 
-### Error outputs in a coming version
-
-Today a run stops once the error output of a step has handled its failure: a step that runs beside the
-failed one can be cut off, and a loop doesn't go on with its next round. In a coming version the run
-goes on after that, as after any other step, so a run that ends as completed today can then end as
-failed. Nothing changes until that version. This lists what it will change for the workflows that are
-live now:
-
-```bash
-cd sarati && docker compose exec sarati sarati-failure-report
-```
-
-It only reads, and needs nothing but the database. For most installs the answer is
-`Nothing changes for your workflows.` Otherwise it names each such workflow with the environments that
-run it, what will be different after which step, and what to change now so that it does the same in
-both versions. Publishing, promoting or restoring a workflow tells you the worst of it for each error
-output. [What a coming version changes](/build/canvas/#what-a-coming-version-changes) shows each kind with
-a drawing. On a five-container install it is `docker compose exec service` instead; running it by hand,
-`docker exec sarati`.
-
 ### Going back
 
 Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by hand, name the version
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**Before you go back, change two things in your live workflows**, if you use them:
+**Before you go back, see to these**, if you use them:
 
-- **To v0.2.40 or earlier**, take out [what a reference names after `??`](/build/data/#when-there-is-no-value).
-  There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
+- **To v0.2.41 or earlier**, change four drawings in your live workflows that can't start there: an error output
+  that leads to a step of the normal path, one that leads back to the loop its step is in, a step that handles a
+  failure and has an error output of its own, and an **AI Agent** on an error output that shares a tool with
+  another agent. A workflow that was *too large to run* there is so again. `sarati-failure-report` lists them all
+  on this version, under *Every run of these failed at its start before*. A run stops there again once an error
+  output has handled a failure. In v0.2.41, runs under way finish as they would here, but a workflow they call
+  there runs the old way.
+- **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
+  error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
+  there can also end in an error after you come back to this version.
+- **To v0.2.40 or earlier**, also take [what a reference names after `??`](/build/data/#when-there-is-no-value)
+  out of your live workflows. There `{{get_price.price ?? "none"}}` is empty, even when the step returned a price. A run already under way
   keeps its own: let it finish first, or cancel it. [This lists both](#a-reference-can-name-what-to-use-instead).
 - **To v0.2.39 or earlier**, take out the [variables](#variables). v0.2.38 and earlier don't fill them in: a
   step sends the text `{{$vars.channel}}` itself.
 
-**To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
-v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this
-version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
-running when you went back runs again there, and coming back to this version picks it up where it was.
+**To v0.2.41 or earlier**, events that [wait for room](/build/triggers/#events-that-wait-for-room) stay in the
+database and don't start there. Once you come back, those that came less than 24 hours ago start, unless you
+changed their trigger or connected its account again there, and each older one is recorded as a failed run. To lose none, wait until this counts none, then go back:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT count(*) FROM trigger_waiting_events"
+```
+
+**To v0.2.41, v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
+v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
+version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there,
+a step it was running when you went back runs again there, and coming back to this version picks it up where it was.
 On v0.2.39 and earlier, a run that has been through more than a hundred starts of the service is given up: it
 stays listed, takes no decision, and goes on once you come back to this version.
 
@@ -391,11 +389,13 @@ write `exec -T db psql` in place of `exec -T sarati psql -h 127.0.0.1`. Running 
 
 ### Coming from v0.2.38 or earlier
 
-You can go straight to v0.2.41. You then get what v0.2.39, v0.2.40 and v0.2.41 changed at once, so see
-which of these are about you.
+You can go straight to v0.2.42. You then get what v0.2.39, v0.2.40, v0.2.41 and v0.2.42 changed at once, so
+see which of these are about you.
 
 Before you upgrade:
 
+- **A step of yours has an error output.** The run now goes on after it, so
+  [one that completed can fail](#before-you-upgrade-a-run-goes-on-after-a-handled-failure).
 - **You have a public chat that ends in a loop.** Visitors can now
   [read what each round returned](#a-public-chat-that-ends-in-a-loop-now-answers), without anybody saving the
   workflow. If they shouldn't, put a step after the loop first.
@@ -416,8 +416,8 @@ Before you upgrade:
 - **You have scripts or agents that use the API.** [Answering a merge's conflicts takes two version
   ids](#scripts-and-agents-that-read-changes-or-merge), [an `Idempotency-Key` answers only whoever sent
   it](#an-idempotency-key-answers-only-whoever-sent-it), [`author` in a commit is
-  ignored](#author-in-a-commit-is-ignored), and [a failed Code step says it in other
-  words](#what-a-failed-code-step-says).
+  ignored](#author-in-a-commit-is-ignored), [a failed Code step says it in other
+  words](#what-a-failed-code-step-says), and [some approvals have a shorter key](#scripts-that-use-the-api).
 - **You show Sarati inside another page.** [It no longer opens there](#sarati-no-longer-shows-inside-another-sites-page).
 
 As you upgrade:
@@ -430,6 +430,87 @@ Right after it:
 
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
+
+### v0.2.42
+
+#### Before you upgrade: a run goes on after a handled failure
+
+This is about workflows in which a step has an [error output](/build/canvas/#when-a-step-fails): a wire to what
+should run when that step fails, such as a mail to you. If none of yours has one, nothing in this version needs
+doing first.
+
+Until now the run stopped after that. Now it [goes on](/build/canvas/#go-on-after-a-failure), in live workflows
+too: steps beside the failed one run, a loop takes its next item, and a wire back to the normal path is followed.
+A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
+end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+
+After a failure, a step that asks for a value of a step the failure skipped used to fail. Now it runs, with an
+empty value or with what stands after [`??`](/build/data/#when-there-is-no-value).
+
+1. **Be on v0.2.41.** From an earlier version, set `SARATI_VERSION=0.2.41` in `.env` and upgrade to it first. You can
+   also upgrade straight to this version: do step 4 first, and steps 2 and 3 right after the upgrade.
+2. **List what changes for your live workflows.** This only reads, and needs nothing but the database:
+
+   ```bash
+   cd sarati && docker compose exec sarati sarati-failure-report
+   ```
+
+   If the answer is `Nothing changes for your workflows.`, go on to step 4. Otherwise it names each workflow, the
+   environments that run it, and what to change. On five containers it is `docker compose exec service` instead;
+   running it by hand, `docker exec sarati`.
+3. **Change two of its groups:** *Change these first*, and the steps that no longer handle a failure. In the others,
+   change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
+   the list names. It works the same in both versions.
+4. **Take off what must not begin to run.** Some live workflows failed at the start of every run until now, and may
+   begin to run: they were *too large to run*, or have one of the four drawings that
+   [can't start in v0.2.41](#going-back). If you know of one and no longer want it, open **Promote** at its live
+   version and choose **Remove from production** now.
+5. **Upgrade, then run the command once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only
+   this version also lists:
+   - **Workflows that may begin to run,** the ones of step 4.
+   - **Steps that now start later, although nothing fails.** A wire from a step that handles a failure used to be
+     ignored, and now its target waits for it, through a long **Wait** too. To run the target without that, lead the
+     wire to a copy of it.
+
+   The command lists only what is live. So run it again after you publish, restore or promote a version saved before
+   the upgrade. Doing so also warns you where a step fails, waits or doesn't run because of an error output.
+
+Runs under way finish the old way. A workflow that such a run calls after the upgrade runs the new way.
+
+#### A one-click trigger that Composio paused says so
+
+This is about one-click triggers. Composio pauses a trigger when its account expires, and until now Sarati went on
+showing both as working. Now the account reads as expired and the workflow as not listening, within fifteen minutes.
+If you see that right after the upgrade, the trigger was paused before it: connect the account again and assign it
+under **Integrations → Environments** ([more](/build/triggers/)).
+
+In an organization that uses a Composio key of its own, Sarati notices neither a paused trigger nor an expired
+account yet, and **Test** can't check a one-click account there. Disconnecting one there doesn't delete it at
+Composio, so delete it in your Composio account too. A later version mends all of this.
+
+#### An event an app sends to a full workspace waits
+
+This is about workflows that an app's events start. An event sent while the workspace was full was lost, unless the
+app sent it again. Now it waits up to 24 hours and starts once there is room
+([more](/build/triggers/#events-that-wait-for-room)). One that can't start in that time is a failed run, which counts
+for the [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed). A **Webhook** step, a form and a chat still
+answer `429`.
+
+#### A key nobody could check is no longer called working
+
+This is about keys you paste for OpenAI, Claude, GitHub or another app that Sarati
+[can't ask about a key](/build/connections/#is-the-key-right). It said *Connected*, and **Test** said that the key was
+working, though nobody had asked the app. Now it says that the key is saved and that the first run shows whether it
+works, and **Test** is gone there. Your connections go on as before.
+
+#### Scripts that use the API
+
+- **An approval after an error output has a shorter key:** `approval`, where it was `charge#error/approval`. A script
+  that sends such a `step_key` has to send the new one for runs started after the upgrade. `GET /api/runs/waiting`
+  gives the key of each.
+- **`POST /api/connections/<id>/test`** answers `"ok": false` with `"unchecked": true` for a key nobody can check, where
+  it answered `"ok": true`. The `status` stays `active`.
+- **An app is answered `202`** for an event that waits for room.
 
 ### v0.2.41
 
@@ -452,11 +533,12 @@ What turns off [the emails about failed runs](#youre-emailed-when-a-workflow-fai
 triggers already broken at the upgrade take at most half of a day's emails, so if you have many of them, the last
 are told of on a later day.
 
-#### Error outputs: a coming version changes what runs after them
+#### Error outputs: v0.2.42 changes what runs after them
 
-This is about workflows with an error output. Nothing changes yet. In a coming version a run goes on once an
-error output has handled a failure, where it ends today. Publish, promote and restore now say what that
-changes for the workflow, and [one command lists it](#error-outputs-in-a-coming-version) for every live one.
+This is about workflows with an error output. Nothing changes in this version. In v0.2.42 a run goes on once an
+error output has handled a failure, where it ends in this one. Publish, promote and restore now say what that
+changes for the workflow, and [one command lists it](#before-you-upgrade-a-run-goes-on-after-a-handled-failure)
+for every live one.
 
 #### A reference can name what to use instead
 
@@ -1023,7 +1105,8 @@ now have limits on time, memory and size. Ordinary workflows stay far below them
   again](/operate/configuration/#workflow-size).
 - **A workflow no longer starts when many steps share a long or large error path**, for example 150 steps
   sharing two Code steps of 20 KB. The most is 10,000 steps or 4 MB, the path counted for each step. Put
-  the path into a workflow of its own and call it with the values it needs.
+  the path into a workflow of its own and call it with the values it needs. From v0.2.42 on this is about
+  [a few drawings](/operate/configuration/#workflow-size) only.
 - **A run in progress goes on after the upgrade**, and fails at the step where it is over a limit.
 - **A loop round in which every step was skipped is now empty.** A condition on a whole round may answer
   differently, such as a while loop that goes on while `{{loopPrev}}` is empty. That goes for a run that

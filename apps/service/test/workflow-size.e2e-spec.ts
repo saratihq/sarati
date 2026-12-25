@@ -66,7 +66,7 @@ const keyed = (length: number): Doc =>
   say({ parameters: { texts: ['x'], separator: '', ['k'.repeat(length - 11)]: 1 } });
 const unset = (): Doc => say({ parameters: undefined });
 
-/** `sharing` steps after the trigger, each with its error output into one path of `path` steps. */
+/** `sharing` steps after the trigger, each with its error output into one path of `path` steps, which leads back to the second and so is copied for each. */
 const sharedPath = (sharing: number, path: number): Doc => {
   const from = Array.from({ length: sharing }, (_, i) => `a${i}`);
   const to = Array.from({ length: path }, (_, i) => `b${i}`);
@@ -79,6 +79,8 @@ const sharedPath = (sharing: number, path: number): Doc => {
       ...from.map((id) => irEdge('trigger', id)),
       ...from.map((id) => ({ ...irEdge(id, 'b0'), id: `${id}-error`, port_type: 'error' })),
       ...to.slice(1).map((id, i) => irEdge(to[i]!, id)),
+      irEdge('a0', 'a1'),
+      irEdge(to.at(-1)!, 'a1'),
     ],
   );
 };
@@ -416,7 +418,7 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
 
       await db.query(`UPDATE workflows SET active_version_id = $2 WHERE id = $1`, [id, v1]);
       const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) });
-      expect(run.body.detail).toBe(`Sub-workflow "stored" can't run: ${reason}`);
+      expect(run.body.detail).toBe(`Workflow "stored" can't run: ${reason}`);
       const listed = await as(http().get('/api/workflows/callable-by-steps')).expect(200);
       const row = (listed.body.workflows as Array<{ workflow_id: string }>).find((w) => w.workflow_id === id);
       expect(row).toMatchObject({ environments: [{ environment: 'production', unavailable: 'cannot_run' }] });

@@ -200,7 +200,7 @@ describe('which Code steps take the variables out', () => {
 });
 
 describe('the size of a workflow whose Code steps read variables', () => {
-  /** 99 Code steps that share an error path of 99 more, `reading` of them all reading a variable. */
+  /** 99 Code steps that share an error path of 99 more, which leads back to the second and so is copied for each; `reading` of them all read a variable. */
   const judged = (reading: number): (string | undefined)[] => {
     const text = (i: number): string => (i < reading ? 'return $vars.channel;' : 'return 1;');
     const ids = Array.from({ length: 198 }, (_, i) => `s${i}`);
@@ -210,6 +210,8 @@ describe('the size of a workflow whose Code steps read variables', () => {
       [
         ...ids.slice(0, 99).map((id) => wire(id, lane[0]!, 'error')),
         ...lane.slice(1).map((id, i) => wire(lane[i]!, id)),
+        wire(ids[0]!, ids[1]!),
+        wire(lane.at(-1)!, ids[1]!),
       ],
     );
     const facts = {

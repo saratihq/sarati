@@ -48,7 +48,8 @@ import {
   WORKED,
 } from '../activation-fault';
 import { withActivationLock } from '../activation-lock';
-import { ADMISSION_EPOCH_KEY, DbActivationStore } from '../activation-store';
+import { DbActivationStore } from '../activation-store';
+import { beginSetUp, keepOrThrowAway, lockActivation } from '../waiting-events.service';
 import { heldByLiveActivation, whileNoneIsDeleted, whileNoneIsSetUp } from '../composio-account-lock';
 import {
   legacyRegistrationOf,
@@ -413,7 +414,7 @@ export class TriggerReconcilerService {
         await em.save(RuntimeTriggerActivationEntity, row);
         return true;
       });
-      if (created && standsUp) await this.standUp(id, desired, connection);
+      if (created && standsUp) await this.standUp(id, desired, connection, true);
     });
   }
 
@@ -433,16 +434,23 @@ export class TriggerReconcilerService {
         (await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: { id: row.id } })) ??
         row;
       Object.assign(row, { lastError, fault, lastPolledAt });
-      describeRow(row, update, held, heldBack ? slotFailure(desired, slots, row, held) : null);
-      await this.dataSource.manager.save(RuntimeTriggerActivationEntity, row);
       // A 'keep' leaves the cursor/subscription untouched, and a held row asks nothing of its app; a 'reset' tears down what is live and starts from now.
-      if (update.cursorAction === 'keep' || held) return;
+      const anew = update.cursorAction === 'reset' && !held;
+      const { kind, triggerType, props, connectionId } = row;
+      describeRow(row, update, held, heldBack ? slotFailure(desired, slots, row, held) : null);
+      await this.dataSource.transaction(async (em) => {
+        // First its row's lock, as an event stored for it takes: one stored before is judged here, and none after for what the row held.
+        await lockActivation(em, row.id);
+        await em.save(RuntimeTriggerActivationEntity, row);
+        if (anew) await keepOrThrowAway(em, row.id, { kind, triggerType, props, connectionId }, row);
+      });
+      if (!anew) return;
       await this.teardown(row, live, envName, connection);
       if (desired.paused || heldBack) {
         await this.recordMaterialized(row.id, desired);
         return;
       }
-      await this.standUp(row.id, desired, connection);
+      await this.standUp(row.id, desired, connection, true);
     });
   }
 
@@ -456,12 +464,16 @@ export class TriggerReconcilerService {
     });
   }
 
+  // Set up `anew`, unlike a renewal, an app's trigger gets its new number before the app is told of it, so no event carries the next one's.
   private async standUp(
     activationId: string,
     desired: DesiredActivation,
     connection: PoolClient,
+    anew = false,
   ): Promise<void> {
     try {
+      if (anew && (desired.kind === 'registered_webhook' || desired.kind === 'composio_subscription'))
+        await beginSetUp(this.dataSource, activationId, desired.connection?.connectionId ?? null);
       await this.materialize(activationId, desired, connection);
     } catch (err) {
       // The operator gets the error as thrown; the row carries the copy the user reads.
@@ -496,14 +508,12 @@ export class TriggerReconcilerService {
     desired: DesiredActivation,
     connection: PoolClient,
   ): Promise<void> {
-    const store = new DbActivationStore(this.dataSource, activationId);
+    const store = new DbActivationStore(this.dataSource.manager, activationId);
     switch (desired.kind) {
       case 'schedule':
         await store.put(SCHEDULE_CURSOR_KEY, now().toISOString());
         return;
       case 'registered_webhook':
-        // Before the webhook exists, so no delivery to it is named under an earlier setup's epoch.
-        await store.put(ADMISSION_EPOCH_KEY, newId());
         await this.registerWebhook(activationId, desired);
         return;
       case 'polling':
@@ -542,7 +552,7 @@ export class TriggerReconcilerService {
     envName: Map<string, string>,
     connection: PoolClient,
   ): Promise<void> {
-    const store = new DbActivationStore(this.dataSource, row.id);
+    const store = new DbActivationStore(this.dataSource.manager, row.id);
     await this.unregisterWebhook(row, live, store, envName);
     if (live.kind === 'polling' && !this.sdkPolling.isPollingTrigger(live.triggerType)) {
       // SDK polling holds no remote subscription; only the hand-polled Composio-poll rail has a disable.
@@ -849,7 +859,7 @@ export class TriggerReconcilerService {
   ): Promise<RegisteredWebhook | null> {
     const { webhookUrl } = desired;
     if (!webhookUrl) throw new Error(`No intake URL resolved for ${desired.triggerType}`);
-    const store = new DbActivationStore(this.dataSource, activationId);
+    const store = new DbActivationStore(this.dataSource.manager, activationId);
     const secret = randomBytes(32).toString('hex');
     await store.put(WEBHOOK_SECRET_KEY, secret);
     const registration = await this.sdkWebhooks.enable({
@@ -1077,7 +1087,8 @@ export class TriggerReconcilerService {
         where: { id: activationId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!row) return;
+      // In a pause's place, a renewal's failure would be cleared by the next one that works, and the pause isn't over by that.
+      if (!row || (during === 'set_up' && faultOf(row)?.during === 'pause')) return;
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: activationId },
@@ -1229,16 +1240,18 @@ function describeRow(
     row.webhookUrl = desired.webhookUrl;
   }
   row.held = held;
-  if (refusal) Object.assign(row, failedAt(row, refusal));
+  const paused = held && faultOf(row)?.during === 'pause';
+  if (refusal) Object.assign(row, failedAt(row, paused ? { ...refusal, during: 'pause' } : refusal));
   else if (desired.paused || !outlivesUpdate(row, cursorAction === 'reset' && !held))
     Object.assign(row, WORKED);
   row.updatedAt = now();
 }
 
-// A failed set-up or check stands until another answers it, whatever version is live, and so does an earlier release's error where the trigger is now `setUp`; one put right by another version or account goes with it.
+// A failed set-up or check stands until another answers it, whatever version is live, and so does an earlier release's error where the trigger is now `setUp`; one put right by another version or account goes with it, and so does a pause of what is set up anew.
 function outlivesUpdate(row: RuntimeTriggerActivationEntity, setUp: boolean): boolean {
   const fault = faultOf(row);
   if (fault === null) return setUp;
+  if (fault.during === 'pause') return fault.cause === 'refused' && !setUp;
   return fault.cause !== 'version' && (fault.during === 'set_up' || fault.during === 'check');
 }
 

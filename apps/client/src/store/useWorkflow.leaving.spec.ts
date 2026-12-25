@@ -298,7 +298,20 @@ describe("a workflow that doesn't open", () => {
     ["there is no connection", new Error("Can't reach the Sarati server."), false],
   ])("is gone only when that is the service's answer: %s", async (_, refusal, gone) => {
     vi.mocked(api.getWorkflow).mockRejectedValueOnce(refusal);
-    expect(await open("a")).toEqual({ kind: "failed", gone });
+    const reason = gone ? "It may have been deleted, or you don't have access." : refusal.message;
+    expect(await open("a")).toEqual({ kind: "failed", gone, reason, retry: !gone });
+  });
+
+  it.each([
+    ["it has no saved version", [], undefined, 'It has no saved version on "main" yet.'],
+    ["the version asked for isn't there", [1], 7, 'v7 doesn\'t exist on "main".'],
+    ["the version holds no steps", [1], 1, "This version holds no steps the editor can show."],
+  ])("offers no second try when %s", async (_, versions, from, reason) => {
+    vi.mocked(api.listVersions).mockResolvedValueOnce({
+      workflow_id: "a",
+      versions: versions.map((n) => ({ id: `v${n}`, version_number: n, workflow_json: null })),
+    } as unknown as Awaited<ReturnType<typeof api.listVersions>>);
+    expect(await open("a", from)).toEqual({ kind: "failed", gone: false, reason, retry: false });
   });
 });
 
@@ -323,7 +336,7 @@ describe("a workflow that opens slowly", () => {
     await open("b");
     slow.resolve({ name: "Orders" } as api.WorkflowDetailResponse);
 
-    expect(await opened).toEqual({ kind: "failed", gone: false });
+    expect(await opened).toMatchObject({ kind: "failed", gone: false });
     expect(store()).toMatchObject({ workflowId: "b", workflowName: "Copy" });
   });
 });

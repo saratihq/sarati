@@ -138,7 +138,7 @@ describe('orchestr:agent — compiler tool-edge peel (invariant #14)', () => {
       [node('chat', 'orchestr:chat'), node('agent', 'orchestr:agent', {}), node('shared', 'text.concat')],
       [edge('chat', 'agent'), edge('agent', 'shared'), edge('agent', 'shared', 'tool')],
     );
-    expect(() => compileWorkflowIrDag(doc)).toThrow(/dedicated node/);
+    expect(() => compileWorkflowIrDag(doc)).toThrow(/"shared" can't be an agent's tool/);
   });
 
   it('rejects a tool node with an outgoing MAIN edge — it would orphan the downstream into a DAG root', () => {
@@ -481,8 +481,8 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       doc.nodes.push(node('handler', 'text.concat'));
       doc.edges.push(edge('agent', 'handler', 'error'));
       const result = await runs(doc, failing());
-      expect(Object.keys(result.outputs)).toEqual(expect.arrayContaining(['agent', 'handler']));
-      expect(result.outputs).not.toHaveProperty('reply');
+      expect(result.outputs.handler).toBeDefined();
+      expect(result.outputs.reply).toBeUndefined();
     });
 
     it('still answers with what it has when it runs out of steps', async () => {

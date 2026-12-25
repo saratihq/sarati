@@ -145,6 +145,8 @@ describe("ConflictResolver", () => {
     expect(box).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText(/Not valid JSON/)).toBeInTheDocument();
     expect(screen.getByText("0 of 1 resolved")).toBeInTheDocument();
+    // The card's own mark still counts it as open.
+    expect(screen.getByText("1", { exact: true })).toBeInTheDocument();
     expect(completeButton()).toBeDisabled();
   });
 

@@ -121,6 +121,26 @@ function read(content: string, written: (piece: string) => string): Reading {
   };
 }
 
+// No pattern: one that begins with the spaces takes a time that grows with the square of their number.
+const spacedOut = (text: string): string =>
+  text
+    .split('??')
+    .map((part) => part.trim())
+    .join(' ?? ');
+
+/** `content` with a space on each side of every `??`, where one lacks it and what follows shows that it was meant to be one; null elsewhere, as it is then a part of a name. */
+export function meantWithSpaces(content: string, isKnown: (root: string) => boolean): string | null {
+  if (!content.includes('??')) return null;
+  const parts = pieces(content);
+  const spaced = parts
+    .map(({ text }, i) => (i > 0 && isFixed(text) ? text : spacedOut(text)).trim())
+    .join(' ?? ');
+  if (pieces(spaced).length === parts.length) return null;
+  const { alternatives, unreadable } = readingOf(spaced);
+  const meant = alternatives.slice(1).every((one) => 'fixed' in one || isKnown(one.path[0]?.name ?? ''));
+  return !unreadable && meant ? spaced : null;
+}
+
 function whyUnreadable(texts: readonly string[]): string | null {
   const last = texts.at(-1)!;
   if (texts.some((text) => text.startsWith(ACCOUNT_REF_ROOT))) return NO_ACCOUNT;
@@ -138,9 +158,12 @@ function namesStep(text: string): boolean {
   );
 }
 
+/** What begins each sentence about how a `{{…}}` of `step` is written. */
+export const usesText = (step: string, content: string): string => `"${step}" uses {{${content.trim()}}}`;
+
 /** What saving, and compiling where it is refused, says of a `{{…}}` of `step` that can't be read. */
 export const unreadableText = (step: string, content: string, why: string): string =>
-  `"${step}" uses {{${content.trim()}}}, which can't be read. ${why}`;
+  `${usesText(step, content)}, which can't be read. ${why}`;
 
 const NAMED_VARIABLE = /^\$vars\s*\.\s*(\S+)$/;
 

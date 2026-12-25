@@ -128,6 +128,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
       {/* Name + badges */}
       <div className="flex items-center gap-2 min-w-0">
         <h4
+          title={workflow.name}
           className="text-[15px] font-semibold m-0 truncate"
           style={{ color: "var(--orchestr-ink)" }}
         >
@@ -197,6 +198,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
           <Button
             variant="secondary"
             size="sm"
+            aria-label={`Open ${workflow.name}`}
             onClick={() => router.push(`/workflows/${workflow.id}/overview`)}
           >
             Open

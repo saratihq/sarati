@@ -54,6 +54,7 @@ export default function WorkflowOverviewPage() {
 
   // Bumped after any mutation so the feed and the environments rail refetch.
   const [refreshKey, setRefreshKey] = useState(0);
+  const [retries, setRetries] = useState(0);
   const [tests, setTests] = useState(0);
   const handleChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
 
@@ -117,7 +118,7 @@ export default function WorkflowOverviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowId, refreshKey]);
+  }, [workflowId, refreshKey, retries]);
 
   // Independent of the workflow fetch so a failure here leaves the page intact.
   useEffect(() => {
@@ -132,7 +133,7 @@ export default function WorkflowOverviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowId, refreshKey]);
+  }, [workflowId, refreshKey, retries]);
 
   const hasUnpublished = hasUnpublishedVersion(release);
   // What is published is always main's, whichever branch the page shows.
@@ -237,11 +238,12 @@ export default function WorkflowOverviewPage() {
           <EnvironmentsRail
             workflowId={workflowId}
             refreshKey={refreshKey}
+            onRetry={() => setRetries((n) => n + 1)}
             onRequestPublish={() => setPublishOpen(true)}
             canPublish={canPublish}
           />
-          {/* Read-only — the trigger itself is configured on the canvas. */}
           <TriggerActivationCard
+            workflowId={workflowId}
             nodes={docNodes}
             liveVersion={release?.live ?? null}
             hasUnpublished={hasUnpublished}

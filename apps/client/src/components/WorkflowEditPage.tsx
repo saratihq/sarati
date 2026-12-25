@@ -9,7 +9,7 @@ import { useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 import { Button } from "@/components/ui/button";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { BranchMovedDialog } from "@/components/BranchMovedDialog";
-import { takeFocusOver } from "@/lib/focusReturn";
+import { leaveFocusTo, takeFocusOver } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
@@ -81,12 +81,15 @@ export default function WorkflowEditPage() {
   // Track load outcome by id so the view state derives — it resets to "loading"
   // for free when the id changes.
   const [loadedId, setLoadedId] = useState<string | null>(null);
-  const [failedId, setFailedId] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ id: string; gone: boolean; reason: string; retry: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [resumeDraft, setResumeDraft] = useState<StoredDraft | null>(null);
   // Collapsible, never unmounted: display-toggling keeps the composer's SSE
   // stream and thread alive.
   const [panelOpen, setPanelOpen] = useState(false);
-  const state = failedId === id ? "error" : loadedId === id ? "ready" : "loading";
+  const state = failed?.id === id ? "error" : loadedId === id ? "ready" : "loading";
+  // The store loads while it opens a workflow, too.
+  const saving = isLoading && state === "ready";
   // The composer serves every canvas; an instance without one gets the classic surface, and while the probe is out we assume present.
   const composer = useComposerAvailable();
   const composerHere = state === "ready" && composer?.available !== false;
@@ -110,9 +113,11 @@ export default function WorkflowEditPage() {
       if (opening.kind === "failed") {
         // Signed out or offline, the drafts stay: only those of a workflow nobody can open here again go.
         if (opening.gone) dropDraftsOf(uid, id);
-        setFailedId(id);
+        setFailed({ ...opening, id });
         return;
       }
+      if (attempt > 0) leaveFocusTo();
+      setFailed(null);
       setLoadedId(id);
       // A draft that changes nothing, on what is open or on what it was made on, is dropped silently.
       // The newest other one is asked about.
@@ -132,7 +137,7 @@ export default function WorkflowEditPage() {
       active = false;
       reset();
     };
-  }, [id, branch, opened, loadForEdit, reset]);
+  }, [id, branch, opened, attempt, loadForEdit, reset]);
 
   const overview = `/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`;
 
@@ -161,7 +166,11 @@ export default function WorkflowEditPage() {
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
   const branchInText = onMain ? branch : `"${branch}"`;
-  const saveBlocked = branchProtected ? `${branchInText} is protected — changes come in through a review` : null;
+  // An older version can be brought back as it is, even on a protected branch and with a field empty that is required by now.
+  const olderVersion = useWorkflow((s) => s.editFromVersion);
+  const asItIs = state === "ready" && !dirty && olderVersion !== null;
+  const savable = dirty || asItIs;
+  const saveBlocked = branchProtected && !asItIs ? `${branchInText} is protected — changes come in through a review` : null;
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
@@ -189,11 +198,25 @@ export default function WorkflowEditPage() {
   };
 
   const saveButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => takeFocusOver(saveButton.current), []);
+  // Opened, or after the Retry that opened it.
+  useEffect(() => takeFocusOver(saveButton.current), [loadedId]);
+
+  /** The canvas is the branch's newest from here on, and the address says so. */
+  const leaveOlderVersion = () => {
+    if (!fromVersion) return;
+    setSavedPastFromVersion(true);
+    const query = onMain ? "" : `?branch=${encodeURIComponent(branch)}`;
+    window.history.replaceState(null, "", `/workflows/${id}/edit${query}`);
+  };
 
   const [commitMessage, setCommitMessage] = useState("");
+  /** Nothing is unsaved any more: what was typed about it goes too. */
+  const savedOrGone = () => {
+    setCommitMessage("");
+    leaveOlderVersion();
+  };
   const handleSave = async () => {
-    if (missing.length > 0) {
+    if (missing.length > 0 && !asItIs) {
       toast.error(
         "Some steps are missing required fields",
         "Fill the highlighted fields before saving a new version.",
@@ -203,15 +226,11 @@ export default function WorkflowEditPage() {
     const saved = await saveDeployedEdits(commitMessage);
     if (saved.kind === "left") return;
     noteUnchanged(saved);
-    // saveDeployedEdits clears `dirty` and toasts the minted version; the
-    // editor stays on the canvas because a save is a checkpoint, not an exit.
-    if (!useWorkflow.getState().dirty) {
-      setCommitMessage("");
-      if (fromVersion) {
-        setSavedPastFromVersion(true);
-        const query = onMain ? "" : `?branch=${encodeURIComponent(branch)}`;
-        window.history.replaceState(null, "", `/workflows/${id}/edit${query}`);
-      }
+    // The editor stays on the canvas because a save is a checkpoint, not an exit. A refused one keeps the
+    // message and the older version it was about.
+    const held = saved.kind === "failed" || saved.kind === "moved";
+    if (!held && !useWorkflow.getState().dirty) {
+      savedOrGone();
     }
   };
 
@@ -281,15 +300,19 @@ export default function WorkflowEditPage() {
             )}
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {branchProtected
-              ? `${branchInText} is protected · start a branch and open a review to change it`
-              : effectiveFromVersion
-              ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
+            {state !== "ready"
+              ? ""
+              : branchProtected
+              ? asItIs
+                ? `${branchInText} is protected · v${olderVersion} can be saved as the newest, unchanged`
+                : `${branchInText} is protected · start a branch and open a review to change it`
+              : olderVersion
+              ? `Continuing from v${olderVersion} · Save creates a new version, v${olderVersion} stays as it was`
               : !onMain
-              ? `Editing branch ${branchInText} · saves commit to this branch, the live workflow is untouched`
+              ? `Editing branch ${branchInText} · what you save stays on this branch, and what is live doesn't change`
               : liveVersion === null
-              ? "Editing a draft · saves commit a new version, and it runs on its own once published"
-              : `Editing main · v${liveVersion} stays live until you publish what you save`}
+              ? "Editing a draft · saving makes a new version, which runs on its own once published"
+              : `Editing main · v${liveVersion} stays live until a newer version is published on the Overview page`}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
@@ -304,7 +327,7 @@ export default function WorkflowEditPage() {
               {unchanged.text}
             </span>
           )}
-          {dirty && (
+          {savable && (
             <input
               value={commitMessage}
               onChange={(e) => setCommitMessage(e.target.value)}
@@ -325,12 +348,12 @@ export default function WorkflowEditPage() {
             ref={saveButton}
             size="sm"
             onClick={handleSave}
-            disabled={!dirty || missing.length > 0 || branchProtected}
+            disabled={!asItIs && (!dirty || missing.length > 0 || branchProtected)}
             focusableWhenDisabled
-            pending={isLoading}
+            pending={saving}
             title={saveBlocked ?? undefined}
           >
-            {isLoading ? (
+            {saving ? (
               <>
                 <span aria-hidden className="inline-flex">
                   <SaratiLoader size={13} />
@@ -340,7 +363,7 @@ export default function WorkflowEditPage() {
             ) : (
               <>
                 <Check size={13} />{" "}
-                {!onMain ? `Save to ${branch}` : "Save new version"}
+                {asItIs ? `Save v${olderVersion} as the newest` : !onMain ? `Save to ${branch}` : "Save new version"}
               </>
             )}
           </Button>
@@ -381,14 +404,26 @@ export default function WorkflowEditPage() {
               </p>
             </div>
           )}
-          {state === "error" && (
+          {state === "error" && failed && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">
-              <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-                Couldn't open this workflow for editing.
-              </p>
-              <Button variant="secondary" size="sm" onClick={() => router.push(overview)}>
-                Back to overview
-              </Button>
+              <div role="alert" className="text-center">
+                <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink)" }}>
+                  {failed.gone ? "Workflow not found" : "Couldn't open this workflow for editing"}
+                </p>
+                <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-muted)" }}>
+                  {failed.reason}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {failed.retry && (
+                  <Button variant="secondary" size="sm" pending={isLoading} onClick={() => setAttempt((n) => n + 1)}>
+                    Retry
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={() => router.push(failed.gone ? "/" : overview)}>
+                  {failed.gone ? "All workflows" : "Back to overview"}
+                </Button>
+              </div>
             </div>
           )}
           {state === "ready" && workflowJson && (
@@ -410,8 +445,10 @@ export default function WorkflowEditPage() {
 
       {/* Optimistic-concurrency guard: a 409 from either save path surfaces the same rebase/discard dialog. */}
       <BranchMovedDialog
+        message={commitMessage}
         onResolved={(saved) => {
           if (saved) noteUnchanged(saved);
+          if (!useWorkflow.getState().dirty) savedOrGone();
         }}
       />
     </div>

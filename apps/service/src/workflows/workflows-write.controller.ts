@@ -31,6 +31,7 @@ import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
+import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import type { PolicyAction } from '../policy/policy.service';
 import { EnvPointersService, type PromoteTarget } from './env-pointers.service';
 import { VersionsWriteService } from './versions-write.service';
@@ -39,6 +40,18 @@ import { WorkflowsReadService } from './workflows-read.service';
 import { versionResponse } from './workflow-responses';
 import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from './workflow-access.service';
+
+/** A version as the request that saved it answers: without the IR, diff and branch extras. */
+function savedVersion(version: WorkflowVersionEntity): Record<string, unknown> {
+  return {
+    ...versionResponse(version),
+    workflow_ir: null,
+    ir_diff: null,
+    diff: null,
+    branch_name: null,
+    parent_id: null,
+  };
+}
 
 class WorkflowUpdateDto {
   @IsOptional()
@@ -71,6 +84,17 @@ class CommitDto {
   commit_message?: string;
 
   /** Optimistic concurrency: the head this edit is based on — if the branch has moved off it, the commit 409s. */
+  @IsOptional()
+  @IsString()
+  base_version_id?: string;
+}
+
+class RollbackDto {
+  @IsOptional()
+  @IsString()
+  commit_message?: string;
+
+  /** The branch's head as the caller last saw it — if the branch has moved off it, nothing is rolled back and this 409s. */
   @IsOptional()
   @IsString()
   base_version_id?: string;
@@ -179,18 +203,7 @@ export class WorkflowsWriteController {
       principal,
       baseVersionId: body.base_version_id ?? null,
     });
-    // The commit response deliberately omits the IR/diff/branch extras.
-    return {
-      ...versionResponse(version),
-      workflow_ir: null,
-      ir_diff: null,
-      diff: null,
-      branch_name: null,
-      parent_id: null,
-      ref_warnings: refWarnings,
-      warnings,
-      no_changes: noChanges ?? false,
-    };
+    return { ...savedVersion(version), ref_warnings: refWarnings, warnings, no_changes: noChanges ?? false };
   }
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
@@ -200,11 +213,26 @@ export class WorkflowsWriteController {
     @Req() req: Request,
     @Param('workflowId') workflowId: string,
     @Param('versionNumber', ParseIntPipe) versionNumber: number,
+    @Body() body: RollbackDto,
     @Query('branch') branch?: string,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'write');
-    return this.versionsWrite.rollback(workflowId, versionNumber, branch ?? null, principal);
+    const { version, noChanges } = await this.versionsWrite.rollback({
+      workflowId,
+      versionNumber,
+      branchName: branch ?? null,
+      principal,
+      commitMessage: body.commit_message ?? null,
+      baseVersionId: body.base_version_id ?? null,
+    });
+    return {
+      status: noChanges ? 'no_changes' : 'rolled_back',
+      new_version_number: version.versionNumber,
+      rolled_back_to: versionNumber,
+      ...(noChanges ? { no_changes: true } : {}),
+      version: savedVersion(version),
+    };
   }
 
   /** Publish (Save ≠ Live): move the live pointer to a version, defaulting to the default branch's head. */

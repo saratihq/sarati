@@ -83,8 +83,8 @@ Fetch Top Stories · stories[10…24]  15 entries removed
 :::caution
 **This executes live steps.** Sarati asks first, in its own words:
 
-> Run a real test? … Live steps will execute. Real effects can fire: messages sent, data written,
-> external calls made.
+> Run a real test? This runs both for real on staging: "add-email" and the branch it merges into. Real
+> effects can fire: messages sent, data written, external calls made.
 
 Point it at a non-production environment unless you mean it.
 :::

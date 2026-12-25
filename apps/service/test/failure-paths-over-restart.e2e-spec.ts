@@ -47,6 +47,15 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
     return Object.fromEntries(rows.map(({ step_key, status }) => [step_key, status]));
   };
 
+  /** What the steps after it read of each failed step its run went on from. */
+  const handedOn = async (runId: string): Promise<unknown[]> => {
+    const { rows } = await db.query<{ step_key: string; handed_on: unknown }>(
+      `SELECT step_key, handed_on FROM runtime_run_steps WHERE run_id = $1 AND handed_on IS NOT NULL ORDER BY step_key`,
+      [`${MOCK_USER_ID}:${runId}`],
+    );
+    return rows.map(({ step_key, handed_on }) => [step_key, handed_on]);
+  };
+
   const parked = (runId: string) =>
     until(async () => {
       const { rows } = await db.query(
@@ -88,23 +97,31 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
   const start = (runId: string, retry?: Record<string, number>) =>
     post('/api/runs/async', { run_id: runId, workflow_ir: drawn(runId, retry) });
 
-  /** Kills the service while the run's first step is at work, and leaves the run as the release that makes error outputs paths would have started it. */
+  /** Kills the service while the run's first step is at work, and leaves the run as a release before error outputs were paths would have started it, where `kind` says so. */
   const cutOff = async (runId: string, kind: ErrorOutputs, retry?: Record<string, number>) => {
     await service.crash();
-    if (kind === 'lanes') return;
+    if (kind === 'paths') return;
     const id = `${MOCK_USER_ID}:${runId}`;
     const { rows } = await dbos.query<{ inputs: string }>(
       `SELECT inputs FROM dbos.workflow_status WHERE workflow_uuid = $1`,
       [id],
     );
-    const held = JSON.parse(rows[0]!.inputs) as { json: Array<{ plan: { id: string } }> };
-    const paths = compileWorkflowIrDag(
+    const held = JSON.parse(rows[0]!.inputs) as {
+      json: Array<{ plan: { id: string } }>;
+      meta?: { values?: Record<string, unknown> };
+    };
+    const lanes = compileWorkflowIrDag(
       drawn(runId, retry) as unknown as WorkflowIR,
       undefined,
       undefined,
-      'paths',
+      kind,
     );
-    held.json[0]!.plan = { ...paths, id: held.json[0]!.plan.id };
+    held.json[0]!.plan = { ...lanes, id: held.json[0]!.plan.id };
+    // It names the fields of the plan taken out that were undefined, a handler's among them.
+    const undefinedFields = held.meta?.values ?? {};
+    for (const field of Object.keys(undefinedFields)) {
+      if (field.startsWith('0.plan.')) delete undefinedFields[field];
+    }
     await dbos.query(`UPDATE dbos.workflow_status SET inputs = $2 WHERE workflow_uuid = $1`, [
       id,
       JSON.stringify(held),
@@ -176,7 +193,11 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       send: 'completed',
       say: 'completed',
     });
-    expect((await run('paths')).outputs).toMatchObject({ say: '200 ok' });
+    const { outputs } = await run('paths');
+    expect(outputs).toMatchObject({ say: '200 ok' });
+    expect(await handedOn('paths')).toEqual([
+      ['ask', { error: { message: expect.stringContaining('500') }, __errored: true }],
+    ]);
   }, 240_000);
 
   it('ends with the steps of its own that an error output has in a run an earlier release started', async () => {

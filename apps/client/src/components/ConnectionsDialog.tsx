@@ -9,6 +9,7 @@ import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
 import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
+import { checkConnection } from "@/lib/checkConnection";
 import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
@@ -224,14 +225,14 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     setTestingId(c.id);
     const label = c.display_name || appLabel(c.provider);
     try {
-      const res = await api.testConnection(c.id);
+      const { named, ...res } = await checkConnection(c.id, true);
       if (res.ok) {
         settle(c.id);
-        // Health is not identity: a valid token on the WRONG workspace passes every check, so ask again.
-        const named = await api.connectionAccount(c.id, true).catch(() => null);
         toast.success(`${label} is working`, named?.detail ?? res.detail);
         const identity = named?.account;
         if (identity) setAccounts((prev) => ({ ...prev, [c.id]: identity }));
+      } else if (res.unchecked) {
+        toast.about(c.id, "info", `${label} wasn't checked`, res.detail);
       } else if (res.status === "active") {
         toast.about(c.id, "warning", `${label} is still connected`, res.detail);
       } else {
@@ -604,8 +605,10 @@ function ConnectionChip({
   onRename: (name: string) => Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
-  const { trouble: meta, dot, reason } = connectionHealth(connection);
-  const checked = connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
+  const { trouble: meta, dot, says } = connectionHealth(connection);
+  // A key nobody can ask about offers no Test, unless it has to be found readable again.
+  const testable = connection.checkable !== false || meta !== null;
+  const checked = connection.checkable !== false && connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
   return (
@@ -619,7 +622,7 @@ function ConnectionChip({
       <span className="inline-flex items-center gap-1.5 min-w-0">
         <span
           aria-hidden
-          title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
+          title={`${says}${checked}${accountTitle}`}
           className="w-1.5 h-1.5 rounded-full shrink-0"
           style={{ background: dot }}
         />
@@ -645,7 +648,7 @@ function ConnectionChip({
       )}
       {meta && (
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-[10px] font-medium" style={{ color: meta.color }} title={`${reason}${checked}`}>
+          <span className="text-[10px] font-medium" style={{ color: meta.color }} title={`${says}${checked}`}>
             {meta.label}
           </span>
           <button
@@ -686,16 +689,18 @@ function ConnectionChip({
             <Pencil size={11} />
           </button>
         )}
-        <button
-          onClick={onTest}
-          disabled={testing}
-          aria-label={`Test ${called}`}
-          title={`Check this connection now${checked}`}
-          className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors disabled:cursor-default disabled:opacity-60"
-        >
-          {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
-          Test
-        </button>
+        {testable && (
+          <button
+            onClick={onTest}
+            disabled={testing}
+            aria-label={`Test ${called}`}
+            title={`Check this connection now${checked}`}
+            className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors disabled:cursor-default disabled:opacity-60"
+          >
+            {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
+            Test
+          </button>
+        )}
         <button
           onClick={onRemove}
           aria-label={`${meta ? "Remove" : "Disconnect"} ${called}`}

@@ -3,9 +3,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import {
-  type ActiveTriggerInstance,
   ComposioProvider,
   type ComposioTriggerType,
+  type ListedTriggerInstance,
 } from '../connections/composio.provider';
 import { toOurSlug } from '../connections/managed-connections.service';
 import { verifyComposioWebhook, type ComposioWebhookVerifyResult } from './composio-webhook-verify';
@@ -155,16 +155,16 @@ export class ComposioTriggerProvider {
   }
 
   /**
-   * Every LIVE Composio trigger instance and the account it sits on — the truth the reaper diffs against the activation rows.
-   * A hiccup yields `[]` rather than throwing, so a transient failure can never read as "everything is orphaned".
+   * Every Composio trigger instance, the paused ones too, and the account it sits on — the truth the reaper diffs against the activation rows.
+   * Null, never a part of it, when it can't be read, so a transient failure can't read as "everything is orphaned" or "nothing is paused".
    */
-  async listActiveInstances(scope: PlatformKeyScope): Promise<ActiveTriggerInstance[]> {
-    if (!(await this.isConfigured(scope))) return [];
+  async listInstances(scope: PlatformKeyScope): Promise<ListedTriggerInstance[] | null> {
+    if (!(await this.isConfigured(scope))) return null;
     try {
-      return await this.composio.listActiveTriggerInstances(scope);
+      return await this.composio.listTriggerInstances(scope);
     } catch (err) {
-      this.logger.warn(`Composio active trigger-instance listing failed: ${errorMessage(err)}`);
-      return [];
+      this.logger.warn(`Composio trigger-instance listing failed: ${errorMessage(err)}`);
+      return null;
     }
   }
 

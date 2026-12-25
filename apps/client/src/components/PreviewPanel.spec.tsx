@@ -85,12 +85,12 @@ function openDoc(): void {
   useWorkflow.setState({ workflowId: null, workflowJson: doc, workflowIr: structuredClone(doc) });
 }
 
-const inspector = () => screen.queryByRole("button", { name: "Close inspector" });
+const inspector = () => screen.queryByRole("button", { name: "Close step settings" });
 const catalog = () => screen.queryByRole("textbox", { name: "Search the step catalog" });
 
 async function openInspector(): Promise<void> {
   await userEvent.click(screen.getByRole("button", { name: "Card alert" }));
-  await screen.findByRole("textbox", { name: "text" });
+  await screen.findByRole("textbox", { name: "Message" });
 }
 
 beforeEach(() => {
@@ -177,7 +177,7 @@ describe("PreviewPanel side panel", () => {
 
   it.each([
     ["the step's card", () => screen.getByRole("button", { name: "Card alert" }).focus()],
-    ["one of its fields", () => screen.getByRole("textbox", { name: "text" }).focus()],
+    ["one of its fields", () => screen.getByRole("textbox", { name: "Message" }).focus()],
     ["nothing", () => (document.activeElement as HTMLElement | null)?.blur()],
   ])("Escape with focus on %s closes the inspector and clears the canvas selection", async (_, focus) => {
     render(<PreviewPanel bare />);
@@ -208,6 +208,18 @@ describe("PreviewPanel side panel", () => {
     expect(inspector()).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(inspector()).toBeNull();
+  });
+
+  it.each([
+    ["Escape", () => userEvent.keyboard("{Escape}")],
+    ["its ×", () => userEvent.click(screen.getAllByRole("button", { name: "Close catalog" }).at(-1)!)],
+  ])("%s hands the catalog's focus to the button that opened it", async (_, shut) => {
+    render(<PreviewPanel bare />);
+    await userEvent.click(screen.getByText("+ Add step"));
+    await screen.findByRole("textbox", { name: "Search the step catalog" });
+    await shut();
+    expect(catalog()).toBeNull();
+    await waitFor(() => expect(screen.getByText("+ Add step")).toHaveFocus());
   });
 
   it("Escape closes the catalog", async () => {
@@ -287,7 +299,7 @@ describe("PreviewPanel side panel", () => {
     expect(inspector()).toBeNull();
 
     await openInspector();
-    await userEvent.click(screen.getByRole("button", { name: "Close inspector" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close step settings" }));
     expect(inspector()).toBeNull();
     expect(screen.getByRole("button", { name: "+ Add step" })).toBeInTheDocument();
   });

@@ -122,15 +122,15 @@ export function isSwitchNode(node: IRNode): boolean {
  * @param enclosingWorkflowId Id of the workflow being compiled — a `orchestr:call_workflow` tool
  *   pointing at it is a hard error; undefined skips the check.
  * @param room What the plan may come to, past which it is refused before its copies are made; null for any size.
- * @param errorOutputs `paths` is what a coming version compiles to; until then only the report on it and tests ask for it.
+ * @param errorOutputs `lanes` is the rule before the one there is now, for a version `paths` refuses ({@link compileForRun}).
  */
 export function compileWorkflowIrDag(
   ir: WorkflowIR,
   enclosingWorkflowId?: string,
   room: PlanRoom | null = new PlanRoom(),
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs: ErrorOutputs = 'paths',
 ): DagPlan {
-  return compileFilling(ir, enclosingWorkflowId, room, undefined, errorOutputs);
+  return compileFilling(ir, enclosingWorkflowId, room, errorOutputs);
 }
 
 /** What an error output becomes: a plan of its own inside the step that fails, after which the run ends (`lanes`), or a path of the flow like any other. */
@@ -143,8 +143,8 @@ function compileFilling(
   ir: WorkflowIR,
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
+  errorOutputs: ErrorOutputs,
   seenBy?: FillerFor,
-  errorOutputs: ErrorOutputs = 'lanes',
 ): DagPlan {
   for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -203,6 +203,16 @@ function compileFilling(
   );
 }
 
+/** Refuses the step `id`, called `name`, which no agent can have as a tool. */
+export class ToolInTheFlow extends Error {
+  constructor(
+    readonly id: string,
+    name: string,
+  ) {
+    super(`"${name}" can't be an agent's tool: it is a step of the flow too. Give the agent its own copy.`);
+  }
+}
+
 /** Whether `edge` binds its target to an agent as a tool (invariant #14); a trigger's never does. */
 function bindsTool(edge: IREdge, byId: ReadonlyMap<string, IRNode>): boolean {
   if (edgePortType(edge) !== AGENT_TOOL_PORT_TYPE) return false;
@@ -227,17 +237,19 @@ export function valuesFilledIn(ir: {
   const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
   const nodes = records(ir.nodes) as IRNode[];
   let tooLarge = false;
-  try {
-    compileFilling(ir as WorkflowIR, undefined, new PlanRoom(), recorderFor);
-    return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
-  } catch (err) {
-    filled.clear();
-    tooLarge = err instanceof PlanTooLarge;
+  for (const errorOutputs of ['paths', 'lanes'] as const) {
+    try {
+      compileFilling(ir as WorkflowIR, undefined, new PlanRoom(), errorOutputs, recorderFor);
+      return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
+    } catch (err) {
+      filled.clear();
+      tooLarge = err instanceof PlanTooLarge;
+    }
   }
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
   const tools = new Set(toolEdges.map((e) => e.target_node_id));
-  const lowering = lowerOnce(recorderFor, undefined, null);
+  const lowering = lowerOnce(recorderFor, undefined, null, 'paths');
   return nodes.flatMap((node) => {
     // Nothing of these two is filled, and a Code step's text would be translated for nothing.
     if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values: [] }];
@@ -280,7 +292,7 @@ function lowerOnce(
   translatorFor: FillerFor,
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs: ErrorOutputs,
 ): Lowering {
   const steps = new Map<IRNode, DagNode>();
   const tools = new Map<IRNode, DagAgentTool>();
@@ -374,8 +386,27 @@ function lastFailureOn(way: string[], errorEdges: IREdge[]): string | null {
   return failing.at(-1) ?? null;
 }
 
-function nextItemAdvice(failing: string, byId: Map<string, IRNode>): string {
-  return `To go on to the next item when ${wayText([failing], byId)} fails, remove its error output and set it to Continue.`;
+/** What to do about the wire `from` → `to` that leads out of the body of `loop` and back to it. */
+function backToLoopAdvice(loop: string, [from, to]: readonly string[], byId: Map<string, IRNode>): string {
+  const [named, start, end] = [loop, from!, to!].map((id) => wayText([id], byId));
+  return `Loop ${named} repeats its body by itself — remove the wire from ${start} to ${to === loop ? 'it' : end}.`;
+}
+
+/** The wire of a cycle that leaves the body of `loop`: the first after it to a step that comes before the loop, or to the loop. */
+function leavingBody(
+  loop: string,
+  back: string[],
+  entries: readonly string[],
+  fullSucc: Map<string, string[]>,
+): string[] {
+  const at = back.indexOf(loop);
+  const round = [...back.slice(at + 1), ...back.slice(1, at + 1)];
+  const before = reachable(
+    entries.filter((id) => id !== loop),
+    withoutThose(fullSucc, (id) => id === loop),
+  );
+  const out = round.findIndex((id, i) => i > 0 && (id === loop || before.has(id)));
+  return round.slice(out - 1, out + 1);
 }
 
 function assertNoCycle(nodes: IRNode[], mainEdges: IREdge[], byId: Map<string, IRNode>): void {
@@ -415,25 +446,71 @@ interface Lane {
   wires: number;
 }
 
+const withoutThose = (succ: Map<string, string[]>, gone: (id: string) => boolean): Map<string, string[]> =>
+  new Map([...succ].filter(([id]) => !gone(id)));
+
+/** The error wires that lead from the body of a loop back to it, where a run comes to the loop without them: the next item comes anyway. `begun` are the steps a scope can start with. */
+function idleWiresBack(
+  scopeErr: IREdge[],
+  mainOnly: IREdge[],
+  begun: readonly string[],
+  bodyStartsByLoop: Map<string, string[]>,
+  fullSucc: Map<string, string[]>,
+): Set<IREdge> {
+  const idle = new Set<IREdge>();
+  const mainSucc = successorsOf(mainOnly);
+  for (const [loopId, first] of bodyStartsByLoop) {
+    const toLoop = scopeErr.filter((e) => e.target_node_id === loopId);
+    if (toLoop.length === 0) continue;
+    const past = reachable([loopId], mainSucc);
+    const inside = reachable(
+      first,
+      withoutThose(fullSucc, (id) => past.has(id)),
+    );
+    const isInside = (id: string): boolean => inside.has(id) && !past.has(id);
+    const before = reachable(
+      begun.filter((id) => !isInside(id)),
+      withoutThose(fullSucc, isInside),
+    );
+    if (before.has(loopId)) toLoop.filter((e) => isInside(e.source_node_id)).forEach((e) => idle.add(e));
+  }
+  return idle;
+}
+
 /** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none. */
 function withinTheirLoops(
   scopeErr: IREdge[],
   nodes: IRNode[],
-  mainOnly: IREdge[],
+  scopeMain: IREdge[],
+  scopeTool: IREdge[],
   bodyStartsByLoop: Map<string, string[]>,
-  fullSucc: Map<string, string[]>,
+  entries: readonly string[],
 ): IREdge[] {
-  const led = new Set([...mainOnly, ...scopeErr].map((e) => e.target_node_id));
+  const mainOnly = scopeMain.filter((e) => !isLoopBodyEdge(e, new Set(bodyStartsByLoop.keys())));
   const starts = new Set([...bodyStartsByLoop.values()].flat());
-  const roots = nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
-  const outside = reachable(roots, successorsOf(mainOnly));
-  const bodies = [...bodyStartsByLoop].map(
-    ([loopId, first]) =>
-      new Set([...reachable(first, fullSucc)].filter((id) => id !== loopId && !outside.has(id))),
+  const succWith = (errors: IREdge[]) => successorsOf([...scopeMain, ...errors, ...scopeTool]);
+  const rootsWith = (errors: IREdge[]): string[] => {
+    const led = new Set([...mainOnly, ...errors].map((e) => e.target_node_id));
+    return nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
+  };
+  const begun = [...entries, ...rootsWith(scopeErr)];
+  const idle = idleWiresBack(scopeErr, mainOnly, begun, bodyStartsByLoop, succWith(scopeErr));
+  const followed = scopeErr.filter((e) => !idle.has(e));
+  const succ = succWith(followed);
+  const mainSucc = successorsOf(mainOnly);
+  const outside = reachable(rootsWith(followed), mainSucc);
+  const bodies = [...bodyStartsByLoop].map(([loopId, first]) => {
+    const past = reachable([loopId], mainSucc);
+    const beyond = (id: string): boolean => past.has(id) || outside.has(id);
+    return new Set([...reachable(first, withoutThose(succ, beyond))].filter((id) => !beyond(id)));
+  });
+  const within = new Set(
+    followed.filter((e) => bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id))),
   );
-  return scopeErr.filter((e) =>
-    bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id)),
-  );
+  // Where none is left that leads to a step, all stay: such a drawing is refused, and its step never starts by itself.
+  const ledStill = [...mainOnly, ...within, ...scopeTool].map((e) => e.target_node_id);
+  const still = new Set([...entries, ...starts, ...ledStill]);
+  return followed.filter((e) => within.has(e) || !still.has(e.target_node_id));
 }
 
 /** Refuses an error output that leads back to its own step; `elsewhere` are the steps judged with another scope. */
@@ -444,6 +521,7 @@ function assertNoFailureCycle(
   bodyEdges: IREdge[],
   fullSucc: Map<string, string[]>,
   byId: Map<string, IRNode>,
+  entries: readonly string[],
 ): void {
   for (const [srcId, starts] of successorsOf(errorEdges)) {
     if (elsewhere(srcId)) continue;
@@ -453,12 +531,13 @@ function assertNoFailureCycle(
     const intoBody = back.findIndex((from, i) =>
       bodyEdges.some((e) => e.source_node_id === from && e.target_node_id === back[i + 1]),
     );
-    const failing = intoBody === -1 ? null : lastFailureOn(back.slice(0, intoBody + 1), scopeErr);
+    const toLoop = back.slice(0, intoBody + 1);
+    const loop = toLoop.at(-1);
     throw new DomainError(
       `The error output of ${wayText([srcId], byId)} leads back to it, which makes a cycle: ${wayText(back, byId)}. ` +
-        (failing === null
+        (loop === undefined || lastFailureOn(toLoop, scopeErr) === null
           ? 'To try a step again, set its Retry on failure instead.'
-          : nextItemAdvice(failing, byId)),
+          : backToLoopAdvice(loop, leavingBody(loop, back, entries, fullSucc), byId)),
       400,
       { node_id: srcId },
     );
@@ -506,7 +585,9 @@ function buildScopedDag(
   // `structuralSucc` stays main-only — the parent flow never descends an error edge.
   const fullSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
   const asPaths = lowering.errorOutputs === 'paths';
-  const paths = asPaths ? withinTheirLoops(scopeErr, nodes, mainOnly, bodyStartsByLoop, fullSucc) : [];
+  const paths = asPaths
+    ? withinTheirLoops(scopeErr, nodes, scopeMain, scopeTool, bodyStartsByLoop, entries)
+    : [];
   const structuralMain = [...mainOnly, ...paths];
   const structuralSucc = successorsOf(structuralMain);
   const errorTargets = new Set((asPaths ? [] : scopeErr).map((e) => e.target_node_id));
@@ -557,7 +638,7 @@ function buildScopedDag(
         if (failing !== null) {
           throw new DomainError(
             `The error output of ${wayText([failing], byId)} leads back to the loop it runs in: ${wayText(way.slice(way.indexOf(failing)), byId)}. ` +
-              nextItemAdvice(failing, byId),
+              backToLoopAdvice(e.target_node_id, way.slice(-2), byId),
             400,
             { node_id: failing },
           );
@@ -570,7 +651,15 @@ function buildScopedDag(
   }
 
   if (asPaths) {
-    assertNoFailureCycle(paths, scopeErr, (srcId) => allBodyLaneIds.has(srcId), bodyEdges, fullSucc, byId);
+    assertNoFailureCycle(
+      paths,
+      scopeErr,
+      (srcId) => allBodyLaneIds.has(srcId),
+      bodyEdges,
+      fullSucc,
+      byId,
+      entries,
+    );
   }
 
   // ── Peel error lanes (only edges whose SOURCE is a structural node of THIS scope —
@@ -595,9 +684,7 @@ function buildScopedDag(
   const toolTargetsByAgent = new Map<string, string[]>();
   const allToolLaneIds = new Set<string>();
   const refuseTool = (id: string): never => {
-    throw new Error(
-      `Agent tool "${byId.get(id)?.name ?? id}" must be a dedicated node, not one already in the main flow or another branch`,
-    );
+    throw new ToolInTheFlow(id, byId.get(id)?.name ?? id);
   };
   for (const e of scopeTool) {
     const [agent, target] = [e.source_node_id, e.target_node_id];
@@ -672,7 +759,8 @@ function buildScopedDag(
   // ── Attach each source's error lane (recursively compiled; its roots ungated) ───
   const laneStartsBySource = successorsOf(structErrorEdges);
   // A lane holding its own source would peel the same lane again without end.
-  assertNoFailureCycle(structErrorEdges, scopeErr, (srcId) => nodeById.has(srcId), bodyEdges, fullSucc, byId);
+  const laned = (srcId: string): boolean => nodeById.has(srcId);
+  assertNoFailureCycle(structErrorEdges, scopeErr, laned, bodyEdges, fullSucc, byId, entries);
   const failing = asPaths ? paths.filter((e) => nodeById.has(e.source_node_id)) : structErrorEdges;
   const canFail = [...successorsOf(failing).keys()].map((srcId) => {
     const source = nodeById.get(srcId);

@@ -48,9 +48,19 @@ const trouble = (kind: TriggerTrouble["kind"], fix: TriggerTrouble["fix"] = null
 });
 
 const card = (health: TriggerActivationHealth[]) =>
-  render(<TriggerActivationCard nodes={nodes} liveVersion={1} hasUnpublished={false} health={health} />);
+  render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished={false} health={health} />);
 
 describe("TriggerActivationCard", () => {
+  it("leads to the editor, where a trigger that isn't listening is put right", () => {
+    card([activation({ listening: false, last_error: "HTTP 404", trouble: trouble("not_listening") })]);
+    expect(screen.getByRole("link", { name: "Change it in the editor" })).toHaveAttribute("href", "/workflows/wf-1/edit");
+  });
+
+  it("says when the newest version isn't what is live", () => {
+    render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished health={[activation({})]} />);
+    expect(screen.getByText("Live — the newest version isn't published yet")).toBeInTheDocument();
+  });
+
   it("shows a trigger its environment's account holds back as not listening, giving the reason and its fix, never as a failed run", () => {
     card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL, trouble: trouble("not_listening", "account") })]);
 
@@ -94,6 +104,7 @@ describe("TriggerActivationCard", () => {
   it("shows a held webhook, whose app's deliveries still run, as held and never as not listening", () => {
     render(
       <TriggerActivationCard
+        workflowId="wf-1"
         nodes={[{ id: "watch", node_type: "stripe.new_customer", metadata: { trigger: true } }]}
         liveVersion={1}
         hasUnpublished={false}
@@ -321,7 +332,7 @@ describe("TriggerActivationCard", () => {
 
   it("takes that focus once its trigger is there, when the workflow comes later than the page", () => {
     query = "focus=trigger";
-    const at = (steps: typeof nodes) => <TriggerActivationCard nodes={steps} liveVersion={1} hasUnpublished={false} health={[]} />;
+    const at = (steps: typeof nodes) => <TriggerActivationCard workflowId="wf-1" nodes={steps} liveVersion={1} hasUnpublished={false} health={[]} />;
     const { container, rerender } = render(at([]));
     rerender(at(nodes));
     expect(document.activeElement).toBe(container.querySelector("section"));
@@ -359,5 +370,50 @@ describe("TriggerActivationCard", () => {
         /^On Dec 23, 9:12\sAM in production, the app listed more than 25,000 items at once\. The ones after that were left out\.$/,
       ),
     ).toBeTruthy();
+  });
+
+  describe("with events its app sent while the workspace had no room", () => {
+    const at = (minute: number) => new Date(2026, 11, 24, 9, minute).toISOString();
+    const push = { kind: "composio_subscription", status: "idle" } as const;
+
+    it("says how many wait and since when, and that they start by themselves", () => {
+      card([activation({ ...push, waiting_events: { count: 3, since: at(5) }, trouble: trouble("waiting") })]);
+
+      expect(screen.getByText("Live, waiting for other runs to finish")).toBeTruthy();
+      expect(screen.getByText("What is waiting starts by itself once there is room.")).toBeTruthy();
+      expect(screen.getByText(/^3 events are waiting, the oldest since Dec 24, 9:05\sAM\.$/)).toBeTruthy();
+    });
+
+    it("still says so while another trouble comes first, naming the environment", () => {
+      card([
+        activation({ ...push, listening: false, status: "error", waiting_events: { count: 1, since: at(5) }, trouble: trouble("not_listening") }),
+        activation({ ...push, environment: "staging", environment_id: "env-staging" }),
+      ]);
+
+      expect(screen.getByText("Not listening in production")).toBeTruthy();
+      expect(screen.getByText(/^1 event is waiting in production, the oldest since Dec 24, 9:05\sAM\.$/)).toBeTruthy();
+    });
+
+    it.each([
+      ["once", 5, /^On Dec 24, 9:05\sAM, events could neither start nor wait, so the app was told to send them again later\. Some may be missing\.$/],
+      ["for a while", 40, /^Between Dec 24, 9:05\sAM and Dec 24, 9:40\sAM, events could neither start nor wait, /],
+    ])("says when its app was told to send them again later, %s, and stays live", (_name, last, words) => {
+      card([activation({ ...push, turned_away: { since: at(5), last: at(last) } })]);
+
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(screen.getByText(words)).toBeTruthy();
+    });
+
+    it.each([
+      [1, "1 waiting event was"],
+      [1200, "1,200 waiting events were"],
+    ])("says that a change threw %i away, and when", (count, events) => {
+      card([activation({ ...push, thrown_away: { at: at(5), count } })]);
+
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(
+        screen.getByText(new RegExp(`^On Dec 24, 9:05\\sAM, the trigger or its account changed, so ${events} thrown away\\.$`)),
+      ).toBeTruthy();
+    });
   });
 });

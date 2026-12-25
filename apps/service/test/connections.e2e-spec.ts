@@ -76,17 +76,19 @@ describe('connections endpoint (e2e, isolated DB, mock auth)', () => {
     expect(row).toMatchObject({ status: 'active', status_reason: null, last_checked_at: null });
   });
 
-  it('test-probes an API-key connection: shape-only, honest about the depth', async () => {
+  it('says of an API key whose app was not asked that it was not checked', async () => {
     const res = await request(app.getHttpServer()).post(`/api/connections/${connectionId}/test`).expect(200);
-    // API keys have no uniform provider no-op, so the probe verifies decryptability only — and says so.
-    expect(res.body.ok).toBe(true);
-    expect(res.body.status).toBe('active');
-    expect(res.body.detail).toContain('verified with the provider when a step runs');
+    expect(res.body).toEqual({
+      unchecked: true,
+      ok: false,
+      status: 'active',
+      detail: "We can't check this key. The first run will show whether it works.",
+    });
 
     const list = await request(app.getHttpServer()).get('/api/connections').expect(200);
     const row = list.body.find((c: { id: string }) => c.id === connectionId);
     expect(row.status_reason).toBeNull();
-    expect(typeof row.last_checked_at).toBe('string'); // the probe stamped it
+    expect(row.last_checked_at).toBeNull();
   });
 
   it('404s the test probe for a connection that does not exist', async () => {

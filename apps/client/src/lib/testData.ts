@@ -9,6 +9,8 @@ const NOT_TESTED_ALONE = new Set([
   "orchestr:if",
   "orchestr:switch",
   "orchestr:wait_for_event",
+  // It would wait in full, and hold one of the workspace's tests until then.
+  "orchestr:wait_for_duration",
   "orchestr:loop",
   // The agent's tools come from canvas edges, which an isolated single-node test can't carry.
   "orchestr:agent",

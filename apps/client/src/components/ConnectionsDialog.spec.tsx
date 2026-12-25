@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -94,7 +94,7 @@ describe("ConnectionsDialog: apps that failed to load", () => {
     expect(loadByoApps).toHaveBeenCalledTimes(3);
     await act(async () => last.resolve([GITHUB]));
 
-    expect(screen.getByLabelText("Search BYO apps")).toHaveFocus();
+    expect(screen.getByLabelText("Search apps")).toHaveFocus();
   });
 });
 
@@ -230,6 +230,58 @@ describe("ConnectionsDialog: a pasted key", () => {
     ]);
   });
 
+  it("offers no Test where its app can't be asked, unless it stopped working", async () => {
+    await open(row({ checkable: false, last_checked_at: "2026-12-20T12:00:00Z" }));
+    expect(screen.queryByRole("button", { name: "Test Sales" })).not.toBeInTheDocument();
+    expect(screen.getByTitle("Saved — its key can't be checked")).toBeInTheDocument();
+    cleanup();
+    await open(row({ checkable: false, status: "failed", status_reason: "It can no longer be read.", last_checked_at: "2026-12-20T12:00:00Z" }));
+    expect(screen.getByRole("button", { name: "Test Sales" })).toBeVisible();
+    expect(screen.getAllByTitle("It can no longer be read.")).toHaveLength(2);
+    cleanup();
+    await open(row({ last_checked_at: "2026-12-20T12:00:00Z" }));
+    expect(screen.getByTitle(/^Connected and active — checked .+ ago$/)).toBeInTheDocument();
+  });
+
+  it("calls a key saved, not connected, until a test has asked about it", async () => {
+    const user = await open(row({ checkable: true, never_checked: true }));
+    expect(screen.getByTitle("Saved — not checked yet")).toBeInTheDocument();
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active", detail: "The app accepts this key." });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: [row({ checkable: true, never_checked: false, last_checked_at: new Date().toISOString() })] } as never);
+    await user.click(screen.getByRole("button", { name: "Test Sales" }));
+    expect(await screen.findByTitle(/^Connected and active — checked /)).toBeInTheDocument();
+    expect(screen.queryByTitle("Saved — not checked yet")).not.toBeInTheDocument();
+  });
+
+  it("is only called working once somebody was asked: about its sign-in, or whose account it is", async () => {
+    const NOT_ASKED = "We can't check this sign-in, because the app gave no way to renew it.";
+    const user = await open(row({ auth_type: "oauth2", checkable: true }));
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: false, unchecked: true, status: "active", detail: NOT_ASKED });
+    await user.click(screen.getByRole("button", { name: "Test Sales" }));
+    expect(useToasts.getState().toasts).toMatchObject([{ kind: "info", title: "Sales wasn't checked", description: NOT_ASKED }]);
+
+    vi.mocked(api.connectionAccount).mockResolvedValueOnce({
+      account: { subject: "user", email: "nina@example.com", handle: null, name: null, id: "7" },
+      detail: "Authorized against nina@example.com.",
+    });
+    await user.click(screen.getByRole("button", { name: "Test Sales" }));
+    expect(api.connectionAccount).toHaveBeenLastCalledWith("c1", true);
+    expect(useToasts.getState().toasts).toMatchObject([
+      { kind: "success", title: "Sales is working", description: "Authorized against nina@example.com." },
+    ]);
+  });
+
+  it("is asked for its account again by Test, though it works, since that may be the wrong one", async () => {
+    const user = await open(row({}));
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active", detail: "The app accepts this key." });
+    vi.mocked(api.connectionAccount).mockResolvedValueOnce({ account: null, detail: "Authorized against another workspace." });
+    await user.click(screen.getByRole("button", { name: "Test Sales" }));
+    expect(api.connectionAccount).toHaveBeenLastCalledWith("c1", true);
+    expect(useToasts.getState().toasts).toMatchObject([
+      { kind: "success", title: "Sales is working", description: "Authorized against another workspace." },
+    ]);
+  });
+
   it("is entered anew by Reconnect, under its name, and the old connection goes", async () => {
     const user = await open(row({ status: "failed", status_reason: REFUSED }));
     expect(screen.getByText(REFUSED)).toBeVisible();
@@ -299,6 +351,7 @@ describe("ConnectionsDialog: several tries in one form", () => {
   const ASANA: byo.ByoApp = { slug: "asana", name: "Asana", scheme: { type: "oauth2", scopes: [] } };
   const REFUSED = "The app refuses this key — connect again with a new one.";
   const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
+  const NOT_ASKED = "We can't check this key. The first run will show whether it works.";
   const DOESNT_WORK = ["Airtable is saved, but doesn't work", `${REFUSED} It takes this one's place.`];
   /** What the app says to a key, by the key. */
   let verdicts: Record<string, api.ConnectionTestResult>;
@@ -311,6 +364,7 @@ describe("ConnectionsDialog: several tries in one form", () => {
       good: { ok: true, status: "active" },
       wrong: { ok: false, status: "failed", detail: REFUSED },
       busy: { ok: false, status: "active", detail: OPEN },
+      unasked: { ok: false, unchecked: true, status: "active", detail: NOT_ASKED },
     }[key] as api.ConnectionTestResult);
 
   beforeEach(() => {
@@ -394,6 +448,25 @@ describe("ConnectionsDialog: several tries in one form", () => {
     await connect("good");
     expect(keys()).toEqual(["good", "good"]);
     expect(said()).toEqual(["Connected Airtable"]);
+  });
+
+  it("never says a key works that nobody could ask about, and takes the next one for another account", async () => {
+    const { connect } = await open();
+    await connect("unasked");
+    expect(said()).toEqual(["Airtable is saved", NOT_ASKED]);
+    expect(field()).toHaveValue("");
+    await connect("unasked");
+    expect(keys()).toEqual(["unasked", "unasked"]);
+    expect(envApi.deleteConnection).not.toHaveBeenCalled();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("says a key works that nobody could ask about once its app has said whose it is", async () => {
+    vi.mocked(api.connectionAccount).mockResolvedValue({ account: { subject: "user", email: "nina@example.com", handle: null, name: null, id: "7" }, detail: "" });
+    const { connect } = await open();
+    await connect("unasked");
+    await waitFor(() => expect(said()).toEqual(["Connected Airtable as nina@example.com"]));
+    vi.mocked(api.connectionAccount).mockResolvedValue({ account: null } as never);
   });
 
   it("names the account a key belongs to once the app has said it", async () => {
@@ -670,6 +743,18 @@ describe("ConnectionsDialog: Reconnect", () => {
     await user.click(await screen.findByRole("button", { name: /^Reconnect/ }));
     return { user, ...view };
   }
+
+  it("says of a key nobody can ask about that it is saved, and why the old one stays", async () => {
+    vi.mocked(api.testConnection).mockResolvedValue({ ok: false, unchecked: true, status: "active", detail: "We can't check this key." });
+    vi.mocked(envApi.deleteConnection).mockRejectedValueOnce(new envApi.ConnectionInUseError("in use", [{ environment: "production" }] as never));
+    const { user } = await reconnect({ checkable: false });
+    expect(screen.getByText("Once the new one is saved, it takes the place of “Sales”.")).toBeVisible();
+    await save(user);
+    expect(said()).toEqual([
+      "HubSpot is saved as Sales",
+      `We can't check this key. ${STAYS}production still uses it. Steps there fail until you assign the new one under Integrations → Environments.`,
+    ]);
+  });
 
   /** The old one works by now: its Test was slow, or it was made in another tab. */
   const oldWorks = () => (list = list.map((c) => (c.id === "old" ? { ...c, status: "active" } : c)));

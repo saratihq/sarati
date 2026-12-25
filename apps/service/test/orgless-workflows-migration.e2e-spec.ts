@@ -494,7 +494,9 @@ describe('migration 050: a workflow made in no workspace moves into its owner’
       const refused = await as(adaSession, from(app).post('/api/runs/from-ir').set('X-Org-Id', team))
         .send({ workflow_ir: caller, workflow_id: teamFlow })
         .expect(400);
-      expect(refused.body.detail).toBe(`Sub-workflow "${orgless}" not found or not accessible.`);
+      expect(refused.body.detail).toBe(
+        `Workflow "${orgless}" was not found, or you don't have access to it.`,
+      );
     });
   });
 });

@@ -86,6 +86,16 @@ export function lostTools(ir: Drawn, plan: DagPlan): LostTools[] {
   return [...lost.values()];
 }
 
+/** The first tool that keeps an agent from having any, as a way to it begins with that; null where only one that handles a failure lacks them. `plan` has each error output inside its step. */
+export function toolNoAgentMayHave(plan: DagPlan, lost: LostTools[]): string | null {
+  const astray = lost.filter((one) => one.astray);
+  if (astray.length === 0) return null;
+  const inFlow = ({ nodes }: DagPlan): string[] =>
+    nodes.flatMap((node) => [node.id, ...(isLoop(node) ? inFlow(node.body) : [])]);
+  const flow = new Set(inFlow(plan));
+  return astray.find(({ agent }) => flow.has(agent))?.astray?.first ?? null;
+}
+
 /** One level of a plan: its steps, those each is led to from, and whether a step a loop should repeat is among them. */
 interface Level {
   here: ReadonlySet<string>;

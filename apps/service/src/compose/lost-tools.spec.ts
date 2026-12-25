@@ -1,4 +1,4 @@
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForRun } from '../compiler/compile-for-run';
 import type { WorkflowIR } from '../ir/models';
 import { lostTools } from './lost-tools';
 
@@ -80,7 +80,7 @@ describe('what a run does not give the agents of a drawing', () => {
   it('is found with work that grows as the drawing does, not with its square', () => {
     const work = (agents: number): number => {
       const ir = drawing(agents);
-      const plan = compileWorkflowIrDag(ir);
+      const plan = compileForRun(ir);
       let found = 0;
       const looks = workOf(ir, (counted) => (found = lostTools(counted, plan).length));
       expect(found).toBe(agents);

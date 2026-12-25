@@ -308,8 +308,8 @@ function TestResult({
       )}
 
       <div className="space-y-1 pt-0.5">
-        <RunSideRow label="Baseline (target)" workflowId={workflowId} run={result.base} />
-        <RunSideRow label="This branch (head)" workflowId={workflowId} run={result.head} />
+        <RunSideRow label={result.target_version ? versionLabel(result.target_version) : "The target"} workflowId={workflowId} run={result.base} />
+        <RunSideRow label={result.source_version ? versionLabel(result.source_version) : "This branch"} workflowId={workflowId} run={result.head} />
       </div>
     </div>
   );
@@ -578,7 +578,7 @@ export default function ReviewTestPanel({
       <ConfirmDialog
         open={confirming !== null}
         title="Run a real test?"
-        message={`This runs both branches for real on ${envLabel} — the target (baseline) and this branch (head). Live steps will execute.`}
+        message={`This runs both for real on ${envLabel}: "${sourceBranch}" and the branch it merges into.`}
         consequence={REAL_RUN_CONSEQUENCE}
         confirmLabel="Run test"
         cancelLabel="Cancel"

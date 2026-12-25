@@ -193,7 +193,9 @@ describe(`a workflow made in no workspace across a rollback to ${BEFORE_050.tag}
     const there = await ended(refused);
     expect({ status: there[refused]!.status, error: there[refused]!.error }).toEqual({
       status: 'error',
-      error: expect.stringContaining(`Sub-workflow "${callee}" not found or not accessible.`),
+      error: expect.stringMatching(
+        new RegExp(`orkflow "${callee}" (was not found|not found or not accessible)`),
+      ),
     });
     await service.crash();
 

@@ -46,17 +46,20 @@ written.
 
 ## When there is no value
 
-A reference to something that isn't there is empty. Say what to use instead after `??`:
+A reference to something that isn't there is empty, and a step that asks for a value of a failed step fails
+too. Say what to use instead after `??`:
 
 ```
 {{get_price.price ?? "none"}}
 ```
 
 It is used when the step returned no such field or `null`, when the step was skipped, and when it failed
-and the run went on. An empty text and `0` are values, so they stay.
+and the run went on. An empty text, `0` and `false` are values, so they stay.
 
 Put a space on each side of `??`. After it comes a text in double quotes, a number, or another reference,
-which can have a `??` of its own: `{{quote.price ?? get_price.price ?? 0}}`.
+which can have a `??` of its own: `{{quote.price ?? get_price.price ?? 0}}`. Nothing else can stand there: no
+sums, and no `{{$account…}}`. Saving warns about a reference it can't read. To work something out, use a
+[**Code**](/build/steps/) step; there a failed step has only `error`, so check `steps.get_price.error` first.
 
 ## Your own account
 
@@ -96,7 +99,7 @@ Until then you are typing paths from memory, and testing a step that uses them
 
 The `fx` toggle on a dropdown, checkbox, number or JSON field turns it into a text field, so it can
 hold a `{{…}}` reference instead of a fixed value. References are substituted as they are; nothing is
-computed.
+computed, apart from a [`??`](#when-there-is-no-value).
 
 ## Emptied fields
 

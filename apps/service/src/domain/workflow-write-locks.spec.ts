@@ -18,8 +18,14 @@ const SCHEMA = join(SERVICE, 'db', 'schema.sql');
 const CREATES = 'creates the workflow, which nothing else can reach before it commits';
 const ACTIVATION =
   "an activation's own row or store, under its advisory lock; a workflow delete is refused while any activation is left";
+const ACTIVATION_STORE =
+  "an activation's own store, under its advisory lock or in the transaction that took its row FOR UPDATE first; a workflow delete is refused while any activation is left";
+const ACTIVATION_EVENTS =
+  "an activation's own row, taken FOR UPDATE first, then its store and what waits for it to start; a workflow delete is refused while any activation is left";
+const EVENT =
+  'one autocommit statement on the row of an event that waits for an activation; a workflow delete is refused while any activation is left';
 const ACTIVATION_EPOCH =
-  "an activation's own store, one autocommit insert that keeps the first epoch written, under its advisory lock from a poll and under none from a webhook delivery; a workflow delete is refused while any activation is left";
+  "an activation's own store, one autocommit insert that keeps the first epoch written, under its advisory lock from a poll, under none from a webhook delivery, and in the transaction that took the activation's row FOR UPDATE where an event is stored; a workflow delete is refused while any activation is left";
 const ACTIVATION_RECORD =
   "an activation's own row, written only over the row as it read it (its xmin); a workflow delete is refused while any activation is left";
 const ACTIVATION_FAILURE =
@@ -101,10 +107,13 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'transaction',
     why: ENV_POINTERS,
   },
-  'service:triggers/activation-store.ts#put#runtime_activation_store': { in: 'autocommit', why: ACTIVATION },
+  'service:triggers/activation-store.ts#put#runtime_activation_store': {
+    in: 'autocommit',
+    why: ACTIVATION_STORE,
+  },
   'service:triggers/activation-store.ts#delete#runtime_activation_store': {
     in: 'autocommit',
-    why: ACTIVATION,
+    why: ACTIVATION_STORE,
   },
   'service:triggers/activation-store.ts#clear#runtime_activation_store': {
     in: 'autocommit',
@@ -123,8 +132,52 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     why: ACTIVATION,
   },
   'service:triggers/canvas/trigger-reconciler.service.ts#applyUpdate#runtime_trigger_activations': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/canvas/trigger-reconciler.service.ts#applyUpdate#trigger_waiting_events': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#store#runtime_trigger_activations': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#store#trigger_waiting_events': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#throwAwayStale#runtime_trigger_activations': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#throwAwayStale#trigger_waiting_events': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#beginSetUp#runtime_trigger_activations': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#beginSetUp#trigger_waiting_events': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#noteTurnedAway#runtime_trigger_activations': {
+    in: 'transaction',
+    why: ACTIVATION_EVENTS,
+  },
+  'service:triggers/waiting-events.service.ts#mark#trigger_waiting_events': {
     in: 'autocommit',
-    why: ACTIVATION,
+    why: EVENT,
+  },
+  'service:triggers/waiting-events.service.ts#unmark#trigger_waiting_events': {
+    in: 'autocommit',
+    why: EVENT,
+  },
+  'service:triggers/waiting-events.service.ts#remove#trigger_waiting_events': {
+    in: 'autocommit',
+    why: EVENT,
   },
   'service:triggers/canvas/trigger-reconciler.service.ts#applyDelete#runtime_trigger_activations': {
     in: 'autocommit',
@@ -911,6 +964,7 @@ describe('vault: every write under a workflow locks the workflow row first (cons
       'runtime_activation_store',
       'runtime_runs',
       'runtime_trigger_activations',
+      'trigger_waiting_events',
       'webhook_trigger_secrets',
       'workflow_branches',
       'workflow_env_pointers',

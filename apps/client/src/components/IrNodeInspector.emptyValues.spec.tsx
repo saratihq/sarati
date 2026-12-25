@@ -240,3 +240,46 @@ describe("a test the service refuses", () => {
     expect(await screen.findByText("HTTP 413: file too big for this app")).toBeInTheDocument();
   });
 });
+
+describe("the Test button while its test runs", () => {
+  it("keeps the focus, says it is off, and starts no second test", async () => {
+    let answer = (): void => undefined;
+    const service = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((url, init) =>
+      String(url).endsWith("/test-step") ? new Promise((resolve) => (answer = () => resolve(service(url, init) as Promise<Response>))) : service(url, init),
+    );
+    await open([send("hello")]);
+    act(() => testButton().focus());
+    await userEvent.keyboard("{Enter}");
+    expect(testButton()).toHaveFocus();
+    expect(testButton()).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/test-step"))).toHaveLength(1);
+    await act(async () => answer());
+    await waitFor(() => expect(testButton()).not.toHaveAttribute("aria-disabled"));
+    expect(testButton()).toHaveFocus();
+  });
+
+  it.each([
+    ["result", () => screen.getByTestId("test-step-output")],
+    ["error", () => screen.getByRole("alert")],
+  ])("brings its %s into view", async (kind, box) => {
+    const seen: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this);
+    };
+    try {
+      const service = vi.mocked(fetch).getMockImplementation()!;
+      if (kind === "error")
+        vi.mocked(fetch).mockImplementation((url, init) =>
+          String(url).endsWith("/test-step") ? Promise.resolve(new Response(JSON.stringify({ detail: "No such channel" }), { status: 400 })) : service(url, init),
+        );
+      await open([send("hello")]);
+      await userEvent.click(testButton());
+      await waitFor(() => expect(box()).toBeInTheDocument());
+      expect(seen.some((el) => el.contains(box()))).toBe(true);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+});

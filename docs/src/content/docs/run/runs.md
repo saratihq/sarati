@@ -164,7 +164,8 @@ step boom  : error — http.send_request failed: HTTP 500
 - **Per step** — set *Retry on failure* attempts above 1 in the step's inspector. An **AI Agent** asks
   the model again only when that can help: the vendor was too busy, had a fault of its own or didn't
   answer. A wrong key or an unknown model fails the step at once.
-- **Per step** — set *On failure* to *Continue* so one failure does not end the run.
+- **Per step** — set *On failure* to *Continue*, or give the step an
+  [error output](/build/canvas/#when-a-step-fails), so one failure does not end the run.
 - **Per run** — fire the trigger again. Send an `Idempotency-Key` header if a duplicate would
   matter.
 
@@ -209,7 +210,7 @@ it, and its step that would have crossed it reads the same. A workflow the run c
 run that called it reached the limit, since its steps and time count toward that run's. A caller waiting on its answer gets `422`
 with the code `run_limit_reached`, the `limit` it reached and its `max`. A run the workspace has no
 room for is never recorded: its caller gets `429` with the code `workspace_run_limit` and a
-`Retry-After` header.
+`Retry-After` header. An event an app sends [waits for room](/build/triggers/#events-that-wait-for-room) instead.
 
 A run keeps its data in memory until it ends, also while it waits, and all unfinished runs of the instance
 share one maximum (`UNFINISHED_RUNS_MAX_BYTES`), of which one workspace may hold half. A new run past it is
@@ -325,6 +326,7 @@ there to fail then. The email says since when, and what puts it right:
 |---|---|
 | The environment's account is gone or no longer active, and the trigger starts nothing | After an hour |
 | The account of a one-click trigger is no longer active, and its app has sent nothing since | After an hour |
+| Composio has paused a one-click trigger whose account still works | After an hour |
 | The live version can't run | After an hour |
 | The app says no to the trigger, or it can't be set up as it is | After an hour of tries |
 | The app doesn't answer, is out of order or asks for fewer requests | Once no check has worked for 24 hours |

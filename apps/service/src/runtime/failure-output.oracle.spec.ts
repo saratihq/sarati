@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { compileWorkflowIrDag, type ErrorOutputs } from '../compiler/compile-ir-dag';
+import { compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
+import { compileWorkflowIrDag, type ErrorOutputs, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { validateForSave, type AuthoringFacts } from '../compose/author-validation';
 import { drawingFor, drawn, sketch, soundDrawingFor } from './failure-output.drawings.testkit';
 import {
@@ -10,34 +11,21 @@ import {
   type Failing,
   type Setting,
 } from './failure-output.engine.testkit';
-import { faultsOf, storyOf, type Drawing, type Story } from './failure-output.oracle.testkit';
+import {
+  type Drawing,
+  type Fault,
+  faultsOf,
+  type Story,
+  storyOf,
+  type Wire,
+} from './failure-output.oracle.testkit';
 
 /**
  * The failure-output rule over drawings written by hand and generated ones: `failure-output.oracle.testkit.ts` says from the
- * drawing alone what must run, and the real compiler and engine are held to it. Rules today's engine breaks are `it.failing`.
+ * drawing alone what must run, and the real compiler and engine are held to it.
  */
 
 const SEEDS = 20_000;
-
-/** What today's compiler and engine do otherwise; each leaves this list with the change that makes it true. */
-const NOT_YET: ReadonlySet<string> = new Set([
-  'a handler that leads back into the flow',
-  'the same, leading back',
-  'a step wired from the trigger, with the failure led back',
-  'a step wired to an error output runs, whatever else failed',
-  'a handler that fails, with a handler of its own',
-  'the other rounds of a loop, and the steps after it',
-  'a failure led back inside a round',
-  'a failure before a loop',
-  'a While goes on to its next round',
-  'a loop inside a loop',
-  'an agent that fails',
-  'an agent and its handler share a tool',
-  'from inside a loop to a step outside it',
-  'one handler shared by a step in a loop and one outside',
-  'from outside into a loop',
-  'a tool wired into its own agent',
-]);
 
 const NOT_SHOWN = new Set(['if', 'switch', 'each', 'while']);
 
@@ -60,7 +48,7 @@ const toolsText = (tools: ReadonlyMap<string, string[]>): string =>
 async function disagreement(
   drawing: Drawing,
   setting: Setting,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs?: ErrorOutputs,
 ): Promise<string | null> {
   const story = storyOf(drawing, setting);
   const tell = (seen: string): string =>
@@ -91,7 +79,7 @@ function agentFails(setting: Setting, key: string): boolean {
 async function brokenOver(
   drawings: Iterable<[number, Drawing]>,
   failing: Failing,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs?: ErrorOutputs,
 ): Promise<string> {
   const broken: string[] = [];
   for (const [seed, drawing] of drawings) {
@@ -103,8 +91,8 @@ async function brokenOver(
   return `${broken.length} of the drawings differ, among them\n${shortest.join('\n')}`;
 }
 
-function* generated(): Iterable<[number, Drawing]> {
-  for (let seed = 0; seed < SEEDS; seed++) {
+function* generated(seeds = SEEDS): Iterable<[number, Drawing]> {
+  for (let seed = 0; seed < seeds; seed++) {
     yield [seed, soundDrawingFor(seed)];
     const other = drawingFor(seed, seed % 2 === 1);
     if (faultsOf(other).length === 0) yield [seed, other];
@@ -204,6 +192,8 @@ const REFUSED: [says: string, shape: string, why: string][] = [
   ['an error wire out of a tool', 'T>g:G; g~s; s!h', 'tool'],
   ['an error wire into a tool', 'T>a; a!s; T>g:G; g~s', 'tool'],
   ['a tool wired into its own agent', 'T>g:G; g~s; s>g', 'tool'],
+  ['a tool the flow to its agent begins with', 's:x>g:G; g~s; g~t:x; g!h', 'tool'],
+  ['a tool the round to its agent begins with', 'T>L:L; L*s; s>g:G; g~s; g~t; g!h', 'tool'],
 ];
 
 const FACTS: AuthoringFacts = {
@@ -214,10 +204,15 @@ const FACTS: AuthoringFacts = {
   variables: new Set(),
 };
 
-/** Why this drawing can't be saved as a version; a second trigger, which is refused for itself, left out. */
-function refusals(drawing: Drawing): string[] {
-  const { errors } = validateForSave({ ...documentOf(drawing, settingFor(0, drawing, 'nothing')) }, FACTS);
-  return errors.filter((e) => e.code !== 'multiple_triggers').map((e) => `${e.code}: ${e.message}`);
+/** What saving refuses whatever a drawing's error outputs do: a second trigger, and what may not be a tool. */
+const OF_NO_CONCERN = /^(multiple_triggers|self_edge|tool_edge_ineligible_target)$/;
+
+/** What saving says of this drawing. */
+function saved(drawing: Drawing): { refused: string[]; warned: string[] } {
+  const document = { ...documentOf(drawing, settingFor(0, drawing, 'nothing')) };
+  const { errors, warnings } = validateForSave(document, FACTS);
+  const tell = (told: typeof errors): string[] => told.map(({ code, message }) => `${code}: ${message}`);
+  return { refused: tell(errors.filter(({ code }) => !OF_NO_CONCERN.test(code))), warned: tell(warnings) };
 }
 
 beforeAll(() => Logger.overrideLogger(false));
@@ -242,108 +237,176 @@ describe('failure output: what the rule says', () => {
   });
 });
 
-/** Generated drawings today's compiler takes; a drawing it refuses is a rule of its own below. */
-function* takenToday(): Iterable<[number, Drawing]> {
-  for (const [seed, drawing] of generated()) {
-    try {
-      compileWorkflowIrDag(documentOf(drawing, settingFor(seed, drawing, 'nothing')));
-    } catch {
-      continue;
-    }
-    yield [seed, drawing];
-  }
-}
-
 const hasHandler = (drawing: Drawing): boolean => drawing.wires.some((w) => w.output === 'error');
 
-function* without(drawings: Iterable<[number, Drawing]>, unwanted: (drawing: Drawing) => boolean) {
-  for (const [seed, drawing] of drawings) if (!unwanted(drawing)) yield [seed, drawing] as [number, Drawing];
-}
-
 describe('failure output: what the engine does', () => {
-  it('runs a drawing in which nothing fails as the rule says', async () => {
-    expect(await brokenOver(takenToday(), 'nothing')).toBe('');
-  }, 120_000);
-
-  it('goes on after a step set to Continue, and hands a tool’s failure to its agent', async () => {
-    expect(await brokenOver(without(takenToday(), hasHandler), 'handled')).toBe('');
-  }, 120_000);
-
-  it('ends the run on a failure nobody handles, and runs nothing that waits for it', async () => {
-    expect(await brokenOver(without(takenToday(), hasHandler), 'anything')).toBe('');
-  }, 120_000);
-
-  it.failing(
-    'runs what the rule says after a failure an error output handles',
-    async () => {
-      expect(await brokenOver(generated(), 'handled')).toBe('');
-    },
-    120_000,
-  );
-
-  it.failing(
-    'runs what the rule says when some failures are handled and others are not',
-    async () => {
-      expect(await brokenOver(generated(), 'anything')).toBe('');
-    },
-    120_000,
-  );
-
-  for (const [says, shape, fails] of EXAMPLES) {
-    (NOT_YET.has(says) ? it.failing : it)(`${says}: ${shape}`, async () => {
-      const drawing = drawn(shape);
-      expect(await disagreement(drawing, exampleSetting(drawing, fails))).toBeNull();
-    });
-  }
-});
-
-describe('failure output as paths: what the engine does', () => {
   it.each(['nothing', 'handled', 'anything'] as const)(
     'runs every generated drawing as the rule says when %s fails',
     async (failing) => {
-      expect(await brokenOver(generated(), failing, 'paths')).toBe('');
+      expect(await brokenOver(generated(), failing)).toBe('');
     },
     120_000,
   );
 
   it.each(EXAMPLES)('%s: %s', async (_says, shape, fails) => {
     const drawing = drawn(shape);
-    expect(await disagreement(drawing, exampleSetting(drawing, fails), 'paths')).toBeNull();
+    expect(await disagreement(drawing, exampleSetting(drawing, fails))).toBeNull();
   });
 });
 
-describe('failure output: what may be saved', () => {
-  it.failing(
-    'takes every drawing the rule finds nothing wrong with',
-    () => {
-      const refused = [...generated()].filter(([, drawing]) => refusals(drawing).length > 0);
-      expect(
-        refused
-          .slice(0, 3)
-          .map(([seed, drawing]) => `${refused.length} refused, seed ${seed}: ${sketch(drawing)}`),
-      ).toEqual([]);
-    },
-    120_000,
+/** Whether a drawing is refused for an agent's tool even without its error outputs and what only they lead to. */
+function toolsTakenAnyway({ steps, wires }: Drawing): boolean {
+  const kinds = new Map(steps.map(({ id, kind }) => [id, kind]));
+  const flow = wires.filter(({ from, output }) =>
+    output === 'tool' ? kinds.get(from) === 'agent' : output === 'normal' && kinds.get(from) !== 'trigger',
   );
-
-  for (const [says, shape] of REFUSED) {
-    (NOT_YET.has(says) ? it.failing : it)(`refuses ${says}: ${shape}`, () => {
-      expect(refusals(drawn(shape))).not.toEqual([]);
-    });
+  const into = (output: Wire['output']): Set<string> =>
+    new Set(
+      [...flow, ...wires.filter((w) => w.output === 'error')]
+        .filter((w) => w.output === output)
+        .map((w) => w.to),
+    );
+  const [ledTo, handlers, tools] = [into('normal'), into('error'), into('tool')];
+  const from = (first: Iterable<string>, not: ReadonlySet<string> = new Set()): Set<string> => {
+    const reached = new Set([...first].filter((id) => !not.has(id)));
+    for (const id of reached)
+      for (const wire of flow) if (wire.from === id && !not.has(wire.to)) reached.add(wire.to);
+    return reached;
+  };
+  const first = steps.map(({ id }) => id).filter((id) => !ledTo.has(id) && !handlers.has(id));
+  const main = from(first.filter((id) => !tools.has(id)));
+  const kept = new Set([...main, ...from(first, from(handlers, main))]);
+  const rest: Drawing = {
+    steps: steps.filter(({ id }) => kept.has(id)),
+    wires: flow.filter(({ from, to }) => kept.has(from) && kept.has(to)),
+  };
+  try {
+    compileWorkflowIrDag(documentOf(rest, settingFor(0, rest, 'nothing')));
+    return false;
+  } catch (err) {
+    return String(err).includes("can't be an agent's tool");
   }
+}
 
-  it.failing(
-    'refuses every generated drawing with something wrong',
-    () => {
-      const taken: string[] = [];
-      for (let seed = 0; seed < SEEDS; seed++) {
-        const drawing = drawingFor(seed, seed % 2 === 1);
-        const faults = faultsOf(drawing);
-        if (faults.length > 0 && refusals(drawing).length === 0)
-          taken.push(`seed ${seed} (${faults[0]!.why}): ${sketch(drawing)}`);
-      }
-      expect(taken.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
-    },
-    120_000,
-  );
+/** Generated drawings that compile with each error output a plan of its own. */
+function* asLanes(taken: (drawing: Drawing) => boolean = () => true): Iterable<[number, Drawing]> {
+  for (const [seed, drawing] of generated())
+    if (taken(drawing) && compilesAsLanes(seed, drawing)) yield [seed, drawing];
+}
+
+function compilesAsLanes(seed: number, drawing: Drawing): boolean {
+  try {
+    compileWorkflowIrDag(
+      documentOf(drawing, settingFor(seed, drawing, 'nothing')),
+      undefined,
+      undefined,
+      'lanes',
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('the plan of a run an earlier version started, and of a drawing whose error outputs can’t be paths', () => {
+  const withoutHandler = (drawing: Drawing): boolean => !hasHandler(drawing);
+
+  it('runs a drawing in which nothing fails as the rule says', async () => {
+    expect(await brokenOver(asLanes(), 'nothing', 'lanes')).toBe('');
+  }, 120_000);
+
+  it('is what a drawing gets whose error outputs can’t be paths, and every drawing that had a plan has one', () => {
+    let kept = 0;
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!compilesAsLanes(seed, drawing)) continue;
+      const document = documentOf(drawing, settingFor(seed, drawing, 'nothing'));
+      const plan = compileForRun(document);
+      const refused = whyNotAsPaths(plan) !== undefined;
+      if (refused) kept += 1;
+      expect(plan).toEqual(compileWorkflowIrDag(document, undefined, undefined, refused ? 'lanes' : 'paths'));
+    }
+    expect(kept).toBeGreaterThan(500);
+  }, 120_000);
+
+  it('goes on after a step set to Continue, and hands a tool’s failure to its agent', async () => {
+    expect(await brokenOver(asLanes(withoutHandler), 'handled', 'lanes')).toBe('');
+  }, 120_000);
+
+  it('ends the run on a failure nobody handles, and runs nothing that waits for it', async () => {
+    expect(await brokenOver(asLanes(withoutHandler), 'anything', 'lanes')).toBe('');
+  }, 120_000);
+});
+
+/** A loop's wire to a step of a loop inside it, which has nothing to do with an error output. */
+const intoALoopInside = ({ steps }: Drawing, { why, wire }: Fault): boolean =>
+  why === 'loop edge' &&
+  wire.output === 'normal' &&
+  ['each', 'while'].includes(steps.find(({ id }) => id === wire.from)!.kind);
+
+describe('failure output: what saving says', () => {
+  const OF_AN_ERROR_OUTPUT = /^error_/;
+  /** Each takes several compiles. */
+  const FEWER = SEEDS / 4;
+
+  it('takes every drawing the rule finds nothing wrong with, and warns of none of its error outputs', () => {
+    const wrong: string[] = [];
+    for (const [seed, drawing] of generated(FEWER)) {
+      const { refused, warned } = saved(drawing);
+      const said = [...refused, ...warned.filter((words) => OF_AN_ERROR_OUTPUT.test(words))];
+      if (said.length > 0) wrong.push(`seed ${seed}: ${sketch(drawing)}: ${said.join(' ')}`);
+    }
+    expect(wrong.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+  }, 180_000);
+
+  it.each(REFUSED)('refuses %s, or says what it does instead: %s', (_says, shape) => {
+    const { refused, warned } = saved(drawn(shape));
+    expect([...refused, ...warned]).not.toEqual([]);
+  });
+
+  it('says something of every generated drawing with something wrong', () => {
+    const silent: string[] = [];
+    for (let seed = 0; seed < FEWER; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      const faults = faultsOf(drawing).filter((fault) => !intoALoopInside(drawing, fault));
+      const { refused, warned } = saved(drawing);
+      if (faults.length > 0 && refused.length + warned.length === 0)
+        silent.push(`seed ${seed} (${faults[0]!.why}): ${sketch(drawing)}`);
+    }
+    expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+  }, 180_000);
+
+  it('says of every drawing that keeps the rule before, and handles a failure, that a run ends then', () => {
+    const silent: string[] = [];
+    let forTools = 0;
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!hasHandler(drawing) || !compilesAsLanes(seed, drawing)) continue;
+      const reason = whyNotAsPaths(compileForRun(documentOf(drawing, settingFor(seed, drawing, 'nothing'))));
+      const { refused, warned } = saved(drawing);
+      if (reason === undefined || refused.length > 0) continue;
+      if (reason instanceof ToolInTheFlow) forTools += 1;
+      const ends = warned.filter((words) => /the run ends there|a run ends once an error output/.test(words));
+      if (ends.length === 0) silent.push(`seed ${seed}: ${sketch(drawing)}: ${warned.join(' ')}`);
+    }
+    expect(silent.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+    expect(forTools).toBeGreaterThan(50);
+  }, 300_000);
+
+  it('refuses of the drawings that run only the ones that run without an agent’s tools whatever happens', () => {
+    const wrong: string[] = [];
+    let seen = 0;
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const drawing = drawingFor(seed, seed % 2 === 1);
+      if (!compilesAsLanes(seed, drawing)) continue;
+      const { refused } = saved(drawing);
+      const isRefused = refused.length > 0;
+      if (isRefused) seen += 1;
+      const others = refused.filter((words) => !words.includes("can't be an agent's tool"));
+      if (isRefused !== toolsTakenAnyway(drawing) || others.length > 0)
+        wrong.push(`seed ${seed}: ${sketch(drawing)}: ${refused.join(' ') || 'saved'}`);
+    }
+    expect(wrong.sort((a, b) => a.length - b.length).slice(0, 5)).toEqual([]);
+    expect(seen).toBeGreaterThan(500);
+  }, 300_000);
 });

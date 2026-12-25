@@ -343,6 +343,7 @@ export class WorkflowsReadService {
     return {
       id: wf.id,
       name: wf.name,
+      description: wf.description ?? '',
       org_id: wf.orgId,
       source: wf.source,
       active: isWorkflowLive(wf),

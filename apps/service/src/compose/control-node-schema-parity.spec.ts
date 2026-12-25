@@ -1,8 +1,11 @@
 import type { DataSource } from 'typeorm';
 
+import { mapNode } from '../compiler/compile-ir';
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import type { VectorStore } from '../generation/vector-store';
+import type { IRNode } from '../ir/models';
 import type { PlatformKeysService } from '../platform/platform-keys.service';
+import type { RunNode } from '../runtime/run-plan';
 import type { TriggerCatalogService } from '../triggers/trigger-catalog.service';
 
 import { ComposeCatalogService } from './compose-catalog.service';
@@ -76,6 +79,64 @@ describe('control-node schema parity — palette (node-types controller) vs comp
     expect(schemaOf(composer ?? {})).toEqual(schemaOf(palette ?? {}));
   });
 
+  it.each(SHARED_CONTROL_TYPES)(
+    '%s speaks to people in the editor and to agents in words of their own',
+    async (type) => {
+      const palette = CONTROL_NODE_SCHEMAS.find((s) => s.type === type)?.description ?? '';
+      const composer = await catalog.byType(SCOPE, type);
+      expect(composer?.description).not.toBe(palette);
+      expect(palette.split(/(?<=\.) /)).toHaveLength(2);
+      expect(palette).not.toMatch(
+        /[{}<>_|`]|\b(node|port|output|handle|payload|parameters?|topic|sub-flow)\b/i,
+      );
+    },
+  );
+
+  it('marks what a wait is saved with, which no step can fill', () => {
+    const literal = (type: string): string[] =>
+      Object.entries(CONTROL_NODE_SCHEMAS.find((s) => s.type === type)?.parameters ?? {})
+        .filter(([, param]) => param.literal)
+        .map(([name]) => name);
+    const filled = (type: string, parameters: Record<string, unknown>): RunNode =>
+      mapNode({ id: 'wait', name: 'Wait', node_type: type, parameters } as unknown as IRNode, () => 5);
+
+    expect(literal('orchestr:wait_for_duration')).toEqual(['amount', 'unit']);
+    expect(() => filled('orchestr:wait_for_duration', { amount: '{{a.n}}', unit: 'days' })).toThrow(
+      '"amount"',
+    );
+    expect(literal('orchestr:wait_for_event')).toEqual(['topic', 'timeout_ms']);
+    expect(filled('orchestr:wait_for_event', { topic: '{{a.id}}', timeout_ms: 7 })).toMatchObject({
+      topic: '{{a.id}}',
+      timeoutMs: 7,
+    });
+  });
+
+  it('offers for a wait exactly the units a wait is saved with', () => {
+    const unit = CONTROL_NODE_SCHEMAS.find((s) => s.type === 'orchestr:wait_for_duration')?.parameters.unit;
+    const wait = (value: string): RunNode =>
+      mapNode(
+        {
+          id: 'wait',
+          name: 'Wait',
+          node_type: 'orchestr:wait_for_duration',
+          parameters: { amount: 1, unit: value },
+        } as unknown as IRNode,
+        (v) => v,
+      );
+    const offered = unit?.options?.map((o) => o.value) ?? [];
+    expect(offered.map((value) => wait(value))).toEqual(
+      [60_000, 3_600_000, 86_400_000].map((ms) => ({ kind: 'delay', id: 'wait', ms })),
+    );
+    expect(() => wait('weeks')).toThrow(`needs a "unit" of ${offered.join(', ')}`);
+  });
+
+  it('the two waits still tell agents what only their own words say', async () => {
+    const wait = await catalog.byType(SCOPE, 'orchestr:wait_for_duration');
+    expect(wait?.description).toContain('not cut short by the maximum run duration');
+    const event = await catalog.byType(SCOPE, 'orchestr:wait_for_event');
+    expect(event?.description).toContain('until an event arrives on the topic');
+  });
+
   it('the agent carries an OPTIONAL connectionId on both surfaces', async () => {
     const agent = await catalog.byType(SCOPE, 'orchestr:agent');
     const params = agent?.parameters as Record<string, { type: string; required: boolean }>;
@@ -86,9 +147,8 @@ describe('control-node schema parity — palette (node-types controller) vs comp
 
   it("the agent's copy says a promoted run always runs as its environment's account, and a person's pick pins only a Default run", async () => {
     const composer = await catalog.byType(SCOPE, 'orchestr:agent');
-    const palette = CONTROL_NODE_SCHEMAS.find((s) => s.type === 'orchestr:agent');
     const param = (composer?.parameters as Record<string, { description: string }>).connectionId?.description;
-    for (const copy of [composer?.description, palette?.description, param]) {
+    for (const copy of [composer?.description, param]) {
       expect(copy).toContain("the runner's only active account for the provider");
       expect(copy).toMatch(/a promoted run always runs as that environment's account/i);
       expect(copy).toContain('only to pin a Default run to an account the person picked');

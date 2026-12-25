@@ -128,6 +128,7 @@ export function outputPortCount(nodeType: string, parameters?: Record<string, un
 export function getNodeTypeLabel(nodeType: string): string {
   // "AI Agent", not the bare "Agent" the generic colon-split would yield.
   if (nodeType === "orchestr:agent") return "AI Agent";
+  if (nodeType === "orchestr:wait_for_duration") return "Wait";
   // Control nodes label the part after the colon, not the raw type.
   if (nodeType.startsWith("orchestr:")) {
     const control = nodeType.slice("orchestr:".length).replace(/[_-]+/g, " ").trim();

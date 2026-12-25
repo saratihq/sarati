@@ -188,7 +188,7 @@ function spendInMemory(budget: { remaining: number }): boolean {
 
 function subWorkflowBudgetSpent(): Error {
   return new Error(
-    `Sub-workflow invocation budget (${MAX_SUB_WORKFLOW_INVOCATIONS}) exhausted for this run — too many sub-workflow calls in one run. Reduce how often the agents call sub-workflows.`,
+    `This run has called other workflows ${MAX_SUB_WORKFLOW_INVOCATIONS} times, the most it may. Have its AI Agents call them less often.`,
   );
 }
 
@@ -669,11 +669,11 @@ export abstract class BasePlanInterpreter {
       // exhausted `max_steps` carries its partial result — merge it so the lane can still
       // read `{{node.text}}` (the partial answer is never discarded).
       const partial = err instanceof AgentStepsExhausted ? err.result : undefined;
-      const failure = { error: { message: errorMessage(err) }, __errored: true };
+      const failure = { error: { message: errorMessage(err) }, __errored: true as const };
       const captured = { ...(partial ?? {}), ...ctx.held.hold(stepKey, failure) };
       scope[node.id] = captured;
       this.traced(ctx, stepKey, node.id, captured);
-      if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
+      if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey, captured);
       // The error output WINS over `onError`: never both ways.
       await onFailure?.take();
       if (onFailure?.endsRun) throw new ErrorLaneHalt();

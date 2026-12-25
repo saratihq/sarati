@@ -44,6 +44,18 @@ export interface CommitInput {
   creates?: true;
 }
 
+/** An older version to bring back as the branch's newest. */
+export interface RollbackInput {
+  workflowId: string;
+  versionNumber: number;
+  /** Null only where the number names one version of the workflow. */
+  branchName: string | null;
+  principal: Principal;
+  commitMessage: string | null;
+  /** The head its caller last saw; a moved branch is a 409. Null → no guard. */
+  baseVersionId: string | null;
+}
+
 /** A save's outcome: the version, and what the save says about it without refusing it. */
 export interface CommitResult {
   version: WorkflowVersionEntity;
@@ -51,6 +63,41 @@ export interface CommitResult {
   /** The author gate's warnings: real problems the engine tolerates, such as a trigger type it could not check. */
   warnings: ValidationError[];
   noChanges?: boolean;
+}
+
+/** What a 409 `branch_moved` names, whatever it refused. */
+function branchMovedBody(
+  branch: WorkflowBranchEntity,
+  head: WorkflowVersionEntity | null,
+  baseVersionId: string,
+): Record<string, unknown> {
+  return {
+    code: 'branch_moved',
+    branch: branch.name,
+    current_head_version_id: branch.headVersionId,
+    current_head_version_number: head?.versionNumber ?? null,
+    base_version_id: baseVersionId,
+  };
+}
+
+/** The refusal of a rollback over a version its caller never saw, naming who made that and with what words. */
+function movedBeforeRollback(
+  branch: WorkflowBranchEntity,
+  head: WorkflowVersionEntity | null,
+  baseVersionId: string,
+  versionNumber: number,
+): DomainError {
+  const headLabel = head ? `v${head.versionNumber} (${head.id})` : 'another version';
+  return new DomainError(
+    `"${branch.name}" moved on: ${headLabel} is the head now, so bringing v${versionNumber} back would put ` +
+      `it over work you haven't seen. Read that version first, then send this again with base_version_id set to it.`,
+    409,
+    {
+      ...branchMovedBody(branch, head, baseVersionId),
+      current_head_author: head?.author ?? null,
+      current_head_message: head?.commitMessage ?? null,
+    },
+  );
 }
 
 /** One field-level collision a caller must resolve by hand before re-committing. */
@@ -393,23 +440,16 @@ export class VersionsWriteService {
         `the resolved document with base_version_id set to the new head.`,
       409,
       {
-        code: 'branch_moved',
-        branch: branch.name,
-        current_head_version_id: branch.headVersionId,
-        current_head_version_number: head?.versionNumber ?? null,
-        base_version_id: baseVersionId,
+        ...branchMovedBody(branch, head, baseVersionId),
         merge: { base: baseVersionId, ours: branch.headVersionId, theirs: 'the submitted document' },
         conflicts,
       },
     );
   }
 
-  async rollback(
-    workflowId: string,
-    versionNumber: number,
-    branchName: string | null,
-    actor: Principal,
-  ): Promise<Record<string, unknown>> {
+  /** Append an older version's content as the branch's newest; what the head already holds writes nothing. */
+  async rollback(input: RollbackInput): Promise<{ version: WorkflowVersionEntity; noChanges: boolean }> {
+    const { workflowId, versionNumber, branchName, baseVersionId } = input;
     // One version-resolution site (invariant #1): an ambiguous bare number raises here too, never rolls
     // back whichever branch Postgres happened to return.
     const target = await this.versions.findVersion(workflowId, versionNumber, branchName);
@@ -441,21 +481,20 @@ export class VersionsWriteService {
         );
       }
 
-      // Like a no-diff commit (invariant #3): a fresh id for the head's own content would make its test look stale.
       const head = branch.headVersionId
         ? await em.findOne(WorkflowVersionEntity, { where: { id: branch.headVersionId } })
         : null;
+      if (baseVersionId !== null && branch.headVersionId !== baseVersionId) {
+        throw movedBeforeRollback(branch, head, baseVersionId, versionNumber);
+      }
+
+      // Like a no-diff commit (invariant #3): a fresh id for the head's own content would make its test look stale.
       if (
         head?.workflowIr &&
         target.workflowIr &&
         diffAgainstHead(head.workflowIr, target.workflowIr).entries.length === 0
       ) {
-        return {
-          status: 'no_changes',
-          new_version_number: head.versionNumber,
-          rolled_back_to: versionNumber,
-          no_changes: true,
-        };
+        return { version: head, noChanges: true };
       }
 
       const version = await this.insertVersion(em, {
@@ -463,18 +502,14 @@ export class VersionsWriteService {
         branch,
         workflowJson: target.workflowJson,
         workflowIr: target.workflowIr,
-        commitMessage: `Rollback to v${versionNumber}`,
-        principal: actor,
+        commitMessage: input.commitMessage || `Rollback to v${versionNumber}`,
+        principal: input.principal,
         eventType: 'workflow.rolled_back',
         // A rollback deliberately stores no ir_diff.
         skipIrDiff: true,
       });
 
-      return {
-        status: 'rolled_back',
-        new_version_number: version.versionNumber,
-        rolled_back_to: versionNumber,
-      };
+      return { version, noChanges: false };
     });
   }
 

@@ -188,7 +188,7 @@ export default function EnvironmentsSettings() {
       </h2>
       <p className="text-[11px] m-0 mb-4" style={{ color: "var(--orchestr-ink-subtle)" }}>
         One account per app per environment — runs promoted to an environment use its accounts. Everything else
-        runs on Default, your own connections. Assigning references an account; it never leaves Default.
+        runs on Default, your own connections. An account you assign stays in Default as well.
       </p>
 
       <RetryRegion error={loadError} onRetry={load}>
@@ -372,7 +372,7 @@ function AccountShown({
   unnamed?: string;
   owner?: string | null;
 }) {
-  const { trouble, dot, reason } = connectionHealth(connection);
+  const { trouble, dot, says } = connectionHealth(connection);
   const name = connectionName(connection) ?? unnamed;
   const details = connectionDetails(connection, pool);
   if (owner) details.push(connection.created_at ? `${details.pop()} by ${owner}` : owner);
@@ -380,7 +380,7 @@ function AccountShown({
     <>
       <span
         aria-hidden
-        title={reason ?? "Connected and active"}
+        title={says}
         className="w-1.5 h-1.5 rounded-full shrink-0"
         style={{ background: dot }}
       />
@@ -464,8 +464,7 @@ function EnvironmentRow({
             size="icon-xs"
             className="ml-auto"
             aria-label={`Delete ${env.name}`}
-            disabled={deleting}
-            aria-busy={deleting}
+            pending={deleting}
             onClick={onDelete}
           >
             <Trash2 size={12} />
@@ -476,7 +475,7 @@ function EnvironmentRow({
       {visibleApps.length === 0 && (
         <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {isMember
-            ? "No accounts assigned yet — a workspace owner curates this environment."
+            ? "No accounts assigned yet — an owner or admin assigns them."
             : canManage && slotApps.length === 0
               ? "Nothing to assign yet — connect an app under Default first."
               : "No accounts assigned yet."}
@@ -590,7 +589,7 @@ function EnvironmentRow({
 function countsLabel(env: Environment): string {
   if (env.pointer_count === 0 && env.trigger_count === 0) return "not in use yet";
   const parts: string[] = [];
-  if (env.pointer_count > 0) parts.push(`${env.pointer_count} deployment${env.pointer_count === 1 ? "" : "s"}`);
+  if (env.pointer_count > 0) parts.push(`${env.pointer_count} workflow${env.pointer_count === 1 ? "" : "s"}`);
   if (env.trigger_count > 0) parts.push(`${env.trigger_count} trigger${env.trigger_count === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }

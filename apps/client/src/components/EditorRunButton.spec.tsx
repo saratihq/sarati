@@ -1,5 +1,6 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import EditorRunButton from "@/components/EditorRunButton";
@@ -55,9 +56,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function startAndWatchOnce() {
+async function startAndWatchOnce(props: ComponentProps<typeof EditorRunButton> = {}) {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-  render(<EditorRunButton />);
+  render(<EditorRunButton {...props} />);
   await user.click(screen.getByRole("button", { name: "Run" }));
   await act(() => vi.advanceTimersByTimeAsync(3100));
 }
@@ -104,6 +105,37 @@ describe("EditorRunButton watching a run whose call is still open", () => {
 
     await act(() => vi.advanceTimersByTimeAsync(9000));
     expect(getRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the step a run failed at, opens it on a click, and points at that very run", async () => {
+    const steps: api.RunStepInfo[] = [
+      { step_key: "approve", node_id: "approve", status: "error", continued: true },
+      { step_key: "post", node_id: "post", status: "error" },
+    ];
+    getRun.mockResolvedValue(watched({ status: "error", error: "HTTP 500", steps }));
+    const onOpenStep = vi.fn();
+    await startAndWatchOnce({ onOpenStep });
+
+    screen.getByRole("button", { name: "Post the summary" }).click();
+    expect(onOpenStep).toHaveBeenCalledWith("post");
+    const runId = runWorkflowIr.mock.calls.at(-1)![2]!.runId;
+    expect(screen.getByRole("link", { name: "View in runs history →" })).toHaveAttribute("href", `/workflows/wf-1/runs?run=${runId}`);
+  });
+
+  it.each([
+    ["a step on the canvas", { run_id: "r-9", failed_node_id: "post" }, "Post the summary", "/workflows/wf-1/runs?run=r-9"],
+    ["a step deleted meanwhile", { run_id: "r-9", failed_node_id: "gone" }, null, "/workflows/wf-1/runs?run=r-9"],
+    ["no step, being refused before it was recorded", { message: "no such thing" }, null, "/workflows/wf-1/runs"],
+  ])("the open call answering that it failed at %s says so", async (_, body, name, href) => {
+    runWorkflowIr.mockRejectedValue(new api.ApiError("HTTP 500", 400, undefined, body));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<EditorRunButton />);
+    await user.click(screen.getByRole("button", { name: "Run" }));
+
+    expect(await screen.findByText("HTTP 500")).toBeInTheDocument();
+    if (name) expect(screen.getByText("At the step")).toContainElement(screen.getByRole("button", { name }));
+    else expect(screen.queryByText("At the step")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View in runs history →" })).toHaveAttribute("href", href);
   });
 
   it("a cancelled run reads Cancelled, not Failed", async () => {

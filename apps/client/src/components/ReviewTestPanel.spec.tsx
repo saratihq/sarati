@@ -570,12 +570,15 @@ describe("ReviewTestPanel tests what the card shows", () => {
   it("names the versions a result belongs to, by their own branch, and leaves out what is gone", () => {
     const { rerender } = render(panel({ result: { ...summary([]), ...named } }));
     expect(screen.getByText(/^Tested add-email v2 against main v5 · /)).toBeInTheDocument();
+    expect(screen.getByText("add-email v2", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("main v5", { exact: true })).toBeInTheDocument();
 
     rerender(panel({ result: { ...summary([]), ...named, source_version: { ...named.source_version, branch: null } } }));
     expect(screen.getByText(/^Tested v2 against main v5 · /)).toBeInTheDocument();
 
     rerender(panel({ result: { ...summary([]), ...named, target_version: null } }));
     expect(screen.getByText(/^Tested (?!add-email)/)).toBeInTheDocument();
+    expect(screen.getByText("The target", { exact: true })).toBeInTheDocument();
   });
 
   it.each([

@@ -43,9 +43,10 @@ Both doors are locked:
 | Commit to it directly | Refused — *commit to a branch and open a review to bring it in* |
 | Delete it | Refused — an owner or admin unprotects it first |
 
-Promoting an older version still works, so protection can never leave you unable to roll back. A
-rollback to the content the branch already holds changes nothing, and a rollback restores only a
-version the branch itself once held.
+Two things still work, so protection can never leave you unable to go back: promoting an older
+version, and [saving one as the newest](/version-control/save-version-publish/#getting-back-to-a-known-good-version)
+without changing it. A rollback to the content the branch already holds changes nothing, and a
+rollback restores only a version the branch itself once held.
 
 ## Delete
 

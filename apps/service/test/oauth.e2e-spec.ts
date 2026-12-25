@@ -504,13 +504,24 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
     });
   });
 
-  it('test probe without a refresh token is honest: expiry check only, no grant redeemed', async () => {
+  it('says of a sign-in that cannot be renewed that it was not checked, and until when it is good at most', async () => {
     const id = await mintConnection('auth-code-1'); // 1h token, NO refresh token
     const before = refreshGrants;
     const res = await request(app.getHttpServer()).post(`/api/connections/${id}/test`).expect(200);
-    expect(res.body.ok).toBe(true);
-    expect(res.body.detail).toContain('cannot be verified with the provider');
+    expect(res.body).toEqual({
+      unchecked: true,
+      ok: false,
+      status: 'active',
+      detail: expect.stringMatching(
+        /^We can't check this sign-in, because the app gave no way to renew it\. It is good until \d{4}-\d\d-\d\d \d\d:\d\d UTC at most\. The next run will show whether it works\.$/,
+      ),
+    });
     expect(refreshGrants).toBe(before); // nothing was redeemed
+    expect(await listedRow(id)).toMatchObject({
+      last_checked_at: null,
+      checkable: true,
+      never_checked: false,
+    });
   });
 
   it('rejects a callback with an unknown state, and a replayed (single-use) state', async () => {

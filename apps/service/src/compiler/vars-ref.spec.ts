@@ -1,4 +1,5 @@
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
+import { compileForRun } from './compile-for-run';
 import { compileWorkflowIrDag } from './compile-ir-dag';
 import { seeded } from '../runtime/random-dag-plan.testkit';
 import { varsLeftAsText, varsUsedBy } from './vars-used';
@@ -33,7 +34,15 @@ const doc = (nodes: IRNode[], edges: IREdge[] = []): WorkflowIR => ({
   settings: { execution_order: 'v1', extra: {} },
   metadata: {},
 });
-const compile = (nodes: IRNode[], edges?: IREdge[]) => compileWorkflowIrDag(doc(nodes, edges));
+const compile = (nodes: IRNode[], edges?: IREdge[]) => compileForRun(doc(nodes, edges));
+const fits = (made: () => unknown): boolean => {
+  try {
+    made();
+    return true;
+  } catch {
+    return false;
+  }
+};
 const refusalOf = (run: () => unknown): unknown => {
   try {
     run();
@@ -275,7 +284,7 @@ describe('which variables a workflow reads', () => {
       'orchestr:loop': (value) => ({ items: value }),
     };
     const kinds = Object.keys(KINDS);
-    const seen = { compiled: 0, asBoth: 0 };
+    const seen = { compiled: 0, asBoth: 0, tooLarge: 0 };
     // Beside each drawing, more than a run may hold, so that its steps are read one by one.
     const row = (prefix: string) =>
       Array.from({ length: 100 }, (_, i) => step({ texts: ['x'] }, 'text.concat', `${prefix}${i}`));
@@ -285,8 +294,12 @@ describe('which variables a workflow reads', () => {
       edges: [
         ...sharing.map(({ id }) => wire(id, 'path0', 'error')),
         ...path.slice(1).map(({ id }, i) => wire(`path${i}`, id)),
+        // Leading back, the path is copied for each step that shares it.
+        wire('sharing0', 'sharing1'),
+        wire('path99', 'sharing1'),
       ],
     };
+    expect(() => compile(large.nodes, large.edges)).toThrow('too large to run');
     while (seen.compiled < 4000) {
       const steps = Array.from({ length: 3 + roll(5) }, (_, i) => {
         const kind = kinds[roll(kinds.length)]!;
@@ -312,7 +325,10 @@ describe('which variables a workflow reads', () => {
       const read = [...new Set([...plan.matchAll(/\{\{vars\$\.(\w+)\}\}/g)].map(([, name]) => name!))];
       const used = varsUsedBy(doc(nodes, edges)).map(({ name }) => name);
       const tooLarge = doc([...nodes, ...large.nodes], [...edges, ...large.edges]);
-      const usedThere = varsUsedBy(tooLarge).map(({ name }) => name);
+      // One whose handlers lead back into the flow is refused beside it for that.
+      const isLarge = fits(() => compileWorkflowIrDag(doc(nodes, edges), undefined, undefined, 'lanes'));
+      if (isLarge) seen.tooLarge += 1;
+      const usedThere = isLarge ? varsUsedBy(tooLarge).map(({ name }) => name) : read;
       // Only a tool can be named for more there than it reads.
       const more = usedThere.filter((name) => !read.includes(name) && !tools.has(name.replace('v', 'n')));
       const missed = read.filter((name) => !usedThere.includes(name));
@@ -321,9 +337,9 @@ describe('which variables a workflow reads', () => {
           `reads ${read.join()}, named ${used.join()}, too large ${usedThere.join()}: ${JSON.stringify({ nodes, edges })}`,
         );
       }
-      if (seen.compiled === 1) expect(() => compileWorkflowIrDag(tooLarge)).toThrow('too large to run');
     }
     expect(seen.asBoth).toBeGreaterThan(100);
+    expect(seen.tooLarge).toBeGreaterThan(2000);
   });
 
   it('are found in a drawing too large for a run without going through each copy of an error path', () => {

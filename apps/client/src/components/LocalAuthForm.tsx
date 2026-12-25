@@ -42,8 +42,8 @@ const inviteUnusable = (ownAccount: boolean): AuthErrorCopy => ({
 });
 // The browser itself sends a sign-up again when its connection drops, so the only answer heard may refuse the invite that just made the account.
 const INVITE_SPENT: AuthErrorCopy = {
-  title: "This invite can't be used any more",
-  body: "An invite works once. If this one just made your account, sign in with the password you chose. If not, ask whoever invited you for a new one.",
+  title: "This invite can't be used with this address",
+  body: "It may be for another address, already used, or expired. If it just made your account, sign in with the password you chose. If not, ask whoever invited you for a new one.",
   action: "sign_in",
 };
 

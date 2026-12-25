@@ -315,7 +315,7 @@ describe("a step its scope's first wire leads to, and a later step too", () => {
     expect(failed.outputs.last).toEqual({ ran: 'test.last', props: {} });
   });
 
-  it('starts nothing once a failure is handled, whatever its wires', async () => {
+  it('is skipped for a failure on the way to it, whatever its first wire', async () => {
     const wires = [
       edge('start', 'a'),
       edge('start', 'last'),
@@ -323,7 +323,8 @@ describe("a step its scope's first wire leads to, and a later step too", () => {
       edge('a', 'fix', 0, 'error'),
     ];
     const { outputs } = await run(ir([start, act('a'), act('fix'), last], wires), {}, failing);
-    expect(Object.keys(outputs).sort()).toEqual(['a', 'fix']);
+    expect(outputs.fix).toBeDefined();
+    expect(outputs.last).toBeUndefined();
   });
 
   it('belongs to an error output it handles, so it runs only after the failure', async () => {
@@ -334,7 +335,7 @@ describe("a step its scope's first wire leads to, and a later step too", () => {
       edge('fix', 'last'),
     ];
     const steps = [start, act('a'), act('fix'), act('last', { up: '{{fix.ran}}' })];
-    expect(Object.keys((await run(ir(steps, wires))).outputs)).toEqual(['a']);
+    expect((await run(ir(steps, wires))).outputs.last).toBeUndefined();
     const failed = await run(ir(steps, wires), {}, failing);
     expect(failed.outputs.last).toEqual({ ran: 'test.last', props: { up: 'test.fix' } });
   });

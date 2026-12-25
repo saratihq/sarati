@@ -154,28 +154,47 @@ describe('ComposioProvider — trigger instances (v3, fetch mocked)', () => {
   });
 
   // The orphan reaper lists live instances via GET /trigger_instances/active.
-  it("listActiveTriggerInstances GETs /trigger_instances/active, paginates, and names each one's account", async () => {
+  it("listTriggerInstances GETs /trigger_instances/active, paginates, and names each one's account and pause", async () => {
     mockFetch
       .mockResolvedValueOnce(
-        jsonResponse({ items: [{ id: 'ti_aaa', connected_account_id: 'ca_1' }], next_cursor: 'C2' }),
+        jsonResponse({
+          items: [
+            { id: 'ti_aaa', connected_account_id: 'ca_1', disabled_at: null, disabled_reason: null },
+            {
+              id: 'ti_paused',
+              connected_account_id: 'ca_1',
+              disabled_at: '2026-12-24T08:00:00Z',
+              disabled_reason: 'connection_expired',
+            },
+          ],
+          next_cursor: 'C2',
+        }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({ items: [{ id: 'ti_bbb', connectedAccountId: 'ca_2' }], next_cursor: null }),
+        jsonResponse({
+          items: [{ id: 'ti_bbb', connectedAccountId: 'ca_2', disabledAt: '2026-12-24T08:00:00Z' }],
+          next_cursor: null,
+        }),
       );
 
-    const instances = await makeProvider().listActiveTriggerInstances(SCOPE);
+    const instances = await makeProvider().listTriggerInstances(SCOPE);
 
     expect(instances).toEqual([
-      { id: 'ti_aaa', connectedAccountId: 'ca_1' },
-      { id: 'ti_bbb', connectedAccountId: 'ca_2' },
+      { id: 'ti_aaa', connectedAccountId: 'ca_1', pause: null },
+      { id: 'ti_paused', connectedAccountId: 'ca_1', pause: { cause: 'connection_expired' } },
+      { id: 'ti_bbb', connectedAccountId: 'ca_2', pause: { cause: null } },
     ]);
     const [url1] = mockFetch.mock.calls[0] as [string, { method: string }];
-    expect(url1).toBe('https://backend.composio.dev/api/v3/trigger_instances/active?limit=50');
+    expect(url1).toBe(
+      'https://backend.composio.dev/api/v3/trigger_instances/active?limit=50&show_disabled=true',
+    );
     const [url2] = mockFetch.mock.calls[1] as [string];
-    expect(url2).toBe('https://backend.composio.dev/api/v3/trigger_instances/active?limit=50&cursor=C2');
+    expect(url2).toBe(
+      'https://backend.composio.dev/api/v3/trigger_instances/active?limit=50&show_disabled=true&cursor=C2',
+    );
   });
 
-  it('listActiveTriggerInstances reads the id under alternate keys but REQUIRES the ti_ prefix', async () => {
+  it('listTriggerInstances reads the id under alternate keys but REQUIRES the ti_ prefix', async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse({
         items: [
@@ -186,16 +205,16 @@ describe('ComposioProvider — trigger instances (v3, fetch mocked)', () => {
         next_cursor: null,
       }),
     );
-    const instances = await makeProvider().listActiveTriggerInstances(SCOPE);
+    const instances = await makeProvider().listTriggerInstances(SCOPE);
     // The non-ti_ item contributes nothing, and an item naming no account says so rather than guessing one.
     expect(instances).toEqual([
-      { id: 'ti_from_trigger_id', connectedAccountId: null },
-      { id: 'ti_from_nano', connectedAccountId: null },
+      { id: 'ti_from_trigger_id', connectedAccountId: null, pause: null },
+      { id: 'ti_from_nano', connectedAccountId: null, pause: null },
     ]);
   });
 
-  it('listActiveTriggerInstances throws on an unexpected shape (no items array)', async () => {
+  it('listTriggerInstances throws on an unexpected shape (no items array)', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ oops: true }));
-    await expect(makeProvider().listActiveTriggerInstances(SCOPE)).rejects.toThrow(/unexpected shape/);
+    await expect(makeProvider().listTriggerInstances(SCOPE)).rejects.toThrow(/unexpected shape/);
   });
 });

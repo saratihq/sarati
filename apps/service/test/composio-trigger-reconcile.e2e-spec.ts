@@ -530,11 +530,11 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
 
     beforeEach(() => {
       deleteSpy = jest.spyOn(app.get(ComposioTriggerProvider), 'deleteTriggerInstance').mockResolvedValue();
-      listSpy = jest.spyOn(app.get(ComposioTriggerProvider), 'listActiveInstances').mockResolvedValue([
-        { id: 'ti_referenced', connectedAccountId: 'ca_ours' },
-        { id: 'ti_orphan', connectedAccountId: 'ca_ours' },
-        { id: 'ti_elsewhere', connectedAccountId: 'ca_another_install' },
-        { id: 'ti_unattributed', connectedAccountId: null },
+      listSpy = jest.spyOn(app.get(ComposioTriggerProvider), 'listInstances').mockResolvedValue([
+        { id: 'ti_referenced', connectedAccountId: 'ca_ours', pause: null },
+        { id: 'ti_orphan', connectedAccountId: 'ca_ours', pause: null },
+        { id: 'ti_elsewhere', connectedAccountId: 'ca_another_install', pause: null },
+        { id: 'ti_unattributed', connectedAccountId: null, pause: null },
       ]);
     });
     afterEach(() => {
@@ -646,9 +646,11 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
           .spyOn(connections, 'heldComposioAccounts')
           .mockImplementation(() => Promise.resolve(new Set(held.values()))),
         jest
-          .spyOn(composio, 'listActiveInstances')
+          .spyOn(composio, 'listInstances')
           .mockImplementation(() =>
-            Promise.resolve([...held].map(([id, connectedAccountId]) => ({ id, connectedAccountId }))),
+            Promise.resolve(
+              [...held].map(([id, connectedAccountId]) => ({ id, connectedAccountId, pause: null })),
+            ),
           ),
         jest.spyOn(composio, 'createTriggerInstance').mockImplementation(async (_scope, params) => {
           const id = `ti_${params.connectedAccountId}_${String(params.triggerConfig.pipeline)}`;

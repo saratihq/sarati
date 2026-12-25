@@ -26,7 +26,7 @@ const open = async (reader: { node_type: string; parameters: Record<string, unkn
   render(<IrNodeInspector nodeId="read" onClose={() => {}} />);
   return screen.findByRole<HTMLInputElement>("textbox", { name: field });
 };
-const openLoop = (items: string) => open({ node_type: "orchestr:loop", parameters: { items, item_var: "item" } }, "items");
+const openLoop = (items: string) => open({ node_type: "orchestr:loop", parameters: { items, item_var: "item" } }, "Items");
 const problem = () => screen.queryByTestId("loop-items-problem")?.textContent ?? null;
 const saved = (key: string) =>
   (useWorkflow.getState().workflowJson as { nodes: { parameters: Record<string, unknown> }[] }).nodes[1]!.parameters[key];
@@ -133,7 +133,7 @@ describe("a name with a quote in it, picked from the list", () => {
   it("is read with its \\ in a plain text, where a run does so too", async () => {
     const parameters = { body: { type: "LONG_TEXT", label: "Body", required: true } };
     vi.mocked(catalogEntryFor).mockResolvedValue({ type: "x", name: "X", parameters } as unknown as NodeTypeEntry);
-    await open({ node_type: "slack.send", parameters: { body: 'To {{fetch.say \\"hi\\"}}!' } }, "body");
+    await open({ node_type: "slack.send", parameters: { body: 'To {{fetch.say \\"hi\\"}}!' } }, "Body");
     expect(screen.getByTestId("ref-preview").textContent).toBe("→ To !");
   });
 
@@ -148,11 +148,11 @@ describe("a name with a quote in it, picked from the list", () => {
   ])("%s", async (_, type, text, at, kept) => {
     const parameters = { body: { type, label: "Body", required: true } };
     vi.mocked(catalogEntryFor).mockResolvedValue({ type: "x", name: "X", parameters } as unknown as NodeTypeEntry);
-    const opening = open({ node_type: "slack.send", parameters: { body: type === "JSON" ? "" : text } }, "body");
-    await screen.findByRole("textbox", { name: "body" });
-    const fx = screen.queryByRole("button", { name: "Use an expression for body" });
+    const opening = open({ node_type: "slack.send", parameters: { body: type === "JSON" ? "" : text } }, "Body");
+    await screen.findByRole("textbox", { name: "Body" });
+    const fx = screen.queryByRole("button", { name: "Use an expression for Body" });
     if (fx) await userEvent.click(fx);
-    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "body" });
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Body" });
     if (typeof text !== "string") fireEvent.change(field, { target: { value: JSON.stringify(text) } });
     await opening;
     await pickAt(field, at);

@@ -32,6 +32,9 @@ Some steps belong to another one, and a wire from the trigger as well doesn't ch
 loop run only in its rounds, an agent's tools only when the agent calls them, and the steps of an error
 output only after that failure.
 
+With a loop inside another, a wire from the outer loop straight to a step of the inner one isn't
+followed: that step runs only in the inner loop's rounds. Saving warns you about it.
+
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
 
@@ -83,98 +86,65 @@ tools it already used don't run again. A called workflow isn't run again as a wh
 already have sent something: set the retry on its own steps.
 
 For anything more than skip-or-stop, give the step an **error output**: drag from its error port to
-the steps that should handle the failure. The error lane runs *instead of* the normal path, never
-both: steps already running finish, but no other step starts any more, on any branch.
-
-An error lane has steps of its own. A wire from it back to the normal path isn't followed, and one step
-can't handle failures both inside a loop and outside it. An AI Agent in an error lane or a loop can't use
-a step of the flow around it as its tool: give it a copy. Saving warns you about all of these.
+the steps that should handle the failure. They run *instead of* the normal path, never both. Then the
+run goes on: steps beside the failed one run, and a loop goes on with its next item. A run whose
+failures were all handled ends as completed.
 
 Where a step has none of these:
 
-- **Loop** — set the steps inside it to *Continue*, and it goes on with the next item.
+- **Loop** — set the steps inside it to *Continue* or give them an error output, and it goes on with the
+  next item.
 - **An agent's tool** — the agent reads the error and decides what to do next.
 - **Wait for event** — nobody answering in time isn't a failure. The run goes on without an answer.
 
-### What a coming version changes
+### Go on after a failure
 
-Today the run ends once an error lane is done. In a coming version it goes on after that, as after any
-other step. Nothing changes until then, and nothing for a workflow in which only the lane runs after the
-failed step.
-
-Where something does change, publishing tells you the worst of it for each error output, and what to do.
-Repair that, publish again, and you read the next. Whoever runs the instance can
-[list everything at once](/operate/upgrades/#error-outputs-in-a-coming-version). What you change now works
-the same in both versions.
-
-In these drawings "Get price" fails, and "Alert" is on its error output.
-
-**A later step reads what the failed one never gave.** "Log" runs after "Alert", asks for the price and
-fails too, so the run ends as failed:
-
-```
-Get price ────────────────────► Log
-    └── error ──► Alert ─────────┘
-```
-
-Give the reference a fallback: `{{get_price.price ?? "none"}}`. What stands after `??` is used when there
-is no value, and that works today already. Put a space on each side of `??`, and a text in double quotes.
-Or remove the wire from "Alert" to "Log".
-
-**A step that handles the failure no longer does.** "Alert" is inside a loop that "Get price" isn't in, so
-it can't be reached from there, and the run ends as failed:
-
-```
-Get stock ── error ──► Each order ── each ──► Alert
-    └──► Get price ── error ────────────────────┘
-```
-
-The same goes for a step outside the loop the failed one is in, and for an agent's tool. Give "Get price"
-its own copy of "Alert".
-
-**A step beside the failed one runs as well.** Today the failure can cut "Update sheet" off:
-
-```
-Start ──► Get price ── error ──► Alert
-  └─────► Update sheet
-```
-
-If it should run, there is nothing to do. If not, lead a wire from "Get price" to "Update sheet": it then
-runs only when "Get price" succeeded.
-
-**A wire back to the normal path is followed.** It is ignored today:
+Lead a wire from the step that handles the failure back to the normal path:
 
 ```
 Get price ─────────────► Update sheet ──► Send mail
     └── error ──► Alert ───┘
 ```
 
-"Update sheet" and "Send mail" then run after "Alert". If they shouldn't, remove the wire.
+"Update sheet" and "Send mail" then run either way: after "Get price", or after "Alert" when it failed.
+Without the wire from "Alert" they are skipped.
 
-**A loop goes on with its next round.** Today the first failure ends the run, even when it is handled:
+A failed step has no values. If "Update sheet" asks for the price it fails too, unless the reference
+[says what to use instead](/build/data/#when-there-is-no-value): `{{get_price.price ?? "none"}}`. Why the step failed is in
+`{{get_price.error.message}}`.
 
-```
-Each order ── each ──► Get price ── error ──► Alert
-    └── done ──► Send report
-```
-
-The other orders are then worked through, and "Send report" runs. There is nothing to repair.
-
-**A step that handles two failures waits for both.** It runs once, when both steps are done. If one of
-them comes after a long **Wait**, the other's failure is told only then:
+**A step with several wires waits for all of them**, also when nothing fails. Here "Update sheet" runs
+after three days, in every run:
 
 ```
-Start ──► Get price ── error ────────────────────► Alert
-  └─────► Wait 3 days ──► Get stock ── error ────────┘
+Start ──► Get price ────────────────────────────► Update sheet
+  └─────► Wait 3 days ──► Get stock ── error ──► Alert ──┘
 ```
 
-Give each of the two its own copy of "Alert".
+To run it without that wait, lead the wire from "Alert" to a copy of "Update sheet".
+
+In the same way, a step that handles the failures of two others runs once, when both are done. If one of
+them comes after a long **Wait**, the other's failure is told only then. Give each its own copy.
+
+### Where an error output can't lead
+
+Saving warns you about each of these or refuses it, and says what to change. Publishing, restoring or promoting
+a version warns you again about most of them. With some a run ends once any error output of that workflow has handled a
+failure. The warning then says so.
+
+- **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
+  isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
+  the step.
+- **To an agent's tool.** That wire isn't followed either. An AI Agent in a loop, or on an error output,
+  can't use a step of the flow around it as its tool: give it a copy.
+- **Back to the failed step, or to one before it.** Saving mostly refuses this. To try a step again, use
+  *Retry on failure*.
 
 ## Save
 
 The save button names where the version is going: **Save new version** on `main`, **Save to
-&lt;branch&gt;** when you are on a branch, with the header reading *"saves commit to this branch, the
-live workflow is untouched"*.
+&lt;branch&gt;** when you are on a branch, with the header reading *"what you save stays on this branch, and
+what is live doesn't change"*.
 
 If nothing changed, no version is created — Sarati compares the content, not the file.
 

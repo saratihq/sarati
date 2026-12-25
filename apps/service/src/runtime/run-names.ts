@@ -1,5 +1,12 @@
 import { isRecord } from '../common/json-util';
-import { type DagForEachNode, type DagNode, type DagPlan, type DagWhileNode, isScopeStart } from './dag-plan';
+import {
+  type DagForEachNode,
+  type DagNode,
+  type DagPlan,
+  type DagWhileNode,
+  failureOf,
+  isScopeStart,
+} from './dag-plan';
 import { childPlans, planAncestors } from './event-wait';
 import { MAX_PLAN_STEPS } from './plan-size';
 import type { VariableValue } from './variable-rules';
@@ -64,6 +71,10 @@ export function whileRound(round?: number, previous?: unknown): Record<string, u
   return { loopRound: round, loopPrev: previous };
 }
 
+/** Every name a loop may fill in, whichever kind it is. */
+export const namesOfAnyLoop = (itemVar = DEFAULT_ITEM_VAR): string[] =>
+  Object.keys({ ...itemRound(itemVar), ...whileRound() });
+
 /** The names a document's node fills in for the steps inside it: a loop's, by its mode; none for any other. */
 export function namesFilledInBy(node: { node_type: string; parameters?: unknown }): string[] {
   if (node.node_type !== 'orchestr:loop' || !isRecord(node.parameters)) return [];
@@ -124,9 +135,16 @@ export function whyStepFails(plan: DagPlan, id: string): string | null {
 export function neverFinishes(plan: DagPlan): boolean {
   // An error lane can end a run well before it gets there.
   if (hasErrorLane(plan)) return false;
+  const handled = new Set(plan.nodes.flatMap(({ guards }) => guards.map(({ source }) => failureOf(source))));
   const sure = new Set<string>();
+  // Those a failure that is handled may leave out.
+  const cuttable = new Set<string>();
   // A plan lists each step after the ones it follows.
   for (const { id, kind, guards } of plan.nodes) {
+    if (guards.some(({ source }) => handled.has(source) || cuttable.has(source))) {
+      cuttable.add(id);
+      continue;
+    }
     if (guards.length > 0 && !guards.some(({ source }) => sure.has(source))) continue;
     if (id === TRIGGER_NAME && FAILS.has(kind)) return true;
     if (isScopeStart(id) || (kind !== 'if' && kind !== 'switch')) sure.add(id);

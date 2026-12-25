@@ -45,6 +45,10 @@ const COMPOSER_NODE_DESCRIPTIONS: Record<string, string> = {
     'Branch the flow: connect source_port 0 for when the condition holds (then), source_port 1 for when it does not (else). Parameters: left, op (eq|ne|gt|gte|lt|lte|contains|truthy|falsy), right.',
   'orchestr:switch':
     'Route by condition, N ways — If generalized. Wire each case output in order: source_port 0 for case 0, source_port 1 for case 1, …, and source_port cases.length for the default/fallback (taken when no case matches). Cases are evaluated in order and the FIRST match wins. Parameters: cases — an ordered array of conditions, each {left, op (eq|ne|gt|gte|lt|lte|contains|truthy|falsy), right}.',
+  'orchestr:wait_for_duration':
+    'Pause the run for a set time, then carry on — minutes, hours or days. The run parks rather than staying in flight, so a wait of days costs nothing while it sleeps and is not cut short by the maximum run duration. Use it for a follow-up ("chase this in 3 days"), a drip sequence, or a cooling-off period. To wait for a PERSON instead, use the wait-for-event step.',
+  'orchestr:wait_for_event':
+    'Pause the run until an event arrives on the topic (human approval, external callback) or the timeout passes.',
   'orchestr:code':
     "Run a code snippet in a secure sandbox to transform the run data — for logic the catalog actions can't express (reshaping, math, string work, filtering). The snippet is an (async) function body that receives the run so far as `steps` (what each prior node returned, keyed by its id: `steps.<nodeId>.<field>`, the path a {{<nodeId>.<field>}} reference takes; only an output that has a `body`, as an HTTP request's does, is read through `.body`) plus a `trigger` alias, may `await`, and returns a value that becomes this node's output. No network/filesystem/host access; 5s + 128MB bounds. " +
     `Parameters: language (${CODE_LANGUAGE_CHOICES}, default "${DEFAULT_CODE_LANGUAGE}"), code (the snippet).`,

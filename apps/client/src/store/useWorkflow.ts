@@ -59,7 +59,10 @@ export type SaveOutcome =
   | { kind: "left" };
 
 /** How opening a workflow in the editor went; `gone` when it doesn't exist for this account, not when it just couldn't be loaded. */
-export type EditOpening = { kind: "open"; versions: api.WorkflowVersionSummary[] } | { kind: "failed"; gone: boolean };
+export type EditOpening =
+  | { kind: "open"; versions: api.WorkflowVersionSummary[] }
+  /** `retry` when asking again may open it. */
+  | { kind: "failed"; gone: boolean; reason: string; retry: boolean };
 
 /** The head-moved-under-us facts a 409 `branch_moved` carries. */
 export interface BranchMovedState {
@@ -69,6 +72,8 @@ export interface BranchMovedState {
   currentHeadVersionNumber: number;
   /** The stale base we tried to commit against (echoed by the service). */
   baseVersionId: string | null;
+  /** The older version that was being saved as it is: it has no edits to rebase, only a head to know about first. */
+  bringingBack?: { version: number; headBy: string | null; headMessage: string | null };
 }
 
 interface WorkflowState {
@@ -211,7 +216,7 @@ interface WorkflowState {
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
   branchMoved: BranchMovedState | null;
   /** Three-way-merge our edits onto the moved-on head, then re-commit against the fresh base. */
-  rebaseOntoHead: () => Promise<SaveOutcome>;
+  rebaseOntoHead: (message?: string) => Promise<SaveOutcome>;
   /** Drop local edits and load the current head as the clean baseline. */
   discardAndLoadHead: () => Promise<void>;
   /** Close the branch-moved dialog without resolving (keeps local edits intact). */
@@ -438,15 +443,12 @@ function keepPlaces(positions: NodePositions): void {
 // Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
 let editSession = 0;
 
-const NOT_OPENED: EditOpening = { kind: "failed", gone: false };
+const cantOpen = (reason: string): EditOpening => ({ kind: "failed", gone: false, reason, retry: false });
+const SUPERSEDED = cantOpen("Another workflow was opened.");
 
 const reasonOf = (e: unknown, otherwise: string): string => (e instanceof Error ? e.message : otherwise);
 
 const endedSession = (e: unknown): boolean => e instanceof api.ApiError && e.status === 401 && readLocalSession() === null;
-
-// The service's own words: a proxy with no service behind it answers 404 too, and that workflow is not gone.
-const isGone = (e: unknown, workflowId: string): boolean =>
-  e instanceof api.ApiError && e.status === 404 && e.message === `Workflow ${workflowId} not found`;
 
 const SIGNED_OUT_WITH_DRAFT = {
   kept: ". Your draft is kept on this device — sign in to go on from it.",
@@ -849,7 +851,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
               ? { items: "", item_var: "item" }
               : entry.type === "orchestr:code"
                 ? // A runnable starter, so the node isn't dropped with a blank required field; no language is the default one.
-                  { code: "// steps holds earlier outputs, trigger the firing event\nreturn steps;" }
+                  { code: "// steps holds what earlier steps gave, trigger what started the run\nreturn steps;" }
                 : // Seed schema-declared defaults, so a new action isn't dropped with an empty required field.
                   defaultParamsFromSchema(entry.parameters);
     const node = {
@@ -1121,12 +1123,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   },
 
   saveDeployedEdits: async (message?: string) => {
-    const { workflowId, workflowJson, editBranch, lastGeneratedJson, baseVersionId } = get();
+    const { workflowId, workflowJson, editBranch, lastGeneratedJson, baseVersionId, editFromVersion } = get();
     if (!workflowId || !workflowJson) {
       return { kind: "failed", message: "This workflow isn't saved on Sarati yet." };
     }
-    // A no-op save is the caller's to report; it never toasts.
-    if (!dirtyAgainst(workflowJson, lastGeneratedJson)) {
+    const untouched = !dirtyAgainst(workflowJson, lastGeneratedJson);
+    // A no-op save is the caller's to report; it never toasts. An older version saved as it is may differ from the head: the service tells.
+    if (untouched && editFromVersion === null) {
       set({ dirty: false });
       return { kind: "unchanged", matches: null, branch: editBranch };
     }
@@ -1143,20 +1146,19 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     });
     set({ isLoading: true, error: null });
 
+    const bringingBack = untouched ? editFromVersion : null;
+    // A head that advanced past this 409s rather than forking or clobbering.
+    const onto = { branch: editBranch, base_version_id: baseVersionId ?? undefined };
     let version: api.WorkflowVersionSummary;
     try {
-      version = await api.commitVersion(workflowId, {
-        workflow_json: workflowJson,
-        branch: editBranch,
-        // A head that advanced past this 409s rather than forking or clobbering.
-        base_version_id: baseVersionId ?? undefined,
-        // The user's words win, then continue-from provenance; otherwise no message at all.
-        commit_message:
-          message?.trim() ||
-          (get().editFromVersion
-            ? `Continued from v${get().editFromVersion}`
-            : undefined),
-      });
+      // The user's words win, then continue-from provenance; otherwise no message at all.
+      version = bringingBack
+        ? await api.rollbackVersion(workflowId, bringingBack, { ...onto, commit_message: message?.trim() || `Back to v${bringingBack}` })
+        : await api.commitVersion(workflowId, {
+            ...onto,
+            workflow_json: workflowJson,
+            commit_message: message?.trim() || (editFromVersion ? `Continued from v${editFromVersion}` : undefined),
+          });
     } catch (e) {
       const moved = api.asBranchMoved(e);
       const reason = reasonOf(e, "The save didn't go through.");
@@ -1171,18 +1173,22 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
             currentHeadVersionId: moved.current_head_version_id,
             currentHeadVersionNumber: moved.current_head_version_number,
             baseVersionId: moved.base_version_id,
+            // An edit made while it ran is one to rebase.
+            ...(bringingBack && !get().dirty
+              ? { bringingBack: { version: bringingBack, headBy: moved.current_head_author ?? null, headMessage: moved.current_head_message ?? null } }
+              : {}),
           },
         });
         return { kind: "moved" };
       }
-      said.keep(sayNotSaved("Couldn't save your edits", reason, own, e));
+      said.keep(sayNotSaved(bringingBack ? `Couldn't save v${bringingBack} as the newest` : "Couldn't save your edits", reason, own, e));
       return { kind: "failed", message: reason };
     } finally {
       unfollow();
     }
 
-    // A save that found nothing new kept the head's own layout; any other stored the one it was sent.
-    const moved = irGraph.movedSince(version.no_changes ? version.workflow_json : workflowJson, shown);
+    // One that found nothing new kept the head's own layout, an older version came back with its own; any other stored the one it was sent.
+    const moved = irGraph.movedSince(version.no_changes || bringingBack ? version.workflow_json : workflowJson, shown);
     if (Object.keys(moved).length > 0) queueLayoutPatch(workflowId, editBranch, moved);
 
     if (left()) {
@@ -1213,21 +1219,26 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     if (!onMain) {
       toast.success(
         `${saved} on "${editBranch}"`,
-        "Committed to this branch — merge into main when it's ready to release.",
+        "It stays on this branch until you merge it into main",
       );
     } else {
       toast.success(
         `${saved} on Sarati`,
-        "Saved as the latest version — Publish it to make it live",
+        "It goes live once it is published on the Overview page",
       );
     }
     if (left()) return { kind: "left" };
     return { kind: "committed", versionNumber: version.version_number, branch: editBranch };
   },
 
-  dismissBranchMoved: () => set({ branchMoved: null }),
+  // Who stays on an older version has read what was saved meanwhile, so saving it again goes on top of that.
+  dismissBranchMoved: () =>
+    set(({ branchMoved, baseVersionId }) => ({
+      branchMoved: null,
+      baseVersionId: branchMoved?.bringingBack ? branchMoved.currentHeadVersionId : baseVersionId,
+    })),
 
-  rebaseOntoHead: async () => {
+  rebaseOntoHead: async (message?: string) => {
     const { workflowId, editBranch, branchMoved, workflowJson, lastGeneratedJson } =
       get();
     if (!workflowId || !branchMoved || !workflowJson) {
@@ -1275,7 +1286,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       );
     }
     // Re-commit against the fresh base; a no-op just clears dirty, a real diff mints the next version.
-    const outcome = await get().saveDeployedEdits();
+    const outcome = await get().saveDeployedEdits(message);
     // The baseline is now the head, so a canvas equal to it is that version.
     return outcome.kind === "unchanged" && outcome.matches === null
       ? { ...outcome, matches: head.version_number }
@@ -1286,7 +1297,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const { workflowId, editBranch, branchMoved } = get();
     if (!workflowId || !branchMoved) return;
     // loadForEdit clears branchMoved only on success, so a failed reload leaves the dialog up to retry.
-    await get().loadForEdit(workflowId, editBranch);
+    const opening = await get().loadForEdit(workflowId, editBranch);
+    if (opening.kind === "failed" && opening !== SUPERSEDED) toast.error("Couldn't open the latest version", opening.reason);
   },
 
   loadForEdit: async (
@@ -1302,39 +1314,27 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         api.getWorkflow(workflowId),
         api.listVersions(workflowId, branch),
       ]);
-      if (session !== editSession) return NOT_OPENED;
+      if (session !== editSession) return SUPERSEDED;
 
       const versions = versionsResp.versions ?? [];
       if (versions.length === 0) {
         set({ isLoading: false });
-        toast.error(
-          "Nothing to edit yet",
-          `This workflow has no committed version on "${branch}".`,
-        );
-        return NOT_OPENED;
+        return cantOpen(`It has no saved version on "${branch}" yet.`);
       }
       // Base edits on the branch HEAD; an explicit fromVersion bases the CONTENT on that old version
       // instead, but Save still appends a new head so history is never rewritten.
       const newest = newestVersion(versions);
       const head = fromVersion
-        ? versions.find((v) => v.version_number === fromVersion)
+        ? versions.find((v) => v.version_number === fromVersion && !v.is_fork_point)
         : newest;
       if (!head) {
         set({ isLoading: false });
-        toast.error(
-          "Version not found",
-          `v${fromVersion} doesn't exist on "${branch}".`,
-        );
-        return NOT_OPENED;
+        return cantOpen(`v${fromVersion} doesn't exist on "${branch}".`);
       }
       const wfJson = head.workflow_json ?? null;
       if (!wfJson || !Array.isArray((wfJson as { nodes?: unknown[] }).nodes)) {
         set({ isLoading: false });
-        toast.error(
-          "Couldn't open the editor",
-          "This version has no editable graph.",
-        );
-        return NOT_OPENED;
+        return cantOpen("This version holds no steps the editor can show.");
       }
 
       set({
@@ -1367,18 +1367,23 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       primeHistoryBaseline(wfJson);
       return { kind: "open", versions };
     } catch (e) {
-      if (session !== editSession) return NOT_OPENED;
+      if (session !== editSession) return SUPERSEDED;
       set({ isLoading: false });
-      toast.error(
-        "Couldn't open the editor",
-        e instanceof Error ? e.message : undefined,
-      );
-      return { kind: "failed", gone: isGone(e, workflowId) };
+      const gone = api.isWorkflowGone(e, workflowId);
+      const reason = gone ? "It may have been deleted, or you don't have access." : reasonOf(e, "Something went wrong.");
+      return { kind: "failed", gone, reason, retry: !gone };
     }
   },
 
   resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => {
-    if (base) set({ baseVersionId: base.versionId, lastGeneratedJson: base.ir });
+    if (base) {
+      set(({ lastGeneratedJson, editFromVersion }) => ({
+        baseVersionId: base.versionId,
+        lastGeneratedJson: base.ir,
+        // On another document, such as the head after a rebase, it is no longer that older version.
+        editFromVersion: dirtyAgainst(base.ir, lastGeneratedJson) ? null : editFromVersion,
+      }));
+    }
     set({
       workflowJson: ir,
       workflowIr: irGraph.isIrDocument(ir) ? ir : null,

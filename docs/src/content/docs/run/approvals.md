@@ -94,9 +94,10 @@ curl -X POST http://localhost:8080/api/runs/<run-id>/events \
 ```
 
 In the request, `step_key` names the wait: the `step_key` of its entry in `GET /api/runs/waiting`,
-which is also the name the inbox shows on its row. A wait inside a loop or a branch runs under a
-longer key than its node, such as `loop#0/approval`, and one in an error lane under the step that
-failed into it, such as `charge#error/approval`. The reply's `step_key` names the wait the event
+which is also the name the inbox shows on its row. A wait inside a loop runs under a longer key than
+its node, such as `loop#0/approval`. So does one after an error output
+[where the run ends with it](/build/canvas/#where-an-error-output-cant-lead), such as
+`charge#error/approval`. The reply's `step_key` names the wait the event
 answered, and is `null` for an entry with no `step_key`.
 
 Leave `step_key` out and the event answers the oldest wait on that topic that is still undecided and

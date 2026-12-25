@@ -86,7 +86,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     const depth = ctx.depth + 1;
     if (depth > MAX_SUB_WORKFLOW_DEPTH) {
       throw new DomainError(
-        `Maximum sub-workflow call depth (${MAX_SUB_WORKFLOW_DEPTH}) exceeded — workflows are nested too deep (a call chain or cycle). Simplify the chain.`,
+        `Workflows may call each other ${MAX_SUB_WORKFLOW_DEPTH} deep at most, and this call goes past that: the chain is too long, or it runs in a circle. Make it shorter.`,
       );
     }
     // The BREADTH guard is charged by the agent path before it gets here; the counter
@@ -98,7 +98,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     const versionId = await this.envPointers.resolveVersionIdForCaller(em, wf, ctx.environmentId);
     if (!versionId) {
       throw new DomainError(
-        `Sub-workflow "${wf.name}" has no live version in the "${ctx.environment ?? 'production'}" environment — promote it there first.`,
+        `Workflow "${wf.name}" has no live version in the "${ctx.environment ?? 'production'}" environment — promote it there first.`,
       );
     }
     const { ir, plan } = await this.versions.forceFetch(versionId, { context: wf });
@@ -154,7 +154,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       where: { id: versionId },
     });
     const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
-    if (!ir) throw new DomainError(`Sub-workflow "${wf.name}" has no runnable version document.`);
+    if (!ir) throw new DomainError(`Workflow "${wf.name}" has no version that can run.`);
     assertCallable(wf, ir);
 
     // Compile with the self-ref guard armed on the SUB-workflow's own id — the run-time
@@ -170,7 +170,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     // human: a `wait_for_event` has no waiter to resume and would hang to timeout. Reject up front.
     if (pausesForEvent(plan)) {
       throw new DomainError(
-        `Sub-workflow "${wf.name}" can't be called from another workflow — it pauses for human input (a "wait for event" step), which the calling step can't resume. Remove the wait, or call it another way.`,
+        `Workflow "${wf.name}" can't be called from another workflow: it waits for a person at a "Wait for event" step, which the calling step can't do. Remove that step, or start the workflow another way.`,
       );
     }
     return { ir, plan };
@@ -185,7 +185,9 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     workflowId: string,
     ctx: SubWorkflowContext,
   ): Promise<WorkflowEntity> {
-    const notFound = new DomainError(`Sub-workflow "${workflowId}" not found or not accessible.`);
+    const notFound = new DomainError(
+      `Workflow "${workflowId}" was not found, or you don't have access to it.`,
+    );
     const id = typeof workflowId === 'string' ? workflowId.trim() : '';
     if (!isIdShape(id)) throw notFound;
     const wf = await em.findOne(WorkflowEntity, { where: { id } });
@@ -210,13 +212,13 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
 function assertCallable(wf: WorkflowEntity, ir: WorkflowIR): void {
   if (contractOfDocument(ir, wf.name)) return;
   throw new DomainError(
-    `Sub-workflow "${wf.name}" doesn't declare itself callable, so it can't be called from another workflow. ` +
+    `Workflow "${wf.name}" can't be called from another workflow yet. ` +
       'Open it, set its trigger to "Called by another workflow", and give it a name and description.',
   );
 }
 
 function cannotRun(wf: WorkflowEntity, err: unknown): DomainError {
-  return new DomainError(`Sub-workflow "${wf.name}" can't run: ${errorMessage(err)}`);
+  return new DomainError(`Workflow "${wf.name}" can't run: ${errorMessage(err)}`);
 }
 
 /**

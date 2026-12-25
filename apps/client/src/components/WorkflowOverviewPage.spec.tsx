@@ -25,7 +25,9 @@ vi.mock("@/components/ActivityFeed", () => ({
 }));
 vi.mock("@/components/BranchSelector", () => ({ default: () => null }));
 vi.mock("@/components/ConnectionHealthBanner", () => ({ default: () => null }));
-vi.mock("@/components/EnvironmentsRail", () => ({ default: () => null }));
+vi.mock("@/components/EnvironmentsRail", () => ({
+  default: ({ onRetry }: { onRetry: () => void }) => <button onClick={onRetry}>Retry what runs</button>,
+}));
 vi.mock("@/components/TriggerActivationCard", () => ({ default: () => null }));
 vi.mock("@/components/DiffView", () => ({ default: () => null }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -83,6 +85,18 @@ describe("WorkflowOverviewPage: publishing by keyboard", () => {
     expect(document.body).not.toHaveFocus();
     expect(screen.getByText("Activity").closest("[tabindex]")).toHaveFocus();
   });
+});
+
+it("gets Publish and the trigger's state back with the Retry for what runs, which failed with it", async () => {
+  vi.mocked(api.getWorkflow).mockRejectedValueOnce(new Error("offline"));
+  vi.mocked(api.listTriggerActivations).mockClear().mockRejectedValueOnce(new Error("offline"));
+  render(<WorkflowOverviewPage />);
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: "Publish v2" })).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Retry what runs" }));
+  expect(await screen.findByRole("button", { name: "Publish v2" })).toBeInTheDocument();
+  expect(api.listTriggerActivations).toHaveBeenCalledTimes(2);
 });
 
 it("says on a branch's page that Publish is about main", async () => {

@@ -44,6 +44,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listVersions: vi.fn(),
   listBranches: vi.fn(),
   commitVersion: vi.fn(),
+  rollbackVersion: vi.fn(),
   composeMerge: vi.fn(),
   listNodeTypes: vi.fn(),
   runAsAccounts: vi.fn(),
@@ -138,6 +139,47 @@ describe("WorkflowEditPage opened by a new workflow's first Save", () => {
     rerender(<WorkflowEditPage />);
     expect(document.body).toHaveFocus();
     await waitFor(() => expect(api.runAsAccounts).toHaveBeenCalled());
+  });
+});
+
+describe("WorkflowEditPage when the workflow doesn't open", () => {
+  const nothingClaimed = () => {
+    expect(screen.queryByText(/Editing|Continuing from|is protected/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Saving…")).not.toBeInTheDocument();
+  };
+
+  it("claims nothing about it while it opens", async () => {
+    const opening = Promise.withResolvers<Awaited<ReturnType<typeof api.getWorkflow>>>();
+    vi.mocked(api.getWorkflow).mockReturnValueOnce(opening.promise);
+    render(<WorkflowEditPage />);
+    expect(screen.getByText("Opening the editor…")).toBeInTheDocument();
+    nothingClaimed();
+    await act(async () => opening.resolve({ name: "Report", live_version: 1 } as Awaited<ReturnType<typeof api.getWorkflow>>));
+    expect(await screen.findByText(/^Editing main/)).toBeInTheDocument();
+  });
+
+  it("says why, and Retry opens it once the service is back, with the focus on Save", async () => {
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(new Error("Can't reach the Sarati server.")).mockRejectedValueOnce(new Error("Still away."));
+    render(<WorkflowEditPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't open this workflow for editingCan't reach the Sarati server.");
+    nothingClaimed();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Still away.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/^Editing main/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save new version" })).toHaveFocus();
+  });
+
+  it("leads to all workflows when it is gone, and offers no Retry", async () => {
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(new api.ApiError("Workflow wf-1 not found", 404));
+    render(<WorkflowEditPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workflow not foundIt may have been deleted, or you don't have access.");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "All workflows" }));
+    expect(push).toHaveBeenCalledWith("/");
   });
 });
 
@@ -263,7 +305,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
   it("says in the header which version already holds the canvas, until the next edit", async () => {
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     editRecipient();
     vi.mocked(api.commitVersion).mockResolvedValue({
       id: "v1",
@@ -282,7 +324,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
   it("says so after a rebase that lands on what the moved-on head already holds", async () => {
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     editRecipient();
     const mine = useWorkflow.getState().workflowJson!;
     act(() =>
@@ -307,10 +349,66 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 });
 
 describe("WorkflowEditPage when the branch moved on while you edited", () => {
+  /** An edit and its message, saved after the branch moved on to v2, which holds the same steps as v1. */
+  const saveOverMoved = async (user: ReturnType<typeof userEvent.setup>) => {
+    render(<WorkflowEditPage />);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    const mine = useWorkflow.getState().workflowJson!;
+    vi.mocked(api.commitVersion).mockRejectedValueOnce(
+      new api.ApiError("moved", 409, "branch_moved", {
+        code: "branch_moved",
+        current_head_version_id: "v2",
+        current_head_version_number: 2,
+        base_version_id: "v1",
+      }),
+    );
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v1", version_number: 1, workflow_json: head },
+        { id: "v2", version_number: 2, workflow_json: head },
+      ],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    vi.mocked(api.composeMerge).mockResolvedValue({ merged: mine, conflicts: [] });
+    await user.type(screen.getByPlaceholderText(/What changed\?/), "New recipient");
+    await user.click(screen.getByRole("button", { name: /Save new version/ }));
+    return screen.findByRole("button", { name: "Rebase onto latest" });
+  };
+  const messagesSent = () => vi.mocked(api.commitVersion).mock.calls.map((call) => JSON.stringify(call).includes("New recipient"));
+
+  it("saves with what was typed about it after a rebase, and empties the box", async () => {
+    const user = userEvent.setup();
+    const rebase = await saveOverMoved(user);
+    vi.mocked(api.commitVersion).mockResolvedValueOnce({
+      id: "v3",
+      version_number: 3,
+    } as unknown as Awaited<ReturnType<typeof api.commitVersion>>);
+
+    await user.click(rebase);
+
+    await waitFor(() => expect(messagesSent()).toEqual([true, true]));
+    await waitFor(() => expect(useWorkflow.getState().dirty).toBe(false));
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "later@example.test" } }));
+    expect(await screen.findByPlaceholderText(/What changed\?/)).toHaveValue("");
+  });
+
+  it("keeps what was typed when the save after the rebase fails, or the person stays with their edits", async () => {
+    const user = userEvent.setup();
+    const rebase = await saveOverMoved(user);
+    vi.mocked(api.commitVersion).mockRejectedValueOnce(new api.ApiError("down", 503));
+
+    await user.click(rebase);
+
+    await waitFor(() => expect(messagesSent()).toEqual([true, true]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Rebase onto latest" })).not.toBeInTheDocument());
+    expect(screen.getByPlaceholderText(/What changed\?/)).toHaveValue("New recipient");
+  });
+
   it("keeps focus on Save while it saves, so leaving the dialog with Escape gives it back there", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const saving = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
     vi.mocked(api.commitVersion).mockReturnValue(saving.promise);
@@ -347,7 +445,7 @@ describe("WorkflowEditPage when the branch moved on while you edited", () => {
   it.each(["Rebase onto latest", "Discard my changes"])("gives focus back to Save, held with nothing to save, once %s settles it", async (choice) => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const mine = useWorkflow.getState().workflowJson!;
     vi.mocked(api.commitVersion)
@@ -380,7 +478,7 @@ describe("WorkflowEditPage once a save goes through", () => {
   it("keeps focus on Save, held now there is nothing to save", async () => {
     const user = userEvent.setup();
     render(<WorkflowEditPage />);
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as Awaited<
       ReturnType<typeof api.commitVersion>
@@ -448,7 +546,7 @@ describe("WorkflowEditPage that can't open its workflow", () => {
     vi.mocked(api.getWorkflow).mockRejectedValue(refusal);
     render(<WorkflowEditPage />);
 
-    await screen.findByText(/open this workflow for editing/);
+    await screen.findByRole("alert");
     expect([...slots, "wf-2"].map((slot) => loadDrafts("user-1", slot).length)).toEqual([left, left, left, 1]);
   });
 });
@@ -545,7 +643,7 @@ describe("WorkflowEditPage in a browser with no room for a draft", () => {
 describe("WorkflowEditPage left while it saves", () => {
   const leaveWhileSaving = async (leave = () => userEvent.click(screen.getByRole("button", { name: "Back to workflow" }))) => {
     const { unmount } = render(<WorkflowEditPage />);
-    await screen.findByRole("button", { name: /Save new version/ });
+    await screen.findByRole("button", { name: /^Save / });
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
     vi.mocked(api.commitVersion).mockReturnValue(answer.promise);
@@ -613,6 +711,12 @@ describe("WorkflowEditPage from an older version", () => {
     search = "?v=1";
   });
 
+  const savedAs = (version_number: number, extras = {}) =>
+    vi.mocked(api.rollbackVersion).mockResolvedValueOnce({ id: `v${version_number}`, version_number, workflow_json: docOf("first@example.test"), ...extras } as Awaited<
+      ReturnType<typeof api.rollbackVersion>
+    >);
+  const rollbacks = () => vi.mocked(api.rollbackVersion).mock.calls;
+
   const saveAnEdit = async () => {
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     vi.mocked(api.commitVersion).mockResolvedValue({ id: "v3", version_number: 3 } as Awaited<
@@ -626,11 +730,201 @@ describe("WorkflowEditPage from an older version", () => {
     render(<WorkflowEditPage />);
     await waitFor(() => expect(recipient()).toBe("first@example.test"));
     await saveAnEdit();
-    await screen.findByText(/^Editing main · v\d+ stays live until you publish what you save$/);
+    await screen.findByText(/^Editing main · v\d+ stays live until a newer version is published on the Overview page$/);
 
     expect(recipient()).toBe("new@example.test");
     expect(api.listVersions).toHaveBeenCalledTimes(1);
     expect(["wf-1", "wf-1#v1"].flatMap((slot) => loadDrafts("user-1", slot))).toEqual([]);
+  });
+
+  it("can be brought back as it is", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    savedAs(3);
+    const save = screen.getByRole("button", { name: "Save v1 as the newest" });
+    expect(save).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(save);
+    await waitFor(() => expect(search).toBe(""));
+
+    expect(save).toHaveTextContent("Save new version");
+    expect(rollbacks()).toEqual([["wf-1", 1, { branch: "main", base_version_id: "v2", commit_message: "Back to v1" }]]);
+    expect(api.commitVersion).not.toHaveBeenCalled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("is brought back with the message written for it, on its branch", async () => {
+    search = "?v=1&branch=lane";
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    savedAs(3);
+    await userEvent.type(screen.getByRole("textbox", { name: "Version comment" }), " The totals were wrong ");
+    await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+
+    await waitFor(() => expect(search).toBe("?branch=lane"));
+    expect(rollbacks()).toEqual([["wf-1", 1, { branch: "lane", base_version_id: "v2", commit_message: "The totals were wrong" }]]);
+  });
+
+  it("can be brought back on a protected branch, until it is edited", async () => {
+    branchIsProtected(true);
+    render(<WorkflowEditPage />);
+    expect(await screen.findByText("main is protected · v1 can be saved as the newest, unchanged")).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save v1 as the newest" });
+    expect(save).not.toHaveAttribute("title");
+
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    expect(save).toHaveTextContent("Save new version");
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveAttribute("title", "main is protected — changes come in through a review");
+    expect(screen.getByText("main is protected · start a branch and open a review to change it")).toBeInTheDocument();
+    await userEvent.click(save);
+    expect(api.commitVersion).not.toHaveBeenCalled();
+
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "first@example.test" } }));
+    savedAs(3);
+    await userEvent.click(save);
+    await waitFor(() => expect(search).toBe(""));
+    expect(rollbacks()).toHaveLength(1);
+    expect(screen.getByText("main is protected · start a branch and open a review to change it")).toBeInTheDocument();
+    expect(save).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("can be brought back with a field empty that is required by now", async () => {
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v1", version_number: 1, workflow_json: docOf("") },
+        { id: "v2", version_number: 2, workflow_json: docOf("second@example.test") },
+      ],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe(""));
+    await waitFor(() => expect(api.runAsAccounts).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: /^Fill in to save/ })).not.toBeInTheDocument();
+    savedAs(3);
+    await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+
+    await waitFor(() => expect(search).toBe(""));
+    expect(rollbacks()).toHaveLength(1);
+  });
+
+  it("says why when it couldn't be brought back, and can be tried again", async () => {
+    const said = vi.spyOn(toast, "error");
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    vi.mocked(api.rollbackVersion).mockRejectedValueOnce(new Error("Couldn't reach Sarati."));
+    const save = screen.getByRole("button", { name: "Save v1 as the newest" });
+    const words = screen.getByRole("textbox", { name: "Version comment" });
+    await userEvent.type(words, "Wrong totals");
+    await userEvent.click(save);
+
+    await waitFor(() => expect(said).toHaveBeenCalledWith("Couldn't save v1 as the newest", "Couldn't reach Sarati."));
+    expect(search).toBe("?v=1");
+    expect(words).toHaveValue("Wrong totals");
+    expect(save).not.toHaveAttribute("aria-disabled");
+  });
+
+  describe("when somebody saved first", () => {
+    const moved = (author: string | null = "Omar Haddad", message: string | null = "Faster totals") =>
+      new api.ApiError("moved", 409, "branch_moved", {
+        code: "branch_moved",
+        current_head_version_id: "v3",
+        current_head_version_number: 3,
+        base_version_id: "v2",
+        current_head_author: author,
+        current_head_message: message,
+      });
+    const bringBack = async (refusal = moved()) => {
+      render(<WorkflowEditPage />);
+      await waitFor(() => expect(recipient()).toBe("first@example.test"));
+      vi.mocked(api.rollbackVersion).mockRejectedValueOnce(refusal);
+      await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+      return screen.findByRole("alertdialog", { name: "This branch moved on" });
+    };
+
+    it("says who saved what and offers no rebase; saved again from there, it goes on top of that", async () => {
+      const dialog = await bringBack();
+      expect(dialog).toHaveTextContent("Omar Haddad saved v3 (“Faster totals”) after you opened v1, so v1 isn't saved yet.");
+      expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Stay on v1", "Open v3"]);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Stay on v1" }));
+      expect(rollbacks()).toHaveLength(1);
+      expect(search).toBe("?v=1");
+
+      savedAs(4);
+      await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+      await waitFor(() => expect(search).toBe(""));
+      expect(rollbacks().map(([, , sent]) => sent.base_version_id)).toEqual(["v2", "v3"]);
+      expect(recipient()).toBe("first@example.test");
+    });
+
+    it("names nobody and quotes nothing it wasn't told", async () => {
+      expect(await bringBack(moved(null, null))).toHaveTextContent("Someone saved v3 after you opened v1, so v1 isn't saved yet.");
+    });
+
+    it("opens what they saved, as the branch's newest", async () => {
+      const dialog = await bringBack();
+      vi.mocked(api.listVersions).mockResolvedValue({
+        workflow_id: "wf-1",
+        versions: [{ id: "v3", version_number: 3, workflow_json: docOf("third@example.test") }],
+      } as Awaited<ReturnType<typeof api.listVersions>>);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Open v3" }));
+
+      await waitFor(() => expect(search).toBe(""));
+      expect(recipient()).toBe("third@example.test");
+      expect(screen.getByRole("button", { name: "Save new version" })).toHaveAttribute("aria-disabled", "true");
+      expect(rollbacks()).toHaveLength(1);
+    });
+
+    it("says why when that can't be opened, and stays", async () => {
+      const said = vi.spyOn(toast, "error");
+      const dialog = await bringBack();
+      vi.mocked(api.listVersions).mockRejectedValueOnce(new Error("Couldn't reach Sarati."));
+      await userEvent.click(within(dialog).getByRole("button", { name: "Open v3" }));
+
+      await waitFor(() => expect(said).toHaveBeenCalledWith("Couldn't open the latest version", "Couldn't reach Sarati."));
+      expect(within(dialog).getByRole("button", { name: "Open v3" })).toHaveFocus();
+      expect(recipient()).toBe("first@example.test");
+    });
+
+    it("offers the rebase for an edit made while it ran", async () => {
+      render(<WorkflowEditPage />);
+      await waitFor(() => expect(recipient()).toBe("first@example.test"));
+      const answer = Promise.withResolvers<never>();
+      vi.mocked(api.rollbackVersion).mockReturnValueOnce(answer.promise);
+      await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+      act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "later@example.test" } }));
+      await act(async () => answer.reject(moved()));
+
+      expect(screen.getByRole("button", { name: "Rebase onto latest" })).toBeInTheDocument();
+    });
+
+    it("never brings it back after a rebase that ends on what they saved", async () => {
+      render(<WorkflowEditPage />);
+      await waitFor(() => expect(recipient()).toBe("first@example.test"));
+      act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "third@example.test" } }));
+      vi.mocked(api.commitVersion).mockRejectedValueOnce(moved());
+      await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+      const theirs = docOf("third@example.test");
+      vi.mocked(api.listVersions).mockResolvedValue({
+        workflow_id: "wf-1",
+        versions: [{ id: "v3", version_number: 3, workflow_json: theirs }],
+      } as Awaited<ReturnType<typeof api.listVersions>>);
+      vi.mocked(api.composeMerge).mockResolvedValue({ merged: theirs, conflicts: [] });
+      await userEvent.click(await screen.findByRole("button", { name: "Rebase onto latest" }));
+
+      expect(await screen.findByText("Already saved as v3")).toBeInTheDocument();
+      expect(api.rollbackVersion).not.toHaveBeenCalled();
+      expect(search).toBe("");
+      expect(screen.getByRole("button", { name: "Save new version" })).toHaveAttribute("aria-disabled", "true");
+    });
+  });
+
+  it("says so when the branch holds the same already", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    savedAs(2, { no_changes: true });
+    await userEvent.click(screen.getByRole("button", { name: "Save v1 as the newest" }));
+
+    expect(await screen.findByText("Already saved as v2")).toBeInTheDocument();
   });
 
   it("opens that older version again when asked to after the save", async () => {
@@ -701,7 +995,7 @@ describe("WorkflowEditPage on a workflow never published", () => {
     render(<WorkflowEditPage />);
 
     expect(
-      await screen.findByText("Editing a draft · saves commit a new version, and it runs on its own once published"),
+      await screen.findByText("Editing a draft · saving makes a new version, which runs on its own once published"),
     ).toBeInTheDocument();
   });
 });

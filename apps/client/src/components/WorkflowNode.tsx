@@ -19,7 +19,7 @@ type DiffStatus = "unchanged" | "added" | "removed" | "modified-old" | "modified
 export type ErrorOutput = "open" | "leftover";
 
 const ERROR_OUTPUT_TITLES: Record<ErrorOutput, string> = {
-  open: "on failure — runs this branch when the step errors, skipping the main flow",
+  open: "on failure — runs the steps wired here instead of the next ones",
   leftover: "this step has no error output — remove the wire to save",
 };
 
@@ -342,7 +342,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
             isConnectable={connectable ?? false}
           />
         )}
-        {/* Error output — a wire from here runs when this step fails, skipping the main flow. */}
+        {/* Error output — what is wired here runs when this step fails, instead of its next steps. */}
         {errorOutput && (
           <Handle
             id="err"

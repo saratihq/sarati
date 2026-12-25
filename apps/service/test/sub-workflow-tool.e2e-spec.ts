@@ -480,7 +480,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
 
     const step = toolStep(result);
     expect(step?.output).toMatchObject({
-      error: { message: expect.stringMatching(/maximum sub-workflow call depth/i) },
+      error: { message: expect.stringMatching(/deep at most, and this call goes past that/) },
     });
     // The run still COMPLETED — the model got the error and answered.
     expect(typeof (result.outputs.agent as AgentResult).text).toBe('string');
@@ -490,19 +490,19 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     // (e1) a workflow id that does not exist.
     const missing = await runParent(randomUUID());
     expect(toolStep(missing)?.output).toMatchObject({
-      error: { message: expect.stringMatching(/not found or not accessible/i) },
+      error: { message: expect.stringMatching(/was not found, or you don't have access to it/) },
     });
 
     // (e2) a workflow in another org, owned by another user — indistinguishable from missing.
     const cross = await runParent(crossOrgWfId);
     expect(toolStep(cross)?.output).toMatchObject({
-      error: { message: expect.stringMatching(/not found or not accessible/i) },
+      error: { message: expect.stringMatching(/was not found, or you don't have access to it/) },
     });
 
     // (e4) a workflow the caller created, in an org they are no longer in — creating it grants nothing there.
     const leftBehind = await runParent(leftBehindWfId);
     expect(toolStep(leftBehind)?.output).toMatchObject({
-      error: { message: expect.stringMatching(/not found or not accessible/i) },
+      error: { message: expect.stringMatching(/was not found, or you don't have access to it/) },
     });
 
     // (e3) a workflow with no live version in the run's environment.
@@ -556,7 +556,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     const steps = toolSteps(result);
     const succeeded = steps.filter((s) => !isToolError(s));
     const budgetErrors = steps.filter(
-      (s) => isToolError(s) && /invocation budget/i.test(JSON.stringify(s.output)),
+      (s) => isToolError(s) && /has called other workflows \d+ times/.test(JSON.stringify(s.output)),
     );
     expect(succeeded).toHaveLength(MAX_SUB_WORKFLOW_INVOCATIONS);
     expect(budgetErrors.length).toBeGreaterThanOrEqual(1);
@@ -640,7 +640,9 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
       });
 
     expect((await testStep(teamWfId).expect(201)).body.outputs.callwf).toBe('SUB_RESULT:hi');
-    expect((await testStep(echoWfId).expect(400)).body.detail).toMatch(/not found or not accessible/);
+    expect((await testStep(echoWfId).expect(400)).body.detail).toMatch(
+      /was not found, or you don't have access to it/,
+    );
 
     const agent = await inTeam(http().post('/api/runs/test-agent'))
       .send({ workflow_ir: parentDoc(teamWfId), node_id: 'agent', input: 'hi' })
@@ -798,11 +800,13 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
   });
 
   it('(S4) a target that never declared itself callable is refused, with a message saying how', async () => {
-    await expect(runStep(stepParentDoc(undeclaredWfId))).rejects.toThrow(/doesn't declare itself callable/i);
+    await expect(runStep(stepParentDoc(undeclaredWfId))).rejects.toThrow(
+      /can't be called from another workflow yet/,
+    );
     // The SAME refusal on the agent path — one rule, both callers.
     const viaAgent = await runParent(undeclaredWfId);
     expect(toolStep(viaAgent)?.output).toMatchObject({
-      error: { message: expect.stringMatching(/doesn't declare itself callable/i) },
+      error: { message: expect.stringMatching(/can't be called from another workflow yet/) },
     });
   });
 
@@ -814,13 +818,13 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
 
     const viaAgent = await runParent(echoWfId, { subWorkflowBudget: { remaining: 0 } });
     expect(toolStep(viaAgent)?.output).toMatchObject({
-      error: { message: expect.stringMatching(/invocation budget/i) },
+      error: { message: expect.stringMatching(/has called other workflows \d+ times/) },
     });
   });
 
   it('(S6) the depth cap still bounds a step chain', async () => {
     await expect(
       runStep(stepParentDoc(echoWfId), { subWorkflowDepth: MAX_SUB_WORKFLOW_DEPTH }),
-    ).rejects.toThrow(/maximum sub-workflow call depth/i);
+    ).rejects.toThrow(/deep at most, and this call goes past that/);
   });
 });

@@ -74,6 +74,25 @@ describe("the editor on a branch", () => {
   });
 });
 
+describe("an older version opened by its number", () => {
+  it("is the branch's own, never the one of that number it was cut from", async () => {
+    branchHolds(laneV1, { ...mainV4, is_fork_point: true });
+    expect(await store().loadForEdit("wf-1", "lane", 4)).toMatchObject({ kind: "failed", reason: `v4 doesn't exist on "lane".` });
+  });
+
+  it("is no longer that version on a draft made on another document, so taking its edits back never saves it over the newest", async () => {
+    branchHolds(version("lane-2", 2, "Second"), laneV1);
+    const second = docOf("Second");
+    await store().loadForEdit("wf-1", "lane", 1);
+    store().resumeDraftIr(docOf("Edited"), { versionId: "lane-1", ir: laneV1.workflow_json });
+    expect(store().editFromVersion).toBe(1);
+
+    store().resumeDraftIr(docOf("Edited"), { versionId: "lane-2", ir: second });
+    store().updateIrNode("fetch", { name: "Second" });
+    expect(await store().saveDeployedEdits()).toEqual({ kind: "unchanged", matches: null, branch: "lane" });
+  });
+});
+
 describe("an editor stuck on the version its branch was cut from", () => {
   it("gets out by Rebase onto latest, with the branch's own save and the edits both kept", async () => {
     branchHolds(laneV1, mainV4);

@@ -88,6 +88,8 @@ export function connectionInSlot(slot: EnvironmentSlot, pool: Connection[] = [])
     auth_type: "",
     status: slot.status,
     status_reason: slot.status_reason,
+    checkable: slot.checkable,
+    never_checked: slot.never_checked,
     created_at: slot.connected_at,
   };
 }
@@ -116,13 +118,22 @@ const TROUBLE: Record<Trouble, { label: string; color: string; tint: string; hin
   },
 };
 
-/** How a connection's health reads everywhere: its dot's colour, its status word unless it is active, and why. */
-export function connectionHealth({ status, status_reason }: Pick<Connection, "status" | "status_reason">) {
+/** What an active connection says of itself: that it works only where its app was asked or a person signed in. */
+function standing({ checkable, never_checked }: Pick<Connection, "checkable" | "never_checked">): string {
+  if (checkable === false) return "Saved — its key can't be checked";
+  return never_checked ? "Saved — not checked yet" : "Connected and active";
+}
+
+/** How a connection's health reads everywhere: its dot's colour and what that says, its status word unless it is active, and why. */
+export function connectionHealth(connection: Pick<Connection, "status" | "status_reason" | "checkable" | "never_checked">) {
+  const { status, status_reason } = connection;
   const trouble = !status || status === "active" ? null : TROUBLE[status];
+  const reason = status_reason || trouble?.hint;
   return {
     trouble,
     dot: trouble?.color ?? (status_reason ? "var(--orchestr-warning)" : "var(--orchestr-success)"),
-    reason: status_reason || trouble?.hint,
+    reason,
+    says: reason ?? standing(connection),
   };
 }
 

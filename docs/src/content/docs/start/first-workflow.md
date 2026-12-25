@@ -103,7 +103,7 @@ Click **Open in the editor**. Open **Fetch Top Stories**, set
 **Limit** to `25`, and **Save to more-stories**.
 
 > **v1 saved on "more-stories"**\
-> Committed to this branch — merge into main when it's ready to release.
+> It stays on this branch until you merge it into main
 
 That is the branch's *own* v1. Main still has its v1, and production is untouched.
 
@@ -155,7 +155,7 @@ the workspace can approve it, they have to.
 
 Main is now on v2. Production is still on v1, and the trigger says so:
 
-> Live — head has unpublished changes
+> Live — the newest version isn't published yet
 
 Click **Publish v2**. It shows what production will start doing; confirm it, then fire the webhook again.
 The step fetches 25 stories this time. **Runs** shows only the start of an output this long.

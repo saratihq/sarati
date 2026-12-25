@@ -51,6 +51,9 @@ function loopNode(id: string, params: Record<string, unknown> = {}): IRNode {
 function switchNode(id: string, cases: Array<Record<string, unknown>>): IRNode {
   return { ...act(id), node_type: 'orchestr:switch', parameters: { cases } };
 }
+/** The plan of a run an earlier version started, and of a drawing whose error outputs can't be paths. */
+const asLanes = (drawn: WorkflowIR, room?: PlanRoom | null): DagPlan =>
+  compileWorkflowIrDag(drawn, undefined, room, 'lanes');
 function ir(nodes: IRNode[], edges: IREdge[]): WorkflowIR {
   return { version: '1', name: 'wf', description: '', nodes, edges, settings: emptySettings(), metadata: {} };
 }
@@ -134,9 +137,9 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
     assertGuardsPrecede(plan);
   });
 
-  it('peels an error output into a nested sub-DagPlan (the recursion)', () => {
+  it('peels an error output into a nested sub-DagPlan (the recursion) where it is no path', () => {
     // main → after (main flow) ; main → handler (error output)
-    const plan = compileWorkflowIrDag(
+    const plan = asLanes(
       ir([act('main'), act('after'), act('handler')], [edge('main', 'after'), errEdge('main', 'handler')]),
     );
     // The error lane is peeled OUT of the main flow…
@@ -169,8 +172,8 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
     const RETRY = ' To try a step again, set its Retry on failure instead.';
     const LOOPS_BY_ITSELF =
       'Loop "loop" repeats its body by itself — leave the last step of the body unconnected.';
-    const nextItem = (step: string) =>
-      ` To go on to the next item when "${step}" fails, remove its error output and set it to Continue.`;
+    const unwired = (handler: string) =>
+      ` Loop "loop" repeats its body by itself — remove the wire from "${handler}" to it.`;
     const refusals: Array<[string, IRNode[], IREdge[], string, string]> = [
       [
         'in the main flow, leaving out the steps around it',
@@ -253,21 +256,55 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
           errEdge('b', 'fix'),
           edge('fix', 'loop'),
         ],
-        `The error output of "Send invoice" leads back to the loop it runs in: "Send invoice" → "fix" → "loop".${nextItem('Send invoice')}`,
+        `The error output of "Send invoice" leads back to the loop it runs in: "Send invoice" → "fix" → "loop".${unwired('fix')}`,
         'b',
       ],
       [
         'in the body of a loop right after the trigger, a handler wired back to the loop',
         [trigger, loopNode('loop'), act('a'), act('fix')],
         [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'fix'), edge('fix', 'loop')],
-        `The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "loop" → "a".${nextItem('a')}`,
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "loop" → "a".${unwired('fix')}`,
+        'a',
+      ],
+      [
+        'in the body of a loop, a handler wired back to a step before the loop',
+        [trigger, act('pre'), act('u'), loopNode('loop'), act('a'), act('fix')],
+        [
+          edge('t', 'pre'),
+          edge('pre', 'u'),
+          edge('u', 'loop'),
+          edge('loop', 'a'),
+          errEdge('a', 'fix'),
+          edge('fix', 'pre'),
+        ],
+        'The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "pre" → "u" → "loop" → "a". Loop "loop" repeats its body by itself — remove the wire from "fix" to "pre".',
+        'a',
+      ],
+      [
+        'an error output of a step after a loop, back to the loop',
+        [trigger, loopNode('loop'), act('b'), act('done')],
+        [
+          edge('t', 'loop'),
+          edge('loop', 'b', 0),
+          edge('loop', 'done', 1),
+          errEdge('b', 'done'),
+          errEdge('done', 'loop'),
+        ],
+        `The error output of "done" leads back to it, which makes a cycle: "done" → "loop" → "done".${RETRY}`,
+        'done',
+      ],
+      [
+        'a loop an error output leads to, its body wired back to the step that fails',
+        [trigger, act('a'), loopNode('loop'), act('b')],
+        [edge('t', 'a'), errEdge('a', 'loop'), edge('loop', 'b'), edge('b', 'a')],
+        'The error output of "a" leads back to it, which makes a cycle: "a" → "loop" → "b" → "a". Loop "loop" repeats its body by itself — remove the wire from "b" to "a".',
         'a',
       ],
       [
         'in a loop body, the handler of a handler wired back to the loop',
         [trigger, loopNode('loop'), act('a'), act('h1'), act('h2')],
         [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'h1'), errEdge('h1', 'h2'), edge('h2', 'loop')],
-        `The error output of "a" leads back to it, which makes a cycle: "a" → "h1" → "h2" → "loop" → "a".${nextItem('h1')}`,
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "h1" → "h2" → "loop" → "a".${unwired('h2')}`,
         'a',
       ],
       [
@@ -281,7 +318,7 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
           errEdge('b', 'h2'),
           edge('h2', 'loop'),
         ],
-        `The error output of "b" leads back to it, which makes a cycle: "b" → "h2" → "loop" → "a" → "b".${nextItem('b')}`,
+        `The error output of "b" leads back to it, which makes a cycle: "b" → "h2" → "loop" → "a" → "b".${unwired('h2')}`,
         'b',
       ],
       [
@@ -407,10 +444,10 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
     expect(inner.body.nodes.map((n) => n.id)).toEqual(['leaf']);
   });
 
-  it('peels an error output INSIDE a forEach body (recursive peel; shared with while)', () => {
+  it('peels an error output INSIDE a forEach body (recursive peel; shared with while) where it is no path', () => {
     // loop --body(0)--> boom ; boom --error--> recover : the error lane lives inside the body,
     // and the body node set must follow the error edge to pull `recover` into boom's error lane.
-    const plan = compileWorkflowIrDag(
+    const plan = asLanes(
       ir(
         [loopNode('loop', { items: '{{seed.rows}}' }), act('boom'), act('recover')],
         [edge('loop', 'boom', 0), errEdge('boom', 'recover')],
@@ -527,9 +564,9 @@ describe('compileWorkflowIrDag — Loop while-mode', () => {
     expect(inner.body.nodes.map((n) => n.id)).toEqual(['leaf']);
   });
 
-  it('peels an error output INSIDE a while body (recursive peel through the while)', () => {
+  it('peels an error output INSIDE a while body (recursive peel through the while) where it is no path', () => {
     // loop --body(0)--> boom ; boom --error--> recover (the error lane lives inside the body)
-    const plan = compileWorkflowIrDag(
+    const plan = asLanes(
       ir(
         [whileLoop('loop'), act('boom'), act('recover')],
         [edge('loop', 'boom', 0), errEdge('boom', 'recover')],
@@ -807,7 +844,7 @@ describe('an error lane several steps share', () => {
     );
 
   it('is given to each step whole, as a copy nothing else holds', () => {
-    const [a, b] = compileWorkflowIrDag(shared()).nodes as DagActionNode[];
+    const [a, b] = asLanes(shared()).nodes as DagActionNode[];
     expect(a!.onErrorBranch!.nodes.map((n) => [n.id, n.guards])).toEqual([
       ['tell', []],
       ['log', [{ source: 'tell', port: 0 }]],
@@ -820,7 +857,7 @@ describe('an error lane several steps share', () => {
 
 describe('an error output compiled as a path', () => {
   const guardsOf = (nodes: IRNode[], edges: IREdge[]) => {
-    const { nodes: steps } = compileWorkflowIrDag(ir(nodes, edges), undefined, undefined, 'paths');
+    const { nodes: steps } = compileWorkflowIrDag(ir(nodes, edges));
     const loop = steps.find((n) => n.kind === 'forEach');
     return Object.fromEntries(
       [...steps, ...(loop?.body.nodes ?? [])].map((n) => [
@@ -839,7 +876,7 @@ describe('an error output compiled as a path', () => {
     });
   });
 
-  it('makes no plan where an agent is behind a tool its flow or its loop begins with, which today runs without its tools', () => {
+  it('makes no plan where an agent is behind a tool its flow or its loop begins with, which as lanes runs without its tools', () => {
     const drawings: Array<[shape: string, tool: string | null]> = [
       ['S>G:G; G~S; G~t', 'S'],
       ['S>K; K>G:G; G~S; G~t; G!h', 'S'],
@@ -852,10 +889,10 @@ describe('an error output compiled as a path', () => {
     for (const [shape, tool] of drawings) {
       const drawing = drawn(shape);
       const document = documentOf(drawing, settingFor(0, drawing, 'nothing'));
-      expect(() => compileWorkflowIrDag(document)).not.toThrow();
-      const asPaths = expect(() => compileWorkflowIrDag(document, undefined, undefined, 'paths'));
+      expect(() => asLanes(document)).not.toThrow();
+      const asPaths = expect(() => compileWorkflowIrDag(document));
       if (tool === null) asPaths.not.toThrow();
-      else asPaths.toThrow(`Agent tool "${tool}" must be a dedicated node`);
+      else asPaths.toThrow(`"${tool}" can't be an agent's tool`);
     }
   });
 
@@ -874,20 +911,74 @@ describe('an error output compiled as a path', () => {
       alert: ['seed#error:0'],
     });
   });
+
+  it('leads from a step after a loop to its handler, though a step of the loop is wired to that step too', () => {
+    const drawn = [act('seed'), loopNode('loop'), act('x'), act('done'), act('alert')];
+    const wired = [edge('seed', 'loop'), edge('loop', 'x', 0), edge('loop', 'done', 1)];
+    expect(guardsOf(drawn, [...wired, errEdge('x', 'done'), errEdge('done', 'alert')])).toEqual({
+      seed: [],
+      loop: ['seed:0'],
+      x: [],
+      done: ['loop:1'],
+      alert: ['done#error:0'],
+    });
+    const also = [...wired, errEdge('x', 'done'), errEdge('done', 'alert')];
+    const both = [errEdge('x', 'note'), errEdge('alert', 'note')];
+    expect(guardsOf([...drawn, act('note')], [...also, ...both])).toMatchObject({
+      alert: ['done#error:0'],
+      note: ['x#error:0'],
+    });
+  });
+
+  it('makes no plan where two loops share what handles their failures', () => {
+    const drawn = [loopNode('loop'), act('x'), loopNode('next'), act('y'), act('alert')];
+    const wired = [edge('loop', 'x', 0), edge('loop', 'next', 1), edge('next', 'y', 0)];
+    const shared = [...wired, errEdge('x', 'alert'), errEdge('y', 'alert')];
+    for (const compile of [compileWorkflowIrDag, asLanes])
+      expect(() => compile(ir(drawn, shared))).toThrow('Loop bodies overlap at "alert"');
+  });
+
+  it('leads to a step after a loop, though a step of a loop inside that one is wired back to it', () => {
+    const drawn = [{ ...act('t'), node_type: 'orchestr:trigger' }, act('beside'), loopNode('loop')];
+    const wired = [
+      ...[edge('t', 'beside'), edge('t', 'loop'), edge('loop', 'each', 0), edge('each', 'x', 0)],
+      ...[errEdge('x', 'loop'), edge('loop', 'done', 1), errEdge('beside', 'done')],
+    ];
+    expect(guardsOf([...drawn, loopNode('each'), act('x'), act('done')], wired)).toMatchObject({
+      loop: [],
+      done: ['loop:1', 'beside#error:0'],
+    });
+  });
+
+  it('is not followed from a step of a loop back to the loop, whatever starts the loop', () => {
+    const [loop, back] = [
+      [loopNode('loop'), act('x')],
+      [edge('loop', 'x', 0), errEdge('x', 'loop')],
+    ];
+    const trigger = { ...act('t'), node_type: 'orchestr:trigger' };
+    expect(guardsOf([trigger, ...loop], [edge('t', 'loop'), ...back])).toEqual({ loop: [], x: [] });
+    expect(guardsOf([act('seed'), ...loop], [errEdge('seed', 'loop'), ...back])).toEqual({
+      seed: [],
+      loop: ['seed#error:0'],
+      x: [],
+    });
+  });
 });
 
 describe('a workflow too large for a run', () => {
   const row = (count: number, prefix: string): IRNode[] =>
     Array.from({ length: count }, (_, i) => act(`${prefix}${i}`));
-  /** `sharing` steps whose error outputs lead into one path of `path` steps, each wired to the `wires` after it, and `more` steps beside them. */
+  /** `sharing` steps whose error outputs lead into one path of `path` steps, each wired to the `wires` after it, and `more` steps beside them; its last leads back to the second of them, so it is no path. */
   const sharedPath = (sharing: number, path: number, { wires = 1, more = 0 } = {}): WorkflowIR => {
     const [from, to] = [row(sharing, 'a'), row(path, 'b')];
     const within = to.flatMap(({ id }, i) => to.slice(i + 1, i + 1 + wires).map((next) => edge(id, next.id)));
-    return ir([...from, ...to, ...row(more, 'c')], [...from.map(({ id }) => errEdge(id, 'b0')), ...within]);
+    const back = [edge('a0', 'a1'), edge(to.at(-1)!.id, 'a1')];
+    const errors = from.map(({ id }) => errEdge(id, 'b0'));
+    return ir([...from, ...to, ...row(more, 'c')], [...errors, ...within, ...back]);
   };
   const refusalOf = (drawn: WorkflowIR, room?: PlanRoom): Error | null => {
     try {
-      compileWorkflowIrDag(drawn, undefined, room);
+      asLanes(drawn, room);
       return null;
     } catch (err) {
       return err as Error;
@@ -896,10 +987,10 @@ describe('a workflow too large for a run', () => {
 
   it('is refused as its plan would be, at the same step', () => {
     const most = sharedPath(100, 99);
-    const plan = compileWorkflowIrDag(most);
+    const plan = asLanes(most);
     expect(planRefusal(plan)).toBeNull();
     for (const over of [sharedPath(100, 99, { more: 1 }), sharedPath(101, 99)]) {
-      const whole = compileWorkflowIrDag(over, undefined, null);
+      const whole = asLanes(over, null);
       expect(refusalOf(over)).toEqual(planRefusal(whole));
     }
   });
@@ -907,7 +998,7 @@ describe('a workflow too large for a run', () => {
   it('is refused for its wires alone where they come to more than a run stores', () => {
     const drawn = sharedPath(99, 99, { wires: 60 });
     expect(refusalOf(drawn)?.message).toContain('come to more than 4 MB');
-    const whole = compileWorkflowIrDag(drawn, undefined, null);
+    const whole = asLanes(drawn, null);
     expect(planRefusal(whole)?.message).toBe(refusalOf(drawn)?.message);
     expect(JSON.stringify(whole).length).toBeGreaterThan(MAX_PLAN_BYTES);
   });

@@ -181,6 +181,10 @@ export class ApiError extends Error {
 /** Whether what was asked for is no longer there. */
 export const isGone = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
 
+/** Whether the service itself says there is no such workflow for this person: a proxy with no service behind it answers 404 too. */
+export const isWorkflowGone = (e: unknown, workflowId: string): boolean =>
+  isGone(e) && (e as ApiError).message === `Workflow ${workflowId} not found`;
+
 /** No {@link ApiError}: this browser left the account a request was made for before its answer came, so nobody here knows whether it was done. */
 export class LeftMeanwhile extends Error {
   readonly title: string;
@@ -1344,6 +1348,7 @@ export interface EnvPointer {
 export interface WorkflowDetailResponse {
   id: string;
   name: string;
+  description?: string;
   /** The workspace the workflow belongs to, which need not be the active one; null for one made before workspaces. */
   org_id?: string | null;
   /** How it came to be; `example` for the one "Open the example" makes. */
@@ -1796,6 +1801,19 @@ export async function commitVersion(
   });
 }
 
+/** Saves an older version as it is as the branch's newest; the one save a protected branch takes. */
+export async function rollbackVersion(
+  workflowId: string,
+  versionNumber: number,
+  { branch, ...data }: { branch: string; commit_message?: string; base_version_id?: string },
+): Promise<WorkflowVersionSummary> {
+  const { version, no_changes } = await request<{ version: WorkflowVersionSummary; no_changes?: boolean }>(
+    `/workflows/${workflowId}/versions/${versionNumber}/rollback?branch=${encodeURIComponent(branch)}`,
+    { method: "POST", body: JSON.stringify(data) },
+  );
+  return { ...version, no_changes };
+}
+
 /** The 409 body (on `ApiError.body`) when the branch head advanced past `base_version_id`. */
 export interface BranchMoved {
   code: "branch_moved";
@@ -1803,6 +1821,9 @@ export interface BranchMoved {
   current_head_version_id: string;
   current_head_version_number: number;
   base_version_id: string | null;
+  /** Of a rollback only: who saved that head, and with what message. */
+  current_head_author?: string | null;
+  current_head_message?: string | null;
 }
 
 /** Narrow an ApiError's body to the branch_moved 409 payload (null if it isn't one). */
@@ -2318,6 +2339,8 @@ export interface RunStepInfo {
   /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
+  /** Whether the run went on after its error. */
+  continued?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */
@@ -2549,6 +2572,8 @@ export interface NodeParamSchema {
   defaultValue?: unknown;
   /** Static dropdown choices, inlined by the catalog: `[{ label, value }]`. */
   options?: unknown[];
+  /** Read when the workflow is saved, so data from an earlier step can't fill it. */
+  literal?: boolean;
   /** Array element schema (catalog `items`) — sharpens the JSON textarea's example placeholder. */
   items?: { type?: string; enum?: unknown[] };
   /** Catalog-published numeric bounds; absent → the inspector falls back to a per-field default band. */
@@ -2659,6 +2684,10 @@ export interface Connection {
   created_at?: string | null;
   /** Which account the provider says this is; null until it has answered. */
   account?: AccountIdentity | null;
+  /** False where a test would learn nothing: a pasted key of an app that can't be asked about it. */
+  checkable?: boolean;
+  /** True of a pasted key that a test could ask about and none has yet. */
+  never_checked?: boolean;
   /** Of one made through the person's own OAuth app: that app without its secret, or `{}` when it can't be read. */
   oauth_client?: Partial<Omit<ByoOAuthClient, "client_secret">>;
 }
@@ -2805,6 +2834,8 @@ export async function deleteConnection(
 export interface ConnectionTestResult {
   /** Nothing was found wrong or left open; false beside an `active` status when the check didn't settle it. */
   ok: boolean;
+  /** Set where nobody could be asked about it, so `ok` is false though nothing is known to be wrong. */
+  unchecked?: true;
   /** The connection's (possibly updated) status after the probe. */
   status: string;
   /** Plain language: what broke, or how deep the check actually went. */
@@ -2910,6 +2941,12 @@ export interface TriggerActivationHealth {
   more_waiting: boolean;
   /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
   left_out: { at: string; after: number } | null;
+  /** What its app sent while there was no room and waits for some: how many events, and since when. This and the next two are absent from a service that keeps none. */
+  waiting_events?: { count: number; since: string } | null;
+  /** The last stretch in which events could neither start nor wait, so the app was told to send them again later. */
+  turned_away?: { since: string; last: string } | null;
+  /** The last change of the trigger, or of its account, that threw waiting events away. */
+  thrown_away?: { at: string; count: number } | null;
   updated_at: string | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;

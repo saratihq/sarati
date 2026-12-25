@@ -5,15 +5,7 @@ import type { ReactNode } from "react";
 export const GLOSSARY = {
   branch: "A separate line of versions for trying changes without touching main.",
   tag: "A label on a version (prod, uat, staging, dev). Read-only — every workflow runs natively on Sarati.",
-  fork: "The version this branch started from.",
-  sync: "Copies the live deployment back into Sarati as a new version. (The opposite direction of deploying.)",
-  deploy: "Pushes this version live to the environment. The deployment keeps the same webhook URLs.",
-  engine: "Where an automation runs — Sarati's own runtime.",
   merge: "Applies a branch's changes onto the target branch as one new version.",
-  save: "Records your edits as a new version. It does NOT change what runs — Publish does that.",
-  publish: "Makes a version live. Runs and triggers start using it immediately. This is the release step.",
-  restore: "Rolls the live version back to an earlier one — instantly, without creating a new version.",
-  live: "The version running right now. Saving new versions never changes this until you Publish.",
 } as const;
 
 /** Styled hover/focus tooltip around any element: <Tooltip content={GLOSSARY.tag}>…</Tooltip> */

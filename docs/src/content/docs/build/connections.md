@@ -171,6 +171,9 @@ asks the app at once whether it takes the key, with one request that only reads.
 The form says which of these it was. Enter another key there, and it takes the place of the one the app refused.
 With the same key the button reads **Check again**: that repeats the check and adds nothing.
 
+A key you added over the API, or before Sarati checked keys, hasn't been asked about. Its dot in the list says
+*Saved — not checked yet* until you press **Test**.
+
 Over the API, `POST /api/connections/<id>/test` does the same:
 
 ```json
@@ -178,14 +181,17 @@ Over the API, `POST /api/connections/<id>/test` does the same:
  "detail":"The app refuses this key — connect again with a new one."}
 ```
 
-For any other app, a test only checks that the stored key can be read, **not** that the app accepts it:
+**Any other app, OpenAI and Claude among them, can't be asked.** The form then says that the key is saved, not that
+it works, and the connection has no **Test**: a mistyped key counts as active until the first step that uses it
+fails. Over the API, `unchecked` tells the two apart:
 
 ```json
-{"ok":true,"status":"active",
- "detail":"The API key is stored and readable; it is verified with the provider when a step runs."}
+{"unchecked":true,"ok":false,"status":"active",
+ "detail":"We can't check this key. The first run will show whether it works."}
 ```
 
-There a mistyped key still tests `active`, and the first step that uses it shows whether it works.
+The same goes for a sign-in through an OAuth app when the app gave no way to renew it. **Test** then says until when
+the sign-in is good at most. In the list of connections, `checkable` is `false` where a test would learn nothing.
 
 ### Putting a new key in place of an old one
 

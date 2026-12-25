@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForRun } from '../compiler/compile-for-run';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagPlan } from '../runtime/dag-plan';
@@ -130,7 +130,12 @@ describe('the one author-time gate', () => {
       expect(report(read)).toMatchObject({ valid: true, ref_warnings: [] });
     }
     const inCode = { node_type: 'orchestr:code', parameters: { code: `return "${single}";` } };
-    expect(report('', inCode)).toMatchObject({ valid: true, ref_warnings: [] });
+    expect(report('', inCode)).toMatchObject({
+      valid: true,
+      ref_warnings: [
+        `"Say" has ${single} in its code, where references are not filled in — write trigger… instead`,
+      ],
+    });
   });
 
   it('refuses a variable with a ?? behind it, as every version has', () => {
@@ -817,6 +822,9 @@ describe('the maximum size of a saved workflow', () => {
         edges: [
           ...ids.slice(0, sharing).map((id) => edge(id, lane[0]!, 'error')),
           ...lane.slice(1).map((id, i) => edge(lane[i]!, id)),
+          // Leading back, it is copied for each step that shares it.
+          edge(ids[0]!, ids[1]!),
+          edge(lane.at(-1)!, ids[1]!),
         ],
       });
     };
@@ -1045,10 +1053,15 @@ describe('an error output wired to a step that is not its own', () => {
     expect(report.errors).toEqual([]);
     return report.warnings.map((w) => [w.code, w.node_id, w.message]);
   };
-  const notCalled = (step: string, handler: string) => [
+  const notRun = (step: string, handler: string, why: string) => [
     'error_wire_not_followed',
     step,
-    `"${handler}" doesn't run when "${step}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${step}" a step of its own.`,
+    `"${handler}" doesn't run when "${step}" fails: ${why}`,
+  ];
+  const endsTheRun = (failing: string, why: string) => [
+    'error_outputs_end_the_run',
+    failing,
+    `When "${failing}" fails and its error output has handled it, the run ends there: no other step runs any more. The same goes for every error output here, because of how this workflow is drawn: ${why} Change that, and runs go on.`,
   ];
   const endsThere = (failing: string, handler: string, next: string) => [
     'error_wire_not_followed',
@@ -1058,26 +1071,237 @@ describe('an error output wired to a step that is not its own', () => {
 
   it('is saved with a warning where one handler is to serve a step in a loop and one outside it', () => {
     const wired = 'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error';
-    expect(warned([...steps('pay', 'send', 'alert'), loop], wired)).toEqual([notCalled('pay', 'alert')]);
+    expect(warned([...steps('pay', 'send', 'alert'), loop], wired)).toEqual([
+      notRun(
+        'pay',
+        'alert',
+        '"alert" is inside loop "loop", so only steps in that loop can lead to it. Give the error output of "pay" a step of its own.',
+      ),
+    ]);
     const outside = 'start>loop loop>send loop>report:1 send>report:0:error';
-    expect(warned([...steps('send', 'report'), loop], outside)).toEqual([notCalled('send', 'report')]);
+    expect(warned([...steps('send', 'report'), loop], outside)).toEqual([
+      notRun(
+        'send',
+        'report',
+        '"send" is inside loop "loop" and "report" is outside it. Give the loop its own copy of "report".',
+      ),
+    ]);
   });
 
-  it('is saved with a warning where a handler leads on to a step of the normal path or of a loop', () => {
+  it('is saved with a warning where it leads back to the loop the step is in, or leaves a step that has none', () => {
+    const next = 'start>loop loop>send send>loop:0:error';
+    const back = (then: string) => [
+      'error_wire_not_followed',
+      'send',
+      `The error output of "send" leads back to the loop it is in, "loop", and that wire isn't followed. ${then}`,
+    ];
+    expect(warned([...steps('send'), loop], next)).toEqual([
+      back('To go on to the next item when "send" fails, remove its error output and set it to Continue.'),
+    ]);
+    expect(warned([...steps('send', 'fix'), loop], `${next} send>fix:0:error`)).toEqual([
+      back('Remove the wire: the loop goes on with its next item anyway.'),
+    ]);
+    const gate = node({
+      id: 'gate',
+      name: 'gate',
+      node_type: 'orchestr:if',
+      parameters: { left: 'a', op: 'eq', right: 'b' },
+    });
+    const none = 'start>gate gate>loop loop>send gate>send:0:error';
+    expect(warned([...steps('send'), loop, gate], none)).toEqual([
+      notRun('gate', 'send', '"gate" has no error output. Remove the wire to "send".'),
+    ]);
+  });
+
+  it('is fine where a handler leads on to a step of the normal path, in a loop too', () => {
     const back = 'start>pay pay>ship pay>fix:0:error fix>ship';
-    expect(warned(steps('pay', 'ship', 'fix'), back)).toEqual([endsThere('pay', 'fix', 'ship')]);
+    expect(warned(steps('pay', 'ship', 'fix'), back)).toEqual([]);
     const deeper = 'start>pay start>pack pack>ship pay>fix:0:error fix>tell tell>ship';
-    expect(warned(steps('pay', 'pack', 'ship', 'fix', 'tell'), deeper)).toEqual([
-      endsThere('pay', 'tell', 'ship'),
+    expect(warned(steps('pay', 'pack', 'ship', 'fix', 'tell'), deeper)).toEqual([]);
+    const inRound = 'start>loop loop>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned([...steps('pay', 'ship', 'fix'), loop], inRound)).toEqual([]);
+  });
+
+  it('is saved with a warning for such a wire too where the drawing ends a run once it has handled a failure', () => {
+    const back = 'start>look look>pay pay>fix:0:error fix>pay';
+    expect(warned(steps('look', 'pay', 'fix'), back)).toEqual([
+      endsTheRun(
+        'pay',
+        'The error output of "pay" leads back to it, which makes a cycle: "pay" → "fix" → "pay". To try a step again, set its Retry on failure instead.',
+      ),
+      endsThere('pay', 'fix', 'pay'),
     ]);
     const shared = 'start>pay start>loop loop>send pay>fix:0:error send>mend:0:error fix>tell mend>tell';
     expect(warned([...steps('pay', 'send', 'fix', 'mend', 'tell'), loop], shared)).toEqual([
+      endsTheRun(
+        'pay',
+        'Loop body must not merge back into the main flow ("tell") — connect after-loop steps to the loop\'s port 1.',
+      ),
       endsThere('pay', 'fix', 'tell'),
     ]);
-    const inRound = 'start>loop loop>pay pay>ship pay>fix:0:error fix>ship';
-    expect(warned([...steps('pay', 'ship', 'fix'), loop], inRound)).toEqual([
-      endsThere('pay', 'fix', 'ship'),
+    const into = 'start>pay pay>send pay>fix:0:error fix>loop loop>send';
+    expect(warned([...steps('pay', 'send', 'fix'), loop], into)).toContainEqual(
+      endsTheRun('pay', 'Loop body must lead to dedicated steps, not one already in the main flow ("send").'),
+    );
+  });
+
+  it('is saved with a warning where a step that runs after the failure reads what the failed one never gave', () => {
+    const says = (id: string, text: string) =>
+      node({ id, name: `Step ${id}`, parameters: { texts: [text] } });
+    const flow = 'start>pay pay>ship pay>fix:0:error fix>ship';
+    const reads = (text: string) => warned([says('pay', 'a'), says('fix', 'b'), says('ship', text)], flow);
+    expect(reads('{{pay.id}}')).toEqual([
+      [
+        'reads_failed_step',
+        'ship',
+        'If "Step pay" fails, "Step ship" fails too. "Step ship" reads "id" from "Step pay", which failed. Write {{pay.id ?? ...}} to say what to use then.',
+      ],
     ]);
+    expect(reads('{{pay.id ?? "none"}} {{fix.id}} {{pay.error.message}}')).toEqual([]);
+    expect(reads('{{pay.id ?? $vars.channel}}')).toEqual([]);
+    for (const meantAsName of ['pay.any more??', 'pay.id??ship.id']) {
+      expect(reads(`{{${meantAsName}}}`).map(([, , message]) => message)).toEqual([
+        expect.stringContaining(`Write {{${meantAsName} ?? ...}} to say what to use then.`),
+      ]);
+    }
+    const told = (text: string) => {
+      const nodes = [
+        node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} }),
+        ...[says('pay', 'a'), says('fix', 'b'), says('ship', text)],
+      ];
+      const { warnings, ref_warnings } = validateForSave(doc({ nodes, edges: wires(flow) }), FACTS);
+      return [...warnings, ...ref_warnings];
+    };
+    const spaced = (tight: string, meant: string) =>
+      `"Step ship" uses ${tight}. Put a space on each side of ??: ${meant}`;
+    expect(told('{{pay.id??"none"}}')).toEqual([spaced('{{pay.id??"none"}}', '{{pay.id ?? "none"}}')]);
+    expect(told('{{pay.id??$vars.channel}}')).toEqual([
+      spaced('{{pay.id??$vars.channel}}', '{{pay.id ?? $vars.channel}}'),
+    ]);
+    expect(told("{{pay.id ?? 'none'}}")).toEqual([
+      expect.stringContaining("{{pay.id ?? 'none'}}, which can't be read. After ?? comes another reference"),
+    ]);
+    const beside = 'start>pay pay>ship pay>fix:0:error';
+    expect(warned([says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')], beside)).toEqual([]);
+  });
+
+  it('says once how to write a ?? without spaces before the id of the trigger or of an agent’s tool', () => {
+    const says = (id: string, text: string) =>
+      node({ id, name: `Step ${id}`, parameters: { texts: [text] } });
+    const agent = node({
+      id: 'agent',
+      name: 'Agent',
+      node_type: 'orchestr:agent',
+      parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+    });
+    const flow = 'start>pay pay>ship pay>fix:0:error fix>ship ship>agent agent>mail:0:tool';
+    const told = (text: string) => {
+      const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+      const nodes = [start, says('pay', 'a'), says('fix', 'b'), says('ship', text), says('mail', 'm'), agent];
+      const { warnings, ref_warnings } = validateForSave(doc({ nodes, edges: wires(flow) }), FACTS);
+      return [...warnings.map(({ code }) => code), ...ref_warnings];
+    };
+    for (const next of ['mail.x', 'start.x']) {
+      expect(told(`{{pay.id??${next}}}`)).toEqual([
+        `"Step ship" uses {{pay.id??${next}}}. Put a space on each side of ??: {{pay.id ?? ${next}}}`,
+      ]);
+    }
+    expect(told('{{pay.id??gone.x}}')).toEqual(['reads_failed_step']);
+  });
+
+  it('is saved with a warning where a step then waits long though nothing fails', () => {
+    const approve = node({
+      id: 'ok',
+      name: 'ok',
+      node_type: 'orchestr:wait_for_event',
+      parameters: { topic: 'approval' },
+    });
+    const drawing = [...steps('get', 'log', 'pay', 'alert'), approve];
+    const beside = 'start>get get>log start>ok ok>pay pay>alert:0:error';
+    expect(warned(drawing, `${beside} alert>log`)).toEqual([
+      [
+        'waits_when_nothing_fails',
+        'log',
+        '"log" waits for "alert", which comes after "ok", also when nothing fails. To run "log" without that wait, lead the wire from "alert" to a copy of "log" instead.',
+      ],
+    ]);
+    expect(warned(drawing, beside)).toEqual([]);
+    expect(warned(drawing, `${beside} alert>log ok>log`)).toEqual([]);
+  });
+
+  describe('in a version that goes live', () => {
+    const says = (id: string, text: string) => node({ id, name: id, parameters: { texts: [text] } });
+    const drawn = (nodes: object[], edges: string, start = 'orchestr:webhook', parameters = {}) =>
+      doc({
+        nodes: [node({ id: 'start', name: 'Start', node_type: start, parameters }), ...nodes],
+        edges: wires(edges),
+      });
+    const reading = [says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')];
+    const rejoined = 'start>pay pay>ship pay>fix:0:error fix>ship';
+
+    it.each([
+      [
+        'ends the run',
+        'error_outputs_end_the_run',
+        [...steps('pay', 'send', 'fix'), loop],
+        'start>pay pay>send pay>fix:0:error fix>loop loop>send',
+      ],
+      [
+        'is not followed',
+        'error_wire_not_followed',
+        [...steps('pay', 'send', 'alert'), loop],
+        'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error',
+      ],
+      ['leads to a step that fails too', 'reads_failed_step', reading, rejoined],
+      [
+        'makes a step wait',
+        'waits_when_nothing_fails',
+        [
+          ...steps('get', 'log', 'pay', 'alert'),
+          node({
+            id: 'ok',
+            name: 'ok',
+            node_type: 'orchestr:wait_for_event',
+            parameters: { topic: 'approval' },
+          }),
+        ],
+        'start>get get>log start>ok ok>pay pay>alert:0:error alert>log',
+      ],
+    ])(
+      'is told of as at its save, and keeps no version from going live, where it %s',
+      (_, code, nodes, edges) => {
+        const ir = drawn(nodes, edges);
+        const { warnings } = validateForSave(ir, FACTS);
+        expect(warnings.map((w) => w.code)).toContain(code);
+        expect(runVerdict(ir)).toEqual({ problem: null, warnings });
+      },
+    );
+
+    it('is told of for a workflow others call too', () => {
+      const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+      const { problem, warnings } = runVerdict(drawn(reading, rejoined, 'orchestr:tool_trigger', tool));
+      expect([problem, warnings.map((w) => w.code)]).toEqual([null, ['reads_failed_step']]);
+    });
+
+    it('says itself that a run ends there where a save says it of the tool that is why', () => {
+      const agent = node({
+        id: 'agent',
+        name: 'agent',
+        node_type: 'orchestr:agent',
+        parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+      });
+      const ir = doc({
+        nodes: [...steps('pay', 'mail', 'alert'), agent],
+        edges: wires('pay>agent agent>pay:0:tool mail>alert:0:error'),
+      });
+      expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['tool_not_given']);
+      expect(runVerdict(ir).warnings.map((w) => [w.code, w.node_id, w.message])).toEqual([
+        endsTheRun(
+          'mail',
+          '"pay" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
+        ),
+      ]);
+    });
   });
 
   it('is fine with steps of its own, also shared by steps beside each other, with a loop in them', () => {
@@ -1133,7 +1357,16 @@ describe('a tool its agent is not given', () => {
       ...childPlans(step).flatMap(given),
     ]);
   const step = 'it is a step of the flow too';
+  /** What a run door says of it. */
+  const told = (ir: Record<string, unknown>) => {
+    const { errors, warnings } = validateAuthoredIr(ir, FACTS);
+    expect(errors).toEqual([]);
+    return warnings;
+  };
+  const refusedAtSave = (ir: Record<string, unknown>) =>
+    validateForSave(ir, FACTS).errors.map(({ code, node_id, message }) => [code, node_id, message]);
   const inLoop = 'an agent in a loop has it as a tool too';
+  const runsEnd = 'a run ends once an error output has handled a failure';
 
   it.each([
     ['on an error output', 'start>price price>mail price>agent:0:error agent>mail:0:tool', step],
@@ -1156,18 +1389,17 @@ describe('a tool its agent is not given', () => {
     ],
   ])('is named as it is saved: the agent %s', (_, edges, why) => {
     const ir = drawn(edges);
-    const report = validateAuthoredIr(ir, FACTS);
-    expect(report.errors).toEqual([]);
-    expect(report.warnings).toEqual([
+    expect(refusedAtSave(ir)).toEqual([]);
+    expect(told(ir)).toEqual([
       {
         code: 'tool_not_given',
         node_id: 'agent',
         node_name: 'Agent',
         node_type: 'orchestr:agent',
-        message: `"Agent" can't use "Send mail": ${why}. Give "Agent" its own copy.`,
+        message: `"Agent" can't use "Send mail": ${why}. Give "Agent" its own copy.${edges.includes(':error') ? ` Until then ${runsEnd}.` : ''}`,
       },
     ]);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([[]]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([[]]);
   });
 
   const own = `"Agent" can't use "Get price": ${step}. Give "Agent" its own copy.`;
@@ -1204,7 +1436,9 @@ describe('a tool its agent is not given', () => {
     [
       'the first on an error output',
       'start>stock stock>price:0:error price>agent agent>price:0:tool agent>mail:0:tool',
-      [`${own} Until then the agent gets none of its tools and "Send mail" runs without being asked.`],
+      [
+        `${own} Until then the agent gets none of its tools, "Send mail" runs without being asked, and ${runsEnd}.`,
+      ],
       ['stock', 'price', 'mail', 'agent'],
     ],
     [
@@ -1244,6 +1478,15 @@ describe('a tool its agent is not given', () => {
       ['price', 'mail', 'agent', 'other'],
     ],
     [
+      'the first on an error output, and the tool of an agent further on',
+      'start>stock stock>price:0:error price>agent agent>other agent>mail:0:tool other>price:0:tool',
+      [
+        `"Agent" can't use its tools: "Get price" is a step of the flow and a tool of "Other agent" at once. ${others} Until then "Send mail" runs without being asked.`,
+        `"Other agent" can't use "Get price": ${step}. ${others} Until then ${runsEnd}.`,
+      ],
+      ['stock', 'price', 'mail', 'agent', 'other'],
+    ],
+    [
       'with one an agent beside it has',
       'start>price price>agent start>other agent>price:0:tool agent>mail:0:tool other>mail:0:tool',
       [`${own} Until then the agent gets none of its tools.`],
@@ -1251,10 +1494,20 @@ describe('a tool its agent is not given', () => {
     ],
   ])('leaves the agent without tools where it is the first step: %s', (_, edges, said, runs) => {
     const ir = drawn(edges);
-    const report = validateAuthoredIr(ir, FACTS);
-    expect(report.errors).toEqual([]);
-    expect(report.warnings.map((w) => [w.code, w.message])).toEqual(said.map((m) => ['tool_not_given', m]));
-    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+    expect(told(ir).map((w) => [w.code, w.message])).toEqual(said.map((m) => ['tool_not_given', m]));
+    const onError = edges.includes(':error');
+    expect(refusedAtSave(ir)).toEqual(
+      onError
+        ? []
+        : [
+            [
+              'invalid_workflow_structure',
+              'price',
+              '"Get price" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
+            ],
+          ],
+    );
+    const plan = compileForRun(ir as unknown as WorkflowIR);
     expect(given(plan)).toEqual([[]]);
     const steps = (scope: DagPlan): string[] =>
       scope.nodes.flatMap((one) => [one.id, ...childPlans(one).flatMap(steps)]);
@@ -1263,6 +1516,11 @@ describe('a tool its agent is not given', () => {
 
   const notFollowed = (from: string, tool: string, holder: string) =>
     `The wire from "${from}" to "${tool}" isn't followed: "${tool}" is a tool of "${holder}" and runs only when the agent asks. If it should run as a step too, give "${holder}" its own copy.`;
+  const endsRuns = (from: string, tool: string, holder: string) =>
+    notFollowed(from, tool, holder).replace(
+      /If it should.*/,
+      `Remove the wire. If "${tool}" should run as a step too, give "${holder}" its own copy instead. Until then ${runsEnd}.`,
+    );
 
   it.each([
     [
@@ -1274,7 +1532,7 @@ describe('a tool its agent is not given', () => {
     [
       'the trigger and an error output',
       'start>price start>mail price>mail:0:error price>agent:0:error agent>mail:0:tool',
-      [notFollowed('Start', 'Send mail', 'Agent'), notFollowed('Get price', 'Send mail', 'Agent')],
+      [endsRuns('Start', 'Send mail', 'Agent'), endsRuns('Get price', 'Send mail', 'Agent')],
       [['Send mail']],
     ],
     [
@@ -1286,24 +1544,39 @@ describe('a tool its agent is not given', () => {
     [
       "the error output the agent's own way begins with",
       'start>price price>mail:0:error price>agent:0:error agent>mail:0:tool',
-      [notFollowed('Get price', 'Send mail', 'Agent')],
+      [endsRuns('Get price', 'Send mail', 'Agent')],
+      [['Send mail']],
+    ],
+    [
+      'that error output, beside a step whose failure is handled too',
+      'start>price start>stock price>agent:0:error price>mail:0:error agent>mail:0:tool stock>log:0:error',
+      [endsRuns('Get price', 'Send mail', 'Agent')],
       [['Send mail']],
     ],
     [
       'a loop beside an agent that lacks the tool',
       'start>price start>each each>other each>mail other>mail:0:tool price>agent:0:error agent>mail:0:tool',
       [
-        notFollowed('each', 'Send mail', 'Other agent'),
-        `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.`,
+        endsRuns('each', 'Send mail', 'Other agent'),
+        `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy. Until then ${runsEnd}.`,
       ],
       [[]],
     ],
   ])('is no step, so the wire to it from %s is named', (_, edges, said, has) => {
     const ir = drawn(edges);
-    const report = validateAuthoredIr(ir, FACTS);
-    expect(report.errors).toEqual([]);
-    expect(report.warnings.map((w) => w.message)).toEqual(said);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual(has);
+    expect(told(ir).map((w) => w.message)).toEqual(said);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual(has);
+  });
+
+  it('is told of again by the edit that makes its wire end runs, though the wire was there before', () => {
+    const before =
+      'start>each each>agent agent>mail:0:tool start>price price>agent:0:error price>mail:0:error';
+    const after = before.replace('start>price', 'each>price');
+    expect(told(drawn(before)).map((w) => w.message)).toContain(
+      notFollowed('Get price', 'Send mail', 'Agent'),
+    );
+    const { warnings } = verdictSince(warnedOf(drawn(before), FACTS), drawn(after), FACTS);
+    expect(warnings.map((w) => w.message)).toEqual([endsRuns('Get price', 'Send mail', 'Agent')]);
   });
 
   it('counts the tools that run without being asked where there are many', () => {
@@ -1349,27 +1622,22 @@ describe('a tool its agent is not given', () => {
   it('is not taken by a step in a loop that is no agent, whose tool wire no run follows', () => {
     const ir = drawn('start>price start>each each>log log>mail:0:tool price>agent:0:error agent>mail:0:tool');
     expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['wire_not_followed']);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
   });
 
   it.each([
-    ['on an error output', 'start>price price>mail price>agent:0:error'],
-    ['in a loop in a loop', 'start>round round>each each>agent round>mail:1'],
-  ])('is named alone, beside those the agent has %s', (_, flow) => {
+    ['on an error output', 'start>price price>mail price>agent:0:error', ` Until then ${runsEnd}.`],
+    ['in a loop in a loop', 'start>round round>each each>agent round>mail:1', ''],
+  ])('is named alone, beside those the agent has %s', (_, flow, then) => {
     const ir = drawn(`${flow} agent>log:0:tool agent>mail:0:tool agent>stock:0:tool`);
-    expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.message)).toEqual([
-      `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.`,
+    expect(told(ir).map((w) => w.message)).toEqual([
+      `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.${then}`,
     ]);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([['Log', 'Get stock']]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([['Log', 'Get stock']]);
   });
 
   it.each([
     ['its own', 'start>price price>log price>agent:0:error agent>mail:0:tool', 1],
-    [
-      "a step that handles another step's failure",
-      'start>price start>stock stock>mail:0:error price>agent:0:error agent>mail:0:tool',
-      1,
-    ],
     ['its own, in a loop', 'start>each each>agent each>log:1 agent>mail:0:tool', 1],
     [
       "another agent's in the same loop",
@@ -1379,15 +1647,25 @@ describe('a tool its agent is not given', () => {
     [
       'its own, where two failures lead to it',
       'start>price price>stock price>agent:0:error stock>agent:0:error agent>mail:0:tool',
-      2,
+      1,
     ],
   ])('is not named where the agent has it: %s', (_, edges, places) => {
     const ir = drawn(edges);
-    const report = validateAuthoredIr(ir, FACTS);
-    expect([report.errors, report.warnings]).toEqual([[], []]);
-    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual(
+    expect(told(ir)).toEqual([]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual(
       Array.from({ length: places }, () => ['Send mail']),
     );
+  });
+
+  it('is told of the run that ends where the agent has it, and it handles a failure too', () => {
+    const ir = drawn('start>price start>stock stock>mail:0:error price>agent:0:error agent>mail:0:tool');
+    expect(told(ir).map((w) => [w.code, w.message.split('is drawn: ')[1]])).toEqual([
+      [
+        'error_outputs_end_the_run',
+        '"Send mail" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy. Change that, and runs go on.',
+      ],
+    ]);
+    expect(given(compileForRun(ir as unknown as WorkflowIR))).toEqual([['Send mail']]);
   });
 });
 
@@ -1585,28 +1863,6 @@ describe('a step whose id is a name the run fills in', () => {
     }
     expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
   });
-
-  it('says what an error output will do otherwise after that, to who puts it live and not on a save', () => {
-    const ir = doc({
-      nodes: [start, node(), node({ id: 'trigger', name: 'Send mail' }), node({ id: 'log', name: 'Log' })],
-      edges: [link('start', 'say'), link('say', 'trigger', 'error'), link('start', 'log')],
-    });
-    const { warnings } = validateForSave(ir, FACTS);
-    expect(warnings.map(({ code }) => code)).toEqual(['reserved_node_id']);
-    expect(runVerdict(ir)).toEqual({
-      problem: null,
-      warnings: [
-        ...warnings,
-        {
-          code: 'error_output_changes',
-          node_id: 'say',
-          message: expect.stringMatching(
-            /^In a coming version "Log" also runs .* lead a wire from "[^"]*" to "Log"\.$/,
-          ),
-        },
-      ],
-    });
-  });
 });
 
 describe('a wire from an output its step does not have', () => {
@@ -1647,7 +1903,7 @@ describe('a wire from an output its step does not have', () => {
       disableTrigger: () => Promise.resolve(),
     });
     for (const kind of ['a', 'b', 'c']) {
-      const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+      const plan = compileForRun(ir as unknown as WorkflowIR);
       await interpreter.run(plan, { externalUserId: 'u', initialScope: { trigger: { kind } } });
     }
     return reached;
@@ -1702,8 +1958,8 @@ describe('a wire from an output its step does not have', () => {
       expect(warned(ir)).toEqual([
         'The tool wire from "Route" to "Tell sales" isn\'t followed: only an AI Agent has tools, so a run goes on as if it weren\'t there.',
       ]);
-      expect(compileWorkflowIrDag(ir as unknown as WorkflowIR)).toEqual(
-        compileWorkflowIrDag({ ...ir, edges: [] } as unknown as WorkflowIR),
+      expect(compileForRun(ir as unknown as WorkflowIR)).toEqual(
+        compileForRun({ ...ir, edges: [] } as unknown as WorkflowIR),
       );
       expect(await followed(ir)).toBe(true);
     },
@@ -1716,6 +1972,107 @@ describe('a wire from an output its step does not have', () => {
     expect(warned({ ...agent, edges: [{ ...edge, target_node_id: 'gone' }] })).toEqual([]);
     const gone = { ...wired('orchestr:if', 0), edges: [{ ...edge, target_node_id: 'gone' }] };
     expect(warned(gone)).toEqual([]);
+  });
+});
+
+describe('a wire of a loop to a step of a loop inside it', () => {
+  const FULL = '["a"]';
+  const each = (id: string, items = FULL) =>
+    node({ id, name: `Each ${id}`, node_type: 'orchestr:loop', parameters: { items } });
+  const until = (id: string) =>
+    node({
+      id,
+      name: `Each ${id}`,
+      node_type: 'orchestr:loop',
+      parameters: { mode: 'while', condition: { left: 'a', op: 'eq', right: 'b' }, max_iterations: 2 },
+    });
+  const said = (id: string) => node({ id, name: id, parameters: { texts: [`${id} ran`], separator: '' } });
+  const warned = (nodes: object[], edges: string) => {
+    const report = validateAuthoredIr(doc({ nodes, edges: wires(edges) }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings.map((w) => [w.code, w.node_id, w.message]);
+  };
+  const notFollowed = (loop: string, step: string, inner: string) => [
+    'wire_not_followed',
+    loop,
+    `The wire from "Each ${loop}" to "${step}" isn't followed: "${step}" is inside the loop "Each ${inner}", so only steps in that loop can lead to it. Remove the wire, or give "Each ${loop}" its own copy of "${step}".`,
+  ];
+
+  it('is warned about, to the first step inside or a later one, whatever kind of loop it is', () => {
+    const wired = 'order>line line>send order>send';
+    expect(warned([each('order'), each('line'), said('send')], wired)).toEqual([
+      notFollowed('order', 'send', 'line'),
+    ]);
+    expect(warned([each('order'), until('line'), said('send')], wired)).toEqual([
+      notFollowed('order', 'send', 'line'),
+    ]);
+    const later = 'order>line line>send send>log order>log';
+    expect(warned([each('order'), each('line'), said('send'), said('log')], later)).toEqual([
+      notFollowed('order', 'log', 'line'),
+    ]);
+  });
+
+  it('names the innermost loop the step is in, for every loop around it that has such a wire', () => {
+    const three = [each('shop'), each('order'), each('line'), said('send')];
+    expect(warned(three, 'shop>order order>line line>send shop>send order>send')).toEqual([
+      notFollowed('shop', 'send', 'line'),
+      notFollowed('order', 'send', 'line'),
+    ]);
+  });
+
+  it('is warned about where the loop inside stands on an error output', () => {
+    const nodes = [each('order'), said('pay'), each('line'), said('send')];
+    expect(warned(nodes, 'order>pay pay>line:0:error line>send order>send')).toEqual([
+      notFollowed('order', 'send', 'line'),
+    ]);
+  });
+
+  it('is never warned about where the step is the loop’s own, comes after it, or is the loop inside itself', () => {
+    const nodes = [each('order'), said('pay'), each('line'), said('send'), said('done')];
+    expect(warned(nodes, 'order>pay order>line pay>line line>send order>done:1')).toEqual([]);
+  });
+
+  it('is never warned about where the step comes after the loop inside, in the rounds of the one around it', () => {
+    const [order, line, send, done] = [each('order'), each('line'), said('send'), said('done')];
+    expect(warned([order, line, send, done], 'order>line line>send line>done:1')).toEqual([]);
+    expect(warned([order, line, done], 'order>line line>done:1')).toEqual([]);
+    const three = [each('shop'), order, line, send, done, said('log')];
+    expect(warned(three, 'shop>order order>line line>send line>done:1 order>log:1')).toEqual([]);
+    expect(warned(three, 'shop>order order>line line>send line>done:1 order>log:1 shop>done')).toEqual([
+      notFollowed('shop', 'done', 'order'),
+    ]);
+  });
+
+  it('is refused where it leaves the loop by its other output, and warned about as a tool wire where it is one', () => {
+    const nodes = [each('order'), each('line'), said('send')];
+    const after = doc({ nodes, edges: wires('order>line line>send order>send:1') });
+    expect(validateAuthoredIr(after, FACTS).errors).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('must not merge back into the main flow') }),
+    ]);
+    expect(warned(nodes, 'order>line line>send order>send:0:tool')).toEqual([
+      ['wire_not_followed', 'order', expect.stringContaining('The tool wire from "Each order" to "send"')],
+    ]);
+  });
+
+  it('is warned about because no run follows it: the step runs only in the rounds of the loop inside', async () => {
+    const ran = async (items: string): Promise<number> => {
+      let sent = 0;
+      const interpreter = new DagInterpreter({
+        key: 'spy',
+        runAction: ({ props }) => {
+          if (JSON.stringify(props).includes('send ran')) sent += 1;
+          return Promise.resolve({ output: {} });
+        },
+        enableTrigger: () => Promise.resolve(),
+        pollTrigger: () => Promise.resolve({ events: [], more: false }),
+        disableTrigger: () => Promise.resolve(),
+      });
+      const nodes = [each('order'), each('line', items), said('send')];
+      const ir = doc({ nodes, edges: wires('order>line line>send order>send') });
+      await interpreter.run(compileForRun(ir as unknown as WorkflowIR), { externalUserId: 'u' });
+      return sent;
+    };
+    expect(await Promise.all([ran('[]'), ran(FULL)])).toEqual([0, 1]);
   });
 });
 
@@ -1860,6 +2217,26 @@ describe('the warnings an edit brings', () => {
     ]);
   });
 
+  it('are about a tool again when an edit draws the first error output it makes the runs end with', () => {
+    const agent = node({
+      id: 'agent',
+      name: 'Agent',
+      node_type: 'orchestr:agent',
+      parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+    });
+    const nodes = [say('pay'), say('mail'), say('alert'), say('log'), agent];
+    const flow = [wire('pay', 'agent'), wire('agent', 'pay', 0, 'tool'), wire('mail', 'log')];
+    const [none, one, two] = [
+      flow,
+      [...flow, wire('mail', 'alert', 0, 'error')],
+      [...flow, wire('mail', 'alert', 0, 'error'), wire('log', 'alert', 0, 'error')],
+    ].map((edges) => doc({ nodes, edges }));
+    expect(brought(none!, one!).warnings).toEqual([
+      expect.stringContaining('Until then a run ends once an error output has handled a failure.'),
+    ]);
+    expect(brought(one!, two!)).toEqual(NOTHING);
+  });
+
   it('name an ignored wire that takes the place of an ignored error wire to the same step', () => {
     const nodes = [say('pay'), say('alert'), say('next'), each, say('send')];
     const path = [wire('pay', 'next'), wire('next', 'each'), wire('each', 'send')];
@@ -1872,9 +2249,13 @@ describe('the warnings an edit brings', () => {
       validateAuthoredIr(ir, FACTS).warnings.map((w) => [w.code, w.node_id]);
     expect([codes(before), codes(after)]).toEqual([
       [['error_wire_not_followed', 'alert']],
-      [['error_wire_not_followed', 'alert']],
+      [
+        ['error_outputs_end_the_run', 'pay'],
+        ['error_wire_not_followed', 'alert'],
+      ],
     ]);
     expect(brought(before, after).warnings).toEqual([
+      expect.stringContaining('When "pay" fails and its error output has handled it, the run ends there'),
       expect.stringContaining('"send" doesn\'t run after "alert" when "pay" has failed'),
     ]);
   });

@@ -93,7 +93,7 @@ describe('code node compilation', () => {
       expect(node.retry).toEqual({ maxAttempts: 10, backoffMs: 10 }); // maxAttempts clamped to 10
     });
 
-    it('peels an error edge from a code node into its onErrorBranch', () => {
+    it('leads an error edge from a code node to a step that waits for its failure', () => {
       const plan = compileWorkflowIrDag(
         ir(
           [
@@ -103,10 +103,8 @@ describe('code node compilation', () => {
           [edge('risky', 'handler', 'error')],
         ),
       );
-      const node = codeNodeOf(plan, 'risky');
-      expect(node.onErrorBranch?.nodes.map((n) => n.id)).toEqual(['handler']);
-      // The handler is NOT in the main flow (it lives in the peeled lane).
-      expect(plan.nodes.some((n) => n.id === 'handler')).toBe(false);
+      expect(codeNodeOf(plan, 'risky').onErrorBranch).toBeUndefined();
+      expect(codeNodeOf(plan, 'handler').guards).toEqual([{ source: 'risky#error', port: 0 }]);
     });
 
     it('rejects a code node with no snippet', () => {

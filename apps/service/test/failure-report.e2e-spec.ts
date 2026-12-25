@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -11,17 +10,13 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { PATHS_SINCE } from '../src/compiler/failure-words';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
-import { callWithKey } from './support/mcp-key';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 type Doc = Record<string, unknown>;
-
-const CODE = 'error_output_changes';
-const NOTE =
-  'In a coming version "Update sheet" also runs when "Get price" fails. To prevent that, lead a wire from "Get price" to "Update sheet".';
 
 const NAMES: Record<string, string> = { A: 'Get price', C: 'Update sheet', H: 'Alert' };
 
@@ -63,12 +58,11 @@ function workflow(name: string, wires: string[], texts: Record<string, string> =
 
 const beside = (name: string): Doc => workflow(name, ['T>A', 'T>C', 'A!H']);
 
-/** What a coming version does otherwise after an error output is told to who puts a workflow live, and by the command; never to an agent, which would repair it. */
-describe('what changes for error outputs in a coming version (e2e, isolated DB)', () => {
+/** What this version does otherwise after an error output is told by a command, for who comes from one before it. */
+describe('what changed for error outputs (e2e, isolated DB)', () => {
   let app: INestApplication;
   let db: Client;
   let databaseUrl: string;
-  let baseUrl: string;
   let key: string;
 
   const userId = randomUUID();
@@ -95,7 +89,6 @@ describe('what changes for error outputs in a coming version (e2e, isolated DB)'
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
-    baseUrl = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
   }, 40_000);
 
   afterAll(async () => {
@@ -111,12 +104,6 @@ describe('what changes for error outputs in a coming version (e2e, isolated DB)'
       .send(body);
     expect([path, res.status, res.status < 300 ? '' : res.text]).toEqual([path, expect.any(Number), '']);
     return res.body as Doc;
-  };
-
-  const tool = async (name: string, args: Doc): Promise<Doc> => {
-    const answer = await callWithKey(baseUrl, key, name, args);
-    expect([name, answer.isError ? answer.content : null]).toEqual([name, null]);
-    return answer.structuredContent!;
   };
 
   const create = async (document: Doc): Promise<string> =>
@@ -139,54 +126,11 @@ describe('what changes for error outputs in a coming version (e2e, isolated DB)'
     return stdout.trimEnd().split('\n');
   };
 
-  it('says that nothing changes where no live workflow has an error output that will do otherwise', async () => {
+  it('says that nothing changes where no live workflow has an error output that does otherwise', async () => {
     expect(await report()).toEqual(['Nothing changes for your workflows.']);
     const quiet = await create(workflow('Quiet', ['T>A', 'A>C', 'A!H']));
     const { warnings } = await post(`/api/workflows/${quiet}/publish`);
     expect(warnings).toEqual([]);
-    expect(await report()).toEqual(['Nothing changes for your workflows.']);
-  }, 60_000);
-
-  it('tells who publishes, promotes or restores, once, and never the composer or an agent that edits something else', async () => {
-    const id = await create(workflow('Orders', ['T>A', 'A>C']));
-    const document = beside('Orders');
-    const ops = [{ op: 'update_node', node_id: 'H', parameters: { texts: ['Look at this'] } }];
-
-    const composer = await post('/api/compose/apply-ops', { ir: document, ops, workflow_id: id });
-    const edited = await tool('orchestr_edit_workflow', { workflow_ir: document, ops });
-    const judged = await tool('orchestr_validate', { workflow_ir: edited.workflow_ir });
-    const made = await tool('orchestr_create_workflow', { name: 'Copy', workflow_ir: edited.workflow_ir });
-    const head = async (): Promise<unknown> =>
-      (await tool('orchestr_get_workflow', { workflow_id: id })).version_id;
-    const committed = await tool('orchestr_commit', {
-      workflow_id: id,
-      branch: 'main',
-      base_version_id: await head(),
-      workflow_ir: edited.workflow_ir,
-      message: 'by an agent',
-    });
-    const saved = await post(`/api/workflows/${id}/commit`, {
-      workflow_ir: document,
-      commit_message: 'by a person',
-      base_version_id: await head(),
-    });
-    for (const answer of [composer, edited, judged, made, committed, saved])
-      expect(JSON.stringify(answer)).not.toMatch(new RegExp(`${CODE}|coming version`));
-
-    const note = { code: CODE, node_id: 'A', message: NOTE };
-    const published = await post(`/api/workflows/${id}/publish`);
-    expect(published.warnings).toEqual([note]);
-    const { rows } = await db.query<{ version_id: string }>(
-      `SELECT version_id FROM workflow_env_pointers WHERE workflow_id = $1`,
-      [id],
-    );
-    const promoted = await post(`/api/workflows/${id}/promote`, {
-      environment: 'production',
-      version_id: rows[0]!.version_id,
-    });
-    expect(promoted.warnings).toEqual([note]);
-    const restored = await post(`/api/workflows/${id}/restore`, { version_number: 1 });
-    expect(restored.warnings).toEqual([]);
     expect(await report()).toEqual(['Nothing changes for your workflows.']);
   }, 60_000);
 
@@ -200,21 +144,26 @@ describe('what changes for error outputs in a coming version (e2e, isolated DB)'
     );
     await post(`/api/workflows/${id}/promote`, { environment: 'staging', version_id: rows[0]!.version_id });
     const other = await create(beside('Orders'));
+    await create(workflow('Orders', ['T>A', 'A>C']));
     await create(workflow('Prices', ['T>A', 'A>C', 'A!H', 'H>C'], { C: 'got {{A.result}}' }));
+    await create(workflow('Stock', ['T>A', 'A>C', 'A!C']));
     const before = await pointers();
-    expect(before).toHaveLength(6);
+    expect(before).toHaveLength(7);
     expect(await report()).toEqual([
-      'In a coming version, a run goes on after the error output of a step has handled its failure. Today the run stops there.',
-      'So a run that ends as completed today can then end as failed. Nothing changes until that version, and nothing for a workflow that is not listed here.',
+      `Since ${PATHS_SINCE}, a run goes on after the error output of a step has handled its failure. Before, the run stopped there.`,
+      'So a run that ended as completed before can now end as failed. Nothing changes for a workflow that is not listed here.',
       '',
       'Change these first. A step reads what the failed step never gave, so it fails too:',
       '  Prices (production): "Update sheet" reads "result" from "Get price", which failed. Write {{A.result ?? ...}} to say what to use then.',
       '',
-      'These steps then run as well, where today the failure can cut them off. To keep them from running, lead a wire from the failed step to each one in brackets:',
+      'Every run of these failed at its start before, and now they run. To keep one from running, remove its version from the environment:',
+      '  Stock (production): an error output was drawn where it could not be',
+      '',
+      'These steps now run as well, where before the failure could cut them off. To keep them from running, lead a wire from the failed step to each one in brackets:',
       `  Orders ${other} (production): after "Get price" fails, "Update sheet" ("Update sheet")`,
       '  Orders [2J (production, staging): after "Get price" fails, "Update sheet" ("Update sheet")',
       '',
-      'These wires are ignored today and are followed then, on to the steps after them. Remove one you do not want:',
+      'These wires were ignored before and are followed now, on to the steps after them. Remove one you do not want:',
       '  Prices (production): "Alert" to "Update sheet"',
     ]);
     expect(await pointers()).toEqual(before);

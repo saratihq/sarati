@@ -10,9 +10,11 @@ import {
   type ActivationFault,
   failedAt,
   type Failure,
+  type FaultCause,
   type FaultMoment,
   faultOf,
   hasLasted,
+  pauseEnded,
   WORKED,
 } from './activation-fault';
 
@@ -103,6 +105,8 @@ describe("a trigger's fault", () => {
       { during: 'slot', cause: 'account', reason: 'gone' },
       { during: 'call', cause: 'version', reason: 'loop' },
       { during: 'event', cause: 'version', reason: 'loop' },
+      { during: 'pause', cause: 'refused', reason: 'no events' },
+      { during: 'pause', cause: 'account', reason: 'gone' },
     ] as Failure[]) {
       const row = { ...fresh(), ...failedAt(fresh(), failure, at(0)) };
       expect([lasts(row, HOUR - 1), lasts(row, HOUR)]).toEqual([false, true]);
@@ -126,6 +130,16 @@ describe("a trigger's fault", () => {
     const row = failing(fresh({ lastPolledAt: at(0) }), REFUSED, MINUTE, 2 * HOUR);
     expect(faultOf({ ...row, lastError: 'HTTP 500' })).toBeNull();
     expect(faultOf({ ...row, lastError: null })).toBeNull();
+  });
+
+  it('of a pause ends with it, but one held for its account goes on being held, since when it was', () => {
+    const paused = (cause: FaultCause) =>
+      failedAt(fresh(), { during: 'pause', cause, reason: 'gone' }, at(0));
+    expect(pauseEnded(paused('refused'))).toEqual(WORKED);
+    const held = paused('account');
+    expect(pauseEnded(held)).toEqual({ lastError: 'gone', fault: { ...held.fault, during: 'slot' } });
+    const refused = failedAt(fresh(), REFUSED, at(0));
+    expect(pauseEnded(refused)).toEqual(refused);
   });
 
   it('there before this was recorded began at the last check, or once the slot was last refused, or before, in whatever words', () => {

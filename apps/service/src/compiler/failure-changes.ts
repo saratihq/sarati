@@ -15,36 +15,41 @@ import {
 } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { type FailedReading, failureReader } from '../runtime/failed-reads';
+import {
+  calledPlanRefusal,
+  OF_A_CALLED_RUN,
+  planRefusal,
+  PlanRoom,
+  PlanTooLarge,
+} from '../runtime/plan-size';
 import { asWritten, type PathPart, readingInPlan } from '../runtime/reference-grammar';
-import { OF_A_CALLED_RUN, PlanRoom } from '../runtime/plan-size';
 import { ScopeRoutes } from '../runtime/scope-routes';
-import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag } from './compile-ir-dag';
+import { contractOfDocument } from '../runtime/workflow-tool-contract';
+import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, type ErrorOutputs } from './compile-ir-dag';
 import { ignoredErrorWires } from './ignored-wires';
 import { writtenIn } from './ref-lint';
 
-/** What a run does differently after one step has failed and its error output has handled it, once error outputs are paths of the flow; steps by id. */
+/** What a run does differently from before error outputs were paths of the flow, after one step has failed and its error output has handled it; steps by id. */
 export interface FailureChange {
   failing: string;
-  /** Steps that then fail themselves, or have a tool that does, as they read what the failed one never gave. */
+  /** Steps that fail now themselves, or have a tool that does, as they read what the failed one never gave. */
   fail: Array<{ step: string; why: FailedReading }>;
-  /** Steps that run then and today never do, or may be cut off: beside the failed one, led to by its handler, or round a loop it is in. */
+  /** Steps that run now and never did before, or could be cut off: beside the failed one, led to by its handler, or round a loop it is in. */
   run: Array<{ step: string; by: 'beside' | 'handler' | 'loop' }>;
   /** Where what still runs without `wires` begins: with a wire from the failed step to each, none of that runs after the failure. */
   starts: string[];
   /** Loops around it that go on with their next round. */
   loops: string[];
-  /** Wires a run follows then and today leaves out. */
+  /** Wires a run follows now and left out before. */
   wires: Wire[];
   /** Handlers that wait for `other` too, which stands behind the long wait `behind`. */
   waits: Array<{ handler: string; other: string; behind: string }>;
-  /** Steps that handle it today and then no longer run. */
+  /** Steps that handled it before and no longer run. */
   lost: string[];
   /** Those of them its error output leads to: the wire is no longer followed, as they stand elsewhere. */
   cutOff: string[];
-  /** Whether the failure then ends the run, as no wire of its error output is followed. */
+  /** Whether the failure now ends the run, as no wire of its error output is followed. */
   ends: boolean;
-  /** What to draw for none of `steps` to run after the failure: steps to lead a wire to from the failed one, and wires to remove; neither for one a loop goes on to. */
-  keepOut: (steps: readonly string[]) => Pick<FailureChange, 'starts' | 'wires'>;
 }
 
 interface Wire {
@@ -52,21 +57,36 @@ interface Wire {
   to: string;
 }
 
-/** A wire of an error output, or on from its handler, that no run follows then, and why. */
+/** A wire of an error output, or on from its handler, that no run follows, and why. */
 export interface LeftOutWire extends Wire {
   why: 'no error output' | 'agent tool' | 'out of a loop' | 'into a loop';
   /** The loop only one of its ends is in. */
   loop?: string;
   /** Which of its ends are an agent's tools. */
   tools?: string[];
+  /** Whether its source has another error output wire, which is followed. */
+  handled?: boolean;
+}
+
+/** A step that starts later in every run, also in one where nothing fails: it waits for `other`, which runs after a failure alone and stands behind the long wait `behind`. */
+export interface LateStep {
+  step: string;
+  other: string;
+  behind: string;
 }
 
 export interface FailureChanges {
-  /** Why the drawing can't be run that way, so that it goes on as today; nothing else is told of it. */
+  /** Why the drawing can't be run that way, so that it goes on as before; nothing else is told of it. */
   refused: string | null;
+  /** Why no run of it could start before, though one can now; nothing else is told of it. */
+  startsNow: Kept | null;
   changes: FailureChange[];
+  late: LateStep[];
   leftOut: LeftOutWire[];
 }
+
+/** What kept every run of a version from starting: its size, or where its wires led. */
+export type Kept = 'size' | 'wires';
 
 /** A nested plan of the flow, and the loop whose body it is. */
 interface Scope {
@@ -128,25 +148,20 @@ class Effort {
 }
 
 /**
- * What changes for `ir`, which runs as `plan` today, once its error outputs are paths; null for one no run can be made of today.
+ * What changed for `ir` as its error outputs became paths; null for one no run can be made of, as before.
  * @throws {TooManyWays} when it takes looking at more than `most` steps, wires and names read, each counted for each failure and each way of a run it is looked at in.
  */
-export function failureChanges(ir: WorkflowIR, most: number, plan?: DagPlan): FailureChanges | null {
-  const nothing: FailureChanges = { refused: null, changes: [], leftOut: [] };
+export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | null {
+  const nothing: FailureChanges = { refused: null, startsNow: null, changes: [], late: [], leftOut: [] };
   if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return nothing;
-  const today = plan ?? compiledOrNull(ir);
-  if (!today || today.tooLarge) return null;
-  let then: DagPlan;
-  try {
-    then = compileWorkflowIrDag(ir, undefined, new PlanRoom(OF_A_CALLED_RUN), 'paths');
-  } catch (err) {
-    return { ...nothing, refused: errorMessage(err) };
-  }
+  const [before, now] = [planOf(ir, 'lanes'), planOf(ir, 'paths')];
+  if ('refused' in before) return 'refused' in now ? null : { ...nothing, startsNow: before.kept };
+  if ('refused' in now) return { ...nothing, refused: now.refused };
   const effort = new Effort(most);
-  const flow = new Flow(then, effort);
+  const flow = new Flow(now, effort);
   const followed = flow.wires();
-  const handledToday = handlersIn(today);
-  const ignored = ignoredErrorWires(ir, today);
+  const handledBefore = handlersIn(before);
+  const ignored = ignoredErrorWires(ir, before);
   const newWires = ignored.filter(({ from, to, failing }) =>
     isFollowed(followed, { from, to }, from === failing),
   );
@@ -157,7 +172,7 @@ export function failureChanges(ir: WorkflowIR, most: number, plan?: DagPlan): Fa
   );
   const changes = flow.steps().flatMap((id) => {
     effort.spend(newWires.length);
-    const handled = handledToday.get(id) ?? new Set<string>();
+    const handled = handledBefore.get(id) ?? new Set<string>();
     const wires = newWires
       .filter(({ from, failing }) => (from === failing ? from === id : handled.has(from)))
       .map(({ from, to }) => ({ from, to }));
@@ -167,18 +182,25 @@ export function failureChanges(ir: WorkflowIR, most: number, plan?: DagPlan): Fa
   });
   return {
     refused: null,
+    startsNow: null,
     changes: changes.filter(
       (change) => change.ends || Object.values(change).some((v) => Array.isArray(v) && v.length > 0),
     ),
+    late: flow.late(),
     leftOut: leftOutOf(ir, flow, followed, ignored),
   };
 }
 
-function compiledOrNull(ir: WorkflowIR): DagPlan | null {
+/** The plan a run of `ir` could start on, or be called with where others may call it, or why there is none. */
+function planOf(ir: WorkflowIR, errorOutputs: ErrorOutputs): DagPlan | { refused: string; kept: Kept } {
+  const isCalled = contractOfDocument(ir, ir.name) !== null;
   try {
-    return compileWorkflowIrDag(ir, undefined, new PlanRoom(OF_A_CALLED_RUN));
-  } catch {
-    return null;
+    const room = isCalled ? new PlanRoom(OF_A_CALLED_RUN) : new PlanRoom();
+    const plan = compileWorkflowIrDag(ir, undefined, room, errorOutputs);
+    const refusal = isCalled ? calledPlanRefusal(plan) : planRefusal(plan);
+    return refusal ? { refused: refusal.message, kept: 'size' } : plan;
+  } catch (err) {
+    return { refused: errorMessage(err), kept: err instanceof PlanTooLarge ? 'size' : 'wires' };
   }
 }
 
@@ -194,15 +216,16 @@ function leads(reached: Reached, { source, port }: Guard): boolean {
   return node !== undefined && hasOutput(node, port);
 }
 
-function reachedIn({ nodes }: DagPlan): Reached {
+function reachedIn({ nodes }: DagPlan, whereNothingFails = false): Reached {
   const reached = new Map<string, DagNode>();
+  const isTaken = (guard: Guard): boolean =>
+    !(whereNothingFails && failureOf(guard.source) !== null) && leads(reached, guard);
   for (const node of nodes)
-    if (node.guards.length === 0 || node.guards.some((guard) => leads(reached, guard)))
-      reached.set(node.id, node);
+    if (node.guards.length === 0 || node.guards.some(isTaken)) reached.set(node.id, node);
   return reached;
 }
 
-// The steps that handle each step's failure today, wherever they were copied to.
+// The steps that handled each step's failure before, wherever they were copied to.
 function handlersIn(today: DagPlan): Map<string, Set<string>> {
   const handlers = new Map<string, Set<string>>();
   const note = (plan: DagPlan, failing: string | null): void => {
@@ -220,6 +243,40 @@ function handlersIn(today: DagPlan): Map<string, Set<string>> {
   return handlers;
 }
 
+/** A step that fails as well once the failure of `failing` has been handled, reading what that never gave. */
+export interface ReadOfFailed {
+  failing: string;
+  step: string;
+  why: FailedReading;
+}
+
+/**
+ * The steps of `plan` that fail so, its error outputs being paths.
+ * @throws {TooManyWays} as {@link failureChanges} does.
+ */
+export function readsOfFailed(plan: DagPlan, most: number): ReadOfFailed[] {
+  const flow = new Flow(plan, new Effort(most));
+  return flow.steps().flatMap((failing) => {
+    const { fail } = flow.after(failing, new Set(), []) ?? { fail: [] };
+    return fail.map((read) => ({ failing, ...read }));
+  });
+}
+
+/**
+ * The steps of `plan` an error output makes wait in every run, its error outputs being paths.
+ * @throws {TooManyWays} as {@link failureChanges} does.
+ */
+export function stepsMadeLate(plan: DagPlan, most: number): LateStep[] {
+  return new Flow(plan, new Effort(most)).late();
+}
+
+/** The wires of an error output that no run of `plan` follows, its error outputs being paths. */
+export function wiresLeftOut(ir: WorkflowIR, plan: DagPlan): LeftOutWire[] {
+  if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return [];
+  const flow = new Flow(plan, new Effort(Infinity));
+  return leftOutOf(ir, flow, flow.wires(), []);
+}
+
 function leftOutOf(
   ir: WorkflowIR,
   flow: Flow,
@@ -235,12 +292,14 @@ function leftOutOf(
   const onward = ignored
     .filter(({ from, failing }) => from !== failing)
     .map(({ from, to }) => ({ from, to, onError: false }));
+  const handled = new Set(drawn.flatMap((wire) => (isFollowed(followed, wire, true) ? [wire.from] : [])));
   const leftOut = new Map<string, LeftOutWire>();
   for (const { onError, ...wire } of [...drawn, ...onward]) {
     if (isFollowed(followed, wire, onError)) continue;
     const ends = [wire.from, wire.to].filter((end) => tools.has(end));
     const reason = ends.length > 0 ? { why: 'agent tool' as const, tools: ends } : flow.apart(wire, onError);
-    if (reason) leftOut.set(`${wire.from}>${wire.to}`, { ...wire, ...reason });
+    if (reason)
+      leftOut.set(`${wire.from}>${wire.to}`, { ...wire, ...reason, handled: handled.has(wire.from) });
   }
   return [...leftOut.values()];
 }
@@ -296,6 +355,60 @@ class Flow {
     return [...this.scopeOf].filter(([id, { reached }]) => reached.has(id)).map(([id]) => id);
   }
 
+  /** The steps that wait for one a failure alone leads to, though they run where nothing fails too: each with a long wait of such a run it had no other reason to wait for. */
+  late(): LateStep[] {
+    return this.scopes.flatMap((scope) => (scope.reached.size > 0 ? this.lateIn(scope) : []));
+  }
+
+  private lateIn(scope: Scope): LateStep[] {
+    const { plan } = scope;
+    const usual = reachedIn(plan, true);
+    const long = new Set([...usual.values()].filter((node) => waitsLong(node, true)).map(({ id }) => id));
+    if (long.size === 0) return [];
+    // The long waits each node ends after, its own among them.
+    const behind = new Map<string, ReadonlySet<string>>();
+    return plan.nodes.flatMap(({ id, guards }) => {
+      const sources = guards.map(({ source }) => ({
+        id: failureOf(source) ?? source,
+        afterFailure: failureOf(source) !== null || !usual.has(source),
+      }));
+      const waitsIn = (some: typeof sources): Set<string> => {
+        const all = new Set(some.flatMap((source) => [...(behind.get(source.id) ?? [])]));
+        this.effort.spend(1 + some.length + all.size);
+        return all;
+      };
+      const all = waitsIn(sources);
+      if (long.has(id)) all.add(id);
+      behind.set(id, all);
+      if (!usual.has(id)) return [];
+      const known = waitsIn(sources.filter(({ afterFailure }) => !afterFailure));
+      return sources
+        .filter(({ afterFailure }) => afterFailure)
+        .flatMap(({ id: other }) => {
+          const added = [...(behind.get(other) ?? [])].filter((wait) => !known.has(wait));
+          added.forEach((wait) => known.add(wait));
+          const wait = added.find((one) => this.runTogether(scope, id, one));
+          return wait === undefined ? [] : [{ step: id, other, behind: wait }];
+        });
+    });
+  }
+
+  // Whether some run in which nothing fails comes to both.
+  private runTogether(scope: Scope, one: string, other: string): boolean {
+    const before = this.leadingTo(
+      scope,
+      [one, other].map((id) => scope.places.get(id)!),
+    );
+    const nodes = scope.plan.nodes.filter((_, i) => before.has(i));
+    if (!nodes.some(isRouter)) return true;
+    const reads = nodes.map(() => READS_ON);
+    for (const { ran } of runsThrough({ ...scope.plan, nodes }, new Set(), reads, this.effort)) {
+      const came = new Set(ran.map((i) => nodes[i]!.id));
+      if (came.has(one) && came.has(other)) return true;
+    }
+    return false;
+  }
+
   private nodeOf(id: string): DagNode | undefined {
     const scope = this.scopeOf.get(id);
     return scope && scope.plan.nodes[scope.places.get(id)!];
@@ -318,7 +431,7 @@ class Flow {
     return entered === undefined ? undefined : { why: 'into a loop', loop: entered };
   }
 
-  /** What follows the failure of `failing`, which the steps in `already` handle today and `wires` leads on then; null where nothing handles it, today or then. */
+  /** What follows the failure of `failing`, which the steps in `already` handled before and `wires` leads on now; null where nothing did or does. */
   after(failing: string, already: ReadonlySet<string>, wires: Wire[]): FailureChange | null {
     const scope = this.scopeOf.get(failing)!;
     this.effort.spend(scope.size);
@@ -338,7 +451,6 @@ class Flow {
         lost: [...already],
         cutOff: [],
         ends: true,
-        keepOut: () => ({ starts: [], wires: [] }),
       };
     }
     const here = this.walk(scope, failing, failing, 'straight');
@@ -370,20 +482,7 @@ class Flow {
       lost: [...already].filter((id) => !this.stillHandles(id, scope, already, here.ran)),
       cutOff: [],
       ends: false,
-      keepOut: (steps) => {
-        const without = this.leadingTo(withoutWires(scope, failing, wires), this.placesOf(steps, scope));
-        const led = this.leadingTo(scope, this.placesOf(steps, scope));
-        return {
-          starts: starts.filter((id) => without.has(scope.places.get(id)!)),
-          wires: wires.filter(({ to }) => led.has(scope.places.get(to)!)),
-        };
-      },
     };
-  }
-
-  // Where in `scope` each of `steps` stands, or the loop there that it is in.
-  private placesOf(steps: readonly string[], scope: Scope): number[] {
-    return steps.flatMap((id) => scope.places.get(this.standsFor(id, scope) ?? '') ?? []);
   }
 
   // The node of `scope` that `id` is, or is inside of.
@@ -416,7 +515,7 @@ class Flow {
     return led;
   }
 
-  // Whether `id`, a handler today, still is one: it, or the loop of the handler's it is in, runs where the failed step did.
+  // Whether `id`, a handler before, still is one: it, or the loop of the handler's it is in, runs where the failed step did.
   private stillHandles(
     id: string,
     scope: Scope,
@@ -728,7 +827,12 @@ function valuesOf(node: DagNode): unknown[] {
   }
 }
 
-const waitsLong = (node: DagNode): boolean =>
+// Whether `node` waits long, or a step inside it that runs also `whereNothingFails`.
+const waitsLong = (node: DagNode, whereNothingFails = false): boolean =>
   node.kind === 'waitForEvent' ||
   (node.kind === 'delay' && (node as DagDelayNode).ms > LONG_WAIT_MS) ||
-  childPlans(node).some(({ nodes }) => nodes.some(waitsLong));
+  childPlans(node).some((plan) =>
+    (whereNothingFails ? [...reachedIn(plan, true).values()] : plan.nodes).some((step) =>
+      waitsLong(step, whereNothingFails),
+    ),
+  );

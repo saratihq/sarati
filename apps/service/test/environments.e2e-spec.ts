@@ -579,9 +579,24 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
         owner_label: 'env-owner-a@e2e.local',
         status: 'active',
         status_reason: 'Not checked yet.',
+        checkable: false,
+        never_checked: false,
         connected_at: connected.rows[0]!.created_at.toISOString(),
       },
     ]);
+    // A pasted Slack token can't be asked about; a sign-in can.
+    await db.query(`UPDATE connections SET auth_type = 'oauth2' WHERE id = $1`, [c1]);
+    const signedIn = (await listEnvs()).find((e) => e.id === stagingId)!;
+    expect(signedIn.slots).toEqual([
+      expect.objectContaining({ connection_id: c1, checkable: true, never_checked: false }),
+    ]);
+    // A pasted key that can be asked about says whether it ever was, and not when.
+    await db.query(`UPDATE connections SET auth_type = 'token', provider = 'hubspot' WHERE id = $1`, [c1]);
+    const slotNow = async () => ((await listEnvs()).find((e) => e.id === stagingId)!.slots as unknown[])[0];
+    expect(await slotNow()).toMatchObject({ checkable: true, never_checked: true });
+    await db.query(`UPDATE connections SET last_checked_at = now() WHERE id = $1`, [c1]);
+    expect(await slotNow()).toMatchObject({ checkable: true, never_checked: false });
+    await db.query(`UPDATE connections SET provider = 'slack', last_checked_at = NULL WHERE id = $1`, [c1]);
     // An imported connection may have no date: its slot is listed without one.
     await db.query(`UPDATE connections SET created_at = NULL WHERE id = $1`, [c1]);
     const dateless = (await listEnvs()).find((e) => e.id === stagingId)!;

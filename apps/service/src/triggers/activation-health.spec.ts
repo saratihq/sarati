@@ -22,6 +22,9 @@ const entry = (over: Partial<Entry> = {}): Entry => ({
   last_refused_at: null,
   more_waiting: false,
   left_out: null,
+  waiting_events: null,
+  turned_away: null,
+  thrown_away: null,
   updated_at: null,
   ...over,
 });
@@ -102,6 +105,18 @@ describe('what is wrong with a trigger', () => {
       ['failing', 'version', true],
     ],
     [
+      'its app no longer sends events for',
+      entry({ ...failed, kind: 'composio_subscription' }),
+      ['pause', 'refused'],
+      ['failing', 'trigger', true],
+    ],
+    [
+      'is held, and known to get no events',
+      entry({ ...heldBack, kind: 'composio_subscription', listening: true }),
+      ['pause', 'account'],
+      ['not_listening', 'account', true],
+    ],
+    [
       'is still at its app after a failed delete',
       entry({ ...failed, kind: 'registered_webhook' }),
       ['delete', 'refused'],
@@ -145,6 +160,54 @@ describe('what is wrong with a trigger', () => {
       expect(trouble && [trouble.kind, trouble.lasting]).toEqual(expected);
     },
   );
+
+  describe('while events its app sent wait', () => {
+    const FIRST_CAME = hoursAgo(5);
+    const waits = { waiting_events: { count: 2, since: FIRST_CAME } };
+    const push = { ...failed, ...waits, kind: 'composio_subscription' } as const;
+
+    it.each([
+      ['for room, since its last found none', push, ['event', 'no_room'], ['waiting', null, TWO_HOURS_AGO]],
+      [
+        'behind others, its last failing for another reason',
+        push,
+        ['event', 'refused'],
+        ['waiting', null, FIRST_CAME],
+      ],
+      [
+        'with nothing recorded',
+        { ...push, status: 'idle', last_error: null },
+        null,
+        ['waiting', null, FIRST_CAME],
+      ],
+      ['while its renewal fails for now', push, ['set_up', 'passing'], ['waiting', null, FIRST_CAME]],
+      ['under a version that can’t run', push, ['event', 'version'], ['failing', 'version', TWO_HOURS_AGO]],
+      ['while its renewal is refused', push, ['set_up', 'refused'], ['failing', 'trigger', TWO_HOURS_AGO]],
+      [
+        'while it is not set up',
+        { ...push, listening: false },
+        ['set_up', 'refused'],
+        ['not_listening', 'trigger', TWO_HOURS_AGO],
+      ],
+      [
+        'while its account holds it',
+        { ...push, kind: 'registered_webhook', held_back_by_slot: true },
+        ['slot', 'account'],
+        ['held', 'account', TWO_HOURS_AGO],
+      ],
+    ] as Array<
+      [string, Partial<Entry>, [FaultMoment, FaultCause] | null, [TroubleKind, string | null, string]]
+    >)('%s, the more serious comes first and the time is of what is told', (_, over, fault, expected) => {
+      const trouble = troubleOf(entry(over), fault && lastingFault(...fault))!;
+      expect([trouble.kind, trouble.fix, trouble.since]).toEqual(expected);
+      if (trouble.kind === 'waiting')
+        expect(trouble).toMatchObject({ since_at_least: false, lasting: false });
+    });
+
+    it('nothing is wrong with one somebody stopped', () => {
+      expect(troubleOf(entry({ ...push, active: false }), null)).toBeNull();
+    });
+  });
 
   it('is what the card worked out by itself before, but for a version none of an app’s events can run', () => {
     const polled = (e: Entry): boolean => e.kind === 'polling' || e.kind === 'schedule';

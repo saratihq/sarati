@@ -115,6 +115,15 @@ async function openTrigger(nodeType: string, metadata: Record<string, unknown> =
   render(<IrNodeInspector nodeId="trigger" onClose={() => {}} />);
 }
 
+it.each([
+  ["orchestr:trigger", "Manual start"],
+  ["orchestr:tool_trigger", "Called by another workflow"],
+  ["orchestr:webhook", "Webhook"],
+])("a trigger's settings are headed as its card is: %s", async (nodeType, label) => {
+  await openTrigger(nodeType);
+  expect(screen.getByTitle("Reference this step as {{trigger}}").parentElement).toHaveTextContent(`${label}·trigger`);
+});
+
 async function openTriggerPaste(nodeType: string, metadata: Record<string, unknown> = {}): Promise<void> {
   await openTrigger(nodeType, metadata);
   const opener = screen.queryByTestId("trigger-paste-open");
@@ -138,7 +147,7 @@ async function openPickerAfter(triggerType: string, metadata: Record<string, unk
     [{ id: "e1", source_node_id: "trigger", target_node_id: "alert" }],
   );
   render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
-  await waitFor(() => expect(screen.getByLabelText("text").tagName).toBe("INPUT"));
+  await waitFor(() => expect(screen.getByLabelText("Text").tagName).toBe("INPUT"));
   await user().click(screen.getByRole("button", { name: "Insert data from an earlier step" }));
   return screen.getByRole("menu");
 }

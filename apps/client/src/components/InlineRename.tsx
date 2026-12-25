@@ -84,7 +84,7 @@ export default function InlineRename({
   }
   return (
     <>
-      <h1 className={textClassName} style={{ color: "var(--orchestr-ink)" }}>
+      <h1 title={value} className={textClassName} style={{ color: "var(--orchestr-ink)" }}>
         {value}
       </h1>
       {canRename && (

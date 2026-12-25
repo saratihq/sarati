@@ -875,8 +875,8 @@ describe('an instance with its own Composio account (e2e, isolated DB, loopback 
       await triggers.reapOrphanedComposioSubscriptions();
 
       const pages = [
-        'GET /api/v3/trigger_instances/active?limit=50',
-        'GET /api/v3/trigger_instances/active?limit=50&cursor=50',
+        'GET /api/v3/trigger_instances/active?limit=50&show_disabled=true',
+        'GET /api/v3/trigger_instances/active?limit=50&show_disabled=true&cursor=50',
       ];
       expect(
         fixture

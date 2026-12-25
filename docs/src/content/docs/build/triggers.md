@@ -7,7 +7,7 @@ A workflow has exactly one trigger. Click the **Trigger** step, then **Change**.
 
 | Trigger | Starts the workflow when |
 |---|---|
-| Manual | You click Run. |
+| Manual start | You click Run. |
 | Incoming webhook | A request arrives at its URL. |
 | Schedule | A timer fires. |
 | Chat | A chat message arrives. |
@@ -292,14 +292,40 @@ another version. A trigger that listens to an app and whose live version can't r
 trigger is failing** until another version is live. So does one from a one-click app that the app no longer lets Sarati
 renew, until it can be set up there again.
 
+Composio pauses a one-click trigger when its account expires. Sarati looks every fifteen minutes. If the account
+has expired, it reads as expired everywhere, and the overview reads **Not listening** until you connect it again
+and assign it. If the account still works, Sarati first tries to set the trigger up again. If that doesn't
+help, the overview reads **Live, but its trigger is failing** until Composio runs the trigger again. Events from
+the time in between are not caught up. In an organization that uses a Composio key of its own, Sarati
+notices neither the pause nor the expired account yet.
+
 Calls turned away for a wrong signature don't show here, as anybody who knows the address can send them.
 
 [You're emailed](/run/runs/#when-its-trigger-stops-working) when a trigger goes on not working.
 
-When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
+When there is more to start than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is
-room, at one of the next checks. An event an app sends to Sarati doesn't wait like this, and
-[can be lost](/operate/configuration/#run-limits).
+room, at one of the next checks.
+
+### Events that wait for room
+
+An event an app sends while the workspace is full waits in Sarati for up to 24 hours. That covers one-click
+triggers and the webhooks Sarati sets up in an app. The overview says how many wait and since when. They
+start in the order they came, on the version that is live by then.
+
+- **Publishing another version** keeps them, as long as the trigger stays the same. So does connecting the
+  same account again and assigning it, for GitHub, Gmail, Google Sheets and Google Drive. Other apps don't
+  tell Sarati whose account it is, so there the events are thrown away.
+- **Changing the trigger's settings, or its account,** throws them away. The overview then says how many and
+  when. Removing the trigger or its connection, taking the workflow offline and deleting it remove them too.
+- **After 24 hours** an event is recorded as a failed run: *This event couldn't start for 24 hours.* It
+  says when the event came, so you can look it up in the app, and it counts for the
+  [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed).
+- **At most 100 wait for one trigger, and 20 MB for one workspace.** After that the app is told to send the
+  event again later. Not every app does, so the overview says when that was.
+
+A call to a **Webhook** step, a form or a chat never waits: whoever sent it gets `429` at once and can send
+it again.
 
 ## Localhost and inbound triggers
 

@@ -27,6 +27,10 @@ export interface HealthView {
   moreWaiting: Scope;
   /** The checks whose app listed more at once than a check reads. */
   leftOut: Array<{ environment: string | null; at: string; after: number }>;
+  /** What became of events its app sent while there was no room: those that wait, those it was told to send again later, and those thrown away. */
+  waitingEvents: Array<{ environment: string | null; count: number; since: string }>;
+  turnedAway: Array<{ environment: string | null; since: string; last: string }>;
+  thrownAway: Array<{ environment: string | null; at: string; count: number }>;
   /** Each one's last failure, naming its environment when there is more than one. */
   errors: Array<{ environment: string | null; reason: string }>;
 }
@@ -100,6 +104,11 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
       }),
       active,
     );
+  const each = <T,>(some: TriggerActivationHealth[], of: (h: TriggerActivationHealth) => T | null | undefined) =>
+    some.flatMap((h) => {
+      const what = of(h);
+      return what ? [{ environment: multiEnv ? h.environment : null, ...what }] : [];
+    });
   return {
     checked: lastSign(running),
     heldBack: active
@@ -117,7 +126,10 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
     untilPublished: where(({ kind, fix }) => kind === "refusing" || (kind === "failing" && fix === "version")),
     wantsAccount: active.some((h) => troubleOf(h)?.fix === "account"),
     moreWaiting: scopeOf(running.filter((h) => h.more_waiting), active),
-    leftOut: running.flatMap((h) => (h.left_out ? [{ environment: multiEnv ? h.environment : null, ...h.left_out }] : [])),
+    leftOut: each(running, (h) => h.left_out),
+    waitingEvents: each(active, (h) => h.waiting_events),
+    turnedAway: each(active, (h) => h.turned_away),
+    thrownAway: each(active, (h) => h.thrown_away),
     errors: failed.map((h) => ({ environment: multiEnv ? h.environment : null, reason: h.last_error ?? "" })),
   };
 }

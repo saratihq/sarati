@@ -2,8 +2,9 @@ import { cut, nameSaid } from '../common/said';
 import { isRecord } from '../common/json-util';
 import { type DagNode, type DagPlan, failureOf, isScopeStart } from './dag-plan';
 import { childPlans } from './event-wait';
-import { type LoopNames, type PathPart, stepsOnPath } from './reference-grammar';
-import { itemRound } from './run-names';
+import { type LoopNames, meantWithSpaces, type PathPart, readingOf, stepsOnPath } from './reference-grammar';
+import { itemRound, namesOfAnyLoop, TRIGGER_NAME } from './run-names';
+import { VARS_ROOT } from './variable-rules';
 
 /** How many of a reference's alternatives a refusal names. */
 const MOST_READS = 5;
@@ -25,6 +26,8 @@ export interface FailedReading {
   reads: string;
   /** The reference it reads it in, with a value to use instead. */
   withFallback: string;
+  /** That reference, whole and as a person wrote it. */
+  written: string;
   message: string;
 }
 
@@ -42,9 +45,11 @@ const isFailure = (output: unknown): boolean => isRecord(output) && output.__err
 class PlanFailures {
   private readonly handled = new Map<string, Handled>();
   private readonly handlers = new Set<string>();
+  private readonly ids = new Set<string>();
   private readonly nodeNames = new Map<string, string>();
   private readonly loops = new Set<string>();
   private readonly items = new Set<string>();
+  private readonly loopNames = new Set<string>();
 
   constructor(plan: DagPlan) {
     this.note(plan.nodes, false);
@@ -57,10 +62,14 @@ class PlanFailures {
   private note(nodes: readonly DagNode[], afterFailure: boolean): void {
     const fromStart = new Set<string>();
     for (const node of nodes) {
+      this.ids.add(node.id);
       if (node.name) this.nodeNames.set(node.id, node.name);
       if (node.kind === 'forEach' || node.kind === 'while') this.loops.add(node.id);
       if (node.kind === 'forEach')
         for (const name of Object.keys(itemRound(node.itemVar))) this.items.add(name);
+      if (node.kind === 'forEach' || node.kind === 'while')
+        for (const name of namesOfAnyLoop(node.kind === 'forEach' ? node.itemVar : undefined))
+          this.loopNames.add(name);
       if ('onErrorBranch' in node && node.onErrorBranch) this.handled.set(node.id, 'lane');
       for (const { source } of node.guards) {
         const failed = failureOf(source);
@@ -104,18 +113,32 @@ class PlanFailures {
           )
           .concat(failed.length > MOST_READS ? [`${failed.length - MOST_READS} more`] : [])
           .join(' and ');
-        const instead =
-          failed.length === 1
-            ? `Write {{${read} ?? ...}} to say what to use then.`
-            : 'End with a fixed value, such as ?? "none", to say what to use then.';
+        const instead = this.whyMisread(written, node.id);
+        const fallback =
+          failed.length > 1
+            ? 'End with a fixed value, such as ?? "none", to say what to use then.'
+            : `Write {{${read} ?? ...}} to say what to use then.`;
         return {
           by,
           reads,
           withFallback: `{{${read} ?? "none"}}`,
-          message: `"${by}" reads ${reads}, which failed. ${instead}`,
+          written,
+          message: `"${by}" reads ${reads}, which failed. ${instead ?? fallback}`,
         };
       },
     };
+  }
+
+  /** What to change in `written`, of the step `by`, where a `??` in it can't be read; null where each can. */
+  private whyMisread(written: string, by: string): string | null {
+    const isKnown = (root: string): boolean =>
+      root === TRIGGER_NAME ||
+      root === VARS_ROOT ||
+      this.loopNames.has(root) ||
+      (root !== by && this.ids.has(root));
+    const spaced = meantWithSpaces(written, isKnown);
+    if (spaced !== null) return `Put a space on each side of ??: {{${cut(spaced)}}}`;
+    return readingOf(written).unreadable ?? null;
   }
 }
 

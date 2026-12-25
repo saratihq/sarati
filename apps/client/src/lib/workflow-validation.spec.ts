@@ -270,9 +270,9 @@ describe("what a missing field is called", () => {
 
   it.each([
     ["orchestr:loop", {}, ["Items"]],
-    ["orchestr:loop", { mode: "while" }, ["Condition", "Max iterations"]],
+    ["orchestr:loop", { mode: "while" }, ["Left", "Max iterations"]],
     ["orchestr:switch", {}, ["Cases"]],
-    ["orchestr:switch", { cases: [{ left: "a", op: "eq", right: "b" }, {}] }, ["Case 2 left", "Case 2 op"]],
+    ["orchestr:switch", { cases: [{ left: "a", op: "eq", right: "b" }, {}] }, ["Case 2 left", "Case 2 operator"]],
     ["orchestr:if", { left: "a" }, ["Right"]],
     ["orchestr:schedule", {}, ["Run every (minutes)"]],
     ["orchestr:schedule", { cron: "" }, ["Cron expression"]],

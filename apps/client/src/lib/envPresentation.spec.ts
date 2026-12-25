@@ -31,6 +31,14 @@ describe("getTagColor", () => {
     expect(color).not.toEqual(getTagColor("an-unknown-tag"));
   });
 
+  it.each(["prod", "production", "uat", "staging", "dev", "latest", "my-custom-env"])(
+    "takes %s's colours from the theme, so they can be read in light and in dark",
+    (tag) => {
+      const color = getTagColor(tag);
+      expect([color.bg, color.text]).toEqual([expect.stringMatching(/^var\(--orchestr-/), expect.stringMatching(/^var\(--orchestr-/)]);
+    },
+  );
+
   it("covers both spellings of production, since 'prod' is the reserved legacy name", () => {
     expect(getTagColor("prod")).toEqual(getTagColor("production"));
   });

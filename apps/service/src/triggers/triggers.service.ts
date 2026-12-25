@@ -13,6 +13,7 @@ import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { ShuttingDown } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
+import type { ListedTriggerInstance } from '../connections/composio.provider';
 import { ConnectionsService } from '../connections/connections.service';
 import { isIdShape, nameBasedId, newId, now } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
@@ -29,7 +30,7 @@ import { isValueMissing } from '../environments/run-values';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
 import { failureOf, VersionCannotRun } from './activation-failure';
-import { failedAt, faultOf, WORKED } from './activation-fault';
+import { type ActivationOutcome, failedAt, faultOf, pauseEnded, WORKED } from './activation-fault';
 import {
   type ActivationHealth,
   LEFT_OUT_KEY,
@@ -37,12 +38,16 @@ import {
   notedHealth,
   REFUSED_CALL_KEY,
   type RefusedCall,
+  THROWN_AWAY_KEY,
   troubleOf,
+  TURNED_AWAY_KEY,
+  type WaitingEvents,
 } from './activation-health';
 import { ifActivationUnlocked, onLockConnection } from './activation-lock';
 import { heldByLiveActivation, ifNoneIsSetUp, inTurn, type LockConnection } from './composio-account-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore, HeldWritesStore } from './activation-store';
 import { actualOf, holdsTrigger, triggerOf } from './canvas/activation-row';
+import { afterFinding, ComposioPauseService } from './composio-pause.service';
 import { type ActivationKind, applyFinished, triggerPropsOf } from './canvas/trigger-activation';
 import { firesWhileHeld, heldBackBySlot } from './canvas/trigger-kind';
 import { servedWebhookUrl } from './canvas/webhook-url';
@@ -73,6 +78,7 @@ import {
   type RunDispatchOptions,
   RunsService,
 } from '../runs/runs.service';
+import { givenUpError } from '../runs/run-failure';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
@@ -83,6 +89,13 @@ import {
   TriggerCatalogService,
 } from './trigger-catalog.service';
 import { TriggerSignalsService } from './trigger-signals.service';
+import {
+  type AppEvent,
+  beingChanged,
+  isRoomToWaitRefusal,
+  type WaitingEvent,
+  WaitingEventsService,
+} from './waiting-events.service';
 import { WebhookSecretsService } from './webhook-secrets.service';
 import { verifyWebhookSignature, type WebhookVerification } from './webhook-verify';
 import { WorkflowAccessService } from '../workflows/workflow-access.service';
@@ -118,6 +131,8 @@ export interface ChatReply {
 /** Canvas-trigger ACTIVATION kinds the poll cycle drives. */
 const ORCHESTR_SCHEDULE_KIND = 'schedule';
 const POLLING_KIND = 'polling';
+const REGISTERED_WEBHOOK_KIND = 'registered_webhook';
+const HOUR_MS = 3_600_000;
 /** One app that answers slowly takes one place of these; each holds a connection of the shared pool of 25 for its lock. */
 const APP_CHECKS_AT_ONCE = 5;
 
@@ -139,6 +154,19 @@ const COMPOSIO_REAP_CONCURRENCY = 5;
 
 /** A webhook's refused calls are noted at most this often while their reason stays the same. */
 const REFUSED_CALL_INTERVAL_MS = 60_000;
+
+/** Workspaces whose waiting events are started at once; each holds a connection of the shared pool for the lock of the trigger whose turn it is. */
+const WORKSPACES_STARTED_AT_ONCE = 5;
+/** How long a check goes on starting events that came after it began: a trigger's queue has to run empty for its next event to start at once, and the polls wait for the check. */
+const LATECOMERS_MS = 10_000;
+/** Events given up in one look, so a long stop's leave the rest of the check its time. */
+const GIVEN_UP_AT_ONCE = 1_000;
+
+/** What became of an app's event: its run is admitted, it waits for room, refused first or behind others, or why it can do neither. */
+type Fired = 'admitted' | { waits: DomainError | null } | { error: unknown };
+
+/** What became of a waiting event whose turn it was; `gone` is one that is no more, and past any other but `started` its trigger's turn, its workspace's or the check's is over. */
+type Turn = 'started' | 'gone' | 'trigger_over' | 'workspace_full' | 'server_full';
 
 /** The activation a webhook call reached. */
 type CalledWebhook = Pick<RuntimeTriggerActivationEntity, 'workflowId' | 'environmentId' | 'triggerNodeId'>;
@@ -178,6 +206,8 @@ export class TriggersService implements OnModuleInit {
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly signals: TriggerSignalsService,
+    private readonly pauses: ComposioPauseService,
+    private readonly waits: WaitingEventsService,
   ) {}
 
   onModuleInit(): void {
@@ -197,7 +227,7 @@ export class TriggersService implements OnModuleInit {
     workflowId: string,
     environmentName: string,
     inbound: InboundWebhook,
-  ): Promise<{ runIds: string[] }> {
+  ): Promise<{ runIds: string[]; waiting: number }> {
     const em = this.dataSource.manager;
     if (!isIdShape(workflowId)) throw new DomainError('Webhook not found', 404);
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
@@ -239,7 +269,7 @@ export class TriggersService implements OnModuleInit {
       throw isValueMissing(err) ? webhookRunFailed(runId) : err;
     }
     await this.acceptedCall(called);
-    return { runIds: [runId] };
+    return { runIds: [runId], waiting: 0 };
   }
 
   /**
@@ -327,7 +357,7 @@ export class TriggersService implements OnModuleInit {
     ir: WorkflowIR,
     node: IRNode,
     inbound: InboundWebhook,
-  ): Promise<{ runIds: string[] }> {
+  ): Promise<{ runIds: string[]; waiting: number }> {
     // The signing secret lives on the env-scoped activation row: no row / paused means we
     // cannot verify, so fail closed (inert 404) rather than fire an unverified body.
     if (!resolved.environmentId) throw new DomainError('Webhook not found', 404);
@@ -338,10 +368,10 @@ export class TriggersService implements OnModuleInit {
       this.logger.warn(
         `webhook intake: activation ${row.id} is still to be changed at its app — acked, not fired`,
       );
-      return { runIds: [] };
+      return { runIds: [], waiting: 0 };
     }
 
-    const store = new DbActivationStore(this.dataSource, row.id);
+    const store = new DbActivationStore(this.dataSource.manager, row.id);
     // Read before the secret, so a delivery that secret verifies is named under the setup the secret belongs to.
     const epoch = await store.admissionEpoch();
     const [secret, registration] = await Promise.all([
@@ -373,21 +403,94 @@ export class TriggersService implements OnModuleInit {
     // A delivery can legitimately yield zero events (deduped / handshake / unmatched) or
     // several. Report what actually ran — a minted id for a run nobody dispatched is a lie
     // the caller cannot tell from a real one.
+    // An event its trigger keys is run under an id of its own, so a resend admits it once.
+    const named = events.map((payload): AppEvent => {
+      const key = this.sdkWebhooks.eventKey(node.node_type, payload);
+      return { runId: key === null ? newId() : nameBasedId(row.id, epoch, key), payload };
+    });
+    let plan: DagPlan | undefined;
+    const { runIds, waiting, refusal } = await this.admitOrWait(row, named, async (event) => {
+      plan ??= await this.webhookPlan(wf, ir, called);
+      const trigger = coerceWebhookBody(event.payload);
+      return this.admitWebhookRun(wf, resolved, plan, trigger, event.runId, settledForAnApp);
+    });
+    if (waiting.length === 0) await delivery.commit();
+    else await this.letWait(row, waiting, refusal, epoch, (into) => delivery.commit(into));
+    if (runIds.length > 0) await this.acceptedCall(called);
+    if (waiting.length > 0) await this.noteWait(row.id, refusal);
+    return { runIds, waiting: waiting.length };
+  }
+
+  // Admits the events in turn until one finds no room or others wait before it; those left are to wait behind it. One no run can store never waits: it is recorded as refused, once there is room.
+  private async admitOrWait(
+    row: RuntimeTriggerActivationEntity,
+    events: readonly AppEvent[],
+    admit: (event: AppEvent) => Promise<string>,
+  ): Promise<{ runIds: string[]; waiting: AppEvent[]; refusal: DomainError | null }> {
     const runIds: string[] = [];
-    if (events.length > 0) {
-      const plan = await this.webhookPlan(wf, ir, called);
-      for (const payload of events) {
-        // An event its trigger keys is run under an id of its own, so a resend admits it once.
-        const key = this.sdkWebhooks.eventKey(node.node_type, payload);
-        const runId = key === null ? newId() : nameBasedId(row.id, epoch, key);
-        runIds.push(
-          await this.admitWebhookRun(wf, resolved, plan, coerceWebhookBody(payload), runId, settledForAnApp),
-        );
+    const waiting: AppEvent[] = [];
+    let refusal: DomainError | null = null;
+    let room = events.length === 0 || !this.waits.on || !(await this.waits.any(row.id));
+    for (const event of events) {
+      if (!room && this.storable(row, event.payload)) {
+        waiting.push(event);
+        continue;
+      }
+      try {
+        runIds.push(await admit(event));
+      } catch (err) {
+        if (!this.waits.on || !isWorkspaceRunLimit(err) || !this.storable(row, event.payload)) throw err;
+        room = false;
+        refusal = err;
+        waiting.push(event);
       }
     }
-    await delivery.commit();
-    if (runIds.length > 0) await this.acceptedCall(called);
-    return { runIds };
+    return { runIds, waiting, refusal };
+  }
+
+  private storable(row: Pick<RuntimeTriggerActivationEntity, 'kind'>, payload: unknown): boolean {
+    const { maxRequestBodyBytes } = this.config.get('env', { infer: true });
+    return triggerRefusal(triggerScopeOf(row, payload), maxRequestBodyBytes) === null;
+  }
+
+  // Stores the events to be started once there is room, or refuses them for now as they were `refused`.
+  private async letWait(
+    row: RuntimeTriggerActivationEntity,
+    events: readonly AppEvent[],
+    refused: DomainError | null,
+    epoch: string | null = null,
+    alongside?: (store: DbActivationStore) => Promise<void>,
+  ): Promise<void> {
+    try {
+      if (await this.waits.store(row, events, epoch, alongside)) return;
+    } catch (err) {
+      if (isRoomToWaitRefusal(err)) await this.noteTurnedAway(row.id);
+      throw err;
+    }
+    await this.noteTurnedAway(row.id);
+    throw refused ?? beingChanged();
+  }
+
+  // Best-effort: the app is told to send the event again either way.
+  private async noteTurnedAway(activationId: string): Promise<void> {
+    await this.waits
+      .noteTurnedAway(activationId)
+      .catch((err: unknown) =>
+        this.logger.warn(
+          `activation ${activationId}: an event turned away was not noted: ${errorMessage(err)}`,
+        ),
+      );
+  }
+
+  // Best-effort: says on the trigger what its events wait for, while nothing else is wrong with it.
+  private async noteWait(activationId: string, refusal: DomainError | null): Promise<void> {
+    await this.writeOverAsRead(activationId, (current) =>
+      heldBack(current) || !refusal
+        ? null
+        : { lastPolledAt: current.lastPolledAt, ...outcomeOfWait(current, refusal) },
+    ).catch((err: unknown) =>
+      this.logger.warn(`activation ${activationId}: its wait was not recorded: ${errorMessage(err)}`),
+    );
   }
 
   /**
@@ -395,7 +498,9 @@ export class TriggersService implements OnModuleInit {
    * trigger type: verify the signature, map `metadata.trigger_id` → the live activation(s)
    * subscribed to that instance, and fire each one (Composio shares a `ti_…` across holders).
    */
-  async fireComposioDelivery(inbound: InboundWebhook): Promise<{ fired: number; duplicate?: boolean }> {
+  async fireComposioDelivery(
+    inbound: InboundWebhook,
+  ): Promise<{ fired: number; waiting?: number; duplicate?: boolean }> {
     const triggerId = composioDeliveryTriggerId(inbound.body);
     if (!triggerId) throw new DomainError('Composio delivery is missing metadata.trigger_id', 400);
 
@@ -431,17 +536,20 @@ export class TriggersService implements OnModuleInit {
     const payload = composioDeliveryPayload(inbound.body);
     const deliveryAccountId = composioDeliveryAccountId(inbound.body);
     let fired = 0;
+    let waiting = 0;
     let refused: DomainError | null = null;
     for (const row of verifiedRows) {
       try {
-        fired += await this.fireComposioActivation(row, payload, deliveryAccountId, webhookId ?? null);
+        const became = await this.fireComposioActivation(row, payload, deliveryAccountId, webhookId ?? null);
+        if (became === 'admitted') fired += 1;
+        if (became === 'waits') waiting += 1;
       } catch (err) {
         // One workspace with no room holds back only its own run: every other holder still fires.
-        if (!isWorkspaceRunLimit(err)) throw err;
+        if (!isWorkspaceRunLimit(err) && !isRoomToWaitRefusal(err)) throw err;
         refused ??= err;
       }
     }
-    // Not admitted, so its resend admits the holders refused here, each under its own id, and none twice.
+    // Neither admitted nor stored, so its resend admits the holders refused here, each under its own id, and none twice.
     if (refused) throw refused;
     if (webhookId) {
       await this.dataSource.manager.update(
@@ -450,7 +558,7 @@ export class TriggersService implements OnModuleInit {
         { admittedAt: now() },
       );
     }
-    return { fired };
+    return { fired, ...(waiting > 0 && { waiting }) };
   }
 
   /** The candidate activations whose OWN scope verifies this delivery; fails closed per scope. */
@@ -542,47 +650,47 @@ export class TriggersService implements OnModuleInit {
   }
 
   /**
-   * Fire ONE activation for a verified Composio delivery, returning 1 once its run is admitted; one whose run or version could
-   * not be read or admitted throws. A fire that fails otherwise is logged, and lands on `last_error` unless the row is held back, whose reason stands.
+   * Fire ONE activation for a verified Composio delivery, answering once its run is admitted or its event stored to wait for room; one
+   * whose run or version could not be read or admitted throws. A fire that fails otherwise is logged, and lands on `last_error` unless the row is held back, whose reason stands.
    */
   private async fireComposioActivation(
     row: RuntimeTriggerActivationEntity,
     payload: unknown,
     deliveryAccountId: string | null,
     webhookId: string | null,
-  ): Promise<number> {
+  ): Promise<'admitted' | 'waits' | null> {
     // Defense in depth: never fire another connected account's event as this owner.
     if (deliveryAccountId && !(await this.activationAccountMatches(row, deliveryAccountId))) {
       this.logger.warn(
         `composio intake: activation ${row.id} connected-account mismatch (delivery ${deliveryAccountId}) — skipped`,
       );
-      return 0;
+      return null;
     }
     const fired = await this.startComposioRun(row, payload, webhookId);
-    if (fired === null) return 0;
-    const failure = fired === true ? null : failureOf(fired.error, 'event');
-    const refused = fired !== true && isWorkspaceRunLimit(fired.error) ? fired.error : null;
+    if (fired === null) return null;
+    const error = typeof fired === 'object' && 'error' in fired ? fired.error : null;
+    const refused = isWorkspaceRunLimit(error) || isRoomToWaitRefusal(error) ? error : null;
     try {
-      await this.writeOverAsRead(row.id, (current) => {
-        const outcome = failure ? failedAt(current, failure) : WORKED;
-        const { lastError, fault } = heldBack(current) ? current : outcome;
-        return { lastPolledAt: now(), lastError, fault };
-      });
+      await this.writeOverAsRead(row.id, (current) => ({
+        lastPolledAt: now(),
+        ...(heldBack(current) ? pauseEnded(current) : outcomeOfEvent(current, fired)),
+      }));
     } catch (err) {
       this.logger.warn(
         `composio intake: activation ${row.id}: its fire was not recorded: ${errorMessage(err)}`,
       );
     }
     if (refused) throw refused;
-    return fired === true ? 1 : 0;
+    if (fired === 'admitted') return fired;
+    return 'waits' in fired ? 'waits' : null;
   }
 
-  // Admits a run of the version the activation's environment points at: true, why it can't run, or null when that version doesn't hold the trigger.
+  // Admits a run of the version the activation's environment points at, or lets the event wait for room; null when that version doesn't hold the trigger.
   private async startComposioRun(
     row: RuntimeTriggerActivationEntity,
     payload: unknown,
     webhookId: string | null,
-  ): Promise<true | { error: unknown } | null> {
+  ): Promise<Fired | null> {
     const target = await this.pointedTarget(row);
     if ('missing' in target) return this.notFired(row, new Error(target.missing));
     if (!holdsTrigger(row, triggerOf(target.ir, row.triggerNodeId))) {
@@ -591,21 +699,21 @@ export class TriggersService implements OnModuleInit {
       );
       return null;
     }
-    let plan: DagPlan;
-    try {
-      plan = this.planOf(target);
-    } catch (error) {
-      return this.notFired(row, error);
-    }
     // One run per activation per delivery, so a resend admits each exactly once.
-    const runId = webhookId ? nameBasedId(row.id, webhookId) : newId();
+    const event = { runId: webhookId ? nameBasedId(row.id, webhookId) : newId(), payload };
     try {
-      await this.admitActivationRun(row, target, plan, runId, payload);
+      const { waiting, refusal } = await this.admitOrWait(row, [event], async ({ runId }) => {
+        await this.admitActivationRun(row, target, this.planOf(target), runId, payload);
+        return runId;
+      });
+      if (waiting.length === 0) return 'admitted';
+      await this.letWait(row, waiting, refusal);
+      return { waits: refusal };
     } catch (error) {
-      if (!isWorkspaceRunLimit(error)) throw error;
+      const refused = isWorkspaceRunLimit(error) || isRoomToWaitRefusal(error);
+      if (!refused && !(error instanceof VersionCannotRun)) throw error;
       return this.notFired(row, error);
     }
-    return true;
   }
 
   private notFired(row: RuntimeTriggerActivationEntity, error: unknown): { error: unknown } {
@@ -632,8 +740,9 @@ export class TriggersService implements OnModuleInit {
     return this.runActivationPollCycle(ORCHESTR_SCHEDULE_KIND, 1, signal);
   }
 
-  /** One look at every app trigger that is polled, a few at a time, and at what Composio still holds for none. Never throws. */
+  /** One look at what apps sent that waits for room, then at every app trigger that is polled, a few at a time, and at what Composio still holds for none. Never throws. */
   async checkAppTriggers(signal?: AbortSignal): Promise<void> {
+    await this.startWaitingEvents(signal);
     await this.runActivationPollCycle(POLLING_KIND, APP_CHECKS_AT_ONCE, signal);
     // Orphan reaper — throttled to the sweep cadence, never throws.
     if (!signal?.aborted && Date.now() - this.lastComposioReapAt >= COMPOSIO_REAP_INTERVAL_MS) {
@@ -642,6 +751,174 @@ export class TriggersService implements OnModuleInit {
         this.logger.warn(`composio orphan reaper failed: ${errorMessage(err)}`),
       );
     }
+  }
+
+  /** Gives up the events that waited their longest, then starts the others, the oldest of each workspace first, for as long as there is room; once `signal` aborts it starts no other. Never throws. */
+  private async startWaitingEvents(signal: AbortSignal | undefined): Promise<void> {
+    if (!this.waits.on) return;
+    try {
+      const since = new Date(Date.now() - this.waits.longestHours * HOUR_MS);
+      await this.giveUpEvents(since, signal);
+      const latecomersUntil = performance.now() + LATECOMERS_MS;
+      let serverFull = false;
+      await runBounded(await this.waits.workspaces(), WORKSPACES_STARTED_AT_ONCE, async ({ orgId, last }) => {
+        const over = new Set<string>();
+        while (!serverFull && !signal?.aborted) {
+          const event = await this.waits.oldestOf(orgId, since, over);
+          if (!event || (event.seq > last && performance.now() >= latecomersUntil)) return;
+          const turn = await this.turnOf(event);
+          if (turn === 'server_full') serverFull = true;
+          if (turn === 'workspace_full') return;
+          if (turn === 'trigger_over') over.add(event.activationId);
+        }
+      });
+    } catch (err) {
+      this.logger.error(`the events waiting for room were not all started: ${errorMessage(err)}`);
+    }
+  }
+
+  // An event whose start goes wrong keeps its mark, and its trigger's others wait behind it for the next check.
+  private async turnOf(event: WaitingEvent): Promise<Turn> {
+    const { activationId, runId } = event;
+    try {
+      const turn = await ifActivationUnlocked(this.pool, activationId, () => this.startWaitingEvent(event));
+      return turn ?? 'trigger_over';
+    } catch (err) {
+      this.logger.warn(
+        `activation ${activationId}: the event waiting as run ${runId} did not start: ${errorMessage(err)}`,
+      );
+      if (!(err instanceof ShuttingDown)) await this.noteStartFailed(activationId, err);
+      return 'trigger_over';
+    }
+  }
+
+  private async noteStartFailed(activationId: string, err: unknown): Promise<void> {
+    await this.writeOverAsRead(activationId, (current) =>
+      ofEvents(current)
+        ? { lastPolledAt: current.lastPolledAt, ...failedAt(current, failureOf(err, 'event')) }
+        : null,
+    ).catch((noteErr: unknown) =>
+      this.logger.warn(`activation ${activationId}: that was not recorded: ${errorMessage(noteErr)}`),
+    );
+  }
+
+  private async startWaitingEvent(event: WaitingEvent): Promise<Turn> {
+    const { activationId, runId } = event;
+    const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, {
+      where: { id: activationId },
+    });
+    if (!row) return 'gone';
+    if (row.paused || !applyFinished(actualOf(row))) return 'trigger_over';
+    const store = new DbActivationStore(this.dataSource.manager, row.id);
+    if (event.epoch === null || event.epoch !== (await store.get<string>(ADMISSION_EPOCH_KEY))) {
+      // The trigger was set up anew by a release that knows of no waiting events, and may have been changed.
+      await this.waits.throwAwayStale(row.id);
+      await this.endWait(row.id);
+      return 'gone';
+    }
+    const target = await this.pointedTarget(row);
+    if ('missing' in target || !holdsTrigger(row, triggerOf(target.ir, row.triggerNodeId)))
+      return 'trigger_over';
+    const plan = this.planOf(target);
+    if (await this.startedAsAnother(event, row, target)) {
+      await this.waits.remove(runId);
+      return 'gone';
+    }
+    const marked = await this.waits.mark(runId, ownerOf(row, target));
+    if (!marked) return 'gone';
+    try {
+      await this.admitWaiting(row, target, plan, { runId, payload: marked.payload });
+    } catch (err) {
+      if (!isWorkspaceRunLimit(err)) throw err;
+      await this.waits.unmark(runId);
+      await this.noteWait(row.id, err);
+      return turnEndedBy(err);
+    }
+    await this.waits.remove(runId);
+    await this.endWait(row.id, 'started');
+    return 'started';
+  }
+
+  // Marked before a stop, as another account than its trigger has now: its run is under that one's name, if it was recorded.
+  private async startedAsAnother(
+    { runId, startingAt, startingAs }: WaitingEvent,
+    row: RuntimeTriggerActivationEntity,
+    target: ActivationTarget,
+  ): Promise<boolean> {
+    if (!startingAt || (startingAs ?? '') === ownerOf(row, target)) return false;
+    return this.runs.holdsRun(startingAs ?? '', runId);
+  }
+
+  private async admitWaiting(
+    row: RuntimeTriggerActivationEntity,
+    target: ActivationTarget,
+    plan: DagPlan,
+    { runId, payload }: AppEvent,
+  ): Promise<void> {
+    if (row.kind === REGISTERED_WEBHOOK_KIND) {
+      const at = { versionId: target.versionId, environmentId: target.env.id, environment: target.env.name };
+      await this.admitWebhookRun(target.wf, at, plan, coerceWebhookBody(payload), runId, settledForAnApp);
+      return;
+    }
+    await this.admitActivationRun(row, target, plan, runId, payload);
+  }
+
+  // Once nothing waits for the trigger any more, takes back what its waiting events were said to wait for, and once one `started` whatever else they had failed for.
+  private async endWait(activationId: string, started?: 'started'): Promise<void> {
+    if (await this.waits.any(activationId)) return;
+    await this.writeOverAsRead(activationId, (current) => {
+      const fault = faultOf(current);
+      if (fault?.during !== 'event' || (!started && fault.cause !== 'no_room')) return null;
+      return { lastPolledAt: current.lastPolledAt, ...WORKED };
+    });
+  }
+
+  // What waited its longest is recorded as a failed run, unless its run was started, or may have been so long ago that it is deleted by now.
+  private async giveUpEvents(cameBefore: Date, signal: AbortSignal | undefined): Promise<void> {
+    for (const event of await this.waits.cameBefore(cameBefore, GIVEN_UP_AT_ONCE)) {
+      if (signal?.aborted) return;
+      try {
+        await this.giveUp(event);
+      } catch (err) {
+        this.logger.warn(
+          `activation ${event.activationId}: the event waiting as run ${event.runId} was not given up: ${errorMessage(err)}`,
+        );
+      }
+    }
+  }
+
+  private async giveUp(event: WaitingEvent): Promise<void> {
+    const keptMs = this.config.get('env', { infer: true }).runHistoryMaxAgeHours * HOUR_MS;
+    const { runId, activationId, receivedAt, startingAt, startingAs } = event;
+    const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, {
+      where: { id: activationId },
+    });
+    if (!row) return;
+    const started = startingAt !== null && (await this.runs.holdsRun(startingAs ?? '', runId));
+    const maybeDeleted = startingAt !== null && keptMs > 0 && Date.now() - startingAt.getTime() > keptMs;
+    if (!started && !maybeDeleted) {
+      const em = this.dataSource.manager;
+      const wf = await em.findOneByOrFail(WorkflowEntity, { id: row.workflowId });
+      const env = await em.findOneByOrFail(EnvironmentEntity, { id: row.environmentId });
+      const versionId = await this.envPointers.resolveVersionIdForEnv(em, wf, env);
+      const hook = row.kind === REGISTERED_WEBHOOK_KIND;
+      await this.runs.recordGivenUp(
+        {
+          externalUserId: ownerOf(row, { wf }),
+          runId,
+          workflowId: wf.id,
+          workflowVersionId: versionId,
+          source: hook ? 'webhook' : 'trigger',
+          startedBy: null,
+          environment: env.name,
+          environmentId: env.id,
+          orgId: wf.orgId,
+        },
+        givenUpError(this.waits.longestHours, receivedAt),
+      );
+    }
+    await this.waits.remove(runId);
+    await this.endWait(activationId);
   }
 
   /** One check of each enabled activation of `kind`, admitting the runs of the due ones and waiting for none; once `signal` aborts it admits nothing more. Never throws. */
@@ -701,8 +978,9 @@ export class TriggersService implements OnModuleInit {
   }
 
   private async reapScope(scope: PlatformKeyScope, signal: AbortSignal | undefined): Promise<void> {
-    const live = await this.composioTriggers.listActiveInstances(scope);
-    if (live.length === 0) return;
+    const listedAt = now();
+    const live = await this.composioTriggers.listInstances(scope);
+    if (!live?.length) return;
     const held = await this.connections.heldComposioAccounts();
     const ours = live
       .filter((instance) => instance.connectedAccountId !== null && held.has(instance.connectedAccountId))
@@ -713,6 +991,7 @@ export class TriggersService implements OnModuleInit {
     });
     const referenced = new Set<string>();
     for (const row of rows) if (row.composioTriggerInstanceId) referenced.add(row.composioTriggerInstanceId);
+    await this.notePauses(scope, live, rows, listedAt, signal);
     const orphans = ours.filter((id) => !referenced.has(id));
     const priorCandidates = this.composioOrphanCandidates;
     for (const id of orphans) this.nextComposioOrphanCandidates.add(id);
@@ -735,6 +1014,39 @@ export class TriggersService implements OnModuleInit {
       });
     });
     if (reaped > 0) this.logger.log(`composio orphan reaper: deleted ${reaped} orphaned trigger instance(s)`);
+  }
+
+  /** Record on each of `rows` whether Composio, by its list `live` read at `listedAt`, paused its trigger or runs it again. Never throws. */
+  private async notePauses(
+    scope: PlatformKeyScope,
+    live: readonly ListedTriggerInstance[],
+    rows: readonly RuntimeTriggerActivationEntity[],
+    listedAt: Date,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    try {
+      const project = this.platformKeys.composioPartition(scope);
+      const found = await this.pauses.findings(project, live, rows, signal);
+      const causes = new Map(live.map(({ id, pause }) => [id, pause?.cause]));
+      for (const { id, workflowId, held, composioTriggerInstanceId: instance } of rows) {
+        const finding = found.get(id);
+        if (signal?.aborted) return;
+        if (!finding || !instance) continue;
+        // The account's new state holds the trigger, by a queued reconcile that may not have run yet.
+        if (finding === 'account_ended' && !held) await this.signals.reconcileNow(workflowId);
+        const noted = await this.writeOverAsRead(id, (current) => {
+          if (current.paused || current.composioTriggerInstanceId !== instance) return null;
+          const outcome = afterFinding(current, finding, listedAt, heldBack(current));
+          return outcome && { lastPolledAt: current.lastPolledAt, ...outcome };
+        });
+        if (!noted) continue;
+        const said =
+          finding === 'running' ? 'runs again' : `is paused (${causes.get(instance) ?? 'no cause'})`;
+        this.logger.warn(`activation ${id}: its trigger ${instance} at Composio ${said}`);
+      }
+    } catch (err) {
+      this.logger.warn(`the triggers Composio paused were not looked at: ${errorMessage(err)}`);
+    }
   }
 
   /** Delete the orphans `ids` of one Composio account in turn, letting go of it in between, and answer how many; an account somebody is setting up on is left for the next pass. Never throws. */
@@ -795,7 +1107,7 @@ export class TriggersService implements OnModuleInit {
       // A pointer moved and its reconcile has yet to run: the live version does not hold this trigger.
       if (!holdsTrigger(row, triggerOf(target.ir, row.triggerNodeId))) return null;
       const plan = this.planOf(target);
-      const activationStore = new DbActivationStore(this.dataSource, row.id);
+      const activationStore = new DbActivationStore(this.dataSource.manager, row.id);
       // Minted straight to the store, so the poll after a failed one names its runs alike.
       const epoch = await activationStore.admissionEpoch();
       // The cursor moves only once every event's run is admitted, so a poll that fails part-way yields them again, each run admitted once.
@@ -851,7 +1163,7 @@ export class TriggersService implements OnModuleInit {
     return this.admitEvent(
       plan,
       {
-        externalUserId: row.connectionOwnerUserId ?? wf.userId ?? '',
+        externalUserId: ownerOf(row, { wf }),
         runId,
         initialScope: { trigger: payload },
         workflowId: wf.id,
@@ -1023,7 +1335,7 @@ export class TriggersService implements OnModuleInit {
     try {
       const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
       if (!row || heldBack(row)) return;
-      const store = new DbActivationStore(this.dataSource, row.id);
+      const store = new DbActivationStore(this.dataSource.manager, row.id);
       const last = await store.get<RefusedCall>(REFUSED_CALL_KEY);
       const noted = row.lastError === reason && last?.reason === reason;
       const at = now();
@@ -1049,7 +1361,9 @@ export class TriggersService implements OnModuleInit {
     try {
       const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
       if (!row?.lastError) return;
-      const last = await new DbActivationStore(this.dataSource, row.id).get<RefusedCall>(REFUSED_CALL_KEY);
+      const last = await new DbActivationStore(this.dataSource.manager, row.id).get<RefusedCall>(
+        REFUSED_CALL_KEY,
+      );
       await this.writeOverAsRead(row.id, (current) =>
         current.lastError === last?.reason ? { lastPolledAt: current.lastPolledAt, ...WORKED } : null,
       );
@@ -1058,13 +1372,13 @@ export class TriggersService implements OnModuleInit {
     }
   }
 
-  // Writes what `outcomeOf` answers only over the row as read (its xmin), read again whenever another write lands first, so a hold's reason stands; null leaves the row as it is.
+  // Writes what `outcomeOf` answers only over the row as read (its xmin), read again whenever another write lands first, so a hold's reason stands; null leaves the row as it is, answered with false.
   private async writeOverAsRead(
     activationId: string,
     outcomeOf: (
       current: RuntimeTriggerActivationEntity,
     ) => Pick<RuntimeTriggerActivationEntity, 'lastPolledAt' | 'lastError' | 'fault'> | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const em = this.dataSource.manager;
     let written = 0;
     while (written === 0) {
@@ -1076,7 +1390,7 @@ export class TriggersService implements OnModuleInit {
       const current =
         read && (await em.findOne(RuntimeTriggerActivationEntity, { where: { id: activationId } }));
       const outcome = current && outcomeOf(current);
-      if (!outcome) return;
+      if (!outcome) return false;
       written = await rawMutate(
         em,
         `UPDATE runtime_trigger_activations SET last_polled_at = $3, last_error = $4, fault = CAST($5 AS jsonb)
@@ -1090,6 +1404,7 @@ export class TriggersService implements OnModuleInit {
         ],
       );
     }
+    return true;
   }
 
   // Admits a webhook delivery's run of an env-pinned version, env slots threaded when scoped; its outcome lands on the run.
@@ -1143,6 +1458,7 @@ export class TriggersService implements OnModuleInit {
     const nameById = new Map(envs.map((e) => [e.id, e.name]));
     const firing = await this.firingWhileHeld(rows);
     const notes = await this.healthNotes(rows);
+    const waiting = await this.waits.counted(rows.map((row) => row.id));
 
     for (const row of rows) {
       const entry: Omit<ActivationHealth, 'trouble'> = {
@@ -1153,10 +1469,11 @@ export class TriggersService implements OnModuleInit {
         active: !row.paused,
         held_back_by_slot: heldBack(row),
         listening: !row.paused && applyFinished(actualOf(row)) && (!heldBack(row) || firing.has(row.id)),
-        status: activationStatus(row),
+        status: activationStatus(row, waiting.get(row.id) ?? null),
         last_polled_at: row.lastPolledAt?.toISOString() ?? null,
         last_error: row.lastError,
         ...notedHealth(notes.get(row.id) ?? new Map(), row),
+        waiting_events: waiting.get(row.id) ?? null,
         updated_at: row.updatedAt?.toISOString() ?? null,
       };
       const known = { ...entry, trouble: troubleOf(entry, faultOf(row)) };
@@ -1171,7 +1488,10 @@ export class TriggersService implements OnModuleInit {
     const stored = await rawQuery<{ activation_id: string; key: string; value: unknown }>(
       this.dataSource.manager,
       `SELECT activation_id, key, value FROM runtime_activation_store WHERE activation_id = ANY($1) AND key = ANY($2)`,
-      [rows.map((row) => row.id), [MORE_WAITING_KEY, LEFT_OUT_KEY, REFUSED_CALL_KEY]],
+      [
+        rows.map((row) => row.id),
+        [MORE_WAITING_KEY, LEFT_OUT_KEY, REFUSED_CALL_KEY, TURNED_AWAY_KEY, THROWN_AWAY_KEY],
+      ],
     );
     const notes = new Map<string, Map<string, unknown>>();
     for (const { activation_id, key, value } of stored) {
@@ -1234,6 +1554,51 @@ function heldBack(row: RuntimeTriggerActivationEntity): boolean {
   return heldBackBySlot({ ...actualOf(row), held: row.held });
 }
 
+// Whose account the runs of an activation's events are started as; a registered webhook's are its workflow's owner's.
+function ownerOf(
+  row: Pick<RuntimeTriggerActivationEntity, 'kind' | 'connectionOwnerUserId'>,
+  { wf }: Pick<ActivationTarget, 'wf'>,
+): string {
+  const own = row.kind === REGISTERED_WEBHOOK_KIND ? null : row.connectionOwnerUserId;
+  return own ?? wf.userId ?? '';
+}
+
+/** What a run of an app's event reads as its trigger. */
+function triggerScopeOf(row: Pick<RuntimeTriggerActivationEntity, 'kind'>, payload: unknown): unknown {
+  return row.kind === REGISTERED_WEBHOOK_KIND ? coerceWebhookBody(payload) : payload;
+}
+
+// Whether what a trigger shows is of its events, or nothing, so what becomes of the next one may take its place.
+function ofEvents(row: RuntimeTriggerActivationEntity): boolean {
+  if (heldBack(row)) return false;
+  const fault = faultOf(row);
+  return fault === null || fault.during === 'event';
+}
+
+function outcomeOfEvent(row: RuntimeTriggerActivationEntity, fired: Fired): ActivationOutcome {
+  if (fired === 'admitted') return WORKED;
+  if ('waits' in fired) return outcomeOfWait(row, fired.waits);
+  return isRoomToWaitRefusal(fired.error)
+    ? outcomeOfWait(row, null)
+    : failedAt(row, failureOf(fired.error, 'event'));
+}
+
+// Says what its events wait for now, since the first of them did; one behind others changes nothing.
+function outcomeOfWait(row: RuntimeTriggerActivationEntity, refusal: DomainError | null): ActivationOutcome {
+  if (!refusal || !ofEvents(row)) return { lastError: row.lastError, fault: row.fault };
+  const failure = failureOf(refusal, 'event');
+  const fault = faultOf(row);
+  return fault?.cause === 'no_room'
+    ? { lastError: failure.reason, fault: { ...fault, reason: failure.reason } }
+    : failedAt(row, failure);
+}
+
+// A trigger with too much data for its workspace leaves the others there their turn; what is full of runs has room for none.
+function turnEndedBy({ details }: DomainError): Turn {
+  if (details?.limit === 'instance.unfinished_bytes') return 'server_full';
+  return details?.limit === 'workspace.unfinished_bytes' ? 'trigger_over' : 'workspace_full';
+}
+
 function sameLiveTrigger(a: RuntimeTriggerActivationEntity, b: RuntimeTriggerActivationEntity): boolean {
   return (
     a.triggerType === b.triggerType &&
@@ -1243,9 +1608,13 @@ function sameLiveTrigger(a: RuntimeTriggerActivationEntity, b: RuntimeTriggerAct
 }
 
 /** Roll an activation row up to a single health status (paused → error → ok → idle). */
-function activationStatus(row: RuntimeTriggerActivationEntity): ActivationHealth['status'] {
+function activationStatus(
+  row: RuntimeTriggerActivationEntity,
+  waiting: WaitingEvents | null,
+): ActivationHealth['status'] {
   if (row.paused) return 'paused';
   if (row.lastError) return recordedWorkspaceRunLimit(row.lastError) ? 'at_run_limit' : 'error';
+  if (waiting) return 'at_run_limit';
   if (row.lastPolledAt) return 'ok';
   return 'idle';
 }

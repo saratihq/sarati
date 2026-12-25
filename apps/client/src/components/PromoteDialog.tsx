@@ -70,7 +70,7 @@ export default function PromoteDialog({
       const warned = warnOfTrigger(done, res.triggers);
       if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
       else if (!warned) {
-        toast.success(done, releaseNote(`Runs and ${res.environment}-scoped triggers use this version now.`, res.triggers));
+        toast.success(done, releaseNote(`Runs and triggers in ${res.environment} use this version now.`, res.triggers));
       }
       onPromoted();
     } catch (e) {
@@ -100,7 +100,7 @@ export default function PromoteDialog({
             .
           </>
         ) : (
-          `${name} will start running v${targetVersion}. Runs and ${name}-scoped triggers use it immediately.`
+          `${name} will start running v${targetVersion}. Its runs and triggers use it at once.`
         )
       }
       confirmLabel={promoting ? "Promoting…" : `Promote to ${name}`}

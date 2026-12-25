@@ -108,7 +108,7 @@ describe("EnvironmentsSettings for someone in an organization", () => {
 
     await act(async () => answer.resolve({ orgs: [acme(role)] }));
     expect(owners().length > 0).toBe(may);
-    expect(screen.queryAllByText(/a workspace owner curates this environment/)).toHaveLength(may ? 0 : 1);
+    expect(screen.queryAllByText(/an owner or admin assigns them/)).toHaveLength(may ? 0 : 1);
   });
 
   it("has them in a personal workspace from the start", async () => {
@@ -202,7 +202,10 @@ describe("EnvironmentsSettings delete", () => {
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete environment" }));
 
     expect(await screen.findByText(/Deleting — removing its triggers from their apps/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Delete qa" })).toBeDisabled();
+    const again = screen.getByRole("button", { name: "Delete qa" });
+    expect(again).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(again);
+    expect(screen.queryByRole("dialog")).toBeNull();
     listEnvironments.mockResolvedValue({ environments: [] });
     settle();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete qa" })).not.toBeInTheDocument());
@@ -234,6 +237,31 @@ describe("EnvironmentsSettings: an account taken out of an environment", () => {
     await remove();
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed the Slack account from qa"));
     expect(envApi.emptySlot).toHaveBeenLastCalledWith("e1", "slack");
+  });
+});
+
+describe("EnvironmentsSettings: an account whose key nobody asked about", () => {
+  const cannot = { checkable: false, never_checked: false };
+  const notYet = { checkable: true, never_checked: true };
+  const own = { id: "c-1", provider: "mailchimp", display_name: null, auth_type: "token", status: "active" };
+  it.each([
+    ["another member's that can't be checked", cannot, [], "Saved — its key can't be checked"],
+    ["one's own that can't be checked", cannot, [{ ...own, ...cannot }], "Saved — its key can't be checked"],
+    ["another member's not checked yet", notYet, [], "Saved — not checked yet"],
+    ["one's own not checked yet", notYet, [{ ...own, ...notYet }], "Saved — not checked yet"],
+  ])("is called saved, not connected: %s", async (_whose, says, connections, title) => {
+    vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [{ app: "mailchimp", connection_id: "c-1", account_label: "News", owner_user_id: "u1", owner_label: "nina@e2e.local", status: "active", status_reason: null, ...says, connected_at: null }],
+        },
+      ],
+    });
+    render(<EnvironmentsSettings />);
+    expect(await screen.findByTitle(title)).toBeInTheDocument();
+    expect(screen.queryByTitle("Connected and active")).not.toBeInTheDocument();
   });
 });
 

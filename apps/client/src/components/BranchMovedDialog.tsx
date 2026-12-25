@@ -15,8 +15,16 @@ const working = (
 /**
  * Optimistic-concurrency conflict dialog for a 409 `branch_moved` commit: rebase onto
  * the moved head or discard. Escape/backdrop keeps the local edits — never a silent retry or overwrite.
+ * An older version saved as it is has nothing to rebase: open the head instead, or stay and save it again.
  */
-export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOutcome) => void } = {}) {
+export function BranchMovedDialog({
+  message,
+  onResolved,
+}: {
+  /** What was typed for the save that met it; the save after a rebase carries it. */
+  message?: string;
+  onResolved?: (saved?: SaveOutcome) => void;
+} = {}) {
   const branchMoved = useWorkflow((s) => s.branchMoved);
   const rebaseOntoHead = useWorkflow((s) => s.rebaseOntoHead);
   const discardAndLoadHead = useWorkflow((s) => s.discardAndLoadHead);
@@ -31,7 +39,7 @@ export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOu
   const runRebase = async () => {
     setPending("rebase");
     try {
-      const saved = await rebaseOntoHead();
+      const saved = await rebaseOntoHead(message);
       if (saved?.kind !== "left" && resolvedOk()) onResolved?.(saved);
     } finally {
       setPending(null);
@@ -46,6 +54,29 @@ export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOu
       setPending(null);
     }
   };
+
+  const { bringingBack, currentHeadVersionNumber: head } = branchMoved;
+  if (bringingBack) {
+    const { version, headBy, headMessage } = bringingBack;
+    return (
+      <ConfirmDialog
+        open
+        alert
+        lead={{ icon: <GitBranch size={17} />, tone: "warning" }}
+        title="This branch moved on"
+        message={
+          `${headBy ?? "Someone"} saved v${head}${headMessage ? ` (“${headMessage}”)` : ""} after you opened v${version}, so v${version} isn't saved yet. ` +
+          `Look at v${head} first, or stay on v${version} and save it again to put it on top.`
+        }
+        confirmLabel={pending ? "Opening…" : `Open v${head}`}
+        confirmIcon={pending && working}
+        onConfirm={() => void runDiscard()}
+        cancelLabel={`Stay on v${version}`}
+        onCancel={dismiss}
+        busy={pending !== null}
+      />
+    );
+  }
 
   return (
     <ConfirmDialog

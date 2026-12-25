@@ -1,4 +1,4 @@
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForRun } from '../compiler/compile-for-run';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import { DagInterpreter } from './dag-interpreter';
@@ -72,7 +72,7 @@ const planOf = (nodes: IRNode[], wires: string) => {
     settings: emptySettings(),
     metadata: {},
   };
-  return compileWorkflowIrDag(ir);
+  return compileForRun(ir);
 };
 
 const run = (plan: ReturnType<typeof planOf>, initialScope: Record<string, unknown> = { trigger: TRIGGER }) =>
@@ -186,6 +186,17 @@ describe('a step called trigger that every run reaches', () => {
       'start>way start>trigger way>trigger',
     ],
     ['connected to nothing', [T], ''],
+    ['with an error output of its own', [T, step('b')], 'start>trigger trigger>b:error'],
+    [
+      'after a loop in which an error output handles a failure',
+      [items('each'), step('c'), broken('a'), step('b'), T],
+      'start>each each>c c>a a>b:error each>trigger:1',
+    ],
+    [
+      'beside a step whose error output handles its failure',
+      [broken('a'), step('b'), step('c'), T],
+      'start>a a>b:error start>c c>trigger',
+    ],
   ])('ends every run its trigger starts: %s', async (_, nodes, wires) => {
     const plan = planOf([start, ...nodes], wires);
     expect(neverFinishes(plan)).toBe(true);
@@ -200,14 +211,19 @@ describe('a step called trigger that every run reaches', () => {
     ['in a loop', [items('each'), T], 'start>each each>trigger'],
     ['on an error output', [step('a'), T], 'start>a a>trigger:error'],
     [
-      'after a step whose error output ends the run',
+      'after a step whose error output handles its failure',
       [broken('a'), step('b'), T],
       'start>a a>b:error a>trigger',
     ],
     [
-      'after a loop with such a step in it',
+      'after such a step and one beside it',
+      [broken('a'), step('b'), step('c'), step('d'), T],
+      'start>a a>b:error start>c a>d d>trigger c>trigger',
+    ],
+    [
+      'after a loop with a step in it whose error output ends the run, as it leads back',
       [items('each'), step('c'), broken('a'), step('b'), T],
-      'start>each each>c c>a a>b:error each>trigger:1',
+      'start>each each>c c>a a>b:error b>a each>trigger:1',
     ],
   ])('is passed by in some run: %s', async (where, nodes, wires) => {
     const plan = planOf([start, ...nodes], wires);

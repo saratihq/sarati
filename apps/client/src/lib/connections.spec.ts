@@ -203,11 +203,22 @@ describe("connectionInSlot", () => {
 describe("connectionHealth", () => {
   it.each([
     [{ status: undefined, status_reason: null }, undefined, "success", undefined],
+    [{ status: "active", status_reason: null, checkable: false }, undefined, "success", undefined],
     [{ status: "active", status_reason: "Not checked yet." }, undefined, "warning", "Not checked yet."],
     [{ status: "failed", status_reason: null }, "Failed", "danger", "This connection stopped working — reconnect to fix it"],
     [{ status: "failed", status_reason: "The app refuses this key." }, "Failed", "danger", "The app refuses this key."],
   ] as const)("of %o has the word %s and a %s dot", (health, label, colour, reason) => {
     const { trouble, dot, reason: why } = connectionHealth(health);
     expect([trouble?.label, dot, why]).toEqual([label, `var(--orchestr-${colour})`, reason]);
+  });
+
+  it("calls a key nobody can check, or has checked yet, saved and not connected, and lets a reason stand before both", () => {
+    const says = (health: Parameters<typeof connectionHealth>[0]) => connectionHealth({ status: "active", status_reason: null, ...health }).says;
+    expect(says({})).toBe("Connected and active");
+    expect(says({ checkable: true, never_checked: false })).toBe("Connected and active");
+    expect(says({ checkable: true, never_checked: true })).toBe("Saved — not checked yet");
+    expect(says({ checkable: true, never_checked: true, status_reason: "This key couldn't be checked." })).toBe("This key couldn't be checked.");
+    expect(says({ checkable: false })).toBe("Saved — its key can't be checked");
+    expect(says({ checkable: false, status: "failed", status_reason: "It can no longer be read." })).toBe("It can no longer be read.");
   });
 });

@@ -41,13 +41,61 @@ const wait = (over: Partial<api.WaitingRun>): api.WaitingRun => ({
 
 describe("ApprovalsInboxPage", () => {
   beforeEach(() => {
-    useApprovals.setState({ waiting: null, error: null });
+    useApprovals.setState({ waiting: null, error: null, outOfDate: false });
   });
 
   afterEach(() => {
     vi.useRealTimers();
     api.setActiveOrgId(null);
     clearLocalSession();
+  });
+
+  it.each([
+    ["an empty list", [], "Nothing waiting for approval."],
+    ["a list", [wait({})], "Purchase order"],
+  ])("says that %s may be out of date once a refresh fails, until one works", async (_, runs, shown) => {
+    listWaitingRuns.mockResolvedValue({ runs });
+    render(<ApprovalsInboxPage />);
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    listWaitingRuns.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    await act(() => useApprovals.getState().fetchWaiting());
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh the approvals, so this list may be out of date.");
+    expect(screen.getByText(shown)).toBeInTheDocument();
+
+    listWaitingRuns.mockResolvedValue({ runs });
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByRole("group", { name: "Approvals" })).toHaveFocus();
+  });
+
+  it("leads from each row to the very run that waits", async () => {
+    listWaitingRuns.mockResolvedValue({ runs: [wait({}), wait({ id: "u-1:r-2", run_id: "r-2" })] });
+    render(<ApprovalsInboxPage />);
+    const links = await screen.findAllByRole("link", { name: "Purchase order" });
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/workflows/wf-1/runs?run=r-1", "/workflows/wf-1/runs?run=r-2"]);
+  });
+
+  it.each(["Approve", "Reject"])("keeps the focus in the list once %s takes its row away", async (answer) => {
+    listWaitingRuns.mockResolvedValue({ runs: ["a", "b"].map((n) => wait({ id: `u-1:${answer}-${n}`, run_id: `${answer}-${n}` })) });
+    sendRunEvent.mockResolvedValue();
+    render(<ApprovalsInboxPage />);
+    const [first] = await screen.findAllByRole("button", { name: answer });
+    act(() => first.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getAllByRole("button", { name: answer })).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole("group", { name: "Approvals" })).toHaveFocus());
+    act(() => useToasts.setState({ toasts: [] }));
+  });
+
+  it("says only why when it never loaded", async () => {
+    listWaitingRuns.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    render(<ApprovalsInboxPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the Sarati server.");
+    await act(() => useApprovals.getState().fetchWaiting());
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText("Nothing waiting for approval.")).not.toBeInTheDocument();
   });
 
   it("lists each wait of a run parked on two at once, and a decision names the one step it answers", async () => {

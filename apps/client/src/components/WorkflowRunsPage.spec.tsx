@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -178,6 +178,64 @@ describe("WorkflowRunsPage", () => {
         expect(screen.queryByText(/sees these runs/)).not.toBeInTheDocument();
       });
     });
+  });
+
+  describe("a workflow with more runs than the page loads at once", () => {
+    const many = (total: number) =>
+      listRuns.mockImplementation(async (params) => ({ runs: Array.from({ length: Math.min(total, params?.limit ?? 50) }, (_, i) => run({ run_id: `r-${i}`, id: `${ME}:r-${i}` })) }));
+    const more = () => screen.queryByRole("button", { name: "Load more" });
+
+    it("shows the older ones too, and goes on until none are left", async () => {
+      many(120);
+      render(<WorkflowRunsPage />);
+      expect(await screen.findByText("Showing the newest 50 runs")).toBeInTheDocument();
+      await userEvent.click(more()!);
+      expect(await screen.findByText("Showing the newest 100 runs")).toBeInTheDocument();
+      expect(listRuns).toHaveBeenLastCalledWith({ workflowId: "wf-1", limit: 100, startedByMe: false });
+      await userEvent.click(more()!);
+      await waitFor(() => expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(120));
+      expect(more()).toBeNull();
+    });
+
+    it("says where the list ends when the service gives no more", async () => {
+      many(500);
+      render(<WorkflowRunsPage />);
+      for (const shown of [50, 100, 150]) {
+        await screen.findByText(`Showing the newest ${shown} runs`);
+        await userEvent.click(more()!);
+      }
+      expect(await screen.findByText("These are the newest 200 runs. Older ones aren't listed here.")).toBeInTheDocument();
+      expect(more()).toBeNull();
+    });
+
+    it("keeps those it has when more can't be loaded, and tries again with Retry", async () => {
+      many(70);
+      render(<WorkflowRunsPage />);
+      await screen.findByText("Showing the newest 50 runs");
+      listRuns.mockRejectedValueOnce(new api.ApiError("Internal server error", 500));
+      await userEvent.click(more()!);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load more runs.");
+      expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(50);
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(70));
+      expect(listRuns.mock.calls.map(([params]) => params?.limit)).toEqual([50, 100, 100]);
+    });
+
+    it("says nothing of it below a short list", async () => {
+      many(12);
+      render(<WorkflowRunsPage />);
+      await waitFor(() => expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(12));
+      expect(screen.queryByText(/newest/)).toBeNull();
+    });
+  });
+
+  it("a history that can't be loaded has a Retry, which shows it", async () => {
+    listRuns.mockRejectedValueOnce(new api.ApiError("Can't reach the server.", 0)).mockResolvedValue({ runs: [run({ run_id: "r-back" })] });
+    render(<WorkflowRunsPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the server.");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   // The editor's Run is the one control that starts a run for every trigger kind; the overview has none.
@@ -580,7 +638,7 @@ describe("WorkflowRunsPage", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
-    it("a called workflow's link names the step that called it", async () => {
+    it("a called workflow's link names the step that called it, says how it ended and leads to that run", async () => {
       listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1" })] });
       const link = { workflow_id: "wf-2", workflow_name: "Refunds", status: "completed" };
       getRun.mockResolvedValue({
@@ -589,7 +647,7 @@ describe("WorkflowRunsPage", () => {
         called_by: { ...link, run_id: "up", step_key: "node_9", step_name: "Refund it" },
         calls: [
           { ...link, run_id: "down", step_key: "node_4", step_name: "Ask the bank" },
-          { ...link, run_id: "old", step_key: "node_5", step_name: null },
+          { ...link, run_id: "old", step_key: "node_5", step_name: null, status: "error" },
         ],
       });
       render(<WorkflowRunsPage />);
@@ -597,9 +655,10 @@ describe("WorkflowRunsPage", () => {
       const links = await screen.findByTestId("sub-workflow-links");
       expect([...links.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
         'Run by Refunds · step "Refund it"',
-        '"Ask the bank" ran Refunds· completed',
-        '"node_5" ran Refunds· completed',
+        '"Ask the bank" ran Refunds· Completed',
+        '"node_5" ran Refunds· Failed',
       ]);
+      expect(within(links).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["up", "down", "old"].map((id) => `/workflows/wf-2/runs?run=${id}`));
     });
   });
 

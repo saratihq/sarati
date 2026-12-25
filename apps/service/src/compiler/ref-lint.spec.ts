@@ -302,10 +302,52 @@ describe('lintDataRefs', () => {
     expect(lintDataRefs(doc([n]))).toEqual([warning]);
   });
 
-  it('leaves a variable alone where it is filled in, and in the text of a Code step', () => {
+  it('leaves a variable alone where it is filled in', () => {
+    const ir = doc([node('post', 'Post', 'slack.send_message', { text: 'To {{$vars.channel}}' })]);
+    expect(lintDataRefs(ir)).toEqual([]);
+  });
+
+  describe("a Code step's own code", () => {
+    const code = (text: string) => node('sum', 'Sum', 'orchestr:code', { language: 'js', code: text });
+    const others = [
+      node('hook', 'New order', 'orchestr:webhook', {}),
+      node('get_price', 'Get price', 'http.send_request', {}),
+      node('get-tax', 'Get tax', 'http.send_request', {}),
+      node('loop', 'Loop', 'orchestr:loop', { items: '{{get_price.rows}}' }),
+      node('iff', 'Is it new', 'orchestr:if', { left: '{{trigger.x}}', op: 'truthy' }),
+    ];
+    const warned = (text: string) => lintDataRefs(doc([...others, code(text)]));
+
+    it.each([
+      ['a step', '{{get_price.price}}', 'write steps.get_price… instead'],
+      ['a step with a value to use without it', '{{get_price ?? 0}}', 'write steps.get_price… instead'],
+      ['a step whose id is no name in code', '{{get-tax.rate}}', 'write steps["get-tax"]… instead'],
+      ['the trigger', '{{trigger.name}}', 'write trigger… instead'],
+      ['the trigger by its id', '{{hook.name}}', 'write trigger… instead'],
+      ['the item of a loop', '{{item.name}}', 'write steps.item… instead'],
+      ['a variable', '{{$vars.rate}}', 'write $vars… instead'],
+      ['an If', '{{iff.result}}', '"Is it new" produces no output, so read a step before it'],
+    ])('is not filled, so a reference to %s says what to do instead', (_what, ref, instead) => {
+      expect(warned(`return "${ref}";`)).toEqual([
+        `"Sum" has ${ref} in its code, where references are not filled in — ${instead}`,
+      ]);
+    });
+
+    it('is named once a step, however many it holds', () => {
+      expect(warned('return "{{gone.x}} {{trigger.a}} {{get_price.b}}";')).toEqual([
+        '"Sum" has {{trigger.a}} in its code, where references are not filled in — write trigger… instead',
+      ]);
+    });
+
+    it('may hold any other braces: they are its own text', () => {
+      expect(warned('return "{{gone.x}} {{sum.x}} {{first_name}} {{a??b}} {{}} {{ a b }}";')).toEqual([]);
+    });
+  });
+
+  it('says nothing of a reference in a field no run fills in', () => {
     const ir = doc([
-      node('post', 'Post', 'slack.send_message', { text: 'To {{$vars.channel}}' }),
-      node('code', 'Count', 'orchestr:code', { language: 'js', code: 'return "{{$vars.channel}}"' }),
+      node('wait', 'Ask Ben', 'orchestr:wait_for_event', { topic: '{{gone.x}}' }),
+      node('iff', 'Is it new', 'orchestr:if', { left: 'a', op: 'truthy', right: '{{gone.x}}' }),
     ]);
     expect(lintDataRefs(ir)).toEqual([]);
   });

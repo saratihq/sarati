@@ -15,6 +15,7 @@ import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { DomainError } from '../common/domain-error';
+import { utcMinute } from '../common/utc-minute';
 import { errorMessage } from '../common/error-message';
 import { whole } from '../common/whole-json';
 import { ConnectionEntity } from '../database/entities/connection.entity';
@@ -23,6 +24,7 @@ import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
 import { environmentPlace, type EnvironmentPlace } from './environment-place';
+import { checkable, keyCheckOf, neverChecked } from './key-check';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
 import {
   AccountInactiveError,
@@ -67,9 +69,11 @@ const REASON_KEY_REFUSED = 'The app refuses this key — connect again with a ne
 /** What an active connection says of a key its app didn't confirm. */
 const NOTE_KEY_UNCHECKED =
   "This key couldn't be checked, because the app gave no clear answer — test it again later.";
-const noteKeyLimited = (scheme: AuthScheme | undefined): string => {
-  const check = scheme && 'keyCheck' in scheme ? scheme.keyCheck : undefined;
-  const reads = check?.reads ?? 'the account it belongs to';
+/** What a test says of a key whose app has no read to ask about it. */
+const NOTE_KEY_NOT_ASKED = "We can't check this key. The first run will show whether it works.";
+
+const noteKeyLimited = (provider: string): string => {
+  const reads = keyCheckOf(provider)?.reads ?? 'the account it belongs to';
   return `The app knows this key, but it may not read ${reads} — steps that need a right it lacks will fail.`;
 };
 
@@ -94,6 +98,10 @@ export interface ConnectionSummary {
   last_checked_at: string | null;
   /** Which account the provider says this is; null until it has answered. */
   account: AccountIdentity | null;
+  /** False where a test would learn nothing: a pasted key of an app that can't be asked about it. */
+  checkable: boolean;
+  /** True of a pasted key that a test could ask about and none has yet. */
+  never_checked: boolean;
   /** In the owner's list, of one made through their own OAuth app: that app, or `{}` when it can't be read. */
   oauth_client?: Partial<OwnOAuthApp>;
 }
@@ -129,6 +137,8 @@ export type ConnectionHealthStatus = 'active' | 'expired' | 'failed';
 
 /** Outcome of the liveness probe (POST /api/connections/:id/test). */
 export interface ConnectionTestResult {
+  /** Set where nobody could be asked about it, so `ok` is false though nothing is known to be wrong. */
+  unchecked?: true;
   /** Nothing was found wrong or left open; false beside an `active` status when the check didn't settle it. */
   ok: boolean;
   /** The connection's (possibly updated) status after the probe. */
@@ -663,6 +673,8 @@ export class ConnectionsService implements RunAsAccounts {
       status_reason: r.status_reason,
       last_checked_at: r.last_checked_at ? new Date(r.last_checked_at).toISOString() : null,
       account: storedAccount(r.account),
+      checkable: checkable(r.provider, r.auth_type),
+      never_checked: neverChecked({ ...r, authType: r.auth_type, lastCheckedAt: r.last_checked_at }),
       environment: r.environment,
       owner: { id: r.owner_id, name: r.owner_name },
     }));
@@ -884,7 +896,7 @@ export class ConnectionsService implements RunAsAccounts {
     const row = await this.dataSource.manager.findOne(ConnectionEntity, { where: { id, userId } });
     if (!row) return null;
     if (row.authType === 'managed') return this.probeManaged(row, asked);
-    if (row.authType === 'oauth2') return this.probeOAuth2(row);
+    if (row.authType === 'oauth2') return this.probeOAuth2(row, asked);
     return this.probeStored(row, asked);
   }
 
@@ -929,7 +941,7 @@ export class ConnectionsService implements RunAsAccounts {
   }
 
   /** oauth2 rows: a forced refresh when possible, else an expiry check on the stored token. */
-  private async probeOAuth2(row: ConnectionEntity): Promise<ConnectionTestResult | null> {
+  private async probeOAuth2(row: ConnectionEntity, asked: Date): Promise<ConnectionTestResult | null> {
     let credential: OAuthCredential;
     try {
       const parsed: unknown = JSON.parse(this.encryption.decryptToken(row.credential));
@@ -971,14 +983,14 @@ export class ConnectionsService implements RunAsAccounts {
       await this.setStatus(row.id, 'expired', REASON_EXPIRED_NO_REFRESH);
       return { ok: false, status: 'expired', detail: REASON_EXPIRED_NO_REFRESH };
     }
-    await this.setStatus(row.id, 'active');
-    return {
-      ok: true,
-      status: 'active',
-      detail: Number.isNaN(expiresAt)
-        ? 'The token is stored, but without a refresh token it can only be fully verified by running a step.'
-        : `The token is valid until ${new Date(expiresAt).toISOString()}, but without a refresh token it cannot be verified with the provider.`,
-    };
+    const until = Number.isNaN(expiresAt)
+      ? ''
+      : `It is good until ${utcMinute(new Date(expiresAt))} at most. `;
+    return this.notAsked(
+      row,
+      asked,
+      `We can't check this sign-in, because the app gave no way to renew it. ${until}The next run will show whether it works.`,
+    );
   }
 
   /** token/API-key rows: the app is asked where it has a read for that, else shape only. Honest about the depth. */
@@ -995,22 +1007,26 @@ export class ConnectionsService implements RunAsAccounts {
     const key = scheme && toDirectCredential(scheme, credential);
     const verdict = key ? await this.askApp(row, scheme, key) : null;
 
+    if (verdict === null) return this.notAsked(row, asked, NOTE_KEY_NOT_ASKED);
     if (verdict === 'refused') return this.found(row, asked, 'failed', REASON_KEY_REFUSED);
-    if (verdict === 'limited') return this.found(row, asked, 'active', noteKeyLimited(scheme));
+    if (verdict === 'limited') return this.found(row, asked, 'active', noteKeyLimited(row.provider));
     if (verdict === 'unknown') {
       await this.noteUnchecked(row.id, asked);
       const standing = await this.standing(row.id);
       return standing && { ok: false, status: standing.status, detail: NOTE_KEY_UNCHECKED };
     }
-    return this.found(
-      row,
-      asked,
-      'active',
-      null,
-      verdict
-        ? 'The app accepts this key.'
-        : 'The API key is stored and readable; it is verified with the provider when a step runs.',
-    );
+    return this.found(row, asked, 'active', null, 'The app accepts this key.');
+  }
+
+  /** Answers for a connection whose app can't be asked: it can be read, so it counts as connected, and no check is noted on it. */
+  private async notAsked(
+    row: ConnectionEntity,
+    asked: Date,
+    detail: string,
+  ): Promise<ConnectionTestResult | null> {
+    if (row.status !== 'active') await this.setStatus(row.id, 'active', null, { asked });
+    const standing = await this.standing(row.id);
+    return standing && { unchecked: true, ok: false, status: standing.status, detail };
   }
 
   private async askApp(
@@ -1106,6 +1122,8 @@ function toSummary(e: ConnectionEntity): ConnectionSummary {
     status_reason: e.statusReason ?? null,
     last_checked_at: e.lastCheckedAt ? e.lastCheckedAt.toISOString() : null,
     account: storedAccount(e.account),
+    checkable: checkable(e.provider, e.authType),
+    never_checked: neverChecked(e),
   };
 }
 

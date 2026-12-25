@@ -173,7 +173,7 @@ const OPERATION = /^(?<at>(?:[^/]*\/)*)(?<step>[^/#:]+)(?:#(?:\d+|final):(?:mode
 export async function seenIn(
   drawing: Drawing,
   setting: Setting,
-  errorOutputs: ErrorOutputs = 'lanes',
+  errorOutputs: ErrorOutputs = 'paths',
 ): Promise<Seen> {
   const plan = compileWorkflowIrDag(documentOf(drawing, setting), undefined, undefined, errorOutputs);
   const seen: Seen = { ended: 'completed', ran: [], tools: new Map(), error: null, errors: [] };

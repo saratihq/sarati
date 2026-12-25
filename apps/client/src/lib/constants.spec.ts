@@ -102,6 +102,7 @@ describe("outputPortCount", () => {
 
 describe("getNodeTypeLabel", () => {
   it.each([
+    { type: "orchestr:wait_for_duration", label: "Wait" },
     { type: "gmail.send_message", label: "Send message" },
     { type: "slack.postMessage", label: "Post Message" },
     { type: "rss.new-item", label: "New item" },

@@ -26,6 +26,7 @@ import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
 import { Button } from "./ui/button";
 import { ChipGroup, type Chip } from "./ui/chip-group";
+import { RetryRegion } from "./ui/retry-region";
 import { useWorkflowContext } from "./WorkflowDetail";
 import WorkflowFailureEmails from "./WorkflowFailureEmails";
 
@@ -202,7 +203,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           <CornerUpLeft size={11} />
           Run by{" "}
           {calledBy.workflow_id ? (
-            <Link href={`/workflows/${calledBy.workflow_id}/runs`} style={linkStyle}>
+            <Link href={`/workflows/${calledBy.workflow_id}/runs?run=${encodeURIComponent(calledBy.run_id)}`} style={linkStyle}>
               {calledBy.workflow_name ?? "another workflow"}
             </Link>
           ) : (
@@ -220,14 +221,14 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           <CornerDownRight size={11} className="shrink-0" />
           {call.step_key ? `"${call.step_name ?? call.step_key}" ran ` : "Ran "}
           {call.workflow_id ? (
-            <Link href={`/workflows/${call.workflow_id}/runs`} style={linkStyle}>
+            <Link href={`/workflows/${call.workflow_id}/runs?run=${encodeURIComponent(call.run_id)}`} style={linkStyle}>
               {call.workflow_name ?? "a workflow"}
             </Link>
           ) : (
             (call.workflow_name ?? "a workflow")
           )}
           <span style={{ color: call.status === "error" ? "var(--orchestr-danger)" : undefined }}>
-            · {call.status}
+            · {statusMeta(call.status).label}
           </span>
         </p>
       ))}
@@ -425,6 +426,10 @@ function RunRow({
   );
 }
 
+/** Runs a press of "Load more" adds, and the most the service lists at once. */
+const PAGE = 50;
+const MOST = 200;
+
 type Shown = "everyone" | "me";
 const SHOWN: readonly Chip<Shown>[] = [
   { value: "everyone", label: "Everyone's runs", short: "Everyone" },
@@ -448,6 +453,8 @@ export default function WorkflowRunsPage() {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [shown, setShown] = useState<Shown>("everyone");
+  const [count, setCount] = useState(PAGE);
+  const [more, setMore] = useState<"loading" | "failed" | null>(null);
   const workspace = useWorkspace();
 
   // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
@@ -458,25 +465,28 @@ export default function WorkflowRunsPage() {
   const [linked, setLinked] = useState<ListedRun | "gone" | null>(null);
   const latestLoad = useRef(0);
 
-  const load = useCallback(async () => {
+  /** Loads the newest `limit` runs; false when that failed. */
+  const load = useCallback(async (limit: number): Promise<boolean> => {
     const turn = ++latestLoad.current;
     try {
-      const { runs: listed } = await api.listRuns({ workflowId, limit: 50, startedByMe: shown === "me" });
+      const { runs: listed } = await api.listRuns({ workflowId, limit, startedByMe: shown === "me" });
       const beside =
         runParam && !runNamed(listed, runParam)
           ? (runNamed((await api.listRuns({ workflowId, run: runParam })).runs, runParam) ?? "gone")
           : null;
-      if (turn !== latestLoad.current) return;
+      if (turn !== latestLoad.current) return true;
       setRuns(listed);
       setLinked(beside);
       setListError(null);
+      return true;
     } catch (e) {
-      if (turn !== latestLoad.current) return;
+      if (turn !== latestLoad.current) return true;
       // Keep any data we already have — surface the error only when there's nothing to show.
       setRuns((prev) => {
         if (prev === null) setListError(e instanceof Error ? e.message : "Failed to load runs");
         return prev ?? [];
       });
+      return false;
     }
   }, [workflowId, runParam, shown]);
 
@@ -485,17 +495,27 @@ export default function WorkflowRunsPage() {
     setLinked(null);
     setListError(null);
     setExpanded(null);
-    load();
+    setCount(PAGE);
+    setMore(null);
+    void load(PAGE);
   }, [load]);
+
+  const loadMore = async () => {
+    setMore("loading");
+    setCount(count + PAGE);
+    const loaded = await load(count + PAGE);
+    if (!loaded) setCount(count);
+    setMore(loaded ? null : "failed");
+  };
 
   // Auto-refresh while anything is running/waiting; stop once all settled.
   const linkedRun = linked === "gone" ? null : linked;
   const anyActive = [...(runs ?? []), ...(linkedRun ? [linkedRun] : [])].some((r) => isActive(r.status));
   useEffect(() => {
     if (!anyActive) return;
-    const t = setInterval(load, LIST_POLL_MS);
+    const t = setInterval(() => void load(count), LIST_POLL_MS);
     return () => clearInterval(t);
-  }, [anyActive, load]);
+  }, [anyActive, load, count]);
 
   useEffect(() => {
     if (deepLinkConsumed.current || !runParam || !runs) return;
@@ -587,67 +607,80 @@ export default function WorkflowRunsPage() {
         <div className="flex items-center justify-center py-16">
           <SaratiLoader size={32} />
         </div>
-      ) : listError ? (
-        <div
-          className="py-3 px-4 rounded-xl text-[12px]"
-          style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
-        >
-          {listError}
-        </div>
-      ) : runs.length === 0 ? (
-        <div
-          className="rounded-xl py-10 text-center text-[13px]"
-          style={{
-            background: "var(--orchestr-surface-card)",
-            border: "1px solid var(--orchestr-line)",
-            color: "var(--orchestr-ink-muted)",
-          }}
-        >
-          {shown === "me" ? (
-            "You haven't started a run of this workflow yet."
-          ) : (
-            <>
-              No runs yet — start one with{" "}
-              <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-                Run
-              </span>{" "}
-              in the{" "}
-              <Link
-                href={`/workflows/${workflowId}/edit`}
-                className="underline underline-offset-2"
-                style={{ color: "var(--orchestr-ink)" }}
-              >
-                editor
-              </Link>
-              .
-            </>
-          )}
-        </div>
       ) : (
-        <div
-          className="rounded-xl overflow-hidden"
-          style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
-        >
-          {/* Column header */}
-          <div
-            className={`hidden md:grid ${COLUMNS} gap-3 items-center py-2 px-3.5 text-[10px] uppercase tracking-[1px] font-semibold border-b`}
-            style={{ color: "var(--orchestr-ink-subtle)", borderColor: "var(--orchestr-line)" }}
-          >
-            <span>Status</span>
-            <span>Source</span>
-            <span>Environment</span>
-            <span>Version</span>
-            <span>Started</span>
-            <span>Duration</span>
-            <span>Error</span>
-            <span />
-          </div>
-          <ul className="list-none m-0 p-0 divide-y" style={{ borderColor: "var(--orchestr-line)" }}>
-            {runs.map((run) => (
-              <RunRow key={run.id} {...rowOf(run)} />
-            ))}
-          </ul>
-        </div>
+        <RetryRegion error={listError} onRetry={() => load(count)}>
+          {runs.length === 0 ? (
+            <div
+              className="rounded-xl py-10 text-center text-[13px]"
+              style={{
+                background: "var(--orchestr-surface-card)",
+                border: "1px solid var(--orchestr-line)",
+                color: "var(--orchestr-ink-muted)",
+              }}
+            >
+              {shown === "me" ? (
+                "You haven't started a run of this workflow yet."
+              ) : (
+                <>
+                  No runs yet — start one with{" "}
+                  <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
+                    Run
+                  </span>{" "}
+                  in the{" "}
+                  <Link
+                    href={`/workflows/${workflowId}/edit`}
+                    className="underline underline-offset-2"
+                    style={{ color: "var(--orchestr-ink)" }}
+                  >
+                    editor
+                  </Link>
+                  .
+                </>
+              )}
+            </div>
+          ) : (
+            <div
+              className="rounded-xl overflow-hidden"
+              style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
+            >
+              {/* Column header */}
+              <div
+                className={`hidden md:grid ${COLUMNS} gap-3 items-center py-2 px-3.5 text-[10px] uppercase tracking-[1px] font-semibold border-b`}
+                style={{ color: "var(--orchestr-ink-subtle)", borderColor: "var(--orchestr-line)" }}
+              >
+                <span>Status</span>
+                <span>Source</span>
+                <span>Environment</span>
+                <span>Version</span>
+                <span>Started</span>
+                <span>Duration</span>
+                <span>Error</span>
+                <span />
+              </div>
+              <ul className="list-none m-0 p-0 divide-y" style={{ borderColor: "var(--orchestr-line)" }}>
+                {runs.map((run) => (
+                  <RunRow key={run.id} {...rowOf(run)} />
+                ))}
+              </ul>
+            </div>
+          )}
+          {(runs.length >= count || more !== null) && (
+            <RetryRegion error={more === "failed" ? "Couldn't load more runs." : null} onRetry={loadMore} className="mt-6">
+              <div className="flex flex-col items-center gap-2 text-xs" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                {count < MOST || more === "loading" ? (
+                  <>
+                    <Button variant="secondary" onClick={loadMore} pending={more === "loading"}>
+                      {more === "loading" ? "Loading…" : "Load more"}
+                    </Button>
+                    <span>Showing the newest {runs.length} runs</span>
+                  </>
+                ) : (
+                  <span>These are the newest {MOST} runs. Older ones aren&apos;t listed here.</span>
+                )}
+              </div>
+            </RetryRegion>
+          )}
+        </RetryRegion>
       )}
     </div>
   );

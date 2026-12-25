@@ -186,6 +186,13 @@ export default function PreviewPanel({
     });
   }, []);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  // Focus the catalog held goes back to the button that opened it; anywhere else it stays.
+  const closeCatalog = useCallback(() => {
+    setSlot(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) addButtonRef.current?.focus();
+    });
+  }, []);
   const coveredWidth = useCallback(() => panelRef.current?.offsetWidth ?? 0, []);
   // On a narrow screen the catalog covers the canvas, so it makes way for the step it added.
   const addFromCatalog = useCallback(
@@ -218,12 +225,13 @@ export default function PreviewPanel({
         closeInspector(irActiveSelection);
         return;
       }
-      setSlot(null);
+      if (catalogOpen) closeCatalog();
+      else setSlot(null);
       selectOnCanvas([]);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [slotOpen, irActiveSelection, openedByKey, closeInspector, selectOnCanvas]);
+  }, [slotOpen, irActiveSelection, openedByKey, catalogOpen, closeCatalog, closeInspector, selectOnCanvas]);
 
   const handleDeleteNodes = useCallback(
     (names: string[]) => {
@@ -266,7 +274,7 @@ export default function PreviewPanel({
             canUndo={canUndo}
             canRedo={canRedo}
           />
-          <EditorRunButton />
+          <EditorRunButton besidePanel={slotOpen} onOpenStep={openStep} />
           <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
             {catalogOpen ? "Close catalog" : "+ Add step"}
           </Button>
@@ -303,7 +311,7 @@ export default function PreviewPanel({
                   canUndo={canUndo}
                   canRedo={canRedo}
                 />
-                <EditorRunButton />
+                <EditorRunButton besidePanel={slotOpen} onOpenStep={openStep} />
                 <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
                   {catalogOpen ? "Close catalog" : "+ Add step"}
                 </Button>
@@ -369,7 +377,7 @@ export default function PreviewPanel({
             ) : (
               <NodeCatalogPanel
                 onAdd={addFromCatalog}
-                onClose={closeSlot}
+                onClose={closeCatalog}
               />
             )}
           </FloatingPanel>

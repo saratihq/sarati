@@ -114,6 +114,31 @@ describe('what a step reads after a failure its error output handled', () => {
     expect(given.Send).toBeUndefined();
   });
 
+  it.each([
+    ['{{a.text??f.text}}', '{{a.text ?? f.text}}'],
+    ['{{a.text??$vars.city}}', '{{a.text ?? $vars.city}}'],
+    ['{{a.text ?? a.other??"none"}}', '{{a.text ?? a.other ?? "none"}}'],
+  ])('is refused %s, whose ?? lacks its spaces, by what to write instead', async (tight, spaced) => {
+    const { error } = await run([FETCH, step('f', 'Ask again', ''), step('c', 'Send', tight)], 'a>c a!f f>c');
+    expect(error).toMatch(/^"Send" reads "text.* from "Fetch".*, which failed\. /);
+    expect(error).toContain(`which failed. Put a space on each side of ??: ${spaced}`);
+  });
+
+  it('is told of the spaces before what a loop fills in, where there is a loop', async () => {
+    const again = {
+      mode: 'while',
+      max_iterations: 2,
+      condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+    };
+    const loop: Step[] = [['l', 'Again', 'orchestr:loop', again], step('x', 'Look', '')];
+    for (const name of ['loopRound', 'item.x']) {
+      const steps = [FETCH, step('f', 'Ask again', ''), step('c', 'Send', `{{a.text??${name}}}`)];
+      const looped = await run([...steps, ...loop], 'f>l l>x a>c a!f f>c');
+      expect(looped.error).toContain(`Put a space on each side of ??: {{a.text ?? ${name}}}`);
+      expect((await run(steps, 'a>c a!f f>c')).error).toContain(`Write {{a.text??${name} ?? ...}}`);
+    }
+  });
+
   describe.each(['paths', 'lanes'] as const)(
     'takes a variable behind a ??, error outputs being %s',
     (rule) => {

@@ -273,9 +273,9 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
 
     const REFUSED: Record<string, RegExp> = {
       not_live: /has no live version in the "(staging|uat)" environment/,
-      not_callable: /doesn't declare itself callable/,
+      not_callable: /can't be called from another workflow yet/,
       cannot_run: /can't run: These steps form a cycle/,
-      waits_for_event: /pauses for human input/,
+      waits_for_event: /waits for a person at/,
     };
     const envs = await db.query<{ id: string; name: string }>(
       `SELECT id, name FROM environments WHERE org_id = $1`,
