@@ -1,27 +1,34 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { DataSource } from 'typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
 
 import { shapeKnownError } from '../common/all-exceptions.filter';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
+import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
+import { isIdShape } from '../database/ids';
 import { slotGapsRefusal } from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
+import type { MissingVariable } from '../environments/run-values';
 import { EnvPointersService } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
 
-/** Whether an environment's slots can run what Publish would release there. */
+/** Whether an environment has the accounts and the variables a version needs to go live there. */
 export interface EnvReadiness {
   /** The environment judged, by its current name. */
   environment: { id: string; name: string };
-  /** The version judged: the default branch's head, which Publish releases when it names none. */
+  /** The version judged: the one asked about, else the default branch's head, which Publish releases when it names none. */
   version_id: string;
   version_number: number;
   /** The body Publish's 428 would carry for these slots, or null when they serve every app trigger and step. */
   refusal: Record<string, unknown> | null;
+  /** The body Publish's 409 would carry for its variables, or null when each one the version reads is set. */
+  variables_refusal: Record<string, unknown> | null;
+  /** Those variables one by one, each with a step that reads it. */
+  variables_missing: MissingVariable[];
 }
 
-/** A dry read of the slot check Publish and promote make, asked of the version Publish would release. */
+/** A dry read of the checks Publish and promote make of an environment's accounts and variables. */
 @Injectable()
 export class EnvReadinessService {
   constructor(
@@ -31,19 +38,42 @@ export class EnvReadinessService {
     private readonly reads: WorkflowsReadService,
   ) {}
 
-  /** `wf`'s readiness under the environment `environmentId` of its own workspace. */
-  async readiness(wf: WorkflowEntity, environmentId: string): Promise<EnvReadiness> {
+  /** Whether the environment `environmentId` of `wf`'s own workspace is ready for its version `versionId`. */
+  async readiness(wf: WorkflowEntity, environmentId: string, versionId?: string): Promise<EnvReadiness> {
     if (!wf.orgId) throw new DomainError('Environment not found', 404);
     const em = this.dataSource.manager;
     const env = await this.environments.byIdForOrg(em, wf.orgId, environmentId);
-    const version = await this.reads.getHeadVersion(wf);
-    if (!version) throw new DomainError('Workflow has no version to publish', 400);
-    const refusal = slotGapsRefusal(await this.envPointers.slotGapsFor(em, env, version));
+    const version = await this.versionOf(em, wf, versionId);
+    const slots = slotGapsRefusal(await this.envPointers.slotGapsFor(em, env, version));
+    const variables = await this.envPointers.missingVariablesFor(em, env, version);
     return {
       environment: { id: env.id, name: env.name },
       version_id: version.id,
       version_number: version.versionNumber,
-      refusal: refusal ? (shapeKnownError(refusal)?.body ?? null) : null,
+      refusal: bodyOf(slots),
+      variables_refusal: bodyOf(variables.refusal),
+      variables_missing: variables.missing,
     };
   }
+
+  private async versionOf(
+    em: EntityManager,
+    wf: WorkflowEntity,
+    versionId?: string,
+  ): Promise<WorkflowVersionEntity> {
+    if (versionId === undefined) {
+      const head = await this.reads.getHeadVersion(wf);
+      if (!head) throw new DomainError('Workflow has no version to publish', 400);
+      return head;
+    }
+    const named = isIdShape(versionId)
+      ? await em.findOne(WorkflowVersionEntity, { where: { id: versionId, workflowId: wf.id } })
+      : null;
+    if (!named) throw new DomainError(`Version ${versionId} not found for workflow ${wf.id}`, 404);
+    return named;
+  }
+}
+
+function bodyOf(refusal: DomainError | null): Record<string, unknown> | null {
+  return refusal && (shapeKnownError(refusal)?.body ?? null);
 }

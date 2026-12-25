@@ -1,24 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Circle, Rocket, X } from "lucide-react";
 import type { StepAccount } from "@/api/client";
 import { getTemplate } from "@/api/templates";
-import { getEnvironmentReadiness, listEnvironments, type EnvironmentReadiness } from "@/api/environments";
+import type { EnvironmentReadiness } from "@/api/environments";
 import PublishDialog from "@/components/PublishDialog";
 import { Button } from "@/components/ui/button";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { appDisplayName } from "@/lib/connections";
+import { useReadiness, type Readiness } from "@/lib/useReadiness";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { useStepAccounts } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
-
-interface Readiness {
-  /** The last answer that came back; a later failed check keeps it. */
-  answer: EnvironmentReadiness | null;
-  error: string | null;
-}
 
 const LINK_STYLE = { color: "var(--orchestr-ink)" } as const;
 
@@ -93,7 +88,47 @@ function publishBlockedBy(readiness: Readiness, current: boolean, dirty: boolean
   if (!readiness.answer || !current) {
     return readiness.error ? "Couldn't check Production's accounts." : "Checking Production's accounts…";
   }
-  return readiness.answer.refusal ? "Production needs its accounts first." : null;
+  const { refusal, variables_missing } = readiness.answer;
+  const first = [...(refusal ? ["accounts"] : []), ...(variables_missing.length > 0 ? ["variables"] : [])];
+  return first.length > 0 ? `Production needs its ${first.join(" and ")} first.` : null;
+}
+
+function NeededThere({ answer, mayManage }: { answer: EnvironmentReadiness; mayManage: boolean }) {
+  const gaps = answer.refusal ? [...(answer.refusal.triggers ?? []), ...answer.refusal.steps] : [];
+  const apps = [...new Set(gaps.map((gap) => gap.app))];
+  const names = answer.variables_missing.map((variable) => variable.name);
+  const theApps = apps.length === 1 ? "it" : "them";
+  const theNames = names.length === 1 ? "it" : "them";
+  return (
+    <>
+      {answer.refusal && (
+        <span className="block">
+          Production needs {apps.map(appDisplayName).join(", ")}
+          {". "}
+          {mayManage ? (
+            <Link href="/integrations?picker=0" className="underline" style={LINK_STYLE}>
+              Assign {theApps} under Integrations
+            </Link>
+          ) : (
+            `An owner or admin assigns ${theApps} under Integrations.`
+          )}
+        </span>
+      )}
+      {names.length > 0 && (
+        <span className="block">
+          Production has no value for {names.join(", ")}
+          {". "}
+          {mayManage ? (
+            <Link href="/integrations?picker=0#variables" className="underline" style={LINK_STYLE}>
+              Set {theNames} in Variables
+            </Link>
+          ) : (
+            `An owner or admin sets ${theNames} in Variables, under Integrations.`
+          )}
+        </span>
+      )}
+    </>
+  );
 }
 
 /** After a template is saved: the steps left before it runs on its own — your accounts, Production's, and Publish. */
@@ -107,13 +142,14 @@ export default function SetupChecklist({
   onDismiss: () => void;
 }) {
   const [title, setTitle] = useState<string | null>(null);
-  const [readiness, setReadiness] = useState<Readiness>({ answer: null, error: null });
   // The version Publish releases is the one Production was judged on, captured when the person clicked.
   const [publishing, setPublishing] = useState<EnvironmentReadiness | null>(null);
   const dirty = useWorkflow((s) => s.dirty);
   const head = useWorkflow((s) => s.baseVersionId);
   const liveVersion = useWorkflow((s) => s.editLiveVersion);
   const mayPublish = useOrgs(canMoveEnvPointers);
+  // Asked again whenever the saved head moves, so Production is always judged on the version Publish would release.
+  const { check, ...readiness } = useReadiness(workflowId, { head });
 
   useEffect(() => {
     let live = true;
@@ -129,60 +165,18 @@ export default function SetupChecklist({
     };
   }, [slug]);
 
-  const asked = useRef(0);
-  const check = useCallback(async () => {
-    const ask = ++asked.current;
-    try {
-      const { environments } = await listEnvironments();
-      const production = environments.find((env) => env.is_prod);
-      if (!production) throw new Error("This workspace has no production environment.");
-      const answer = await getEnvironmentReadiness(workflowId, production.id);
-      if (ask === asked.current) setReadiness({ answer, error: null });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "Couldn't check Production.";
-      if (ask === asked.current) setReadiness((prev) => ({ ...prev, error: message }));
-    }
-  }, [workflowId]);
-
-  // Asked again whenever the saved head moves, so Production is always judged on the version Publish would release.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- check() sets state only once it answers
-    void check();
-  }, [check, head]);
-
-  // Accounts are assigned on another page, so coming back re-asks.
-  useEffect(() => {
-    const recheck = () => void check();
-    window.addEventListener("focus", recheck);
-    return () => window.removeEventListener("focus", recheck);
-  }, [check]);
-
   const answer = readiness.answer;
   const current = answer !== null && answer.version_id === head;
-  const productionReady = current && answer.refusal === null;
-  const gaps = answer?.refusal ? [...(answer.refusal.triggers ?? []), ...answer.refusal.steps] : [];
-  const gapApps = [...new Set(gaps.map((gap) => gap.app))];
-  const them = gapApps.length === 1 ? "it" : "them";
+  const needsVariables = answer !== null && answer.variables_missing.length > 0;
+  const productionReady = current && answer.refusal === null && !needsVariables;
   const isLive = current && liveVersion === answer.version_number;
   const publishBlocked = publishBlockedBy(readiness, current, dirty);
 
   let production: React.ReactNode;
   if (!answer) {
     production = "Checking Production…";
-  } else if (answer.refusal) {
-    production = (
-      <>
-        Production needs {gapApps.map(appDisplayName).join(", ")}
-        {". "}
-        {mayPublish ? (
-          <Link href="/integrations?picker=0" className="underline" style={LINK_STYLE}>
-            Assign {them} under Integrations
-          </Link>
-        ) : (
-          `An owner or admin assigns ${them} under Integrations.`
-        )}
-      </>
-    );
+  } else if (answer.refusal || needsVariables) {
+    production = <NeededThere answer={answer} mayManage={mayPublish} />;
   } else {
     production = "Production has an account for every app it runs.";
   }
@@ -205,7 +199,7 @@ export default function SetupChecklist({
       <ol className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-3 gap-4">
         <YourAccounts />
 
-        <Item done={productionReady} title="Production's accounts">
+        <Item done={productionReady} title={needsVariables ? "Production's accounts and variables" : "Production's accounts"}>
           <RetryRegion error={answer ? null : readiness.error} onRetry={check}>
             {production}
           </RetryRegion>

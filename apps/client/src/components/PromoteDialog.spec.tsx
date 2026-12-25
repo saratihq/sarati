@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import * as envApi from "@/api/environments";
 import PromoteDialog from "@/components/PromoteDialog";
 import { toast } from "@/lib/toast";
 
@@ -12,7 +13,13 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   promoteToEnvironment: vi.fn(),
 }));
+vi.mock("@/api/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof envApi>()),
+  listEnvironments: vi.fn(),
+  getEnvironmentReadiness: vi.fn(),
+}));
 
+const READY = { version_id: "v-3", refusal: null, variables_missing: [] as envApi.MissingVariable[] } as envApi.EnvironmentReadiness;
 type Promoted = Awaited<ReturnType<typeof api.promoteToEnvironment>>;
 
 function VersionCard({ current = 2 }: { current?: number | null }) {
@@ -61,12 +68,13 @@ async function openByKeyboard(current?: number | null) {
   await user.tab();
   await user.keyboard("{Enter}");
   const dialog = screen.getByRole("dialog", { name: "Promote v3 to staging" });
-  return { user, dialog, promote: within(dialog).getByRole("button", { name: "Promote to staging" }) };
+  return { user, dialog, promote: await within(dialog).findByRole("button", { name: "Promote to staging" }) };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.promoteToEnvironment).mockReset();
+  vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(READY);
 });
 
 describe("PromoteDialog", () => {

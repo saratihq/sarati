@@ -28,10 +28,14 @@ interface ConfirmDialogProps {
   busy?: boolean;
   /** Extra consequence line, rendered in danger color (e.g. "This cannot be undone."). */
   consequence?: string;
+  /** Why what it confirms can't be done now, kept in view above its buttons. */
+  refusal?: ReactNode;
   /** What the message refers to, when it is a list (rendered under it). */
   children?: ReactNode;
   /** Names what it shows at length, like a diff: the dialog widens, and `children` scroll between its heading and buttons as a region of that name the keyboard reaches. */
   wide?: string;
+  /** Its `children`, fields that may outgrow the screen, scroll between its heading and buttons at the usual width. */
+  scrolls?: boolean;
   /** Where focus goes on close, when the control that opened it is gone. Defaults to the element focused at open, else the section it is in. */
   returnFocusTo?: () => HTMLElement | null | undefined;
   /** Require the user to type this exact string to enable the confirm CTA (destructive ops). */
@@ -77,8 +81,10 @@ function ConfirmDialogBody({
   dismissible = true,
   busy = false,
   consequence,
+  refusal,
   children,
   wide,
+  scrolls = false,
   returnFocusTo,
   nameEcho,
   echoMatches = (typed) => typed === nameEcho,
@@ -150,7 +156,7 @@ function ConfirmDialogBody({
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
-        className={`rounded-2xl p-6 w-full mx-4 outline-none ${wide ? "max-w-[560px] max-h-[85vh] flex flex-col" : "max-w-[400px]"}`}
+        className={`rounded-2xl p-6 w-full mx-4 outline-none ${wide ? "max-w-[560px]" : "max-w-[400px]"} ${wide || scrolls ? "max-h-[85vh] flex flex-col" : ""}`}
         style={{
           background: "var(--orchestr-surface-raised)",
           border: "1px solid var(--orchestr-line-strong)",
@@ -179,9 +185,12 @@ function ConfirmDialogBody({
           >
             {children}
           </div>
+        ) : scrolls ? (
+          <div className="-mx-6 px-6 flex-1 min-h-0 overflow-y-auto">{children}</div>
         ) : (
           children
         )}
+        {refusal}
         {consequence && (
           <p className="text-xs mt-2 m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
             {consequence}

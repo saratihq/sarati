@@ -145,17 +145,18 @@ export class WorkflowsController {
     );
   }
 
-  /** Whether an environment's slots can run what Publish would release there; it reads accounts, so a key needs `connection:read` too. */
+  /** Whether an environment has what a version needs to go live there: `version_id`'s, else the one Publish would release. It reads accounts, so a key needs `connection:read` too. */
   @Scope('workflow:read')
   @Get(':workflowId/environments/:environmentId/readiness')
   async readiness(
     @Req() req: Request,
     @Param('workflowId') workflowId: string,
     @Param('environmentId') environmentId: string,
+    @Query('version_id') versionId?: string,
   ): Promise<Record<string, unknown>> {
     requireScopeToo(requirePrincipal(req), 'connection:read');
     const wf = await this.authorizeRead(req, workflowId);
-    return { ...(await this.envReadiness.readiness(wf, environmentId)) };
+    return { ...(await this.envReadiness.readiness(wf, environmentId, versionId)) };
   }
 
   /** 404 unknown, 403 not-yours; a NULL owner AND NULL org denies. */

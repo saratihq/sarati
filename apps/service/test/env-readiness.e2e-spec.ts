@@ -85,6 +85,7 @@ describe('environment readiness (e2e, isolated DB)', () => {
   let strangerKey = '';
   let orgId = '';
   let productionId = '';
+  let stagingId = '';
   let ownerPersonalProductionId = '';
   let slackConn = '';
   let claudeConn = '';
@@ -94,8 +95,19 @@ describe('environment readiness (e2e, isolated DB)', () => {
     r.set('Authorization', `Bearer ${session}`).set('X-Org-Id', orgId);
   const readinessOf = (session: string, wf: string, env = productionId): request.Test =>
     as(session, http().get(`/api/workflows/${wf}/environments/${env}/readiness`));
+  const readinessOfVersion = (wf: string, versionId: string, env = productionId): request.Test =>
+    readinessOf(owner, wf, env).query({ version_id: versionId });
   const publish = (session: string, wf: string): request.Test =>
     as(session, http().post(`/api/workflows/${wf}/publish`).send({}));
+  const promote = (wf: string, environmentId: string, versionId: string): request.Test =>
+    as(owner, http().post(`/api/workflows/${wf}/promote`)).send({
+      environment_id: environmentId,
+      version_id: versionId,
+    });
+  const variable = (body: Record<string, unknown>): request.Test =>
+    as(owner, http().post('/api/variables').send(body));
+  const setVariable = (name: string, value: string | null): request.Test =>
+    as(owner, http().patch(`/api/variables/${name}`)).send({ values: { [productionId]: value } });
   const draft = async (doc: Record<string, unknown>): Promise<string> => {
     const made = await as(owner, http().post('/api/deploy').send({ workflow_json: doc, live: false })).expect(
       201,
@@ -171,9 +183,10 @@ describe('environment readiness (e2e, isolated DB)', () => {
     strangerKey = await insertApiKey(db, strangerId, strangerPersonal);
 
     const envs = await as(owner, http().get('/api/environments')).expect(200);
-    productionId = (envs.body.environments as Array<{ id: string; name: string }>).find(
-      (e) => e.name === 'production',
-    )!.id;
+    const idOf = (name: string): string =>
+      (envs.body.environments as Array<{ id: string; name: string }>).find((e) => e.name === name)!.id;
+    productionId = idOf('production');
+    stagingId = idOf('staging');
     const personalEnvs = await db.query<{ id: string }>(
       `SELECT id FROM environments WHERE org_id = $1 AND is_prod`,
       [ownerPersonal],
@@ -308,5 +321,112 @@ describe('environment readiness (e2e, isolated DB)', () => {
     expect((await readinessOf(member, wf).expect(200)).body.refusal).toEqual(ready.body.refusal);
     expect((await publish(member, wf).expect(403)).body.code).toBe('promote_not_permitted');
     expect((await publish(owner, wf).expect(422)).body.detail).toMatch(/^Version 1 can't run: .* cycle/);
+  });
+
+  describe('the variables a version reads', () => {
+    const tell = (id: string, text: string, x = 200): Record<string, unknown> =>
+      node(id, 'text.concat', { texts: [text], separator: '' }, x);
+    const reading = (...steps: Record<string, unknown>[]): Record<string, unknown> => {
+      const nodes = [node('trigger', 'orchestr:webhook', {}, 0), ...steps];
+      return {
+        ...irDoc(),
+        nodes,
+        edges: nodes.slice(1).map((n, i) => edge(`v${i}`, nodes[i]!.id as string, n.id as string)),
+      };
+    };
+
+    it("answers what is missing beside the accounts, each kind in the body of Publish's own refusal", async () => {
+      await variable({ name: 'desk', type: 'text', default_value: 'the test desk' }).expect(201);
+      const post = node('mail', 'gmail.send_email', { to: '{{$vars.desk}}', subject: 's', body: 'b' }, 200);
+      const wf = await draft(reading(post));
+      const both = (await readinessOf(owner, wf).expect(200)).body;
+      expect(both.refusal).toMatchObject({ code: 'environment_slots_empty', apps: ['gmail'] });
+      expect(both.variables_refusal).toEqual({
+        detail: 'production has no value for the variable "desk", which "mail" uses',
+        code: 'variables_not_set',
+        variables: ['desk'],
+      });
+      expect(both.variables_missing).toEqual([
+        { name: 'desk', node_id: 'mail', node_name: 'mail', exists: true },
+      ]);
+      expect((await publish(owner, wf).expect(428)).body).toEqual(both.refusal);
+
+      const alone = await draft(reading(tell('say', '{{$vars.desk}}')));
+      const values = (await readinessOf(owner, alone).expect(200)).body;
+      expect(values.refusal).toBeNull();
+      expect((await publish(owner, alone).expect(409)).body).toEqual(values.variables_refusal);
+
+      const accounts = (await readinessOf(owner, await draft(irDoc([post]))).expect(200)).body;
+      expect(accounts.variables_missing).toHaveLength(1);
+      const none = (await readinessOf(owner, await draft(reading(tell('say', 'hello')))).expect(200)).body;
+      expect(none).toMatchObject({ refusal: null, variables_refusal: null, variables_missing: [] });
+    });
+
+    it('tells a name the workspace never had from one that is not set, and names each variable once', async () => {
+      await variable({ name: 'floor', type: 'text' }).expect(201);
+      const wf = await draft(
+        reading(
+          tell('first', '{{$vars.floor}} {{$vars.nobody}}'),
+          tell('second', '{{$vars.floor}} {{$vars.nobody}}', 400),
+        ),
+      );
+      const { variables_missing } = (await readinessOf(owner, wf).expect(200)).body as {
+        variables_missing: Array<{ name: string; exists: boolean }>;
+      };
+      expect(variables_missing.map(({ name, exists }) => [name, exists])).toEqual([
+        ['floor', true],
+        ['nobody', false],
+      ]);
+    });
+
+    it('is ready once the value is set, an empty text too, and Publish then succeeds', async () => {
+      await variable({ name: 'room', type: 'text', default_value: 'the test room' }).expect(201);
+      const wf = await draft(reading(tell('say', 'to {{$vars.room}}')));
+      expect((await readinessOf(owner, wf).expect(200)).body.variables_missing).toHaveLength(1);
+
+      await setVariable('room', '').expect(200);
+      expect((await readinessOf(owner, wf).expect(200)).body).toMatchObject({
+        refusal: null,
+        variables_refusal: null,
+        variables_missing: [],
+      });
+      await publish(owner, wf).expect(201);
+    });
+
+    it("judges the version asked about, a branch's among them, and refuses one that is not the workflow's", async () => {
+      await variable({ name: 'wing', type: 'text' }).expect(201);
+      const wf = await draft(reading(tell('say', 'hello')));
+      const head = (await readinessOf(owner, wf).expect(200)).body as { version_id: string };
+      await as(owner, http().post(`/api/workflows/${wf}/branches`).send({ name: 'wings' })).expect(201);
+      await as(
+        owner,
+        http()
+          .post(`/api/workflows/${wf}/commit`)
+          .send({ workflow_json: reading(tell('say', 'to {{$vars.wing}}')), branch: 'wings' }),
+      ).expect(201);
+      const { rows } = await db.query<{ id: string }>(
+        `SELECT head_version_id AS id FROM workflow_branches WHERE workflow_id = $1 AND name = 'wings'`,
+        [wf],
+      );
+      const onBranch = rows[0]!.id;
+
+      const asked = (await readinessOfVersion(wf, onBranch, stagingId).expect(200)).body;
+      expect(asked).toMatchObject({
+        environment: { id: stagingId, name: 'staging' },
+        version_id: onBranch,
+        variables_missing: [{ name: 'wing', node_id: 'say' }],
+      });
+      const refused = await promote(wf, stagingId, onBranch).expect(409);
+      expect(refused.body).toEqual(asked.variables_refusal);
+      expect((await readinessOfVersion(wf, head.version_id).expect(200)).body.variables_missing).toEqual([]);
+      expect((await readinessOf(owner, wf).expect(200)).body.version_id).toBe(head.version_id);
+
+      const another = await draft(reading(tell('say', 'hello')));
+      const theirs = (await readinessOf(owner, another).expect(200)).body.version_id as string;
+      for (const id of [theirs, randomUUID(), 'not-an-id']) {
+        const gone = await readinessOfVersion(wf, id).expect(404);
+        expect(gone.body.detail).toBe(`Version ${id} not found for workflow ${wf}`);
+      }
+    });
   });
 });

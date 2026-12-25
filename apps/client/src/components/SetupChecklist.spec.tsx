@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as envApi from "@/api/environments";
@@ -34,12 +34,18 @@ vi.mock("@/api/environments", async (importOriginal) => ({
   getEnvironmentReadiness: vi.fn(),
 }));
 
-const readiness = (version: number, refusal: EnvironmentReadiness["refusal"]): EnvironmentReadiness => ({
+const readiness = (
+  version: number,
+  refusal: EnvironmentReadiness["refusal"],
+  variables_missing: envApi.MissingVariable[] = [],
+): EnvironmentReadiness => ({
   environment: { id: "env-prod", name: "production" },
   version_id: `v${version}`,
   version_number: version,
   refusal,
+  variables_missing,
 });
+const channel = { name: "channel", node_id: "post", node_name: "Post to Slack", exists: true };
 const refused = (gaps: { steps?: envApi.SlotGap[]; triggers?: envApi.SlotGap[] }): EnvironmentReadiness["refusal"] => ({
   code: "environment_slots_empty",
   detail: `production has no Slack account yet, so "Post to Slack" can't run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.`,
@@ -84,13 +90,37 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     checklist();
 
     expect(await screen.findByText(/Production needs Slack/)).toBeInTheDocument();
-    expect(envApi.getEnvironmentReadiness).toHaveBeenCalledWith("wf-1", "env-prod");
+    expect(envApi.getEnvironmentReadiness).toHaveBeenCalledWith("wf-1", "env-prod", undefined);
     expect(screen.getByRole("link", { name: "Assign it under Integrations" })).toHaveAttribute(
       "href",
       "/integrations?picker=0",
     );
     expect(publish()).toBeDisabled();
     expect(screen.getByText("Production needs its accounts first.")).toBeInTheDocument();
+  });
+
+  it("is not done with Production while a variable has no value there, names it, and holds Publish", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null, [channel]));
+    checklist();
+
+    expect(await screen.findByText(/Production has no value for channel/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Set it in Variables" })).toHaveAttribute("href", "/integrations?picker=0#variables");
+    const production = screen.getByText("Production's accounts and variables").closest("li")!;
+    expect(within(production).getByLabelText("To do")).toBeInTheDocument();
+    expect(publish()).toBeDisabled();
+    expect(screen.getByText("Production needs its variables first.")).toBeInTheDocument();
+  });
+
+  it("says both where accounts and variables are missing", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(
+      readiness(1, refused({ steps: [slackGap] }), [channel, { ...channel, name: "limit" }]),
+    );
+    checklist();
+
+    expect(await screen.findByText(/Production needs Slack/)).toBeInTheDocument();
+    expect(screen.getByText(/Production has no value for channel, limit/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Set them in Variables" })).toBeInTheDocument();
+    expect(screen.getByText("Production needs its accounts and variables first.")).toBeInTheDocument();
   });
 
   it("names an app trigger's missing account as it names a step's", async () => {

@@ -8,7 +8,9 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import { releaseNote, warnOfTrigger } from "@/lib/triggerHealth";
+import { useReleaseCheck } from "@/lib/useReleaseCheck";
 import DiffView from "./DiffView";
+import ReleaseBlockedNote from "./ReleaseBlockedNote";
 
 interface PromoteDialogProps {
   workflowId: string;
@@ -51,6 +53,7 @@ export default function PromoteDialog({
 }: PromoteDialogProps) {
   const { name } = environment;
   const [promoting, setPromoting] = useState(false);
+  const { checking, held, blocked, refusedBy } = useReleaseCheck(workflowId, { environment, versionId: targetVersionId, skip: byName });
   // Compare IDENTITY, not the number: version numbers are per-branch, so promoting feature@v3 over
   // a pointer at main@v3 is a real change that a number comparison calls a no-op (invariant #1).
   const canDiff =
@@ -74,8 +77,9 @@ export default function PromoteDialog({
       }
       onPromoted();
     } catch (e) {
-      toast.error(`Couldn't promote to ${name}`, e instanceof Error ? e.message : undefined);
       setPromoting(false);
+      if (refusedBy(e)) return;
+      toast.error(`Couldn't promote to ${name}`, e instanceof Error ? e.message : undefined);
       if (e instanceof api.ApiError && e.status === 404) onNotFound();
     }
   };
@@ -103,7 +107,9 @@ export default function PromoteDialog({
           `${name} will start running v${targetVersion}. Its runs and triggers use it at once.`
         )
       }
-      confirmLabel={promoting ? "Promoting…" : `Promote to ${name}`}
+      confirmLabel={promoting ? "Promoting…" : checking ? "Checking…" : `Promote to ${name}`}
+      confirmDisabled={held}
+      refusal={blocked && <ReleaseBlockedNote {...blocked} />}
       confirmIcon={<Rocket size={13} />}
       busy={promoting}
       onConfirm={() => void handlePromote()}

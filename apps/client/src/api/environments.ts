@@ -138,24 +138,38 @@ export interface SlotGap {
   reason: string | null;
 }
 
-/** Whether an environment's accounts can run what Publish would release there; `refusal` is Publish's 428 body, or null. */
+/** The body Publish's 428 carries for the accounts an environment lacks. */
+export interface SlotRefusal {
+  code: string;
+  detail: string;
+  environment: string;
+  apps: string[];
+  steps: SlotGap[];
+  triggers?: SlotGap[];
+}
+
+/** A variable a step reads that has no value in an environment; `exists` is whether the workspace has one of that name at all. */
+export interface MissingVariable {
+  name: string;
+  node_id: string;
+  node_name: string;
+  exists: boolean;
+}
+
+/** Whether an environment has the accounts and the variables a version needs to go live there. */
 export interface EnvironmentReadiness {
   environment: { id: string; name: string };
   version_id: string;
   version_number: number;
-  refusal: {
-    code: string;
-    detail: string;
-    environment: string;
-    apps: string[];
-    steps: SlotGap[];
-    triggers?: SlotGap[];
-  } | null;
+  refusal: SlotRefusal | null;
+  variables_missing: MissingVariable[];
 }
 
-export async function getEnvironmentReadiness(workflowId: string, environmentId: string): Promise<EnvironmentReadiness> {
+/** Judges `versionId`, else the version Publish would release. */
+export async function getEnvironmentReadiness(workflowId: string, environmentId: string, versionId?: string): Promise<EnvironmentReadiness> {
+  const version = versionId ? `?${new URLSearchParams({ version_id: versionId }).toString()}` : "";
   return request(
-    `/workflows/${encodeURIComponent(workflowId)}/environments/${encodeURIComponent(environmentId)}/readiness`,
+    `/workflows/${encodeURIComponent(workflowId)}/environments/${encodeURIComponent(environmentId)}/readiness${version}`,
   );
 }
 

@@ -20,7 +20,14 @@ import { canonicalEnvName, ENV_NAME_SHAPE, PROD_ENV } from '../environments/env-
 import { assertEnvSlotsCover, envSlotGaps, type EnvSlotGaps } from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import { envPointerSql, prodAlias } from '../environments/live-versions';
-import { holdValues } from '../environments/run-values';
+import {
+  holdValues,
+  type MissingVariable,
+  missingOf,
+  missingRefusal,
+  type ValuePlace,
+  valuesAt,
+} from '../environments/run-values';
 import { EventsService } from '../events/events.service';
 import { OrgsService } from '../orgs/orgs.service';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
@@ -34,6 +41,12 @@ export type PromoteTarget = { environmentId: string } | { environment: string };
 
 /** Where a pointer goes: the environment row an org workflow's pointer is on, held by the caller, or an org-less workflow's environment name. */
 export type PointerEnvironment = EnvironmentEntity | string;
+
+function valuePlaceOf(env: PointerEnvironment): ValuePlace {
+  return typeof env === 'string'
+    ? { orgId: null, environment: env, environmentId: null }
+    : { orgId: env.orgId, environment: env.name, environmentId: env.id };
+}
 
 /** Environments that may only be promoted from the default branch. */
 const MAIN_ONLY_ENVS = new Set([PROD_ENV, 'uat']);
@@ -352,11 +365,21 @@ export class EnvPointersService {
     env: PointerEnvironment,
     document: Record<string, unknown>,
   ): Promise<void> {
-    const place =
-      typeof env === 'string'
-        ? { orgId: null, environment: env, environmentId: null }
-        : { orgId: env.orgId, environment: env.name, environmentId: env.id };
-    return holdValues(em, varsUsedBy(document), place);
+    return holdValues(em, varsUsedBy(document), valuePlaceOf(env));
+  }
+
+  /** The variables `version` reads that have no value under `env`, and the refusal {@link holdVariables} would give for them; it holds nothing. */
+  async missingVariablesFor(
+    em: EntityManager,
+    env: PointerEnvironment,
+    version: WorkflowVersionEntity,
+  ): Promise<{ missing: MissingVariable[]; refusal: DomainError | null }> {
+    const place = valuePlaceOf(env);
+    const missing = missingOf(
+      varsUsedBy(version.workflowIr ?? version.workflowJson),
+      await valuesAt(em, place),
+    );
+    return { missing, refusal: missingRefusal(missing, place) };
   }
 
   /** What `env`'s slots can't serve in `version`, the gaps `assertEnvCanRun` refuses; an org-less workflow's environment has no slots to ask. */
