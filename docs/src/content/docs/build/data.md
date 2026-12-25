@@ -90,7 +90,7 @@ connected with one-click sign-in. Slack names the workspace, not the person, so 
 ## A value that differs between environments
 
 **From v0.2.40 on**, `{{$vars.channel}}` reads a [variable](/build/variables/): one name, with a
-different value in each environment.
+different value in each environment. From v0.2.44 on, the `{}` menu lists them after the earlier steps.
 
 ## Get real fields to pick from
 

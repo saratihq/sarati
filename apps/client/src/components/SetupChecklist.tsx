@@ -10,6 +10,7 @@ import PublishDialog from "@/components/PublishDialog";
 import { Button } from "@/components/ui/button";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { appDisplayName } from "@/lib/connections";
+import { VARIABLES_PAGE } from "@/lib/settingsRoutes";
 import { useReadiness, type Readiness } from "@/lib/useReadiness";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { useStepAccounts } from "@/store/useStepAccounts";
@@ -119,7 +120,7 @@ function NeededThere({ answer, mayManage }: { answer: EnvironmentReadiness; mayM
           Production has no value for {names.join(", ")}
           {". "}
           {mayManage ? (
-            <Link href="/integrations?picker=0#variables" className="underline" style={LINK_STYLE}>
+            <Link href={VARIABLES_PAGE} className="underline" style={LINK_STYLE}>
               Set {theNames} in Variables
             </Link>
           ) : (

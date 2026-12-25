@@ -440,6 +440,9 @@ composer can use them in the steps it builds.
 a review lists the variables its branch starts to use. Which variables a **Code** step reads still isn't checked,
 so all three name the Code steps that use any.
 
+In a step's settings, the `{}` button lists the variables after the data of earlier steps, and the line under a
+field that uses one shows its value in Default. A **Code** step lists them above the code.
+
 The API now refuses a whole number too long to be kept exactly, over 9,007,199,254,740,991. It used to round it.
 Use a text for one.
 
