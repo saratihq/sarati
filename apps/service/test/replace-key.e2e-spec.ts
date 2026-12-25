@@ -579,7 +579,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       await test(lost).expect(200);
       const told = await replace(lost, newKey(notionOf('w-9', 'Nine'))).expect(409);
       expect(told.body).toEqual({
-        detail: 'This key belongs to Nine (w-9)',
+        detail: 'This key belongs to Nine',
         code: 'CONFIRM_ACCOUNT',
         confirm: 'CONFIRM_ACCOUNT:w-9',
         account: expect.objectContaining({ subject: 'workspace', id: 'w-9', name: 'Nine' }),
@@ -591,7 +591,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       await replace(neverAsked, newKey(notionOf('w-1', 'Acme'))).expect(200);
       const { body } = await replace(neverAsked, newKey(notionOf('w-2', 'Other'))).expect(422);
       expect(body.detail).toBe(
-        'This key belongs to Other (w-2), and this connection to Acme (w-1) — connect it as a new one instead',
+        'This key belongs to Other, and this connection to Acme — connect it as a new one instead',
       );
     });
   });

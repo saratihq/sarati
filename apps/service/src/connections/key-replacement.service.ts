@@ -15,7 +15,7 @@ import { deepEqual } from '../ir/models';
 import { PolicyService } from '../policy/policy.service';
 import type { ConnectionWebhook } from '../triggers/activation-health';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
-import { type AccountIdentity, describeAccount, storedAccount } from './account-identity';
+import { type AccountIdentity, accountLabel, namedApart, storedAccount } from './account-identity';
 import { appName } from './app-name';
 import {
   type ConnectionSummary,
@@ -141,8 +141,9 @@ export class KeyReplacementService {
     const stored = storedAccount(row.account);
     const was = stored?.id ? stored : account && (await this.accountOfOldKey(row, old));
     if (account && was && was.id !== account.id && neverAnothers(row.provider, was)) {
+      const [its, ours] = namedApart(account, was);
       throw new DomainError(
-        `This key belongs to ${describeAccount(account)}, and this connection to ${describeAccount(was)} — connect it as a new one instead`,
+        `This key belongs to ${its}, and this connection to ${ours} — connect it as a new one instead`,
         422,
         { code: 'OTHER_ACCOUNT', account, was },
       );
@@ -325,8 +326,8 @@ function questionOf(
   }
   if (same) return null;
   if (account) {
-    const instead = was ? `, not to ${describeAccount(was)}` : '';
-    return ask('CONFIRM_ACCOUNT', `This key belongs to ${describeAccount(account)}${instead}`);
+    const whose = was ? namedApart(account, was).join(', not to ') : accountLabel(account);
+    return ask('CONFIRM_ACCOUNT', `This key belongs to ${whose}`);
   }
   if (mode) return ask('KEY_MODE', `This is a ${mode.now} key, and the old one a ${mode.was} key`);
   return ask('ACCOUNT_UNKNOWN', `${appName(provider)} doesn't say which account this key belongs to`);

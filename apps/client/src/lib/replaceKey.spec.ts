@@ -15,12 +15,17 @@ describe("keyQuestionText", () => {
     [
       { code: "CONFIRM_ACCOUNT", account: OMAR, was: NINA },
       "Use another Stripe account?",
-      /^This key belongs to omar@e2e\.local \(2\), not to nina@e2e\.local \(1\)\. Everything that uses this connection acts as omar@e2e\.local from now on\. /,
+      /^This key belongs to omar@e2e\.local, not to nina@e2e\.local\. Everything that uses this connection acts as omar@e2e\.local from now on\. /,
     ],
     [
       { code: "CONFIRM_ACCOUNT", account: OMAR },
       "Use another Stripe account?",
-      /^This key belongs to omar@e2e\.local \(2\), and Stripe can’t say whose the old one was\. /,
+      /^This key belongs to omar@e2e\.local, and Stripe can’t say whose the old one was\. /,
+    ],
+    [
+      { code: "CONFIRM_ACCOUNT", account: { ...OMAR, email: NINA.email }, was: NINA },
+      "Use another Stripe account?",
+      /^This key belongs to nina@e2e\.local \(2\), not to nina@e2e\.local \(1\)\. /,
     ],
     [
       { code: "KEY_MODE", mode: { was: "test", now: "live" } },

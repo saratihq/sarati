@@ -1,6 +1,6 @@
 import type { KeyQuestion, KeyReplaced } from "@/api/client";
 import type { ConnectionUse } from "@/api/environments";
-import { accountLabel, describeAccount } from "@/lib/connections";
+import { accountLabel, namedApart } from "@/lib/connections";
 import { environmentNames } from "@/lib/replaceConnection";
 
 const START_ANEW = "Its triggers start from now, and events still waiting for them are dropped.";
@@ -8,10 +8,10 @@ const START_ANEW = "Its triggers start from now, and events still waiting for th
 /** What a new key's question says: what isn't known or isn't the same, and what follows from a yes. */
 export function keyQuestionText({ code, account, was, mode }: KeyQuestion, app: string): { title: string; message: string } {
   if (code === "CONFIRM_ACCOUNT" && account) {
-    const instead = was ? `, not to ${describeAccount(was)}` : `, and ${app} can’t say whose the old one was`;
+    const whose = was ? namedApart(account, was).join(", not to ") : `${accountLabel(account)}, and ${app} can’t say whose the old one was`;
     return {
       title: `Use another ${app} account?`,
-      message: `This key belongs to ${describeAccount(account)}${instead}. Everything that uses this connection acts as ${accountLabel(account)} from now on. ${START_ANEW}`,
+      message: `This key belongs to ${whose}. Everything that uses this connection acts as ${accountLabel(account)} from now on. ${START_ANEW}`,
     };
   }
   if (code === "KEY_MODE" && mode) {

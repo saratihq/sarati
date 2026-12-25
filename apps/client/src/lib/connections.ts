@@ -27,6 +27,12 @@ export function describeAccount(account: AccountIdentity): string {
   return account.id !== null && account.id !== label ? `${label} (${account.id})` : label;
 }
 
+/** Two accounts named beside each other: by their labels, with their ids only where those are the same. */
+export function namedApart(one: AccountIdentity, other: AccountIdentity): [string, string] {
+  const named = accountLabel(one) === accountLabel(other) ? describeAccount : accountLabel;
+  return [named(one), named(other)];
+}
+
 /** What a connection is called: the name it was given, else the account the app told us; null with neither. */
 export function connectionName(c: Connection): string | null {
   return c.display_name || (c.account ? accountLabel(c.account) : null);

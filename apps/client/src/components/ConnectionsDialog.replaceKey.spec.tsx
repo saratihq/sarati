@@ -49,7 +49,7 @@ const answered = (more: Partial<api.KeyReplaced> = {}): api.KeyReplaced => ({
 });
 const asks = (more: Partial<api.KeyQuestion> = {}) => {
   const question: api.KeyQuestion = { code: "CONFIRM_ACCOUNT", confirm: "CONFIRM_ACCOUNT:2", account: OMAR, was: NINA, mode: null, ...more };
-  return new api.ApiError("This key belongs to omar@e2e.local (2), not to nina@e2e.local (1)", 409, question.code, question);
+  return new api.ApiError("This key belongs to omar@e2e.local, not to nina@e2e.local", 409, question.code, question);
 };
 
 let list: api.Connection[];
@@ -187,7 +187,7 @@ describe("ConnectionsDialog: a new key for a connection", () => {
       vi.mocked(api.replaceKey).mockRejectedValueOnce(asks());
       await paste();
       await waitFor(() => expect(question()).toBeVisible());
-      expect(question()).toHaveTextContent("This key belongs to omar@e2e.local (2), not to nina@e2e.local (1).");
+      expect(question()).toHaveTextContent("This key belongs to omar@e2e.local, not to nina@e2e.local.");
       expect(within(question()!).getByTestId("key-used-in")).toHaveTextContent("prod: New orders");
       expect(screen.getByRole("button", { name: "Keep the old key" })).toHaveFocus();
       await user.keyboard("{Enter}");
@@ -257,7 +257,7 @@ describe("ConnectionsDialog: a new key for a connection", () => {
       notice: [
         "error",
         "The key of “Sales” wasn’t replaced",
-        "This key belongs to omar@e2e.local (2), not to nina@e2e.local (1). Replace it again to go on.",
+        "This key belongs to omar@e2e.local, not to nina@e2e.local. Replace it again to go on.",
       ],
     },
   ])("is said to be $what in a notice when the dialog is closed by then", async ({ answer, notice }) => {

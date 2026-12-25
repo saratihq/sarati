@@ -28,6 +28,12 @@ export function describeAccount(identity: AccountIdentity): string {
   return identity.id !== null && identity.id !== label ? `${label} (${identity.id})` : label;
 }
 
+/** Two accounts named beside each other: by their labels, with their ids only where those are the same. */
+export function namedApart(one: AccountIdentity, other: AccountIdentity): [string, string] {
+  const named = accountLabel(one) === accountLabel(other) ? describeAccount : accountLabel;
+  return [named(one), named(other)];
+}
+
 /** A stored identity read back, or null when there is none or it is not one this code wrote. */
 export function storedAccount(raw: unknown): AccountIdentity | null {
   if (!isRecord(raw) || (raw.subject !== 'user' && raw.subject !== 'workspace')) return null;
