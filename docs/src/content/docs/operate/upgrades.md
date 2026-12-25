@@ -72,10 +72,12 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
-  that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
-  handles a failure and has an error output of its own. A run stops there again once an error output has handled
-  a failure. In v0.2.41, runs under way finish as they would here.
+- **To v0.2.41 or earlier**, change four drawings in your live workflows that can't start there: an error output
+  that leads to a step of the normal path, one that leads back to the loop its step is in, a step that handles a
+  failure and has an error output of its own, and an **AI Agent** on an error output that shares a tool with
+  another agent. A workflow that was *too large to run* there is so again. A run stops there again once an error
+  output has handled a failure. In v0.2.41, runs under way finish as they would here, but a workflow they call
+  there runs the old way.
 - **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
   error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
   there can also end in an error after you come back to this version.
@@ -473,6 +475,9 @@ too: steps beside the failed one run, a loop takes its next item, and a wire bac
 A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
 end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
 
+After a failure, a step that asks for a value of a step the failure skipped used to fail. Now it runs, with an
+empty value or with what stands after [`??`](/build/data/#when-there-is-no-value).
+
 1. **Be on v0.2.41.** From an earlier version, set `SARATI_VERSION=0.2.41` in `.env` and upgrade to it first. You can
    also upgrade straight to this version: do step 4 first, and steps 2 and 3 right after the upgrade.
 2. **List what changes for your live workflows.** This only reads, and needs nothing but the database:
@@ -488,9 +493,9 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
    change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
    the list names. It works the same in both versions.
 4. **Take off what must not begin to run.** Some live workflows failed at the start of every run until now, and may
-   begin to run: they were *too large to run*, or an error output led to a step of the normal path or left a step that
-   itself handles a failure. If you know of one and no longer want it, open **Promote** at its live version and choose
-   **Remove from production** now.
+   begin to run: they were *too large to run*, or have one of the four drawings that
+   [can't start in v0.2.41](#going-back). If you know of one and no longer want it, open **Promote** at its live
+   version and choose **Remove from production** now.
 5. **Upgrade, then run the command once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only
    this version also lists:
    - **Workflows that may begin to run,** the ones of step 4.
@@ -498,7 +503,10 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
      ignored, and now its target waits for it, through a long **Wait** too. To run the target without that, lead the
      wire to a copy of it.
 
-Runs under way finish the old way.
+   The command lists only what is live. So run it again after you publish, restore or promote a version saved before
+   the upgrade. Doing so also warns you where a step fails, waits or doesn't run because of an error output.
+
+Runs under way finish the old way. A workflow that such a run calls after the upgrade runs the new way.
 
 #### A one-click trigger that Composio paused says so
 
@@ -506,6 +514,9 @@ This is about one-click triggers. Composio pauses a trigger when its account exp
 showing both as working. Now the account reads as expired and the workflow as not listening, within fifteen minutes.
 If you see that right after the upgrade, the trigger was paused before it: connect the account again and assign it
 under **Integrations → Environments** ([more](/build/triggers/)).
+
+In an organization that uses a Composio key of its own, Sarati doesn't notice this yet, and **Test** can't check a
+one-click account there. A later version mends both.
 
 #### An event an app sends to a full workspace waits
 

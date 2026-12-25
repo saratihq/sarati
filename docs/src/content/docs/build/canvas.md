@@ -128,8 +128,9 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 
 ### Where an error output can't lead
 
-Saving warns you about each of these or refuses it, and says what to change. With some of them a run ends
-once any error output of that workflow has handled a failure. The warning then says so.
+Saving warns you about each of these or refuses it, and says what to change. Publishing, restoring or promoting
+a version warns you again about most of them. With some a run ends once any error output of that workflow has handled a
+failure. The warning then says so.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of

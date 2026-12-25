@@ -407,8 +407,11 @@ export function runVerdict(
   if (!plan) return { problem, warnings: [] };
   const tooLarge = called ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
-  const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
-  const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
+  const said = withNamesSaid(ir);
+  const clashes = nameClashWarnings(said, plan).map(([warning]) => warning);
+  const stuck = neverFinishes(plan) && clashes.find((warning) => warning.node_id === TRIGGER_NAME);
+  const ofErrors = wrongIdIn(said) ? [] : ofErrorOutputs(said, plan, nodesOf(said), [], []);
+  const warnings = [...ofErrors.map(([warning]) => warning), ...clashes];
   return { problem: stuck || null, warnings: firstProblems(warnings) };
 }
 
@@ -515,6 +518,22 @@ function wireWarning(
   const wire = [edgePortType(edge), edge.source_port, edge.target_node_id, edge.target_port];
   const about = endsRuns ? [...wire, 'ends runs'] : wire;
   return warnAt([source], code, message).map((warning) => [warning, about]);
+}
+
+/** What a run does on the error outputs of `plan` that its drawing may not show, told by a save and each time a version goes live; `ofTools` and `refWarnings` are what is told beside it. */
+function ofErrorOutputs(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  nodes: DocNode[],
+  ofTools: Told[],
+  refWarnings: string[],
+): Told[] {
+  return [
+    ...endsOnError(plan, nodes, ofTools),
+    ...wiresNotFollowed(ir, plan, nodes),
+    ...failedReads(plan, nodes, refWarnings),
+    ...lateSteps(plan, nodes),
+  ];
 }
 
 const RUNS_END = 'a run ends once an error output has handled a failure';
@@ -1129,10 +1148,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
-          ...endsOnError(plan, nodes, [...intoTools, ...notGiven]),
-          ...wiresNotFollowed(ir, plan, nodes),
-          ...failedReads(plan, nodes, ref_warnings),
-          ...lateSteps(plan, nodes),
+          ...ofErrorOutputs(ir, plan, nodes, [...intoTools, ...notGiven], ref_warnings),
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
