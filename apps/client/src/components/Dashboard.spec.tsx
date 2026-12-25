@@ -52,6 +52,24 @@ beforeEach(() => {
   listTemplates.mockResolvedValue({ templates: [] });
 });
 
+it("counts only what runs as Active, and shows a switched-off workflow under Off, one never published under Not live yet", async () => {
+  const listed = page(["Runs", "Switched off", "Draft"]);
+  Object.assign(listed.workflows[1]!, { off_since: "2026-12-25T11:52:00.000Z" });
+  Object.assign(listed.workflows[2]!, { active: false });
+  listWorkflows.mockResolvedValue(listed);
+  render(<Dashboard />);
+  await screen.findByText("Runs");
+  const shown = () => ["Runs", "Switched off", "Draft"].filter((name) => screen.queryByRole("heading", { name }));
+  expect(screen.getByText("Active", { selector: "p" }).nextElementSibling).toHaveTextContent(/^1$/);
+
+  for (const [filter, name] of [["Active", "Runs"], ["Off", "Switched off"], ["Not live yet", "Draft"]]) {
+    await userEvent.click(screen.getByRole("button", { name: filter }));
+    await waitFor(() => expect(shown()).toEqual([name]));
+  }
+  await userEvent.click(screen.getByRole("button", { name: "All" }));
+  await waitFor(() => expect(shown()).toHaveLength(3));
+});
+
 describe("Dashboard of an empty personal workspace", () => {
   const example = () => screen.getByRole("button", { name: "Open the example" });
 
@@ -394,7 +412,7 @@ describe("Searching the dashboard with more workflows than are loaded", () => {
   it("says that nothing matches once all of them are there, for a filter as well", async () => {
     render(<Dashboard />);
     await screen.findByText("Order sync");
-    await userEvent.click(screen.getByRole("button", { name: "Paused" }));
+    await userEvent.click(screen.getByRole("button", { name: "Off" }));
     await act(async () => answers[0]!());
     expect(screen.queryByText(/No workflows match/)).toBeNull();
     await act(async () => answers[1]!());

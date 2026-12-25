@@ -385,4 +385,5 @@ and a run a restart cut off is still ended.
 ## Nothing here yet
 
 An empty list means nothing has fired. Check that a version is live in the environment you are
-firing at — a webhook URL for an environment with nothing live answers `404 Webhook not found`.
+firing at — a webhook URL for an environment with nothing live answers `404 Webhook not found`. Check too that the
+workflow isn't [switched off](/version-control/save-version-publish/#switching-a-workflow-off).

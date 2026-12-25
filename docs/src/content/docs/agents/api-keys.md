@@ -59,7 +59,7 @@ scope strings.
 |---|---|
 | Read workflows | `workflow:read` |
 | Create and edit workflows | `workflow:write` |
-| Publish, promote and merge | `workflow:deploy` |
+| Publish, promote and merge, and switch a workflow on or off | `workflow:deploy` |
 | [Dry runs](/build/testing/#the-whole-workflow) — reads run for real | `run:dry` |
 | Run for real | `run:execute` |
 | Call published workflows | `workflow:invoke` |

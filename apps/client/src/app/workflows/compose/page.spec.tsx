@@ -124,7 +124,7 @@ describe("the compose page's line under the name", () => {
 
   it.each<[api.OrgRole, string]>([
     ["admin", "the first Save puts it live, later ones wait until you publish"],
-    ["member", "Save keeps it off until an owner or admin turns it on"],
+    ["member", "what you save isn't live until an owner or admin publishes it"],
   ])("in an organization says what it does for a %s, and neither before the role is known", async (role, words) => {
     useOrgs.setState({ activeOrgId: "org-a" });
     const answer = Promise.withResolvers<{ orgs: api.OrgSummary[] }>();

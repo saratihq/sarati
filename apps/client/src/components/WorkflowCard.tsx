@@ -33,9 +33,10 @@ function envChipColor(env: string) {
   );
 }
 
-// A live workflow whose trigger is in trouble says so in the trigger card's words.
+// Off comes before all else; a live workflow whose trigger is in trouble says so in the trigger card's words.
 function statusOf(workflow: WorkflowSummary): { dot: string; text: string } {
-  if (!workflow.active) return { dot: "var(--orchestr-ink-subtle)", text: "Paused" };
+  if (workflow.off_since) return { dot: "var(--orchestr-ink-subtle)", text: "Off" };
+  if (!workflow.active) return { dot: "var(--orchestr-ink-subtle)", text: "Not live yet" };
   const trouble = troubleText(healthView(workflow.triggers));
   return trouble
     ? { dot: "var(--orchestr-warning)", text: trouble }

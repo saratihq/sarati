@@ -56,6 +56,14 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByRole("link", { name: "Change it in the editor" })).toHaveAttribute("href", "/workflows/wf-1/edit");
   });
 
+  it("says since when it is off and by whom, a key or agent of theirs named, and nothing its trigger last said", () => {
+    const off = { off_since: "2026-12-25T15:52:00.000Z", off_by: "Nina Vale", off_made_by: { kind: "agent", name: "Helper", client_id: "c" } } as const;
+    const health = [activation({ listening: false, last_error: "HTTP 404", trouble: trouble("not_listening") })];
+    render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished switched={off} health={health} />);
+    expect(screen.getByText(/^Off since/)).toHaveTextContent("Off since Dec 25, 3:52 PM, by Nina Vale via Agent Helper");
+    expect(screen.queryByText(/^Live|Not listening|HTTP 404/)).toBeNull();
+  });
+
   it("says when the newest version isn't what is live", () => {
     render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished health={[activation({})]} />);
     expect(screen.getByText("Live — the newest version isn't published yet")).toBeInTheDocument();

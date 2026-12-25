@@ -780,5 +780,5 @@ function createdNote(createdLive: boolean | null, templateSlug: string | null): 
   if (createdLive !== false && !templateSlug) return "Created it.";
   return templateSlug || actsAsOwner(useOrgs.getState()) !== false
     ? "Saved it as a draft. It runs on its own once it's published."
-    : "Saved it. It isn't on yet — an owner or admin of this organization turns it on.";
+    : "Saved it. It isn't live yet — an owner or admin of this organization publishes it.";
 }

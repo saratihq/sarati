@@ -33,7 +33,7 @@ Every version after that one waits for you.
 The workflow overview shows both facts at once:
 
 - The version feed, newest first, with `LATEST` on the branch head.
-- The runtime rail: **Live on Sarati v2**.
+- The runtime rail: **Live on Sarati v2**, or **Off** while the workflow is [switched off](#switching-a-workflow-off).
 
 <img class="shot shot-dark" src="/shots/overview-dark.webp" alt="The workflow overview: version feed on the left, live version and trigger state on the right." />
 <img class="shot shot-light" src="/shots/overview-light.webp" alt="The workflow overview: version feed on the left, live version and trigger state on the right." />
@@ -65,6 +65,42 @@ Nothing is copied and the version does not change — an environment is a pointe
 
 Its trigger is set up at the same time. If the trigger can't listen, the message says so and why; the
 version is live all the same. See [Changing a live app trigger](/build/triggers/#changing-a-live-app-trigger).
+
+## Switching a workflow off
+
+The **On** switch at the top of a workflow's page stops it without taking anything back. It is one switch for all
+environments, and the versions that are live stay where they are. A question comes first: it says how many runs are
+under way, and how many events are thrown away.
+
+While a workflow is off:
+
+- **Nothing starts it.** Its schedule and its app triggers start no runs, and what comes in isn't run. A webhook, a form
+  and a chat answer `404` with *This workflow is switched off.* A **Call workflow** step, an agent and the API are told
+  the same.
+- **Runs under way finish,** and so do the calls they had already made to other workflows. Events that
+  [wait for room](/build/triggers/#events-that-wait-for-room) are thrown away.
+- **You can still work on it.** Running it by hand, dry runs, testing a branch, saving and publishing go on as before.
+  Publishing leaves it off: *Published v5, still off.*
+
+Switching it on again sets up its triggers as publishing does, on the versions that are live by then. If one can't
+listen, the message says so. A schedule goes on with its next time; it doesn't catch up on those it missed.
+
+Whoever may [promote](/run/environments/#who-can-promote) may switch: in an organization an owner or admin, and an API
+key with `workflow:deploy`. The trigger card says since when it is off and who did it. There is no switch where running
+it by hand is the only way it starts.
+
+Over the API, the first call says what switching off would do, and the second does it:
+
+```
+GET /api/workflows/<id>/switch
+{"runs_under_way":1,"waiting_events":0}
+
+PUT /api/workflows/<id>/switch
+{"on":false}
+```
+
+The switch holds what is live. Sending a workflow of your own to `POST /api/runs/from-ir` still runs what you send,
+because that is you running it by hand.
 
 ## Getting back to a known-good version
 

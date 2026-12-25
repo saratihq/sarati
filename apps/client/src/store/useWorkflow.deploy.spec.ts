@@ -215,11 +215,11 @@ describe("deploy: a new workflow that is saved, not live", () => {
   afterEach(() => useOrgs.setState({ activeOrgId: null, orgs: [] }));
 
   it.each([
-    ["a member", acme("member"), "an owner or admin turns it on"],
-    ["an owner", acme("owner"), "publish it to turn it on"],
-    ["an admin", acme("admin"), "publish it to turn it on"],
-    ["the only one in a personal workspace", { activeOrgId: null, orgs: [] }, "publish it to turn it on"],
-    ["someone whose role isn't known", { activeOrgId: "acme", orgs: [] }, "it isn't on yet"],
+    ["a member", acme("member"), "an owner or admin makes it live"],
+    ["an owner", acme("owner"), "publish it to make it live"],
+    ["an admin", acme("admin"), "publish it to make it live"],
+    ["the only one in a personal workspace", { activeOrgId: null, orgs: [] }, "publish it to make it live"],
+    ["someone whose role isn't known", { activeOrgId: "acme", orgs: [] }, "it isn't live yet"],
   ])("tells %s who turns it on, and does not warn about the trigger", async (_, orgs, whoTurnsItOn) => {
     useOrgs.setState(orgs);
     deployWorkflow.mockResolvedValue(result({ is_live: false, activated: false, activation_error: null }));

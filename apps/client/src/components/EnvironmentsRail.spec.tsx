@@ -40,6 +40,25 @@ describe("EnvironmentsRail", () => {
     expect(screen.queryByRole("button", { name: /Publish/ })).not.toBeInTheDocument();
   });
 
+  it("says a switched-off workflow is Off, and which version comes back in each environment", async () => {
+    const pointer = (environment: string) => ({ environment, version_id: "v1", version_number: 1 });
+    listVersions.mockResolvedValue({ workflow_id: "wf", active_version_id: "v1", env_pointers: [pointer("production")], versions: [v1] });
+    const { rerender } = render(<EnvironmentsRail workflowId="wf" refreshKey={0} off />);
+    expect(await screen.findByText("Off")).toBeInTheDocument();
+    expect(screen.getByText("v1").parentElement).toHaveTextContent("Offv1comes back when you switch it on");
+    expect(screen.queryByText("Live on Sarati")).not.toBeInTheDocument();
+
+    listVersions.mockResolvedValue({
+      workflow_id: "wf",
+      active_version_id: "v1",
+      env_pointers: [pointer("production"), pointer("staging")],
+      versions: [v1],
+    });
+    rerender(<EnvironmentsRail workflowId="wf" refreshKey={1} off />);
+    expect(await screen.findByText("These come back when you switch it on")).toBeInTheDocument();
+    expect(screen.queryByText("runs")).not.toBeInTheDocument();
+  });
+
   it("claims neither live nor not-live when the versions can't be loaded", async () => {
     listVersions.mockRejectedValue(new Error("offline"));
     render(<EnvironmentsRail workflowId="wf" refreshKey={0} />);

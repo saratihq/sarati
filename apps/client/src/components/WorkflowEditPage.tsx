@@ -71,6 +71,7 @@ export default function WorkflowEditPage() {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowName = useWorkflow((s) => s.workflowName);
   const liveVersion = useWorkflow((s) => s.editLiveVersion);
+  const switchedOff = useWorkflow((s) => s.editSwitchedOff);
   const isExample = useWorkflow((s) => s.editIsExample);
   const dirty = useWorkflow((s) => s.dirty);
   const isLoading = useWorkflow((s) => s.isLoading);
@@ -298,6 +299,16 @@ export default function WorkflowEditPage() {
                 {branch}
               </span>
             )}
+            {state === "ready" && switchedOff && (
+              <span
+                className="shrink-0 inline-flex items-center gap-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                style={{ background: "var(--orchestr-accent-tint-strong)", color: "var(--orchestr-ink-muted)" }}
+                title="Nothing starts this workflow until it is switched on, on its Overview page"
+              >
+                <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--orchestr-ink-subtle)" }} aria-hidden />
+                Off
+              </span>
+            )}
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {state !== "ready"
@@ -312,6 +323,8 @@ export default function WorkflowEditPage() {
               ? `Editing branch ${branchInText} · what you save stays on this branch, and what is live doesn't change`
               : liveVersion === null
               ? "Editing a draft · saving makes a new version, which runs on its own once published"
+              : switchedOff
+              ? `Editing main · v${liveVersion} comes back when the workflow is switched on, on the Overview page`
               : `Editing main · v${liveVersion} stays live until a newer version is published on the Overview page`}
           </p>
         </div>

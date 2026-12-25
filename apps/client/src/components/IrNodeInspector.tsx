@@ -1570,17 +1570,17 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
   const sessionRef = useRef<string | null>(null);
   const streamRef = useRef<api.StepStream | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
-  // Gates Send: with nothing promoted the POST just 404s. `null` = loading, and Send stays enabled.
-  const [promoted, setPromoted] = useState<boolean | null>(null);
+  // Gates Send: with nothing promoted, or the workflow switched off, the POST just 404s. While loading, Send stays enabled.
+  const [dark, setDark] = useState<"not-promoted" | "switched-off" | null>(null);
   useEffect(() => {
     let cancelled = false;
     api
       .getWorkflow(workflowId)
       .then((wf) => {
-        if (!cancelled) setPromoted(wf.live_version != null);
+        if (!cancelled) setDark(wf.live_version == null ? "not-promoted" : wf.off_since ? "switched-off" : null);
       })
       .catch(() => {
-        if (!cancelled) setPromoted(null);
+        if (!cancelled) setDark(null);
       });
     return () => {
       cancelled = true;
@@ -1619,7 +1619,7 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
 
   const send = () => {
     const text = input.trim();
-    if (!text || busy || promoted === false) return;
+    if (!text || busy || dark) return;
     setInput("");
     setError(null);
     const sessionId = (sessionRef.current ??= newChatSessionId());
@@ -1727,14 +1727,18 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
 
       {/* Nothing promoted → the live endpoint is dark; say so and block Send here
           rather than let the POST 404 after the user hits enter (UX audit B6). */}
-      {promoted === false && (
+      {dark && (
         <p
           className="text-[10.5px] m-0 flex items-start gap-1"
           style={{ color: "var(--orchestr-warning)" }}
-          data-testid="chat-tryit-not-promoted"
+          data-testid={`chat-tryit-${dark}`}
         >
           <AlertTriangle size={11} className="shrink-0 mt-[1px]" />
-          <span>Promote a version to production to try it — the live chat endpoint is dark until then.</span>
+          <span>
+            {dark === "switched-off"
+              ? "This workflow is switched off, so its chat answers nobody. Switch it on, on the Overview page, to try it here."
+              : "Promote a version to production to try it — the live chat endpoint is dark until then."}
+          </span>
         </p>
       )}
 
@@ -1750,7 +1754,7 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
           }}
           placeholder={placeholder || "Type a message…"}
           aria-label="Chat message"
-          disabled={promoted === false}
+          disabled={dark !== null}
           className="flex-1 min-w-0 h-8 px-2 rounded-lg text-[12px] outline-none disabled:opacity-50"
           style={{
             background: "var(--orchestr-surface-raised)",
@@ -1758,7 +1762,7 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
             color: "var(--orchestr-ink)",
           }}
         />
-        <Button variant="ai" size="sm" onClick={send} disabled={!input.trim() || busy || promoted === false}>
+        <Button variant="ai" size="sm" onClick={send} disabled={!input.trim() || busy || dark !== null}>
           <Send className="size-3" /> Send
         </Button>
       </div>

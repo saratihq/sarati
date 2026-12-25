@@ -646,6 +646,63 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
         expect(await healthOf(live)).toMatchObject({ held_back_by_slot: true });
       });
 
+      describe('its workflow is switched off', () => {
+        const turn = (live: Live, on: boolean): request.Test =>
+          inOrg(live.at, http().put(`/api/workflows/${live.wf}/switch`).send({ on })).expect(200);
+        // What its app still has to be told takes a while: its rows stand until then.
+        const offWithItsRows = async (live: Live): Promise<void> => {
+          const held = jest.spyOn(app.get(TriggerReconcilerService), 'reconcile').mockResolvedValue();
+          await turn(live, false);
+          const late = await kind.send(live, `late-${live.activation}`, 'late');
+          expect(late.body).not.toMatchObject({ fired: 1 });
+          expect(late.body).not.toMatchObject({ waiting: 1 });
+          expect(await waitingOf(live)).toEqual([]);
+          held.mockRestore();
+        };
+        const onAgain = async (live: Live): Promise<Live> => {
+          const { body } = await turn(live, true);
+          expect(body.triggers).toEqual([expect.objectContaining({ listening: true, trouble: null })]);
+          const { rows } = await db.query<{ id: string }>(
+            `SELECT id FROM runtime_trigger_activations WHERE workflow_id = $1`,
+            [live.wf],
+          );
+          expect(rows).toHaveLength(1);
+          return { ...live, activation: rows[0]!.id };
+        };
+
+        it('they are counted before, thrown away with it and never a failed run, and on again only what comes after runs', async () => {
+          const live = await withWaiting(kind, 'one', 'two');
+          const effects = await inOrg(live.at, http().get(`/api/workflows/${live.wf}/switch`)).expect(200);
+          expect(effects.body).toEqual({ runs_under_way: 0, waiting_events: 2 });
+          await offWithItsRows(live);
+          await empty(live.at);
+          await check();
+          await reconcile(live.wf);
+          await app.get(TriggersService).reapOrphanedComposioSubscriptions();
+          expect(await ran(live)).toEqual([]);
+
+          nextMinute();
+          const again = await onAgain(live);
+          await app.get(TriggersService).reapOrphanedComposioSubscriptions();
+          expect((await kind.send(again, `three-${again.activation}`, 'three')).body).toMatchObject({
+            fired: 1,
+          });
+          expect(await said(live, 1)).toEqual(['got three']);
+        });
+
+        it('one its expired account holds starts nothing either', async () => {
+          const live = await deploy(await newWorkspace(), kind);
+          await db.query(`UPDATE connections SET status = 'expired' WHERE id = $1`, [live.connection]);
+          await reconcile(live.wf);
+          expect(await healthOf(live)).toMatchObject({ held_back_by_slot: true });
+          expect((await kind.send(live, `one-${live.activation}`, 'one')).body).toMatchObject({ fired: 1 });
+          expect(await said(live, 1)).toEqual(['got one']);
+          await offWithItsRows(live);
+          await check();
+          expect(await said(live, 1)).toEqual(['got one']);
+        });
+      });
+
       it.each<[string, (live: Live) => Promise<unknown>]>([
         [
           'its workflow is deleted',

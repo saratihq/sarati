@@ -193,6 +193,10 @@ No version carrying that trigger is live in that environment. Promote one — a 
 you save, but it does nothing until something is live behind it. Check the id too. If the workspace
 has no environment of that name, create it under Integrations → Environments before promoting.
 
+If it says *This workflow is switched off.*, with the code `workflow_off`, somebody
+[switched it off](/version-control/save-version-publish/#switching-a-workflow-off). The trigger card on its page says who and
+when. The call isn't kept: once the workflow is on, send it again.
+
 ## A webhook returns 401
 
 ```json

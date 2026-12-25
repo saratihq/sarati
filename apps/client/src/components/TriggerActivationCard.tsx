@@ -3,19 +3,35 @@
 import { Clock, MessageCircle, Webhook, Zap } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef } from "react";
-import type { TriggerActivationHealth } from "@/api/client";
+import { useEffect, useRef, type ReactNode } from "react";
+import type { TriggerActivationHealth, WorkflowSwitchView } from "@/api/client";
+import ActedThrough from "@/components/ActedThrough";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
 
-// Live, in trouble in some or every environment, or not live yet.
+type OffView = Pick<WorkflowSwitchView, "off_since" | "off_by" | "off_made_by">;
+
+// Live, in trouble in some or every environment, or not live yet; off comes before what its triggers last said.
 function statusOf(
   manual: boolean,
   liveVersion: number | null,
   hasUnpublished: boolean,
   runtime: HealthView | null,
-): { dot: string; text: string } {
+  switched: OffView | null,
+): { dot: string; text: ReactNode } {
+  if (switched?.off_since) {
+    return {
+      dot: "var(--orchestr-ink-subtle)",
+      text: (
+        <>
+          Off since {formatDateTime(switched.off_since)}
+          {switched.off_by && `, by ${switched.off_by}`}
+          <ActedThrough madeBy={switched.off_made_by} />
+        </>
+      ),
+    };
+  }
   if (manual) return { dot: "var(--orchestr-ink-subtle)", text: "Runs on demand — never fires on its own" };
   if (liveVersion == null) {
     return { dot: "var(--orchestr-warning)", text: "Not live yet — publish a version to start it" };
@@ -85,12 +101,15 @@ export default function TriggerActivationCard({
   nodes,
   liveVersion,
   hasUnpublished,
+  switched = null,
   health,
 }: {
   workflowId: string;
   nodes: Array<Record<string, unknown>> | null;
   liveVersion: number | null;
   hasUnpublished: boolean;
+  /** How the workflow's switch stands; null while unknown. */
+  switched?: OffView | null;
   health?: TriggerActivationHealth[] | null;
 }) {
   const trigger = findTriggerNode(nodes);
@@ -116,10 +135,10 @@ export default function TriggerActivationCard({
           ? MessageCircle
           : Zap;
 
-  // Manual triggers never poll — they have no runtime health to show.
-  const runtime = manual ? null : healthView(health ?? null);
+  // Manual triggers never poll — they have no runtime health to show, and nor does a workflow that is off.
+  const runtime = manual || switched?.off_since ? null : healthView(health ?? null);
   // Save ≠ Live: manual never auto-fires; anything else is live only once a version carrying it is published.
-  const status = statusOf(manual, liveVersion, hasUnpublished, runtime);
+  const status = statusOf(manual, liveVersion, hasUnpublished, runtime, switched);
 
   return (
     <section

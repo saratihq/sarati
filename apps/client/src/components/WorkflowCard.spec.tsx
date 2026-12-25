@@ -65,8 +65,14 @@ describe("WorkflowCard", () => {
     expect(screen.getByText("created 3d ago")).toBeTruthy();
   });
 
-  it("says Paused for one with nothing live in production, whatever its triggers elsewhere do", () => {
+  it("says Not live yet for one with nothing live in production, whatever its triggers elsewhere do", () => {
     list({ active: false, triggers: [activation({ environment: "staging", listening: false })] });
-    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.getByText("Not live yet")).toBeTruthy();
+  });
+
+  it.each([true, false])("says Off for a switched-off one before anything else, live in production: %s", (active) => {
+    list({ active, off_since: "2026-12-25T11:52:00.000Z", triggers: [activation({ listening: false, trouble: trouble("not_listening") })] });
+    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.queryByText(/Active|listening|Not live/)).toBeNull();
   });
 });

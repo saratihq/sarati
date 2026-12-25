@@ -50,7 +50,7 @@ function whatFirstSaveDoes(mayPublish: boolean | null): string {
   if (mayPublish === null) return "Save creates its first version";
   return mayPublish
     ? "the first Save puts it live, later ones wait until you publish"
-    : "Save keeps it off until an owner or admin turns it on";
+    : "what you save isn't live until an owner or admin publishes it";
 }
 
 type TemplateLoad =

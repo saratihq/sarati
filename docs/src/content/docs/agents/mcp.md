@@ -137,7 +137,9 @@ in memory, so a restart of the service resets it.
 A workflow whose production version starts with the **Called by another workflow**
 [trigger](/build/triggers/) appears to a `workflow:invoke` key as a tool of its own, with the name,
 description and inputs that trigger declares. Committing never changes the list; publishing does,
-and so does renaming a workflow whose trigger leaves the tool name blank.
+and so does renaming a workflow whose trigger leaves the tool name blank. One that is
+[switched off](/version-control/save-version-publish/#switching-a-workflow-off) isn't in the list. Calling it over the API
+answers `409` with the code `workflow_off`.
 
 The tool name is the trigger's tool name, or the workflow's name when that is blank. It is
 lowercased, every run of characters other than `a`–`z` and `0`–`9` becomes one `_`, leading and

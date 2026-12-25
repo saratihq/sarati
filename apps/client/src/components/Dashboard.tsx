@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Boxes, Layers, Plus, Search, Zap } from "lucide-react";
+import type { WorkflowSummary } from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import { useWorkspace } from "@/store/useOrgs";
@@ -19,7 +20,13 @@ import { composerDisabledHint, useComposerAvailable } from "@/lib/useComposerAva
 import { useOpenExample } from "@/lib/useOpenExample";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
-type Filter = "all" | "active" | "paused";
+type Filter = "all" | "active" | "off" | "not_live";
+
+/** What a workflow counts as, the same as its card says; one in trouble is active. */
+function standingOf({ active, off_since }: WorkflowSummary): Exclude<Filter, "all"> {
+  if (off_since) return "off";
+  return active ? "active" : "not_live";
+}
 
 function StatTile({
   label,
@@ -200,7 +207,7 @@ export default function Dashboard() {
 
   const stats = useMemo(
     () => ({
-      active: workflows.filter((w) => w.active).length,
+      active: workflows.filter((w) => standingOf(w) === "active").length,
       nodes: workflows.reduce((sum, w) => sum + (w.node_count || 0), 0),
     }),
     [workflows],
@@ -210,8 +217,7 @@ export default function Dashboard() {
 
   const filtered = useMemo(() => {
     let list = workflows;
-    if (filter === "active") list = list.filter((w) => w.active);
-    if (filter === "paused") list = list.filter((w) => !w.active);
+    if (filter !== "all") list = list.filter((w) => standingOf(w) === filter);
     const q = query.trim().toLowerCase();
     if (q) list = list.filter((w) => w.name.toLowerCase().includes(q));
     return list;
@@ -226,7 +232,8 @@ export default function Dashboard() {
   const filterChips: Chip<Filter>[] = [
     { value: "all", label: "All" },
     { value: "active", label: "Active" },
-    { value: "paused", label: "Paused" },
+    { value: "off", label: "Off" },
+    { value: "not_live", label: "Not live yet" },
   ];
 
   return (

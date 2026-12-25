@@ -55,6 +55,7 @@ Other answers:
 | | |
 |---|---|
 | `404 Webhook not found` | No version carrying this trigger is live in that environment — or the id is wrong. |
+| `404 This workflow is switched off.` | Somebody [switched it off](/version-control/save-version-publish/#switching-a-workflow-off). Nothing ran, and the call isn't kept for later. |
 | `202` with `"fired": 0` | Accepted, but nothing ran: a duplicate delivery, or a handshake. Not an error. |
 | `415` | Sarati can't read the body: its `Content-Type`, `charset` or `Content-Encoding` is not one of those below. Nothing ran. See [A webhook returns 415](/operate/troubleshooting/#a-webhook-returns-415). |
 | `400 The request body is not valid JSON` | Sent as JSON, but it does not parse. Nothing ran. |
@@ -157,6 +158,7 @@ Other answers:
 |---|---|
 | `400` | There is no message in the request. |
 | `404 Chat workflow not found` | No version with a Chat trigger is live in that environment, or the id is wrong. |
+| `404 This workflow is switched off.` | Somebody [switched it off](/version-control/save-version-publish/#switching-a-workflow-off). The chat answers again once it is on. |
 | `422` with a `run_id` | The run failed, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
 | `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
@@ -316,7 +318,8 @@ start in the order they came, on the version that is live by then.
   same account again and assigning it, for GitHub, Gmail, Google Sheets and Google Drive. Other apps don't
   tell Sarati whose account it is, so there the events are thrown away.
 - **Changing the trigger's settings, or its account,** throws them away. The overview then says how many and
-  when. Removing the trigger or its connection, taking the workflow offline and deleting it remove them too.
+  when. Removing the trigger or its connection, [switching the workflow off](/version-control/save-version-publish/#switching-a-workflow-off),
+  taking it offline and deleting it remove them too.
 - **After 24 hours** an event is recorded as a failed run: *This event couldn't start for 24 hours.* It
   says when the event came, so you can look it up in the app, and it counts for the
   [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed).

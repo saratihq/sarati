@@ -30,7 +30,7 @@ import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { newestVersion } from "@/lib/branchChanges";
 import { timeAgo } from "@/lib/format";
-import { getTagColor, isProtectedEnv } from "@/lib/envPresentation";
+import { getTagColor, isProtectedEnv, OFF_TAG_COLOR } from "@/lib/envPresentation";
 import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/reviewCard";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
@@ -728,6 +728,8 @@ interface ActivityFeedProps {
   branch: string;
   /** Bumped by the parent after a mutation elsewhere — triggers a refetch. */
   refreshKey: number;
+  /** The workflow is switched off, so no environment starts what it holds. */
+  off?: boolean;
   /** Called after any mutation in the feed so siblings (environments rail) refetch too. */
   onChanged: () => void;
   /** Called once a branch test has its result. */
@@ -744,6 +746,7 @@ export default function ActivityFeed({
   workflowId,
   branch,
   refreshKey,
+  off = false,
   onChanged,
   onTested,
   onMerged,
@@ -1410,9 +1413,10 @@ export default function ActivityFeed({
             <TagChip key={tag} tag={tag} inactive={v.inactive_tags?.includes(tag) ?? false} />
           ))}
           {pointedEnvs.map((p) => {
-            const color = getTagColor(p.environment);
+            const color = off ? OFF_TAG_COLOR : getTagColor(p.environment);
+            const runs = off ? "comes back to once the workflow is switched on" : "runs right now";
             return (
-              <Tooltip key={p.environment} content={`This is what ${p.environment} runs right now`}>
+              <Tooltip key={p.environment} content={`This is what ${p.environment} ${runs}`}>
                 <span
                   className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase inline-flex items-center gap-1"
                   style={{ background: color.bg, color: color.text }}
@@ -1808,6 +1812,7 @@ export default function ActivityFeed({
           currentVersion={promotedNow?.version_number ?? null}
           currentVersionId={promotedNow?.version_id ?? null}
           targetBranch={isMain ? undefined : branch}
+          off={off}
           onClose={() => setPendingPromote(null)}
           onPromoted={() => {
             setPendingPromote(null);

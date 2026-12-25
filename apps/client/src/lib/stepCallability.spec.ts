@@ -29,6 +29,15 @@ describe("stepCallability", () => {
     ]);
   });
 
+  it("can't be called anywhere while it is switched off, whatever is live where", () => {
+    expect(of({ production: "switched_off", staging: "switched_off" })).toEqual({
+      callable: false,
+      note: "can't be called: it is switched off",
+      failures: ["This step will fail: that workflow is switched off. Switch it on to call it."],
+      notLive: null,
+    });
+  });
+
   it("can't be called when it fails wherever it is live, for the reason of a version that declares it callable", () => {
     expect(of({ production: "not_callable", staging: "waits_for_event", uat: "not_live" })).toMatchObject({
       callable: false,

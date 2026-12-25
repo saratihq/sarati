@@ -72,6 +72,10 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
+- **To v0.2.43 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
+  environment: on the version that is live, **Promote**, then **Remove from production**. The dashboard's **Off** filter
+  lists them. An earlier version doesn't know the switch and starts them again. Once you come back they are off as
+  before.
 - **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
   handles a failure and has an error output of its own. A run stops there again once an error output has handled
@@ -427,6 +431,20 @@ Right after it:
 
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
+
+### v0.2.44
+
+#### A workflow can be switched off
+
+This is about everyone. From v0.2.44 on, a workflow's page has an on/off switch, for owners and admins. While it is
+off, nothing starts the workflow, and publishing leaves it off. [What it does](/version-control/save-version-publish/#switching-a-workflow-off).
+
+- **Every workflow is on after the upgrade.** There is nothing to do.
+- **The dashboard's Paused is now called Not live yet.** It never meant that somebody had stopped the workflow, only that
+  no version was published. **Off** is a filter of its own, and **Active** leaves out what is switched off.
+- **Scripts:** a webhook or chat of a workflow that is off answers `404`, and calling it over the API answers `409`, each
+  with the code `workflow_off`. A workflow's `active` still says whether a version is live; `off_since` says whether it is
+  switched off. Publishing and promoting answer `switched_off` as well.
 
 ### v0.2.43
 
