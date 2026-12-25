@@ -5,6 +5,7 @@ import * as api from "@/api/client";
 import WorkflowRunsPage from "@/components/WorkflowRunsPage";
 import { useAuth } from "@/store/useAuth";
 import { useToasts } from "@/lib/toast";
+import { useApprovals } from "@/store/useApprovals";
 import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -14,6 +15,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
   cancelRun: vi.fn(),
+  listWaitingRuns: vi.fn(async () => ({ runs: [] })),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -302,6 +304,17 @@ describe("WorkflowRunsPage", () => {
       expect(cancels()).toEqual([]);
       expect(screen.getByRole("button", { expanded: false })).toHaveFocus();
       expect(useToasts.getState().toasts.map(({ kind, title }) => [kind, title])).toEqual([["success", "Run cancelled"]]);
+    });
+
+    it("takes its decision out of the inbox's count at once", async () => {
+      useApprovals.setState({ waiting: [{ ...parked, topic: "approval" } as unknown as api.WaitingRun] });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      await screen.findByText("Done, and stays done");
+      expect(useApprovals.getState().waiting).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      await waitFor(() => expect(useApprovals.getState().waiting).toEqual([]));
     });
 
     it("an opened run's steps are asked for again once it is cancelled", async () => {

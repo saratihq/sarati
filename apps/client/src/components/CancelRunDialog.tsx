@@ -5,6 +5,7 @@ import * as api from "@/api/client";
 import type { ListedRun, RunDetail } from "@/api/client";
 import { firstFew, runSoFar } from "@/lib/runSoFar";
 import { toast } from "@/lib/toast";
+import { useApprovals } from "@/store/useApprovals";
 import { ConfirmDialog } from "./ui/confirm-dialog";
 
 const quoted = (names: string[]): string => firstFew(names.map((name) => `“${name}”`), 3).join(", ");
@@ -87,6 +88,7 @@ export default function CancelRunDialog({
       if (status === "cancelled") toast.success("Run cancelled");
       else toast.info("The run had already ended", ENDED[status]);
       ended.current = true;
+      void useApprovals.getState().fetchWaiting();
       onCancelled();
     } catch (e) {
       toast.error("Couldn't cancel the run", e instanceof Error ? e.message : undefined);
