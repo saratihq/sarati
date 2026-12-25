@@ -200,13 +200,14 @@ export interface RunRecorder {
     plan: unknown,
     meta?: RunStartMeta,
   ): Promise<void>;
+  /** Records that a step begins: true at its first start, false at a later one or where that can't be told. */
   stepStarted(
     scopedRunId: string,
     stepKey: string,
     nodeId: string,
     kind: RuntimeStepKind,
     pinned?: boolean,
-  ): Promise<void>;
+  ): Promise<boolean>;
   stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
   /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
   stepContinued(scopedRunId: string, stepKey: string, handedOn: HandedOn): Promise<void>;
@@ -479,21 +480,23 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     nodeId: string,
     kind: RuntimeStepKind,
     pinned = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
     // A row still running was cut off: its failed tries count on, an error on it is its last try's, and it waits on for its next, but for an agent, whose turn begins anew.
     // One given up keeps the start it was cut off in, which says what was lost at the same time.
-    await this.write('stepStarted', scopedRunId, [
+    const started = await this.write<Array<{ first: boolean }>>('stepStarted', scopedRunId, [
       `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
        VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
        DO UPDATE SET status = 'running', pinned = $6, continued = false, handed_on = NULL, begun_in = CASE WHEN s.given_up THEN s.begun_in ELSE $7 END,
                      error = CASE WHEN s.status = 'running' THEN s.error END,
                      failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END,
-                     next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END`,
+                     next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END
+       RETURNING xmax = 0 AS first`,
       [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart],
     ]);
+    return started?.[0]?.first === true;
   }
 
   stepRefusal(at: StepAt): Promise<string | null> {

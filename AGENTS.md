@@ -148,6 +148,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
   refusal's `status` and `details` — in `dbos.operation_outputs` of every in-flight `orchestr.runPlan.v2`
   run, whose replay checks each name
   and reads each shape; a change needs a new workflow name.
+- What that error says in `sent` of what its step sent (`nothing`, `refused`, `unanswered`) — in
+  `dbos.operation_outputs` of every run kept. Absent, or `unanswered`, it may have worked, which is also
+  what a run from before v0.2.44 says; no replay reads it.
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.

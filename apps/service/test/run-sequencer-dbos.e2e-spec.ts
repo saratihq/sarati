@@ -264,7 +264,7 @@ class TrialBodies implements ManagedIntegrationProvider {
 /** A run history that keeps nothing, so the run routes each wait by its step and gates each op on its row. */
 const NO_HISTORY: RunRecorder = {
   runStarted: () => Promise.resolve(),
-  stepStarted: () => Promise.resolve(),
+  stepStarted: () => Promise.resolve(true),
   stepFinished: () => Promise.resolve(),
   stepContinued: () => Promise.resolve(),
   stepAttempts: () => Promise.resolve(),

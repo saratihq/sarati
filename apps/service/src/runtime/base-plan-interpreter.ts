@@ -67,6 +67,7 @@ import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
 import { HeldData, heldIn } from './held-data';
+import { beforeSending, bothSent, havingSent, type Sent, sentBefore } from './what-was-sent';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
 import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
 import { stepIs, tracedSteps } from '../tracing/load';
@@ -177,6 +178,8 @@ export interface RunContext {
   held: RunDataTotal;
   /** What the run tree's called runs hold together, handed on to each. */
   calledRunsData: CalledRunsData;
+  /** The steps that had begun before a restart: what one sent then may have worked, whatever its next try says. */
+  begunBefore: Set<string>;
 }
 
 // Take one call from an in-memory budget, or none once it is spent.
@@ -430,6 +433,7 @@ export abstract class BasePlanInterpreter {
       loopRounds: { used: 0 },
       held: new RunDataTotal(this.stepOutputMaxBytes, opts.initialScope, opts.calledRunsData),
       calledRunsData: opts.calledRunsData ?? { bytes: 0, cost: 0 },
+      begunBefore: new Set(),
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
     this.logger.log(
@@ -607,7 +611,8 @@ export abstract class BasePlanInterpreter {
       });
       // Its step or time refusal is its caller's too, recorded as the caller's own outcome in the caller's words.
       return called.catch((err: unknown) => {
-        throw callersRefusal(err, ctx.subWorkflowRoot !== ctx.runId);
+        // What its failed step sent says nothing of the steps before that one.
+        throw havingSent(callersRefusal(err, ctx.subWorkflowRoot !== ctx.runId), undefined);
       });
     };
     return this.inStep(ctx, stepKey, body, agentKey);
@@ -901,7 +906,7 @@ export abstract class BasePlanInterpreter {
   ): Promise<T> {
     if (!ctx.record) return ctx.held.hold(stepKey, await fn());
     const { runId, recorder } = ctx.record;
-    await recorder.stepStarted(runId, stepKey, nodeId, kind, pinned);
+    if (!(await recorder.stepStarted(runId, stepKey, nodeId, kind, pinned))) ctx.begunBefore.add(stepKey);
     try {
       const output = ctx.held.hold(stepKey, await fn());
       await recorder.stepFinished(runId, stepKey, output, null);
@@ -926,6 +931,8 @@ export abstract class BasePlanInterpreter {
       if (refused !== null) throw new Error(refused);
       try {
         return await body();
+      } catch (err) {
+        throw ctx.begunBefore.has(agentKey ?? opKey) ? havingSent(err, undefined) : err;
       } finally {
         if (agentKey !== undefined) await recorder.stepMovedOn(runId, agentKey);
       }
@@ -991,7 +998,7 @@ export abstract class BasePlanInterpreter {
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await this.inStep(ctx, stepKey, async () => {
-      const filled = input();
+      const filled = await beforeSending(input);
       return this.runWithRetry(node.retry, ctx, this.triesOf(stepKey, ctx), () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
@@ -1277,11 +1284,11 @@ export abstract class BasePlanInterpreter {
     const { output } = await this.inStep(
       ctx,
       stepKey,
-      () =>
+      async () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: tool.actionId,
-          ...input(),
+          ...(await beforeSending(input)),
           auth: tool.auth,
           stepName: tool.stepName ?? tool.name,
           runId: ctx.runId,
@@ -1346,6 +1353,7 @@ export abstract class BasePlanInterpreter {
     const before = maxAttempts > 1 ? await kept.before() : null;
     if (before && before.error !== null) throw new Error(before.error);
     if (before) await this.waitForNextTry(before.waitMs, ctx);
+    let sent: Sent | undefined = 'nothing';
     for (let tries = Math.min((before?.tries ?? 0) + 1, maxAttempts); ; tries++) {
       if (tries > 1) await kept.begins();
       try {
@@ -1358,11 +1366,12 @@ export abstract class BasePlanInterpreter {
           if (maxAttempts > 1) await kept.count(tries);
           throw err;
         }
+        sent = bothSent(sent, sentBefore(err));
         // An input too large is as large on the next try.
         const asked = tries < maxAttempts && !isTooLargeToRead(err) ? askAgainIn(err) : null;
         if (asked === null) {
           if (maxAttempts > 1) await kept.failed(tries, { error: errorMessage(err) });
-          throw err;
+          throw havingSent(err, sent);
         }
         const againInMs = Math.max(backoffMs, Math.min(asked, RETRY_WAIT_MAX_MS));
         // Counted before the wait, so a cancel that ends the retries still leaves how many went out.
