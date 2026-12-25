@@ -65,6 +65,10 @@ http.send_request   {"method": "GET", "url": "https://hn.algolia.com/api/v1/sear
 That is the same structure you get building by hand, so it diffs, reviews and merges like anything
 else. A prompt change shows up as a field change.
 
+**From v0.2.44 on**, it can use your [variables](/build/variables/) in the steps it builds. It sees their
+names, their types and where each is set. It sees a value only where a step's result holds one, in a test
+or in the last run. It can't add or change one.
+
 ## Check its work
 
 It is a drafting tool, not an oracle.

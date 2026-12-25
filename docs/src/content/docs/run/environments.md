@@ -88,7 +88,10 @@ account can't run the step, or whose account for it no longer works, is refused 
 > staging has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of the
 > workspace picks one of their own under Integrations → Environments.
 
-It names up to three steps and counts the rest: "and 2 more". The refusal lists every one under
+**From v0.2.44 on**, **Promote** and **Publish** say it before you press, with what is missing and a link to
+where it is set. Come back to the tab and they check again.
+
+The refusal names up to three steps and counts the rest: "and 2 more". It lists every one under
 `steps`, each with its reason. In a personal workspace the message says it to you: "Pick one of yours
 under Integrations → Environments."
 
@@ -116,6 +119,12 @@ To ask before publishing, `GET /api/workflows/<id>/environments/<environment id>
 the version Publish would release — the default branch's head — against that environment's
 accounts and changes nothing. Its `refusal` is the body Publish's `428` would carry, or `null` when
 every step and app trigger has an account to run as there.
+
+**From v0.2.44 on**, `?version_id=<id>` asks about another version, and the answer covers
+[variables](/build/variables/) too: `variables_refusal` is the body of the `409` for a value that isn't set,
+or `null`, and `variables_missing` lists each one with the step that uses it. `exists` is `false` there when
+the workspace has no variable of that name. `accounts_missing` gives the reasons in `refusal` one app at a
+time, and `code_steps_with_variables` the Code steps whose variables nobody checked.
 
 ### Triggers listen as the environment's account
 
@@ -204,35 +213,10 @@ schedule, an incoming webhook or chat, an RSS or HTTP feed — needs no account.
 
 ## Variables
 
-**From v0.2.40 on**, a value that differs between environments, such as the Slack channel to post to, can be
-a variable: one name, with a value of its own in each environment. A step reads it as
-`{{$vars.channel}}`, a Code step as `$vars.channel`.
-
-There is no screen for them yet: an owner or admin sets them through the API, for the active workspace. An
-API key needs the `workflow:deploy` scope:
-
-```bash
-curl -X POST http://localhost:8080/api/variables \
-  -H "Authorization: Bearer ork_…" \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"channel","type":"text","default_value":"#test","values":{"<environment id>":"#news"}}'
-```
-
-- **`type`** is `text`, `number` or `boolean`, the same in every environment.
-- **`default_value`** is what a run on Default gets, such as one you start in the editor. An environment
-  never falls back to it.
-- **`values`** go by the environment's `id`, from `GET /api/environments`.
-
-A name starts with a small letter and has only small letters, digits and `_`. A workspace can have 100
-variables, and a text up to 1,000 characters. `PATCH /api/variables/<name>` changes the values you name,
-`null` takes one away, and `DELETE` removes the variable.
-
-A version goes live in an environment only if every variable it reads has a value there:
-
-> staging has no value for the variable "channel", which "Say" uses
-
-A value that a live version reads can't be taken away. A run keeps the values it started with, and its
-history shows them, so a variable is no place for a password. Use a [connection](/build/connections/) for that.
+**From v0.2.40 on**, a value that isn't the same everywhere, such as the Slack channel, can be a
+[variable](/build/variables/): one name, with its own value in each environment. A version goes live only
+where every variable its steps use is set; what a **Code** step reads
+[isn't checked](/build/variables/#in-a-code-step).
 
 ## Rename and delete
 

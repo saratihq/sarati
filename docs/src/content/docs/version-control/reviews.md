@@ -30,6 +30,10 @@ over, close the first review. It stays in the activity feed as closed.
 - The **field-level diff is right there** in the review — `1 change — main v2 → your-branch v1`,
   then each changed step with its old and new values. You do not have to leave for
   [Compare](/version-control/compare/).
+- **From v0.2.44 on, the [variables](/build/variables/) your branch starts to use** are listed under it, with
+  their value in each environment. A line below says where one has no value yet: in production, or in another
+  environment this workflow is live in. Code steps that use variables are named too, since which ones they read
+  [isn't checked](/build/variables/#in-a-code-step).
 - **Test this branch** runs both versions for real — the target as the baseline, your branch as the
   head — and compares their **output** field by field. A diff tells you what changed; this tells you
   what it does.

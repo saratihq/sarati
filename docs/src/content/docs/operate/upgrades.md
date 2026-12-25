@@ -428,6 +428,23 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.44
+
+#### Variables have a screen
+
+Under **Integrations**, below the environments, owners and admins now add, change and delete the workspace's
+[variables](/build/variables/), and everybody in the workspace reads them. Until now that took the API. The AI
+composer can use them in the steps it builds.
+
+**Promote** and **Publish** now say before you press which accounts and variables an environment still lacks, and
+a review lists the variables its branch starts to use. Which variables a **Code** step reads still isn't checked,
+so all three name the Code steps that use any.
+
+The API now refuses a whole number too long to be kept exactly, over 9,007,199,254,740,991. It used to round it.
+Use a text for one.
+
+There is nothing to do. A number saved before stays as it is.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails
@@ -699,9 +716,10 @@ before you reconnect it.
 
 #### Variables
 
-A workspace can now have variables: one name, with a different value in each environment, which a step
-reads as `{{$vars.name}}`. There is no screen for them yet: an owner or admin sets them through the
-API, at `/api/variables`. Nothing changes until somebody adds one.
+A workspace can now have [variables](/build/variables/): one name, with a different value in each
+environment, which a step reads as `{{$vars.name}}`. They get [a screen in v0.2.44](#variables-have-a-screen):
+until then an owner or admin sets them through the API, at `/api/variables`. Nothing changes until somebody
+adds one.
 
 **Before you go back, take the variables out of every live workflow.** Write the value into the step
 itself and publish. Another environment has its own value: save a version with that one and promote it

@@ -87,6 +87,11 @@ Sarati knows the account for Gmail, and for Google Sheets, Google Drive and GitH
 connected with one-click sign-in. Slack names the workspace, not the person, so a Slack step has no
 **Me**.
 
+## A value that differs between environments
+
+**From v0.2.40 on**, `{{$vars.channel}}` reads a [variable](/build/variables/): one name, with a
+different value in each environment.
+
 ## Get real fields to pick from
 
 The picker can only offer fields it has seen. Run the step once with

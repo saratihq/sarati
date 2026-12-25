@@ -47,7 +47,8 @@ return { label: `${amount} ${currency}` };
 - **What it reads.** `steps.invoice` is what the step with the id `invoice` returned, and `trigger` is
   what started the run. Inside a loop over a list, `steps.item` is the round's element. Above the code,
   **What your code can read** lists the steps before it; click one to copy it as it has to be written,
-  such as `steps.fetch_rows["first name"]`. All of it is a copy: changing it changes nothing outside the
+  such as `steps.fetch_rows["first name"]`. From v0.2.40 on, `$vars.channel` is a
+  [variable](/build/variables/#in-a-code-step). All of it is a copy: changing it changes nothing outside the
   step.
 - **What it hands on.** Later steps read what you `return`, here as `{{convert.label}}` when the step's id
   is `convert`. It travels as JSON, so a date arrives as text. Code that returns nothing hands on `null`.

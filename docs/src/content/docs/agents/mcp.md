@@ -110,6 +110,12 @@ warnings remain, and why the commit would still be refused, if it would. So an a
 mistake right before it commits. `orchestr_validate` gives the old ones too. A list of more than a
 hundred ends with how many more there are.
 
+**From v0.2.40 on**, `orchestr_context` lists the workspace's [variables](/build/variables/) by name and
+type, without their values. In your personal workspace, `orchestr_get_run` gives the values that run was
+given. **From v0.2.44 on**, `orchestr_diff` names the variables the newer version starts to read, under
+`variables_added`, and its Code steps that use `$vars`, under `code_steps_with_variables`: which variables
+those read isn't checked.
+
 `main` is not protected until you [protect it](/version-control/branches/#protect-a-branch). Until
 then a key with `workflow:write` can commit straight to it; protected, every change waits for a
 review someone else approves.
