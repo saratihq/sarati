@@ -301,7 +301,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
         {
           app: 'asana',
           reason: 'inactive_slot',
-          why: 'The Asana account for staging no longer works, so "watch" can\'t run there.',
+          why: 'The Asana account for staging no longer works, so "New task" can\'t run there.',
         },
         {
           app: 'slack',
