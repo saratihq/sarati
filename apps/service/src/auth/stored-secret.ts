@@ -7,7 +7,7 @@ export function secretHash(secret: string): string {
 
 /** The form a shared workspace's key, code or token is stored in (persisted): the first 64 hex characters of its SHA-512, which no SHA-256 can be made to equal, so a release that looks secrets up by theirs finds none (constitution row 24). */
 export function teamSecretHash(secret: string): string {
-  return createHash('sha512').update(secret, 'utf8').digest('hex').slice(0, 64);
+  return createHash('sha512').update(secret, 'utf8').digest().subarray(0, 32).toString('hex');
 }
 
 /** A key, code or token as its workspace stores it: `personal`, or shared. */

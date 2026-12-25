@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 
 import { Client } from '@modelcontextprotocol/client';
@@ -10,6 +10,7 @@ import { Client as PgClient } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
+import { secretHash, teamSecretHash } from '../src/auth/stored-secret';
 import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { fernetEncrypt } from '../src/common/crypto/fernet';
@@ -94,7 +95,6 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   const readOnlyKey = 'ork_read_key_bbbbbbbbbbbbbbbbbbbbbbb';
   /** Owner A's key of their personal workspace, where a key reads its holder's runs whole. */
   const homeKey = 'ork_home_key_ccccccccccccccccccccccc';
-  const hash = (k: string): string => createHash('sha256').update(k, 'utf8').digest('hex');
 
   const connManaged = randomUUID();
   const connByo = randomUUID();
@@ -174,14 +174,14 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
       [
         userA,
         orgId,
-        hash(keyA),
+        teamSecretHash(keyA),
         keyA.slice(0, 12),
         JSON.stringify(['workflow:view', 'connection:list']),
-        hash(readOnlyKey),
+        teamSecretHash(readOnlyKey),
         readOnlyKey.slice(0, 12),
         JSON.stringify(['workflow:view']),
         personalA,
-        hash(homeKey),
+        secretHash(homeKey),
         homeKey.slice(0, 12),
       ],
     );

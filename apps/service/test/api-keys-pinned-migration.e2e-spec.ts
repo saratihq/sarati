@@ -9,7 +9,7 @@ import { Client } from 'pg';
 import type request from 'supertest';
 
 import { KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
-import { keyHash } from './support/api-keys';
+import { storedSecret } from '../src/auth/stored-secret';
 import { webhookDoc } from './support/golden-docs';
 import { pause } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -105,7 +105,7 @@ describe('migration 046: every API key acts in one org, an unpinned one pinned t
           userId,
           orgId,
           name,
-          keyHash(key),
+          storedSecret(key, orgId !== team),
           key.slice(0, 12),
           extra.scopes ?? '["workflow:read"]',
           extra.revoked ?? false,
