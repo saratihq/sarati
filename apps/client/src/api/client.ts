@@ -2371,6 +2371,16 @@ export interface StepOutput {
   output_truncated: { size_chars: number; max_chars: number } | null;
 }
 
+/** What is told of a loop's rounds, which count from 0. */
+export interface LoopRounds {
+  /** How many it has; null where that isn't known, and for a loop that repeats until a condition. */
+  rounds: number | null;
+  /** What each round asked about worked on, in a word; none for one that has no word. */
+  words: Record<number, string>;
+  /** Every round whose word holds the text looked for. */
+  found?: number[];
+}
+
 /** One end of a sub-workflow call — the run that called this one, or one it called. */
 export interface SubWorkflowRunLink {
   run_id: string;
@@ -2401,6 +2411,8 @@ export interface RunWaiting {
 
 export interface RunDetail extends RunSummary {
   steps: RunStepInfo[];
+  /** The names of the loops its steps ran in, by id. */
+  loop_names?: Record<string, string>;
   outputs?: Record<string, unknown> | null;
   /** The one person every decision on the run names, at the latest — null when they differ. */
   decided_by?: RunDecider | null;
@@ -2460,6 +2472,18 @@ export async function getRun(runId: string, opts?: { stepOutputs: boolean }): Pr
 
 export async function getStepOutput(runId: string, stepKey: string): Promise<StepOutput> {
   return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
+}
+
+/** How many rounds a loop of a run has, with a word for each of `rounds`, and the rounds whose word holds `text`. */
+export async function getLoopRounds(
+  runId: string,
+  loop: string,
+  asked: { rounds?: readonly number[]; text?: string },
+): Promise<LoopRounds> {
+  return request(`/runs/${encodeURIComponent(runId)}/loop-rounds`, {
+    method: "POST",
+    body: JSON.stringify({ loop, ...asked }),
+  });
 }
 
 /** Waits parked on a wait-for-event step (approvals inbox), oldest first. */

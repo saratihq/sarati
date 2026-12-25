@@ -991,6 +991,7 @@ function buildWhileNode(node: IRNode, translate: (value: unknown) => unknown, gu
   return {
     kind: 'while',
     id: node.id,
+    name: node.name,
     condition,
     maxIterations: rawMax,
     body: { id: `${node.id}:body`, nodes: [] },

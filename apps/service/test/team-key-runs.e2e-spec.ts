@@ -91,6 +91,8 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
   const read = (bearer: string, runId: string): request.Test => as(bearer, http().get(`/api/runs/${runId}`));
   const stepOutput = (bearer: string, runId: string, stepKey: string): request.Test =>
     as(bearer, http().get(`/api/runs/${runId}/step-output`)).query({ step_key: stepKey });
+  const loopRounds = (bearer: string, runId: string): request.Test =>
+    as(bearer, http().post(`/api/runs/${runId}/loop-rounds`)).send({ loop: 'each', rounds: [0] });
   const readByTool = (bearer: string, runId: string): Promise<ToolAnswer> =>
     callWithKey(baseUrl, bearer, 'orchestr_get_run', { run_id: runId, include_step_outputs: true });
   const list = async (
@@ -282,10 +284,10 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
         note: 'In a team workspace only the key or agent that started this run sees more than how it ended.',
       });
       expect(run).not.toHaveProperty('output');
-      expect((await stepOutput(bearer, runId, 'say').expect(403)).body).toEqual({
-        detail: run.note,
-        code: 'steps_not_shown',
-      });
+      const refused = { detail: run.note, code: 'steps_not_shown' };
+      expect((await stepOutput(bearer, runId, 'say').expect(403)).body).toEqual(refused);
+      expect((await loopRounds(bearer, runId).expect(403)).body).toEqual(refused);
+      expect(run).not.toHaveProperty('loop_names');
       const tool = await readByTool(bearer, runId);
       expect(tool.structuredContent).toMatchObject({ status: 'completed', steps: [] });
       expect(JSON.stringify([run, tool, await list(bearer, id)])).not.toContain(HIDDEN);
