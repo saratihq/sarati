@@ -549,6 +549,7 @@ export class VersionsWriteService {
     actor: Principal,
     opts: { eventType: string; status: string; defaultToHead: boolean },
   ): Promise<Record<string, unknown>> {
+    const oneClick = await this.catalog.oneClickAt({ workflowId });
     const { result, environmentId } = await this.dataSource.transaction(async (em) => {
       await lockWorkflowForPointerMove(em, workflowId);
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
@@ -581,7 +582,7 @@ export class VersionsWriteService {
       await this.envPointers.assertMayPromote(em, wf.orgId, PROD_ENV, actor);
       const production = await this.envPointers.productionFor(em, wf.orgId);
       // Publish IS promote-to-prod: it refuses an environment that cannot run the version too.
-      const warnings = await this.envPointers.assertEnvCanRun(em, production, target);
+      const warnings = await this.envPointers.assertEnvCanRun(em, production, target, oneClick);
 
       // Only write + emit when the pointer actually moves, so a repeated publish doesn't spam the
       // outbox. Publish IS promote-to-prod: the write goes through the env-pointer seam.

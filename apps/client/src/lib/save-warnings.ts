@@ -14,8 +14,14 @@ export function firstAndMore([first = "", ...rest]: readonly string[]): string {
   return more > 0 ? `${first} (+${formatCount(more)} more)` : first;
 }
 
+/** A warning of `messages`, the first of them shown and the rest a click away. */
+export function warnOf(title: string, messages: readonly string[]): number {
+  const said = firstAndMore(messages);
+  return messages.length > 1 ? toast.warning(title, said, messages) : toast.warning(title, said);
+}
+
 /** The save or merge went through — but say what the service flagged about what it wrote. Returns the toast's id, if it said anything. */
 export function warnSaved(title: string, warnings: readonly SaveWarning[] | undefined): number | undefined {
   if (!warnings?.length) return undefined;
-  return toast.warning(title, firstAndMore(warnings.map(({ message }) => message)));
+  return warnOf(title, warnings.map(({ message }) => message));
 }

@@ -462,6 +462,14 @@ own Google credentials nothing changes.
   still can't run there, and saving now tells you.
 - **Update event** still doesn't pass *Notify guests* on. That hasn't changed.
 
+#### Publishing tells you which steps can't run
+
+Until now only saving did, so a version could go live whose next run failed. Publishing, promoting and restoring now
+name each step the one-click account of that environment can't run, and each loop without a list to go through. The
+version still goes live.
+
+A warning about several steps begins with one that fails, and **Show all** opens the rest.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure

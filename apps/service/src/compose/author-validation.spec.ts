@@ -64,6 +64,9 @@ const KEYLESS: AuthoringFacts = {
   offersTrigger: (type) => (OFFERED.has(type) && type !== 'gmail.new_email' ? true : 'no_composio_key'),
 };
 
+/** What is said of `ir` when it goes live where every app has a one-click account. */
+const liveVerdict = (ir: Record<string, unknown>) => runVerdict(ir, () => true);
+
 const unchecked = (type: string, why: 'no_composio_key' | 'listing_unavailable'): string =>
   why === 'no_composio_key'
     ? `Node "start" is this workflow's trigger, "${type}", an app trigger only Composio can fire, and this workspace has no Composio key: its list of app triggers can't be checked, so nothing refuses it; it can't fire until the workspace has a Composio key, and then only if Composio lists it.`
@@ -804,7 +807,7 @@ describe('the maximum size of a saved workflow', () => {
     const long = doc({ nodes: [node({ name: 'N'.repeat(201), parameters: { ['k'.repeat(1_000)]: 1 } })] });
     expect(validateForSave(long, FACTS).errors.map((e) => e.code)).toEqual(['name_too_long']);
     expect(validateAuthoredIr(long, FACTS).valid).toBe(true);
-    expect(runVerdict(long)).toEqual({ problem: null, warnings: [] });
+    expect(liveVerdict(long)).toEqual({ problem: null, warnings: [] });
   });
 
   it('refuses a save whose steps share an error path too often to run, beside what else is wrong, and runs are asked at their start', () => {
@@ -1338,13 +1341,13 @@ describe('an error output wired to a step that is not its own', () => {
         const ir = drawn(nodes, edges);
         const { warnings } = validateForSave(ir, FACTS);
         expect(warnings.map((w) => w.code)).toContain(code);
-        expect(runVerdict(ir)).toEqual({ problem: null, warnings });
+        expect(liveVerdict(ir)).toEqual({ problem: null, warnings });
       },
     );
 
     it('is told of for a workflow others call too', () => {
       const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
-      const { problem, warnings } = runVerdict(drawn(reading, rejoined, 'orchestr:tool_trigger', tool));
+      const { problem, warnings } = liveVerdict(drawn(reading, rejoined, 'orchestr:tool_trigger', tool));
       expect([problem, warnings.map((w) => w.code)]).toEqual([null, ['reads_failed_step']]);
     });
 
@@ -1360,7 +1363,7 @@ describe('an error output wired to a step that is not its own', () => {
         edges: wires('pay>agent agent>pay:0:tool mail>alert:0:error'),
       });
       expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['tool_not_given']);
-      expect(runVerdict(ir).warnings.map((w) => [w.code, w.node_id, w.message])).toEqual([
+      expect(liveVerdict(ir).warnings.map((w) => [w.code, w.node_id, w.message])).toEqual([
         endsTheRun(
           'mail',
           '"pay" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
@@ -1922,11 +1925,11 @@ describe('a step whose id is a name the run fills in', () => {
 
   it('keeps a version from going live only where every live run reaches it', () => {
     const { warnings } = validateForSave(always, FACTS);
-    expect(runVerdict(always)).toEqual({ problem: warnings[0], warnings });
+    expect(liveVerdict(always)).toEqual({ problem: warnings[0], warnings });
     for (const ir of [seldom, inLoop]) {
-      expect(runVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
+      expect(liveVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
     }
-    expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
+    expect(liveVerdict(doc())).toEqual({ problem: null, warnings: [] });
   });
 });
 
@@ -2545,7 +2548,7 @@ describe('what a report says of a large document', () => {
       target_port: 0,
       port_type: 'main',
     }));
-    const { problem, warnings } = runVerdict(doc({ nodes: [start, ...loops], edges: wires }));
+    const { problem, warnings } = liveVerdict(doc({ nodes: [start, ...loops], edges: wires }));
     expect([problem, warnings.length]).toEqual([null, 101]);
     expect(warnings[0]).toMatchObject({ code: 'reserved_node_id', node_name: SAID });
     expect(sizeOf(warnings)).toBeLessThan(100_000);
@@ -2574,8 +2577,8 @@ describe('what a report says of a large document', () => {
 
   it('counts the whole of a name in what a run has to keep', () => {
     const named = (length: number) => doc({ nodes: [node({ name: 'N'.repeat(length) })] });
-    expect(runVerdict(named(4_000_000)).problem).toBeNull();
-    expect(runVerdict(named(4_200_000)).problem?.code).toBe('plan_too_large');
+    expect(liveVerdict(named(4_000_000)).problem).toBeNull();
+    expect(liveVerdict(named(4_200_000)).problem?.code).toBe('plan_too_large');
   });
 
   it('tells two steps apart whose names begin alike', () => {
@@ -2659,6 +2662,46 @@ describe('a setting that a one-click account cannot carry out', () => {
     expect(said(invite({ sendUpdates: 'externalOnly', attendees: ['ann@example.com'] }), KEYLESS)).toEqual(
       [],
     );
+  });
+
+  it('is told of a version that goes live, for each app whose account there is a one-click one', () => {
+    const ir = doc({
+      nodes: [change('Sheet1'), invite({ sendUpdates: 'externalOnly', attendees: ['a@b.c'] })],
+    });
+    const toldFor = (...apps: string[]) =>
+      runVerdict(ir, (app) => apps.includes(app)).warnings.map(({ code, message }) => [code, message]);
+    const [row, guests] = [NO_CELL, SOME_GUESTS].map((message) => ['fails_on_one_click', message]);
+    expect(toldFor('sheets', 'calendar')).toEqual([row, guests]);
+    expect(toldFor('calendar')).toEqual([guests]);
+    expect(toldFor()).toEqual([]);
+  });
+
+  it('comes before what does no harm, however much of that there is, and so does a loop without a list', () => {
+    const waits = Array.from({ length: 120 }, (_, i) =>
+      node({
+        id: `w${i}`,
+        name: `Wait ${i}`,
+        node_type: 'orchestr:wait_for_event',
+        parameters: { topic: 'approval', timeout_ms: 'soon' },
+      }),
+    );
+    const loop = node({
+      id: 'each',
+      name: 'Each',
+      node_type: 'orchestr:loop',
+      parameters: { items: 'a, b' },
+    });
+    const ir = doc({ nodes: [...waits, loop, change('Sheet1')] });
+    const { warnings } = validateForSave(ir, FACTS);
+    expect(
+      warnings
+        .slice(0, 3)
+        .map(({ code }) => code)
+        .sort(),
+    ).toEqual(['fails_on_one_click', 'loop_without_list', 'time_limit_not_used']);
+    expect(warnings[2]).toMatchObject({ code: 'time_limit_not_used', node_id: 'w0' });
+    expect(warnings.at(-1)).toMatchObject({ code: 'and_more' });
+    expect(liveVerdict(ir).warnings.map(({ node_id }) => node_id)).toEqual(['fix', 'each']);
   });
 
   it('is told once while the workflow is edited, whatever the step is called then', () => {

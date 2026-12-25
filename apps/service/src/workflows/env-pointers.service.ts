@@ -6,7 +6,8 @@ import { principalScopes, type Principal } from '../auth/principal';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import { varsUsedBy } from '../compiler/vars-used';
-import { runVerdict, type ValidationError } from '../compose/author-validation';
+import { type OnOneClick, runVerdict, type ValidationError } from '../compose/author-validation';
+import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { ConnectionsService } from '../connections/connections.service';
 import { isIdShape } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
@@ -17,7 +18,12 @@ import { WorkflowEnvPointerEntity } from '../database/entities/workflow-env-poin
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { environmentByName } from '../environments/env-lookup';
 import { canonicalEnvName, ENV_NAME_SHAPE, PROD_ENV } from '../environments/env-name';
-import { assertEnvSlotsCover, envSlotGaps, type EnvSlotGaps } from '../environments/env-slot-preflight';
+import {
+  appsOnOneClick,
+  assertEnvSlotsCover,
+  envSlotGaps,
+  type EnvSlotGaps,
+} from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import { envPointerSql, prodAlias } from '../environments/live-versions';
 import { holdValues } from '../environments/run-values';
@@ -73,6 +79,7 @@ export class EnvPointersService {
     private readonly environments: EnvironmentsService,
     private readonly triggerSignals: TriggerSignalsService,
     private readonly connections: ConnectionsService,
+    private readonly catalog: ComposeCatalogService,
   ) {}
 
   /**
@@ -250,6 +257,7 @@ export class EnvPointersService {
       throw new DomainError('Invalid environment name', 400);
     }
 
+    const oneClick = await this.catalog.oneClickAt({ workflowId });
     const { result, environmentId } = await this.dataSource.transaction(async (em) => {
       await lockWorkflowForPointerMove(em, workflowId);
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
@@ -272,7 +280,7 @@ export class EnvPointersService {
         );
       }
       await this.assertMayPromote(em, wf.orgId, environment, actor);
-      const warnings = await this.assertEnvCanRun(em, env, version);
+      const warnings = await this.assertEnvCanRun(em, env, version, oneClick);
 
       const currentVersionId =
         typeof env === 'string'
@@ -327,20 +335,27 @@ export class EnvPointersService {
     return this.environments.byIdForOrg(em, wf.orgId, target.environmentId, 'pessimistic_read');
   }
 
-  /** Refuse a promote, publish or restore of a version no live run of which can succeed (`runVerdict`), whose steps or app triggers the environment's slots can't serve, by the run-as slot rule, or that reads a variable not set there ({@link holdVariables}); creating a workflow live asks only the last. Answers with what to warn of. */
+  /** Refuse a promote, publish or restore of a version no live run of which can succeed (`runVerdict`), whose steps or app triggers the environment's slots can't serve, by the run-as slot rule, or that reads a variable not set there ({@link holdVariables}); creating a workflow live asks only the last. `oneClick`: whether one-click accounts work in its workspace, for an environment without slots. Answers with what to warn of. */
   async assertEnvCanRun(
     em: EntityManager,
     env: PointerEnvironment,
     version: WorkflowVersionEntity,
+    oneClick: boolean,
   ): Promise<ValidationError[]> {
     const document = version.workflowIr ?? version.workflowJson;
-    const { problem, warnings } = runVerdict(document, version.workflowId);
+    const accounts = this.connections.accountsOn(em);
+    let onOneClick: OnOneClick = () => oneClick;
+    if (typeof env !== 'string') {
+      const apps = await appsOnOneClick(document, env, accounts);
+      onOneClick = (app) => apps.has(app);
+    }
+    const { problem, warnings } = runVerdict(document, onOneClick, version.workflowId);
     if (problem) {
       const { message, ...details } = problem;
       throw new DomainError(`Version ${version.versionNumber} can't run: ${message}`, 422, details);
     }
     if (typeof env !== 'string') {
-      await assertEnvSlotsCover(document, env, this.connections.accountsOn(em));
+      await assertEnvSlotsCover(document, env, accounts);
     }
     await this.holdVariables(em, env, document);
     return warnings;

@@ -8,6 +8,7 @@ import {
   type RunAsAccounts,
   type SlotRefusalReason,
   type StepRunAs,
+  stepsRunningAsAccounts,
 } from '../connections/run-as-account';
 import { decideTriggerSlots, type TriggerNode } from '../triggers/canvas/trigger-kind';
 
@@ -172,6 +173,20 @@ export async function envSlotGaps(
 /** The refusal a promote gives for these gaps, or null when there are none. */
 export function slotGapsRefusal({ place, steps, triggers }: EnvSlotGaps): DomainError | null {
   return place && slotRefusalError(place, steps, triggers);
+}
+
+/** The apps of `document`'s steps whose slot under `environment` holds a one-click (managed) account. */
+export async function appsOnOneClick(
+  document: unknown,
+  environment: NamedEnvironment,
+  accounts: Pick<RunAsAccounts, 'resolveSlotConnection'>,
+): Promise<ReadonlySet<string>> {
+  const managed = new Set<string>();
+  for (const app of new Set(stepsRunningAsAccounts(document).map((step) => step.app))) {
+    const slot = await accounts.resolveSlotConnection(environment.id, app);
+    if (slot?.managed) managed.add(app);
+  }
+  return managed;
 }
 
 /** Refuse to point an environment at a version it cannot run — an app trigger its slot can't serve, or a step its slots can't run. */

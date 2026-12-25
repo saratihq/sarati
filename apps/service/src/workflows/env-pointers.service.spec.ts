@@ -7,6 +7,7 @@ import { OrganizationEntity } from '../database/entities/organization.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowEnvPointerEntity } from '../database/entities/workflow-env-pointer.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
+import type { ComposeCatalogService } from '../compose/compose-catalog.service';
 import type { ConnectionsService } from '../connections/connections.service';
 import type { EnvironmentsService } from '../environments/environments.service';
 import type { EventsService } from '../events/events.service';
@@ -93,7 +94,10 @@ function fakeEm(
 const writes = (em: { query: jest.Mock }): unknown[][] =>
   em.query.mock.calls.filter(([sql]) => !WORKFLOW_LOCK.test(String(sql)));
 
-function build(state: FakeState, opts: { role?: 'owner' | 'admin' | 'member' | null } = {}) {
+function build(
+  state: FakeState,
+  opts: { role?: 'owner' | 'admin' | 'member' | null; oneClick?: boolean } = {},
+) {
   const em = fakeEm(state);
   const dataSource = {
     transaction: (cb: (m: EntityManager) => Promise<unknown>) => cb(em),
@@ -107,6 +111,7 @@ function build(state: FakeState, opts: { role?: 'owner' | 'admin' | 'member' | n
   });
   const settle = jest.fn().mockResolvedValue([]);
   const accountsOn = jest.fn(() => ({}));
+  const oneClickAt = jest.fn().mockResolvedValue(opts.oneClick ?? false);
   const svc = new EnvPointersService(
     dataSource,
     { emit } as unknown as EventsService,
@@ -114,8 +119,9 @@ function build(state: FakeState, opts: { role?: 'owner' | 'admin' | 'member' | n
     { byIdForOrg } as unknown as EnvironmentsService,
     { settle } as unknown as TriggerSignalsService,
     { accountsOn } as unknown as ConnectionsService,
+    { oneClickAt } as unknown as ComposeCatalogService,
   );
-  return { svc, em, emit, roleOf, byIdForOrg, settle, accountsOn };
+  return { svc, em, emit, roleOf, byIdForOrg, settle, accountsOn, oneClickAt };
 }
 
 const WF = 'wf-1';
@@ -305,6 +311,19 @@ describe('EnvPointersService.promote', () => {
       });
       expect(writes(em)).toEqual([]);
       expect(emit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("warns, without an environment's own accounts to go by, of what a one-click account can't run where those work", async () => {
+    const look = { id: 'a', name: 'Look up', node_type: 'calendar.google_calendar_get_event_by_id' };
+    const looking = { ...versions[1]!, workflowIr: { nodes: [{ ...look, parameters: {} }], edges: [] } };
+    for (const oneClick of [true, false]) {
+      const { svc, oneClickAt } = build({ wf: wf(), versions: [looking] }, { oneClick });
+      const { warnings } = await svc.promote(WF, staging, V2, USER);
+      expect((warnings as { code: string }[]).map(({ code }) => code)).toEqual(
+        oneClick ? ['fails_on_one_click'] : [],
+      );
+      expect(oneClickAt.mock.calls).toEqual([[{ workflowId: WF }]]);
     }
   });
 

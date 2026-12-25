@@ -13,6 +13,8 @@ export interface ToastItem {
   kind: ToastKind;
   title: string;
   description?: string;
+  /** All it is about, which `description` cuts short; shown in its place on a click. */
+  all?: readonly string[];
   /** Inline action button (e.g. Undo) rendered beside the text. */
   action?: { label: string; onClick: () => void };
   /** Fires exactly once, when the toast leaves the stack (timeout, ✕, or the page leaving under an Undo window). */
@@ -22,7 +24,7 @@ export interface ToastItem {
 interface ToastState {
   toasts: ToastItem[];
   /** Returns the toast's id, so whatever made it obsolete can dismiss it. */
-  push: (kind: ToastKind, title: string, description?: string) => number;
+  push: (kind: ToastKind, title: string, description?: string, all?: readonly string[]) => number;
   dismiss: (id: number) => void;
 }
 
@@ -51,9 +53,9 @@ function leaveAll(): void {
 
 export const useToasts = create<ToastState>((set, get) => ({
   toasts: [],
-  push: (kind, title, description) => {
+  push: (kind, title, description, all) => {
     const id = nextId++;
-    set((s) => ({ toasts: [...s.toasts, { id, kind, title, description }] }));
+    set((s) => ({ toasts: [...s.toasts, { id, kind, title, description, all }] }));
     if (kind !== "error" && kind !== "warning") {
       setTimeout(() => get().dismiss(id), AUTO_DISMISS_MS);
     }
@@ -82,7 +84,8 @@ export const toast = {
     return toast.error(title, description);
   },
   info: (title: string, description?: string) => useToasts.getState().push("info", title, description),
-  warning: (title: string, description?: string) => useToasts.getState().push("warning", title, description),
+  warning: (title: string, description?: string, all?: readonly string[]) =>
+    useToasts.getState().push("warning", title, description, all),
   dismiss: (id: number) => useToasts.getState().dismiss(id),
   /** A notice about `subject`, in place of the one before it; it goes once `settled` is called for that subject. */
   about: (subject: string, kind: ToastKind, title: string, description?: string) => {
