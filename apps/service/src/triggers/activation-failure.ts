@@ -5,7 +5,7 @@ import { errorMessage } from '../common/error-message';
 import { ComposioRequestError } from '../connections/composio.provider';
 import { recordedWorkspaceRunLimit } from '../entitlements/run-limits';
 import { ConnectionGoneError } from '../providers/sdk-trigger-auth';
-import { WebhookCredentialError } from '../providers/sdk-webhook.provider';
+import { WebhookAccountGoneError, WebhookCredentialError } from '../providers/sdk-webhook.provider';
 import { activationError } from './activation-error';
 import type { Failure, FaultCause, FaultMoment } from './activation-fault';
 
@@ -34,7 +34,8 @@ function causeOf(err: unknown): FaultCause {
 // Whether a try made again would be answered the same; what isn't known to be is left to a day of tries.
 function saysNo(err: unknown): boolean {
   if (RATE_LIMITED.test(errorMessage(err))) return false;
-  if (err instanceof ConnectionGoneError || err instanceof WebhookCredentialError) return true;
+  if (err instanceof ConnectionGoneError || err instanceof WebhookAccountGoneError) return true;
+  if (err instanceof WebhookCredentialError) return true;
   if (err instanceof ActionError) return !err.retryable && err.code !== 'unknown';
   if (!(err instanceof DomainError)) return false;
   const status = err instanceof ComposioRequestError ? err.upstreamStatus : err.status;

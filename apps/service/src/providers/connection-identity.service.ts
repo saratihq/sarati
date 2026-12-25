@@ -44,8 +44,11 @@ export class ConnectionIdentityService implements OnModuleInit {
     return accountProbeFor(provider) !== undefined;
   }
 
-  private ask(target: AccountTarget): Promise<AccountIdentity | null> {
-    const pending = this.inflight.get(target.connectionId);
+  // One question for all who ask of one key; a key that took its place is asked about by itself.
+  private async ask(target: AccountTarget): Promise<AccountIdentity | null> {
+    const revisions = await this.connections.keyRevisionsOf([target.connectionId]);
+    const key = `${target.connectionId}:${revisions.get(target.connectionId)?.key ?? 0}`;
+    const pending = this.inflight.get(key);
     if (pending) return pending;
     const asking = this.router
       .refreshAccount(target)
@@ -56,8 +59,8 @@ export class ConnectionIdentityService implements OnModuleInit {
         );
         return null;
       })
-      .finally(() => this.inflight.delete(target.connectionId));
-    this.inflight.set(target.connectionId, asking);
+      .finally(() => this.inflight.delete(key));
+    this.inflight.set(key, asking);
     return asking;
   }
 

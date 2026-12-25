@@ -35,6 +35,7 @@ import {
   SdkWebhookProvider,
   WEBHOOK_REGISTRATION_KEY,
   WEBHOOK_SECRET_KEY,
+  WebhookAccountGoneError,
   WebhookCredentialError,
 } from '../../providers/sdk-webhook.provider';
 import { storedReason } from '../activation-error';
@@ -95,6 +96,11 @@ export const WEBHOOK_DELETE_WAIT_MS = Symbol('WEBHOOK_DELETE_WAIT_MS');
 
 /** Cap the self-heal re-subscribe fan-out so one slow Composio upsert can't stall the whole sweep. */
 const SELFHEAL_CONCURRENCY = 5;
+
+const NOT_SAID_DELETED = 'the app did not answer that it deleted it';
+
+/** What became of a pending delete: done with, not to be found with the key asked with, or kept. */
+type RetriedDelete = 'done' | 'not_found' | 'kept';
 
 /** One connected account at Composio, null once Sarati has it no more, its project's scope, and the database connection that holds the account's lock. */
 interface OnComposioAccount {
@@ -236,8 +242,10 @@ export class TriggerReconcilerService {
         kind === 'registered_webhook'
           ? this.webhookUrl({ workflowId, environmentId: envId }, envNameById)
           : null,
-      keyRevisionOf: (kind, connection) =>
-        kind === 'registered_webhook' ? (keyRevisions.get(connection?.connectionId ?? '') ?? 0) : 0,
+      keyRevisionOf: (kind, connection) => {
+        const revisions = keyRevisions.get(connection?.connectionId ?? '');
+        return (kind === 'registered_webhook' ? revisions?.key : revisions?.account) ?? 0;
+      },
     });
 
     const plan = reconcileActivations(desired, actual);
@@ -445,13 +453,14 @@ export class TriggerReconcilerService {
       Object.assign(row, { lastError, fault, lastPolledAt });
       // A 'keep' leaves the cursor/subscription untouched, and a held row asks nothing of its app; a 'reset' tears down what is live and starts from now.
       const anew = update.cursorAction === 'reset' && !held;
-      const { kind, triggerType, props, connectionId } = row;
+      const { kind, triggerType, props, connectionId, keyRevision } = row;
       describeRow(row, update, held, heldBack ? slotFailure(desired, slots, row, held) : null);
       await this.dataSource.transaction(async (em) => {
         // First its row's lock, as an event stored for it takes: one stored before is judged here, and none after for what the row held.
         await lockActivation(em, row.id);
         await em.save(RuntimeTriggerActivationEntity, row);
-        if (anew) await keepOrThrowAway(em, row.id, { kind, triggerType, props, connectionId }, row);
+        if (anew)
+          await keepOrThrowAway(em, row.id, { kind, triggerType, props, connectionId, keyRevision }, row);
       });
       if (!anew) return;
       await this.teardown(row, live, envName, connection);
@@ -596,10 +605,22 @@ export class TriggerReconcilerService {
       await this.retire(row, webhook, "the account it was registered with isn't active");
       return;
     }
-    await this.boundedDelete(webhook).then(
-      () => this.noteUnreportedDelete(webhook, row.workflowId),
-      (err: unknown) => this.deleteFailed(row, webhook, err),
-    );
+    const key = await this.keyRevisionOf(webhook);
+    try {
+      if (!(await this.boundedDelete(webhook))) await this.retire(row, webhook, NOT_SAID_DELETED, key);
+    } catch (err) {
+      this.logger.warn(
+        `activation ${row.id}: ${webhookLabel(webhook)} was not deleted, and its delete is kept: ${errorMessage(err)}`,
+      );
+      await this.retire(row, webhook, errorMessage(err), err instanceof WebhookCredentialError ? key : null);
+    }
+  }
+
+  // Read before a delete reads the key itself, so with one replaced meanwhile the app is asked once more, never once less.
+  private async keyRevisionOf({ connection }: RegisteredWebhook): Promise<number | null> {
+    if (!connection) return null;
+    const revisions = await this.connections.keyRevisionsOf([connection.connectionId]);
+    return revisions.get(connection.connectionId)?.key ?? null;
   }
 
   // A webhook is never deleted with an account that isn't active (#11); one whose account is gone is given up by its retry.
@@ -623,15 +644,6 @@ export class TriggerReconcilerService {
       attempt,
       this.deleteWaitMs,
       () => new Error(`the app did not answer the delete within ${this.deleteWaitMs}ms`),
-    );
-  }
-
-  // The log is the only record of a webhook whose app may have kept it without saying so.
-  private noteUnreportedDelete(webhook: RegisteredWebhook, workflowId: string): void {
-    if (this.sdkWebhooks.reportsFailedDelete(webhook.triggerType)) return;
-    this.logger.warn(
-      `${webhookLabel(webhook)} at ${webhook.webhookUrl} of workflow ${workflowId} was deleted, but its app does not ` +
-        `report a failed delete — if it is still there, delete it in the app`,
     );
   }
 
@@ -675,24 +687,12 @@ export class TriggerReconcilerService {
     });
   }
 
-  private async deleteFailed(
-    row: RuntimeTriggerActivationEntity,
-    webhook: RegisteredWebhook,
-    err: unknown,
-  ): Promise<void> {
-    if (!(err instanceof WebhookCredentialError)) {
-      this.logger.warn(
-        `activation ${row.id}: ${webhookLabel(webhook)} delete failed, retried by later reconciles: ${errorMessage(err)}`,
-      );
-    }
-    await this.retire(row, webhook, storedReason(errorMessage(err)));
-  }
-
-  // The activation carries on as if the delete had succeeded; only a retry after its stand-up, which may take the webhook over, gives it up.
+  // The activation carries on as if the delete had succeeded, and nothing on it tells of the delete; only a retry after its stand-up, which may take the webhook over, ends it.
   private async retire(
     row: RuntimeTriggerActivationEntity,
     webhook: RegisteredWebhook,
     lastError: string,
+    refusedKeyRevision: number | null = null,
   ): Promise<void> {
     const em = this.dataSource.manager;
     const ts = now();
@@ -702,7 +702,8 @@ export class TriggerReconcilerService {
       environmentId: row.environmentId,
       triggerNodeId: row.triggerNodeId,
       webhook,
-      lastError,
+      lastError: storedReason(lastError),
+      refusedKeyRevision,
       createdAt: ts,
       updatedAt: ts,
     });
@@ -726,42 +727,55 @@ export class TriggerReconcilerService {
     }
   }
 
+  // Answers whether its app may take another webhook at its address now.
   private async retryRetiredWebhook(
     entry: TriggerRetiredWebhookEntity,
     standUp: ConnectionRef | null = null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const em = this.dataSource.manager;
-    if ((await em.count(TriggerRetiredWebhookEntity, { where: { id: entry.id } })) === 0) return;
-    const done = await this.deleteFence.deleting(
-      entry.webhook,
-      async () => (await this.registrationHeld(entry.webhook)) || (await this.retriedDelete(entry, standUp)),
+    const pending = await em.findOne(TriggerRetiredWebhookEntity, { where: { id: entry.id } });
+    if (!pending) return true;
+    const retried = await this.deleteFence.deleting(pending.webhook, async () =>
+      (await this.registrationHeld(pending.webhook)) ? 'done' : this.retriedDelete(pending, standUp),
     );
-    if (done) await em.delete(TriggerRetiredWebhookEntity, { id: entry.id });
+    if (retried === 'done') await em.delete(TriggerRetiredWebhookEntity, { id: pending.id });
+    return retried !== 'kept';
   }
 
-  // Whether the entry is done with: deleted, or never deletable. The activation's store now belongs to its successor.
+  // The activation's store now belongs to its successor. What only a later key can delete is asked for again with one, or where a trigger is being set up at its address (#11).
   private async retriedDelete(
     entry: TriggerRetiredWebhookEntity,
     standUp: ConnectionRef | null,
-  ): Promise<boolean> {
-    if (await this.waitsForAccount(entry.webhook)) return this.deletedAs(entry, standUp);
+  ): Promise<RetriedDelete> {
+    const { webhook } = entry;
+    if (await this.waitsForAccount(webhook)) return (await this.deletedAs(entry, standUp)) ? 'done' : 'kept';
+    const key = await this.keyRevisionOf(webhook);
+    if (standUp === null && key !== null && entry.refusedKeyRevision === key) return 'kept';
     try {
-      await this.disableWebhook(entry.webhook, new InMemoryStore());
-      this.noteUnreportedDelete(entry.webhook, entry.workflowId);
-      return true;
+      if (await this.disableWebhook(webhook, new InMemoryStore())) return 'done';
+      await this.noteKept(entry, NOT_SAID_DELETED, key);
+      return 'not_found';
     } catch (err) {
-      if (err instanceof WebhookCredentialError) {
-        this.abandon(entry.webhook, entry.workflowId, err);
-        return true;
+      if (err instanceof WebhookAccountGoneError) {
+        this.abandon(webhook, entry.workflowId, err);
+        return 'done';
       }
-      this.logger.warn(`retried ${webhookLabel(entry.webhook)} delete failed: ${errorMessage(err)}`);
-      await this.dataSource.manager.update(
-        TriggerRetiredWebhookEntity,
-        { id: entry.id },
-        { lastError: storedReason(errorMessage(err)), updatedAt: now() },
-      );
-      return false;
+      this.logger.warn(`retried ${webhookLabel(webhook)} delete failed: ${errorMessage(err)}`);
+      await this.noteKept(entry, errorMessage(err), err instanceof WebhookCredentialError ? key : null);
+      return 'kept';
     }
+  }
+
+  private async noteKept(
+    entry: TriggerRetiredWebhookEntity,
+    reason: string,
+    refusedKeyRevision: number | null,
+  ): Promise<void> {
+    await this.dataSource.manager.update(
+      TriggerRetiredWebhookEntity,
+      { id: entry.id },
+      { lastError: storedReason(reason), refusedKeyRevision, updatedAt: now() },
+    );
   }
 
   // A stand-up its app refuses at the address of a webhook whose own account isn't active deletes that webhook with its own active account, for the same app, only where the app answers that it deleted it (#11).
@@ -814,7 +828,7 @@ export class TriggerReconcilerService {
     if (held.length > 0) await em.delete(TriggerRetiredWebhookEntity, { id: In(held) });
   }
 
-  private abandon(webhook: RegisteredWebhook, workflowId: string, err: WebhookCredentialError): void {
+  private abandon(webhook: RegisteredWebhook, workflowId: string, err: WebhookAccountGoneError): void {
     this.logger.warn(
       `${webhookLabel(webhook)} of workflow ${workflowId} can never be deleted with the account that registered it ` +
         `(${err.message}), so it is left in the app — delete it there`,
@@ -834,7 +848,7 @@ export class TriggerReconcilerService {
     }
   }
 
-  // Whether a pending delete of a webhook at the desired address was there and landed within the wait, made with the stand-up's account where its own isn't active; other retries are never waited on.
+  // Whether a pending delete of a webhook at the desired address was there and none is left in the way within the wait, made with the stand-up's account where its own isn't active; other retries are never waited on.
   private async landPendingDeletesAt(desired: DesiredActivation): Promise<boolean> {
     const { webhookUrl } = desired;
     if (!webhookUrl) return false;
@@ -847,19 +861,18 @@ export class TriggerReconcilerService {
       ).filter((entry) => sameAddress(entry.webhook, target));
     if ((await atAddress()).length === 0) return false;
     // One already being deleted lands through the fence; the rest are deleted now, so their queued copies find them gone.
-    const landing = (async (): Promise<void> => {
+    const landing = (async (): Promise<boolean> => {
       await this.deleteFence.landed((webhook) => sameAddress(webhook, target));
-      for (const entry of await atAddress()) await this.retryRetiredWebhook(entry, desired.connection);
+      let free = true;
+      for (const entry of await atAddress())
+        free = (await this.retryRetiredWebhook(entry, desired.connection)) && free;
+      return free;
     })();
-    const inTime = await withDeadline(
+    return withDeadline(
       landing,
       this.deleteWaitMs,
       () => new Error('a pending delete at this address is still running'),
-    ).then(
-      () => true,
-      () => false,
-    );
-    return inTime && (await atAddress()).length === 0;
+    ).catch(() => false);
   }
 
   private async registerWebhookOnce(

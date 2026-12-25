@@ -96,8 +96,10 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   /** Ask, and store the answer on the connection; a provider that errors stores nothing, so a good answer survives. */
   async refreshAccount(target: AccountTarget): Promise<AccountIdentity | null> {
     if (!accountProbeFor(target.provider)) return null;
+    const revisions = await this.connections.keyRevisionsOf([target.connectionId]);
     const account = await this.probeAccount(target);
-    await this.connections.recordAccount(target.connectionId, account);
+    const keyRevision = revisions.get(target.connectionId)?.key ?? 0;
+    await this.connections.recordAccount(target.connectionId, account, { keyRevision });
     return account;
   }
 

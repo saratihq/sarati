@@ -4,12 +4,13 @@ import type { DataSource, EntityManager } from 'typeorm';
 
 import { type Principal, reachesOrg } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
+import { isRecord } from '../common/json-util';
 import { accountLabel, storedAccount } from '../connections/account-identity';
 import { appName } from '../connections/app-name';
 import { accountRemedy } from '../connections/environment-account-texts';
 import { environmentPlace, type EnvironmentPlace } from '../connections/environment-place';
 import { checkable, neverChecked } from '../connections/key-check';
-import { providersServing } from '../connections/run-as-account';
+import { providersServing, stepsRunningAsAccounts } from '../connections/run-as-account';
 import { isIdShape } from '../database/ids';
 import { isUniqueViolation } from '../database/pg-errors';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -33,7 +34,7 @@ import { shownEmailSql } from '../accounts/deleted-user';
 export interface SlotView {
   app: string;
   connection_id: string;
-  /** The connection's display identity: its display name, else the account the provider named, else its provider. */
+  /** The connection's display identity: its display name and the account the provider named, whichever there is, else its provider. */
   account_label: string;
   owner_user_id: string;
   /** Whose account fills this slot — the owning user's email (human-readable). */
@@ -109,6 +110,12 @@ export interface ConnectionReference {
 export interface ConnectionReferences {
   references: ConnectionReference[];
   /** How many more there are in workspaces the caller's key doesn't reach. */
+  unlisted: number;
+}
+
+/** What refers to a connection, with the workflows whose live version there has a step or trigger of its app. */
+export interface ConnectionUse {
+  references: Array<ConnectionReference & { workflows: Array<{ id: string; name: string }> }>;
   unlisted: number;
 }
 
@@ -543,6 +550,38 @@ export class EnvironmentsService {
     return { references, unlisted: rows.length - references.length };
   }
 
+  /** {@link referencesOf} with the workflows that use the connection in each environment. */
+  async useOf(connectionId: string, principal: Principal): Promise<ConnectionUse> {
+    const { references, unlisted } = await this.referencesOf(connectionId, principal);
+    const live = await rawQuery<{
+      environment_id: string;
+      app: string;
+      id: string;
+      name: string;
+      workflow_ir: unknown;
+    }>(
+      this.dataSource.manager,
+      `SELECT ec.environment_id, ec.app, w.id, w.name, v.workflow_ir
+         FROM environment_connections ec
+         JOIN workflow_env_pointers p ON p.environment_id = ec.environment_id
+         JOIN workflows w ON w.id = p.workflow_id
+         JOIN workflow_versions v ON v.id = p.version_id
+        WHERE ec.connection_id = $1 AND ec.environment_id = ANY($2::uuid[])
+        ORDER BY w.name, w.id`,
+      [connectionId, references.map((reference) => reference.environment_id)],
+    );
+    const using = live.filter(({ workflow_ir, app }) => runsAs(workflow_ir, app));
+    return {
+      references: references.map((reference) => ({
+        ...reference,
+        workflows: using
+          .filter((w) => w.environment_id === reference.environment_id)
+          .map(({ id, name }) => ({ id, name })),
+      })),
+      unlisted,
+    };
+  }
+
   /** The org's env row by canonicalized NAME, or null; never creates one. `lock` holds it FOR SHARE until the caller commits. */
   findByNameForOrg(
     em: EntityManager,
@@ -577,9 +616,18 @@ export class EnvironmentsService {
   }
 }
 
+// The account stands beside a name of the person's own, which stays when a key of another account takes the place of the old one.
 function labelOf(connection: { display_name: string | null; account: unknown; provider: string }): string {
   const account = storedAccount(connection.account);
-  return connection.display_name ?? (account ? accountLabel(account) : connection.provider);
+  const label = account && accountLabel(account);
+  const name = connection.display_name;
+  return name && label && name !== label ? `${name} · ${label}` : (name ?? label ?? connection.provider);
+}
+
+function runsAs(document: unknown, app: string): boolean {
+  if (stepsRunningAsAccounts(document).some((step) => step.app === app)) return true;
+  const nodes = isRecord(document) && Array.isArray(document.nodes) ? document.nodes : [];
+  return nodes.some((node) => isRecord(node) && validatedAppSlug(String(node.node_type)) === app);
 }
 
 function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[]): string {

@@ -76,6 +76,12 @@ export const KEY_CHECK_FETCH = Symbol('KEY_CHECK_FETCH');
 export const MANAGED_TOKEN_PREFIX = '__ORCHESTR_MANAGED__:';
 
 /** Public (secret-free) view of a connection. */
+/** Which of a connection's pasted keys it has now, and since which it is the account it is; 0 is the one it was made with. */
+export interface KeyRevisions {
+  key: number;
+  account: number;
+}
+
 export interface ConnectionSummary {
   id: string;
   provider: string;
@@ -310,15 +316,15 @@ export class ConnectionsService implements RunAsAccounts {
     return written !== undefined;
   }
 
-  /** Which of its keys each of `ids` has now, as `connections.key_revision` counts them. */
-  async keyRevisionsOf(ids: readonly string[]): Promise<Map<string, number>> {
+  /** Which of its keys each of `ids` has now, and since which it is the account it is; a gone one is left out. */
+  async keyRevisionsOf(ids: readonly string[]): Promise<Map<string, KeyRevisions>> {
     if (ids.length === 0) return new Map();
-    const rows = await rawQuery<{ id: string; key_revision: number }>(
+    const rows = await rawQuery<{ id: string; key_revision: number; account_revision: number }>(
       this.dataSource.manager,
-      `SELECT id, key_revision FROM connections WHERE id = ANY($1::uuid[])`,
+      `SELECT id, key_revision, account_revision FROM connections WHERE id = ANY($1::uuid[])`,
       [[...new Set(ids)]],
     );
-    return new Map(rows.map((row) => [row.id, row.key_revision]));
+    return new Map(rows.map((row) => [row.id, { key: row.key_revision, account: row.account_revision }]));
   }
 
   /** Every workflow a change to connection `id` can move the triggers of. */
@@ -457,11 +463,15 @@ export class ConnectionsService implements RunAsAccounts {
     return { provider: row.provider, account: storedAccount(row.account), checkedAt: row.accountCheckedAt };
   }
 
-  /** Store what the provider said, null recording that it was asked and named no account; of a `credential` only while that is still the stored one. */
-  async recordAccount(id: string, account: AccountIdentity | null, credential?: string): Promise<void> {
+  /** Store what the provider said, null recording that it was asked and named no account; only while the key it was asked with is still the stored one. */
+  async recordAccount(
+    id: string,
+    account: AccountIdentity | null,
+    askedWith: { credential: string } | { keyRevision: number },
+  ): Promise<void> {
     await this.dataSource.manager.update(
       ConnectionEntity,
-      { id, ...(credential === undefined ? {} : { credential }) },
+      { id, ...askedWith },
       { account: whole(account), accountCheckedAt: now() },
     );
   }
@@ -1006,7 +1016,7 @@ export class ConnectionsService implements RunAsAccounts {
     const answer = await this.askApp(row, credential);
     if (answer === null) return this.notAsked(row, asked, NOTE_KEY_NOT_ASKED);
     const { verdict, account } = answer;
-    if (account) await this.recordAccount(row.id, account, row.credential);
+    if (account) await this.recordAccount(row.id, account, { credential: row.credential });
     if (verdict === 'refused') return this.found(row, asked, 'failed', REASON_KEY_REFUSED);
     if (verdict === 'limited') return this.found(row, asked, 'active', noteKeyLimited(row.provider));
     if (verdict === 'unknown') {

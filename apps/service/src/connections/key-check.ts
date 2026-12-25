@@ -89,6 +89,15 @@ export function holdsKey(provider: string, credential: unknown): boolean {
     : credential !== null && credential !== undefined;
 }
 
+export type KeyMode = 'test' | 'live';
+
+/** Whether a key is for an app's test data or its live data, where the key itself says so, as Stripe's do. */
+export function keyMode(provider: string, credential: unknown): KeyMode | null {
+  if (provider !== 'stripe') return null;
+  const [, mode] = /\b[sr]k_(test|live)_/.exec(JSON.stringify(credential) ?? '') ?? [];
+  return (mode as KeyMode | undefined) ?? null;
+}
+
 /** Asks an app once about a key pasted for it; null where it can't be asked. Rejects where the check itself breaks. */
 export async function askAboutKey(
   provider: string,

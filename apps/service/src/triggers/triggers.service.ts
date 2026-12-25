@@ -366,7 +366,7 @@ export class TriggersService implements OnModuleInit {
     const called = { workflowId: wf.id, environmentId: resolved.environmentId, triggerNodeId: node.id };
     const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
     if (!row || row.paused) throw new DomainError('Webhook not found', 404);
-    if (!holdsTrigger(row, triggerOf(ir, row.triggerNodeId))) {
+    if (!holdsTrigger(row, triggerOf(ir, row.triggerNodeId)) || (await this.listensAsAnother(row))) {
       this.logger.warn(
         `webhook intake: activation ${row.id} is still to be changed at its app — acked, not fired`,
       );
@@ -821,6 +821,7 @@ export class TriggersService implements OnModuleInit {
     const target = await this.pointedTarget(row);
     if ('missing' in target || !holdsTrigger(row, triggerOf(target.ir, row.triggerNodeId)))
       return 'trigger_over';
+    if (await this.listensAsAnother(row)) return 'trigger_over';
     const plan = this.planOf(target);
     if (await this.startedAsAnother(event, row, target)) {
       await this.waits.remove(runId);
@@ -1115,6 +1116,8 @@ export class TriggersService implements OnModuleInit {
       // The cursor moves only once every event's run is admitted, so a poll that fails part-way yields them again, each run admitted once.
       const store = new HeldWritesStore(activationStore);
       const { events, more, leftOutAfter } = await this.pollableEvents(row, store, target.wf);
+      // Asked once the app has answered, so a key replaced while it did is seen too.
+      if (await this.listensAsAnother(row)) return null;
       for (const event of events) {
         if (signal?.aborted) throw new ShuttingDown();
         await this.admitActivationRun(
@@ -1144,6 +1147,15 @@ export class TriggersService implements OnModuleInit {
       );
       return null;
     }
+  }
+
+  // A key of another account took the place of its connection's, and its reconcile has yet to run: what it hears is still the old account's (#11).
+  private async listensAsAnother(
+    row: Pick<RuntimeTriggerActivationEntity, 'connectionId' | 'keyRevision'>,
+  ): Promise<boolean> {
+    if (!row.connectionId) return false;
+    const revisions = (await this.connections.keyRevisionsOf([row.connectionId])).get(row.connectionId);
+    return revisions !== undefined && row.keyRevision < revisions.account;
   }
 
   private planOf({ ir, wf }: ActivationTarget): DagPlan {
@@ -1463,7 +1475,7 @@ export class TriggersService implements OnModuleInit {
       where: { connectionId, kind: 'registered_webhook', paused: false },
       order: { createdAt: 'ASC' },
     });
-    const keyRevision = (await this.connections.keyRevisionsOf([connectionId])).get(connectionId);
+    const keyRevision = (await this.connections.keyRevisionsOf([connectionId])).get(connectionId)?.key;
     return (await this.healthByRow(rows)).map(([row, { environment, listening, last_error }]) => ({
       workflow_id: row.workflowId,
       environment,

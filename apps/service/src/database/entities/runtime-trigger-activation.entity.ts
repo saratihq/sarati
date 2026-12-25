@@ -79,7 +79,7 @@ export class RuntimeTriggerActivationEntity {
   @Column({ name: 'webhook_url', type: 'text', nullable: true })
   webhookUrl!: string | null;
 
-  /** Which key of its account a registered webhook is made with (`connections.key_revision`); 0 for a kind that registers none. */
+  /** Which key of its connection a registered webhook is made with (`connections.key_revision`), and since which key any other trigger's connection is the account it listens as (`account_revision`). */
   @Column({ name: 'key_revision', type: 'integer', default: 0 })
   keyRevision!: number;
 

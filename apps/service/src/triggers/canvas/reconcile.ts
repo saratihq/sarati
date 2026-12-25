@@ -36,7 +36,7 @@ export type PauseResolver = (environmentId: string, triggerNode: IRNode) => bool
 /** The intake URL a kind hands its provider under an env; `null` for a kind that registers none. */
 export type WebhookUrlResolver = (environmentId: string, kind: ActivationKind) => string | null;
 
-/** Which key of the account a kind registers its webhook with; 0 for a kind that registers none. */
+/** The {@link DesiredActivation.keyRevision} of a kind that listens as `connection`; 0 without one. */
 export type KeyRevisionResolver = (kind: ActivationKind, connection: ConnectionRef | null) => number;
 
 export interface DeriveInput {

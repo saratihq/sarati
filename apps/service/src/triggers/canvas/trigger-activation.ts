@@ -48,7 +48,7 @@ export interface DesiredActivation {
   paused: boolean;
   /** The intake URL the provider is told to deliver to (public base + env name); `null` for a kind that registers none. */
   webhookUrl: string | null;
-  /** Which key of `connection` a registered webhook is made with, so a replaced key registers it again; 0 for a kind that registers none. */
+  /** Which key of `connection` a registered webhook is made with, so a replaced key registers it again; for any other kind, the key since which `connection` is the account it is now, so only another account starts it anew; 0 without one. */
   keyRevision: number;
 }
 

@@ -408,7 +408,7 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
   {
     migration: '090_key_revision.sql',
     probe:
-      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_trigger_activations' AND column_name='key_revision'",
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='trigger_retired_webhooks' AND column_name='refused_key_revision'",
   },
 ];
 

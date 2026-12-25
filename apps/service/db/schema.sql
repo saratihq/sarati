@@ -180,7 +180,8 @@ CREATE TABLE public.connections (
     oauth_client text,
     account jsonb,
     account_checked_at timestamp with time zone,
-    key_revision integer DEFAULT 0 NOT NULL
+    key_revision integer DEFAULT 0 NOT NULL,
+    account_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -1999,6 +2000,7 @@ CREATE TABLE public.trigger_retired_webhooks (
     last_error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    refused_key_revision integer,
     CONSTRAINT trigger_retired_webhooks_pkey PRIMARY KEY (id)
 );
 

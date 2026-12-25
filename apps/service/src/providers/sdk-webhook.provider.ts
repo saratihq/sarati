@@ -32,11 +32,11 @@ export const WEBHOOK_SECRET_KEY = 'webhook.secret';
 /** The record of what `onEnable` registered; its {@link WebhookRegistration} handle carries any PROVIDER-minted signing secret. */
 export const WEBHOOK_REGISTRATION_KEY = 'webhook.registration';
 
-/** A webhook delete no retry can perform: no account is recorded, its connection is gone, or the app rejects the credential. */
+/** A webhook delete the app rejects the credential of: only another key can perform it. */
 export class WebhookCredentialError extends Error {}
 
-// Triggers whose delete swallows every failure, so a failed one reads as a success.
-const UNREPORTED_DELETE_FAILURES: ReadonlySet<string> = new Set([actions.linear.NEW_ISSUE_TYPE]);
+/** A webhook delete nothing can perform any more: no account is recorded for it, or its connection is gone. */
+export class WebhookAccountGoneError extends Error {}
 
 /** Common shape the three lifecycle entrypoints share (one trigger row's context). */
 interface SdkWebhookContext {
@@ -109,11 +109,6 @@ export class SdkWebhookProvider {
     return this.require(type).dedupeKey?.(event) ?? null;
   }
 
-  /** Whether a failed delete of this trigger's webhook reaches the caller; Linear's never does. */
-  reportsFailedDelete(type: string): boolean {
-    return !UNREPORTED_DELETE_FAILURES.has(type);
-  }
-
   /** Catalog entries for the trigger picker — same wire shape the other trigger entries use, plus `sample`. */
   catalog(): Array<Record<string, unknown>> {
     return [...this.registry.values()].map((trigger) =>
@@ -175,11 +170,11 @@ export class SdkWebhookProvider {
     });
   }
 
-  /** Delete the subscription named by `registration`, resolving whether the app itself answered that it deleted it; throws {@link WebhookCredentialError} when retrying cannot help. */
+  /** Delete the subscription named by `registration`, resolving whether the app itself answered that it deleted it; throws {@link WebhookCredentialError} when only another key can, {@link WebhookAccountGoneError} when nothing can. */
   async disable(ctx: SdkWebhookContext & { registration?: WebhookRegistration }): Promise<boolean> {
     const trigger = this.require(ctx.type);
     if (ctx.auth === null && trigger.auth.type !== 'none') {
-      throw new WebhookCredentialError('no account is recorded for it');
+      throw new WebhookAccountGoneError('no account is recorded for it');
     }
     let last: NormalizedResponse | null = null;
     try {
@@ -199,7 +194,7 @@ export class SdkWebhookProvider {
       });
     } catch (err) {
       if (err instanceof ConnectionGoneError) {
-        throw new WebhookCredentialError('the connection it was registered with no longer exists', {
+        throw new WebhookAccountGoneError('the connection it was registered with no longer exists', {
           cause: err,
         });
       }
@@ -210,8 +205,9 @@ export class SdkWebhookProvider {
       }
       throw err;
     }
-    // A 404 an app's delete treats as already gone, or a delete its app never reports on, proves nothing.
-    return this.reportsFailedDelete(ctx.type) && answeredDeleted(last);
+    if (ctx.type === actions.linear.NEW_ISSUE_TYPE) return linearDeleted(last);
+    // A 404 an app's delete treats as already gone proves nothing: an app hides what a key may not see behind it too.
+    return answeredDeleted(last);
   }
 
   private require(type: string): WebhookTrigger<never, unknown> {
@@ -233,6 +229,25 @@ export class SdkWebhookProvider {
 
 function answeredDeleted(response: NormalizedResponse | null): boolean {
   return response !== null && response.status >= 200 && response.status < 300;
+}
+
+// Linear's delete swallows every failure, and GraphQL names one in the body of a 200, so its answer is read here.
+function linearDeleted(response: NormalizedResponse | null): boolean {
+  if (response === null) throw new Error('Linear did not answer the delete');
+  const { data, errors } = (response.data ?? {}) as LinearAnswer;
+  const kinds = (errors ?? []).map(({ extensions }) => `${extensions?.type} ${extensions?.code}`).join(', ');
+  const said = `Linear webhook delete failed: HTTP ${response.status} ${kinds}`.trimEnd();
+  if (rejectsCredential(response) || /authentication|forbidden/i.test(kinds)) {
+    throw new WebhookCredentialError(`the app rejected its credential: ${said}`);
+  }
+  if (/invalid.input|input_error/i.test(kinds)) return false;
+  if (kinds !== '' || !answeredDeleted(response)) throw new Error(said);
+  return data?.webhookDelete?.success === true;
+}
+
+interface LinearAnswer {
+  data?: { webhookDelete?: { success?: boolean } | null } | null;
+  errors?: Array<{ extensions?: { type?: string; code?: string } }>;
 }
 
 // A 403 that is a rate limit (GitHub answers both with it) passes, so a later retry can still succeed.
