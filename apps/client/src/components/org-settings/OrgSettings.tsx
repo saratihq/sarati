@@ -7,18 +7,20 @@ import ProviderKeysSettings from "@/components/ProviderKeysSettings";
 import { Button } from "@/components/ui/button";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { SettingsCard, SettingsSection } from "@/components/ui/settings-section";
+import { OrgAgents } from "./OrgAgents";
 import { OrgDangerZone } from "./OrgDangerZone";
 import { OrgHead } from "./OrgHead";
 import { OrgMembers } from "./OrgMembers";
 import { useOrgMembers } from "./useOrgMembers";
 
-/** Everything about `org`, the organization you're working in: its name, members, provider keys, environments and danger zone. */
+/** Everything about `org`, the organization you're working in: its name, members, agents, provider keys, environments and danger zone. */
 export function OrgSettings({ org, myUserId }: { org: OrgSummary; myUserId: string | null }) {
   const members = useOrgMembers(org.id);
   return (
     <>
       <OrgHead org={org} members={members.members} />
       <OrgMembers org={org} myUserId={myUserId} members={members} />
+      <OrgAgents org={org} myUserId={myUserId} />
       <ProviderKeysSettings org={org} id="provider-keys" />
       <SettingsSection id="environments" title="Environments">
         <SettingsCard>

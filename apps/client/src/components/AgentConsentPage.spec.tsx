@@ -29,6 +29,7 @@ const REQUEST: api.AgentRequest = {
   client_name: "Claude Code",
   redirect_host: "127.0.0.1",
   expires_at: "2026-12-22T12:30:00.000Z",
+  workspaces: [],
 };
 const BACK = "http://127.0.0.1:53123/callback?code=sac_x&state=s&iss=https%3A%2F%2Fsarati.example";
 
@@ -153,6 +154,101 @@ describe("AgentConsentPage: the request", () => {
   });
 });
 
+const ACME: api.AgentWorkspace = { id: "org-a", name: "Acme Studio", agents_paused: false };
+const QUIET: api.AgentWorkspace = { id: "org-q", name: "Quiet Co", agents_paused: true };
+const where = () => screen.findByRole("combobox", { name: "Where may it work?" });
+const tick = (name: string) => screen.getByRole("checkbox", { name });
+const offering = (...workspaces: api.AgentWorkspace[]) => readAgentRequest.mockResolvedValue({ ...REQUEST, workspaces });
+
+describe("AgentConsentPage: in a shared workspace", () => {
+  it("asks where it may work, your personal workspace first and chosen, with today's choices and approval there", async () => {
+    offering(ACME, QUIET);
+    const user = userEvent.setup();
+    render(<AgentConsentPage />);
+
+    expect(await where()).toHaveDisplayValue("Personal");
+    expect(within(await where()).getAllByRole("option").map((o) => o.textContent)).toEqual(["Personal", "Acme Studio", "Quiet Co"]);
+    expect(screen.getByRole("radiogroup", { name: "What may it do?" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByText("It acts as you in your personal workspace until you revoke it in Settings › Keys.")).toBeInTheDocument();
+    await user.click(approve());
+    expect(approveAgentRequest).toHaveBeenCalledWith("h1", ["workflow:read", "workflow:write", "run:dry"]);
+  });
+
+  it("offers three ticks there, only the first on, says who sees and can revoke it, and approves with the first's names in that workspace", async () => {
+    offering(ACME);
+    const user = userEvent.setup();
+    render(<AgentConsentPage />);
+
+    await user.selectOptions(await where(), "Acme Studio");
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    const group = screen.getByRole("group", { name: "What may it do there?" });
+    expect(within(group).getAllByRole("checkbox").map((box) => [box.getAttribute("value"), (box as HTMLInputElement).checked])).toEqual([
+      ["propose", true],
+      ["accounts", false],
+      ["run", false],
+    ]);
+    expect(tick("Use my accounts in dry runs")).toHaveAccessibleDescription(/your mail included/);
+    expect(screen.getByText("Everyone in Acme Studio sees its name and that it’s yours. You, an owner or an admin can revoke it.")).toBeInTheDocument();
+    await user.click(approve());
+
+    expect(approveAgentRequest).toHaveBeenCalledWith("h1", ["workflow:propose", "workflow:view", "run:preview"], "org-a");
+    expect(navigatedTo).toEqual([BACK]);
+  });
+
+  it("approves with each thing ticked, takes accounts away with proposing, and can't approve nothing", async () => {
+    offering(ACME);
+    const user = userEvent.setup();
+    render(<AgentConsentPage />);
+    await user.selectOptions(await where(), "Acme Studio");
+
+    await user.click(tick("Use my accounts in dry runs"));
+    await user.click(tick("Propose changes"));
+    expect(tick("Use my accounts in dry runs")).not.toBeChecked();
+    expect(tick("Use my accounts in dry runs")).toBeDisabled();
+    expect(approve()).toBeDisabled();
+
+    await user.click(tick("Propose changes"));
+    expect(tick("Use my accounts in dry runs")).not.toBeChecked();
+    await user.click(tick("Use my accounts in dry runs"));
+    await user.click(tick("Run published workflows"));
+    await user.click(approve());
+    expect(approveAgentRequest).toHaveBeenCalledWith(
+      "h1",
+      ["workflow:propose", "workflow:view", "run:preview", "connection:use", "connection:list", "workflow:call"],
+      "org-a",
+    );
+  });
+
+  it("lets none into a workspace whose agents are turned off, saying so, and still into another", async () => {
+    offering(ACME, QUIET);
+    const user = userEvent.setup();
+    render(<AgentConsentPage />);
+
+    await user.selectOptions(await where(), "Quiet Co");
+    expect(screen.getByRole("status")).toHaveTextContent("An owner or admin of Quiet Co has turned agents off there, so none can be let in.");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(approve()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+    await user.selectOptions(await where(), "Acme Studio");
+    expect(approve()).toBeEnabled();
+  });
+
+  it("shows the refusal of a workspace whose agents were turned off meanwhile, gone once another is chosen", async () => {
+    offering(ACME);
+    const refusal = "An owner or admin of Acme Studio has turned agents off there, so none can be let in.";
+    approveAgentRequest.mockRejectedValueOnce(new api.ApiError(refusal, 403, "agents_paused", { code: "agents_paused" }));
+    const user = userEvent.setup();
+    render(<AgentConsentPage />);
+
+    await user.selectOptions(await where(), "Acme Studio");
+    await user.click(approve());
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+    await user.selectOptions(await where(), "Personal");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
 describe("AgentConsentPage: confirming it's you", () => {
   const password = () => {
     vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
@@ -189,6 +285,31 @@ describe("AgentConsentPage: confirming it's you", () => {
     expect(screen.getByText("You confirmed it’s you. Press Approve to connect the agent.")).toBeInTheDocument();
     expect(approveAgentRequest).not.toHaveBeenCalled();
     expect(realLocation.search).toBe("?request=h1");
+  });
+});
+
+describe("AgentConsentPage: back from confirming it's you, in a shared workspace", () => {
+  it("has the workspace and the ticks it left with, waiting for Approve", async () => {
+    offering(ACME);
+    at("/oauth/authorize?request=h1&approve-agent=1&workspace=org-a&may=propose+run");
+    const user = userEvent.setup();
+    render(<AgentConsentPage />);
+
+    expect(await where()).toHaveDisplayValue("Acme Studio");
+    expect([tick("Propose changes"), tick("Use my accounts in dry runs"), tick("Run published workflows")].map((box) => (box as HTMLInputElement).checked)).toEqual([true, false, true]);
+    expect(approveAgentRequest).not.toHaveBeenCalled();
+    expect(realLocation.search).toBe("?request=h1");
+    await user.click(approve());
+    expect(approveAgentRequest).toHaveBeenCalledWith("h1", ["workflow:propose", "workflow:view", "run:preview", "workflow:call"], "org-a");
+  });
+
+  it("falls back to your personal workspace when the one it left with is no longer offered", async () => {
+    offering(QUIET);
+    at("/oauth/authorize?request=h1&approve-agent=1&workspace=org-a&may=nonsense");
+    render(<AgentConsentPage />);
+
+    expect(await where()).toHaveDisplayValue("Personal");
+    expect(screen.getByRole("radio", { name: /Build with an agent/ })).toBeChecked();
   });
 });
 

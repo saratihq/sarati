@@ -1185,6 +1185,16 @@ export interface AgentRequest {
   client_name: string | null;
   redirect_host: string;
   expires_at: string;
+  /** The shared workspaces you may let it work in instead of your personal one; none where that is closed. */
+  workspaces: AgentWorkspace[];
+}
+
+/** A shared workspace an agent works in, or may be let into. */
+export interface AgentWorkspace {
+  id: string;
+  name: string;
+  /** Whether an owner or admin of it has turned its agents off. */
+  agents_paused: boolean;
 }
 
 /** An agent a person connected by signing in, as Settings lists it. */
@@ -1193,20 +1203,42 @@ export interface ConnectedAgent {
   client_name: string | null;
   client_id: string;
   scopes: string[];
+  /** The shared workspace it works in, or null for your personal one. */
+  workspace: AgentWorkspace | null;
   created_at: string;
   last_used_at: string | null;
 }
 
-// An agent is approved for the personal workspace whichever is active, so a stale active one must not refuse it.
+/** An agent a member let work in a shared workspace, as every member sees it. */
+export interface WorkspaceAgent {
+  id: string;
+  name: string | null;
+  user_id: string;
+  user_name: string;
+  scopes: string[];
+  connected_at: string;
+  last_used_at: string | null;
+  can_revoke: boolean;
+}
+
+/** A shared workspace's agents: whether members may let one in at all, whether they are turned off, and each. */
+export interface WorkspaceAgents {
+  open: boolean;
+  paused: boolean;
+  agents: WorkspaceAgent[];
+}
+
+// Where an agent is let in is named by the approval, whichever workspace is active, so a stale active one must not refuse it.
 const ANY_WORKSPACE = { workspace: null };
 
 export async function readAgentRequest(handle: string): Promise<AgentRequest> {
   return request(`/oauth/requests/${encodeURIComponent(handle)}`, undefined, ANY_WORKSPACE);
 }
 
-/** Approves an agent's request with `scopes`, in your personal workspace: where to send the browser back to the agent. */
-export async function approveAgentRequest(handle: string, scopes: readonly string[]): Promise<{ redirect_to: string }> {
-  return request(`/oauth/requests/${encodeURIComponent(handle)}/approve`, { method: "POST", body: JSON.stringify({ scopes }) }, ANY_WORKSPACE);
+/** Approves an agent's request with `scopes`, in the shared workspace `workspaceId` or your personal one: where to send the browser back to the agent. */
+export async function approveAgentRequest(handle: string, scopes: readonly string[], workspaceId?: string): Promise<{ redirect_to: string }> {
+  const body = JSON.stringify({ scopes, workspace_id: workspaceId });
+  return request(`/oauth/requests/${encodeURIComponent(handle)}/approve`, { method: "POST", body }, ANY_WORKSPACE);
 }
 
 export async function denyAgentRequest(handle: string): Promise<{ redirect_to: string }> {
@@ -1219,6 +1251,19 @@ export async function listConnectedAgents(): Promise<{ connected_agents: Connect
 
 export async function disconnectAgent(agentId: string): Promise<void> {
   await request(`/connected-agents/${encodeURIComponent(agentId)}`, { method: "DELETE" });
+}
+
+export async function listWorkspaceAgents(orgId: string): Promise<WorkspaceAgents> {
+  return request(`/orgs/${encodeURIComponent(orgId)}/agents`);
+}
+
+/** Turns every agent of a shared workspace off, or on again. */
+export async function setWorkspaceAgentsPaused(orgId: string, paused: boolean): Promise<{ paused: boolean }> {
+  return request(`/orgs/${encodeURIComponent(orgId)}/agents`, { method: "PUT", body: JSON.stringify({ paused }) });
+}
+
+export async function revokeWorkspaceAgent(orgId: string, agentId: string): Promise<void> {
+  await request(`/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" });
 }
 
 /** Peek an invite (org + role) without consuming it — powers the join preview. */

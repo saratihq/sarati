@@ -21,6 +21,7 @@ const agent = (over: Partial<api.ConnectedAgent> = {}): api.ConnectedAgent => ({
   client_name: "Claude Code",
   client_id: "8b1f2d0e-0000-4000-8000-000000000001",
   scopes: ["workflow:read", "workflow:write", "run:dry"],
+  workspace: null,
   created_at: "2026-12-20T10:00:00.000Z",
   last_used_at: null,
   ...over,
@@ -50,6 +51,25 @@ describe("ConnectedAgentsSettings", () => {
       expect.stringContaining("CursorOnly call my workflow toolsconnected Dec 20, 2026 · last used Dec 21, 2026"),
       expect.stringContaining("agent.example"),
     ]);
+  });
+
+  it("says of one in a shared workspace where it works and what it does there, and when agents are turned off there", async () => {
+    const acme = { id: "org-a", name: "Acme Studio", agents_paused: false };
+    const scopes = ["workflow:view", "workflow:propose", "run:preview", "connection:list", "connection:use", "workflow:call"];
+    listConnectedAgents.mockResolvedValue({
+      connected_agents: [
+        agent({ workspace: acme, scopes }),
+        agent({ id: "g2", workspace: { ...acme, agents_paused: true }, scopes: ["workflow:call"] }),
+      ],
+    });
+    render(<ConnectedAgentsSettings />);
+
+    const rows = await within(section()).findAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Works in Acme Studio · Proposes changes · Uses your accounts in dry runs · Runs published workflows"),
+      expect.stringContaining("Works in Acme Studio, where agents are turned off now · Runs published workflows"),
+    ]);
+    expect(section()).toHaveTextContent("Each acts as you until you revoke it.");
   });
 
   it("says when there are none", async () => {

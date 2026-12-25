@@ -29,6 +29,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   transferOrgOwnership: vi.fn(),
   getLocalAuthStatus: vi.fn(),
   listPlatformKeys: vi.fn(),
+  listWorkspaceAgents: vi.fn(async () => ({ open: false, paused: false, agents: [] })),
 }));
 
 const P: api.OrgSummary = { id: "org-p", name: "Huzefa", is_personal: true, role: "owner" };

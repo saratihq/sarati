@@ -1,17 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Bot } from "lucide-react";
 import * as api from "@/api/client";
 import { AgentChoiceGroup } from "@/components/AgentChoiceGroup";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
+import { ChoiceCard } from "@/components/ChoiceCard";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { InlineError } from "@/components/ui/inline-error";
+import { SETTINGS_INPUT } from "@/components/ui/settings-section";
 import { CHOICE_SCOPES, isAgentChoice, type AgentChoice } from "@/lib/mcpConnect";
 import { resumeHref, takeResumeFlag, takeResumeParam } from "@/lib/resumeFlag";
+import { canTick, FIRST_TICKS, keptTicks, TEAM_TICKS, teamScopes, TICKS, ticksFrom, toggled, type TeamTick } from "@/lib/teamAgent";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 /** The flag a confirm-it's-you round trip comes back with, to approve with the choice it carries. */
@@ -101,6 +104,8 @@ function AgentCard({ request }: { request: api.AgentRequest }) {
 
 interface Kept {
   choice?: AgentChoice;
+  workspace?: string;
+  ticks?: TeamTick[];
   confirmed: boolean;
 }
 
@@ -108,7 +113,72 @@ interface Kept {
 function takeKept(): Kept {
   const confirmed = takeResumeFlag(APPROVE_FLAG);
   const choice = takeResumeParam("choice");
-  return { choice: isAgentChoice(choice) ? choice : undefined, confirmed };
+  const workspace = takeResumeParam("workspace") ?? undefined;
+  return { choice: isAgentChoice(choice) ? choice : undefined, workspace, ticks: ticksFrom(takeResumeParam("may")), confirmed };
+}
+
+function Labelled({ heading, title, children }: { heading: string; title: string; children: ReactNode }) {
+  return (
+    <>
+      <h2 id={heading} className="text-xs font-medium m-0 mb-2" style={INK}>
+        {title}
+      </h2>
+      {children}
+    </>
+  );
+}
+
+/** What an agent may do in a shared workspace, each its own tick. */
+function TeamTicks({ ticked, onToggle, held }: { ticked: readonly TeamTick[]; onToggle: (tick: TeamTick) => void; held: boolean }) {
+  const heading = useId();
+  return (
+    <Labelled heading={heading} title="What may it do there?">
+      <div role="group" aria-labelledby={heading} className="grid gap-1.5">
+        {TICKS.map((tick) => (
+          <ChoiceCard
+            key={tick}
+            type="checkbox"
+            name="may"
+            value={tick}
+            checked={ticked.includes(tick)}
+            title={TEAM_TICKS[tick].title}
+            held={held || !canTick(tick, ticked)}
+            onChange={() => onToggle(tick)}
+          >
+            {TEAM_TICKS[tick].line}
+          </ChoiceCard>
+        ))}
+      </div>
+    </Labelled>
+  );
+}
+
+/** Where an agent may work: your personal workspace, or a shared one of yours. */
+function WorkspacePicker({
+  workspaces,
+  value,
+  onPick,
+}: {
+  workspaces: readonly api.AgentWorkspace[];
+  value: string;
+  onPick: (id: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="mb-5">
+      <label htmlFor={id} className="block text-xs font-medium mb-2" style={INK}>
+        Where may it work?
+      </label>
+      <select id={id} value={value} onChange={(e) => onPick(e.target.value)} className={`${SETTINGS_INPUT} cursor-pointer`}>
+        <option value="">Personal</option>
+        {workspaces.map((w) => (
+          <option key={w.id} value={w.id}>
+            {w.name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
 function useConsentLoad(handle: string | null, problem: string | null) {
@@ -145,11 +215,15 @@ function Consent({
   onEnded: () => void;
 }) {
   const [choice, setChoice] = useState<AgentChoice>(kept.choice ?? "build");
+  const [workspaceId, setWorkspaceId] = useState(kept.workspace ?? "");
+  const [ticked, setTicked] = useState<readonly TeamTick[]>(kept.ticks ?? FIRST_TICKS);
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [reverifying, setReverifying] = useState(false);
   const [note, setNote] = useState(kept.confirmed);
   const choiceHeading = useId();
+  const shared = request.workspaces.find((w) => w.id === workspaceId) ?? null;
+  const cannotApprove = shared !== null && (shared.agents_paused || ticked.length === 0);
 
   const answer = async (approved: boolean) => {
     setBusy(approved ? "approve" : "deny");
@@ -157,7 +231,9 @@ function Consent({
     setNote(false);
     try {
       const { redirect_to } = approved
-        ? await api.approveAgentRequest(handle, CHOICE_SCOPES[choice])
+        ? await (shared
+            ? api.approveAgentRequest(handle, teamScopes(ticked), shared.id)
+            : api.approveAgentRequest(handle, CHOICE_SCOPES[choice]))
         : await api.denyAgentRequest(handle);
       onLeave(approved);
       window.location.assign(redirect_to);
@@ -177,10 +253,29 @@ function Consent({
       <AuthHeading title={HEADLINE} subtitle={SUBTITLE} />
       <AgentCard request={request} />
       <fieldset disabled={busy !== null} className="border-none p-0 m-0 min-w-0">
-        <h2 id={choiceHeading} className="text-xs font-medium m-0 mb-2" style={INK}>
-          What may it do?
-        </h2>
-        <AgentChoiceGroup labelledBy={choiceHeading} choice={choice} onChoose={setChoice} held={busy !== null} />
+        {request.workspaces.length > 0 && (
+          <WorkspacePicker
+            workspaces={request.workspaces}
+            value={shared?.id ?? ""}
+            onPick={(id) => {
+              setWorkspaceId(id);
+              setProblem(null);
+            }}
+          />
+        )}
+        {shared === null && (
+          <Labelled heading={choiceHeading} title="What may it do?">
+            <AgentChoiceGroup labelledBy={choiceHeading} choice={choice} onChoose={setChoice} held={busy !== null} />
+          </Labelled>
+        )}
+        {shared?.agents_paused && (
+          <p role="status" className="text-xs m-0" style={MUTED}>
+            An owner or admin of {shared.name} has turned agents off there, so none can be let in.
+          </p>
+        )}
+        {shared && !shared.agents_paused && (
+          <TeamTicks ticked={ticked} onToggle={(tick) => setTicked((now) => toggled(now, tick))} held={busy !== null} />
+        )}
       </fieldset>
       {note && (
         <p role="status" className="text-xs m-0 mt-4" style={MUTED}>
@@ -193,7 +288,7 @@ function Consent({
         </p>
       )}
       <div className="flex flex-col gap-2 mt-5">
-        <Button variant="ai" className="w-full" pending={busy === "approve"} onClick={() => void answer(true)}>
+        <Button variant="ai" className="w-full" pending={busy === "approve"} disabled={cannotApprove} onClick={() => void answer(true)}>
           {busy === "approve" ? "Approving…" : "Approve"}
         </Button>
         <Button variant="ghost" className="w-full" pending={busy === "deny"} disabled={busy === "approve"} onClick={() => void answer(false)}>
@@ -201,12 +296,14 @@ function Consent({
         </Button>
       </div>
       <p className="text-[11px] leading-4 text-center m-0 mt-4" style={MUTED}>
-        It acts as you in your personal workspace until you revoke it in Settings › Keys.
+        {shared
+          ? `Everyone in ${shared.name} sees its name and that it’s yours. You, an owner or an admin can revoke it.`
+          : "It acts as you in your personal workspace until you revoke it in Settings › Keys."}
       </p>
       <ReverifyDialog
         open={reverifying}
         why={WHY_REVERIFY}
-        returnTo={resumeHref(here, APPROVE_FLAG, { choice })}
+        returnTo={resumeHref(here, APPROVE_FLAG, shared ? { workspace: shared.id, may: keptTicks(ticked) } : { choice })}
         back={{ to: here, label: "Back to the agent’s request" }}
         onConfirmed={() => {
           setReverifying(false);
@@ -218,7 +315,7 @@ function Consent({
   );
 }
 
-/** Where a person answers an agent asking to connect to Sarati's MCP endpoint: what it may do in their personal workspace, then Approve or Deny. */
+/** Where a person answers an agent asking to connect to Sarati's MCP endpoint: where it may work, what it may do there, then Approve or Deny. */
 export default function AgentConsentPage() {
   const params = useSearchParams();
   const handle = params.get("request");

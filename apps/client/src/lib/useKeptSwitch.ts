@@ -4,8 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 
 const said = (e: unknown, otherwise: string): string => (e instanceof Error ? e.message : otherwise);
 
-/** A switch the service keeps: `load` reads it and `save` moves it, both held stable by the caller. A press shows at once, and goes back with why in `failed` when it couldn't be saved. */
-export function useKeptSwitch<T extends { on: boolean }>(load: () => Promise<T>, save: (on: boolean) => Promise<T>) {
+/** A switch the service keeps: `load` reads it, with what is kept beside it, and `save` moves it, answering with what changed; `load` is held stable by the caller. A press shows at once, and goes back with why in `failed` when it couldn't be saved. */
+export function useKeptSwitch<T extends { on: boolean }>(load: () => Promise<T>, save: (on: boolean) => Promise<Pick<T, "on"> & Partial<T>>) {
   const [kept, setKept] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [wanted, setWanted] = useState<boolean | null>(null);
@@ -30,7 +30,8 @@ export function useKeptSwitch<T extends { on: boolean }>(load: () => Promise<T>,
     setWanted(on);
     setFailed(null);
     try {
-      setKept(await save(on));
+      const saved = await save(on);
+      setKept((before) => before && { ...before, ...saved });
     } catch (e) {
       setFailed(said(e, "Try again."));
     } finally {

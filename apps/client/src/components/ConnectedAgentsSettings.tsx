@@ -13,9 +13,14 @@ import { agentName } from "@/lib/agentName";
 import { scopeLabel } from "@/lib/apiKeyScopes";
 import { formatDate } from "@/lib/format";
 import { CHOICE_TITLE, choiceOf } from "@/lib/mcpConnect";
+import { teamAgentDoes } from "@/lib/teamAgent";
 import { toast } from "@/lib/toast";
 
-const mayDo = (scopes: readonly string[]): string => {
+const mayDo = ({ scopes, workspace }: ConnectedAgent): string => {
+  if (workspace) {
+    const where = `Works in ${workspace.name}${workspace.agents_paused ? ", where agents are turned off now" : ""}`;
+    return [where, ...teamAgentDoes(scopes, "your")].join(" · ");
+  }
   const choice = choiceOf(scopes);
   return choice ? CHOICE_TITLE[choice] : scopes.map(scopeLabel).join(" · ");
 };
@@ -39,7 +44,7 @@ function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (
             label={agentName(agent)}
             detail={
               <>
-                <span className="block text-[11px]">{mayDo(agent.scopes)}</span>
+                <span className="block text-[11px]">{mayDo(agent)}</span>
                 <span className="block text-[11px] mt-0.5">
                   connected {formatDate(agent.created_at)} ·{" "}
                   {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : "never used"}
@@ -91,7 +96,7 @@ export default function ConnectedAgentsSettings() {
     <SettingsSection
       id="connected-agents"
       title="Connected agents"
-      description="Agents you approved when they signed in. Each acts as you, in your personal workspace, until you revoke it."
+      description="Agents you approved when they signed in. Each acts as you until you revoke it."
     >
       <RetryRegion error={error} onRetry={load}>
         {agents === null ? <SettingsSkeleton label="Loading your connected agents" /> : <AgentList agents={agents} onRevoke={setConfirmRevoke} />}
