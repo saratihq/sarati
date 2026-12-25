@@ -12,6 +12,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getRun: vi.fn(),
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
+  getLoopRounds: vi.fn(() => Promise.resolve({ rounds: null, words: {} })),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -565,7 +566,7 @@ describe("WorkflowRunsPage", () => {
   describe("what a step returned", () => {
     const steps: api.RunStepInfo[] = [
       { step_key: "list", node_id: "list", name: "List the orders", status: "completed", has_output: true },
-      { step_key: "loop#1/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
+      { step_key: "late#error/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
       { step_key: "hold", node_id: "hold", name: null, status: "completed", has_output: false },
     ];
     const returned = (output: unknown, over: Partial<api.StepOutput> = {}): api.StepOutput => ({
@@ -597,7 +598,7 @@ describe("WorkflowRunsPage", () => {
 
       await user.click(outputButton("Ship it"));
       expect((await screen.findByRole("region", { name: "Output of Ship it" })).textContent).toBe('{\n  "order": 2\n}');
-      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "loop#1/ship"]]);
+      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "late#error/ship"]]);
       expect(outputButton("Ship it")).toHaveAttribute("aria-expanded", "true");
       expect(outputButton("List the orders")).toHaveAttribute("aria-expanded", "false");
 
