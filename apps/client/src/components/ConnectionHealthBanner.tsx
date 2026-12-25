@@ -26,7 +26,7 @@ async function chosenBroken(nodes: Nodes): Promise<Connection[]> {
   return connections.filter((c) => chosen.has(c.id) && inactive(c));
 }
 
-// A step the run-as rule finds no active account for runs as your only one once it is reconnected; `?app=` matches as the rule does.
+// A step the run-as rule finds no active account for runs as your only one once that works again; `?app=` matches as the rule does.
 async function onlyAccountBroken(nodes: Nodes): Promise<Connection[]> {
   const { steps } = await api.runAsAccounts({ nodes });
   const unserved = steps.filter((s) => s.state === "none");
@@ -65,8 +65,8 @@ export default function ConnectionHealthBanner({ nodes }: { nodes: Nodes | null 
   const names = [...new Set(broken.map((c) => c.display_name || appDisplayName(c.provider)))];
   const text =
     names.length === 1
-      ? `The ${names[0]} connection needs reconnecting`
-      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} connections need reconnecting`;
+      ? `The ${names[0]} connection needs attention`
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} connections need attention`;
   const reasons = broken
     .map((c) => c.status_reason)
     .filter((r): r is string => typeof r === "string" && r.length > 0);

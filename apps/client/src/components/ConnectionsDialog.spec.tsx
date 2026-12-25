@@ -178,7 +178,6 @@ describe("ConnectionsDialog: accounts of one app", () => {
 
 describe("ConnectionsDialog: a pasted key", () => {
   const HUBSPOT: byo.ByoApp = { slug: "hubspot", name: "HubSpot", scheme: { type: "custom" } };
-  const REFUSED = "The app refuses this key — connect again with a new one.";
   const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
   const row = (more: Partial<api.Connection>): api.Connection => ({
     id: "c1",
@@ -281,75 +280,12 @@ describe("ConnectionsDialog: a pasted key", () => {
       { kind: "success", title: "Sales is working", description: "Authorized against another workspace." },
     ]);
   });
-
-  it("is entered anew by Reconnect, under its name, and the old connection goes", async () => {
-    const user = await open(row({ status: "failed", status_reason: REFUSED }));
-    expect(screen.getByText(REFUSED)).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
-    expect(screen.getByText("Reconnect HubSpot")).toBeVisible();
-    expect(screen.getByTestId("byo-token")).toHaveFocus();
-
-    vi.mocked(api.createTokenConnection).mockImplementation(async () => {
-      const { connections } = await api.listConnections();
-      vi.mocked(api.listConnections).mockResolvedValue({ connections: [...connections, { ...row({}), id: "c2" }] });
-      return { id: "c2" } as never;
-    });
-    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
-    await user.type(screen.getByTestId("byo-token"), "made-up-key");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "hubspot", display_name: "Sales" }));
-    expect(api.testConnection).toHaveBeenCalledWith("c2");
-    expect(vi.mocked(envApi.deleteConnection).mock.calls).toEqual([["c1"]]);
-  });
-
-  it("stays when another app is picked instead, and Reconnect opens its form again", async () => {
-    const user = await open(row({ status: "failed", status_reason: REFUSED }));
-    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
-    await user.click(screen.getByRole("button", { name: "All apps" }));
-    await user.click(screen.getByTestId("byo-app-github"));
-    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c3" } as never);
-    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
-    await user.type(screen.getByTestId("byo-token"), "made-up-key");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "github", display_name: undefined }));
-    expect(envApi.deleteConnection).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
-    expect(screen.getByText("Reconnect HubSpot")).toBeVisible();
-  });
-
-  it("stays when its app takes no pasted key here and a key is saved for another", async () => {
-    const user = await open(row({ provider: "no-longer-listed", status: "failed", status_reason: REFUSED }));
-    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
-    await user.click(screen.getByTestId("byo-app-github"));
-    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c5" } as never);
-    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
-    await user.type(screen.getByTestId("byo-token"), "made-up-key");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "github", display_name: undefined }));
-    expect(envApi.deleteConnection).not.toHaveBeenCalled();
-  });
-
-  it("stays when Reconnect is left for one-click connect and a key is saved for the same app later", async () => {
-    const user = await open(row({ status: "failed", status_reason: REFUSED }));
-    await user.click(screen.getByRole("button", { name: "Reconnect Sales" }));
-    await user.click(screen.getByRole("button", { name: "All apps" }));
-    await user.click(screen.getByRole("button", { name: "Back to one-click connect" }));
-    await user.click(screen.getByRole("button", { name: "Use your own credentials →" }));
-    await user.click(screen.getByTestId("byo-app-hubspot"));
-    vi.mocked(api.createTokenConnection).mockResolvedValue({ id: "c4" } as never);
-    vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
-    await user.type(screen.getByTestId("byo-token"), "made-up-key");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-    expect(api.createTokenConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: "hubspot", display_name: undefined }));
-    expect(envApi.deleteConnection).not.toHaveBeenCalled();
-  });
 });
 
 describe("ConnectionsDialog: several tries in one form", () => {
   const AIRTABLE: byo.ByoApp = { slug: "airtable", name: "Airtable", scheme: { type: "custom" } };
   const ASANA: byo.ByoApp = { slug: "asana", name: "Asana", scheme: { type: "oauth2", scopes: [] } };
-  const REFUSED = "The app refuses this key — connect again with a new one.";
+  const REFUSED = "The app refuses this key — replace it with a new one.";
   const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
   const NOT_ASKED = "We can't check this key. The first run will show whether it works.";
   const DOESNT_WORK = ["Airtable is saved, but doesn't work", `${REFUSED} It takes this one's place.`];
@@ -696,9 +632,9 @@ describe("ConnectionsDialog: several tries in one form", () => {
       await waitFor(() => expect(toasts()).toEqual(["Disconnected Airtable"]));
     });
 
-    it("goes when its Reconnect opens, so that it covers nothing there", async () => {
+    it("goes when its form for a new key opens, so that it covers nothing there", async () => {
       const { user } = await failing();
-      await user.click(screen.getByRole("button", { name: "Reconnect Airtable" }));
+      await user.click(screen.getByRole("button", { name: "Replace key of Airtable" }));
       expect(toasts()).toEqual([]);
     });
   });
@@ -707,10 +643,17 @@ describe("ConnectionsDialog: several tries in one form", () => {
 describe("ConnectionsDialog: Reconnect", () => {
   const HUBSPOT: byo.ByoApp = { slug: "hubspot", name: "HubSpot", scheme: { type: "custom" } };
   const ASANA: byo.ByoApp = { slug: "asana", name: "Asana", scheme: { type: "oauth2", scopes: [] } };
-  const REFUSED = "The app refuses this key — connect again with a new one.";
+  const REFUSED = "The app refuses this key — replace it with a new one.";
   const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
   const BOTH = "It works again, so it wasn't removed. You now have both: remove the one you don't need.";
   const STAYS = "The old connection is still there. ";
+  const OWN = {
+    client_id: "my-own-app",
+    auth_url: "https://asana.example.com/authorize",
+    token_url: "https://asana.example.com/token",
+    scopes: ["tasks:read", "tasks:write"],
+    use_pkce: false,
+  };
   let list: api.Connection[];
 
   beforeEach(() => {
@@ -735,7 +678,8 @@ describe("ConnectionsDialog: Reconnect", () => {
   });
 
   async function reconnect(old: Partial<api.Connection>) {
-    list = [{ id: "old", provider: "hubspot", display_name: "Sales", auth_type: "token", status: "failed", ...old }];
+    const throughOwnApp = old.auth_type ? {} : { oauth_client: OWN };
+    list = [{ id: "old", provider: "asana", display_name: "Sales", auth_type: "oauth2", status: "failed", ...throughOwnApp, ...old }];
     const user = userEvent.setup();
     const view = render(<ConnectionsDialog open onClose={vi.fn()} />);
     // The dialog fades in, and nothing in it is visible until its first frame.
@@ -747,11 +691,10 @@ describe("ConnectionsDialog: Reconnect", () => {
   it("says of a key nobody can ask about that it is saved, and why the old one stays", async () => {
     vi.mocked(api.testConnection).mockResolvedValue({ ok: false, unchecked: true, status: "active", detail: "We can't check this key." });
     vi.mocked(envApi.deleteConnection).mockRejectedValueOnce(new envApi.ConnectionInUseError("in use", [{ environment: "production" }] as never));
-    const { user } = await reconnect({ checkable: false });
-    expect(screen.getByText("Once the new one is saved, it takes the place of “Sales”.")).toBeVisible();
+    const { user } = await reconnect({});
     await save(user);
     expect(said()).toEqual([
-      "HubSpot is saved as Sales",
+      "Asana is saved as Sales",
       `We can't check this key. ${STAYS}production still uses it. Steps there fail until you assign the new one under Integrations → Environments.`,
     ]);
   });
@@ -760,6 +703,8 @@ describe("ConnectionsDialog: Reconnect", () => {
   const oldWorks = () => (list = list.map((c) => (c.id === "old" ? { ...c, status: "active" } : c)));
 
   const save = async (user: ReturnType<typeof userEvent.setup>, key = "made-up-key") => {
+    const token = screen.queryByRole("button", { name: "Paste a token instead" });
+    if (token) await user.click(token);
     await user.type(screen.getByTestId("byo-token"), key);
     await user.click(screen.getByRole("button", { name: "Connect" }));
   };
@@ -780,12 +725,12 @@ describe("ConnectionsDialog: Reconnect", () => {
       old: { display_name: null, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() },
       called: "the connection added 3h ago",
     },
-  ])("names the connection a new key takes the place of by $what", async ({ old, called }) => {
+  ])("names the connection a new one takes the place of by $what", async ({ old, called }) => {
     await reconnect(old);
     expect(screen.getByText(`Once the new one works, it takes the place of ${called}.`)).toBeVisible();
   });
 
-  it("says a new key is added beside one that a Test finds working while the form is open, and keeps both", async () => {
+  it("says a new one is added beside one that a Test finds working while the form is open, and keeps both", async () => {
     const { user } = await reconnect({});
     oldWorks();
     await user.click(screen.getByRole("button", { name: "Test Sales" }));
@@ -794,7 +739,7 @@ describe("ConnectionsDialog: Reconnect", () => {
 
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual(["Connected HubSpot as Sales", STAYS + BOTH]);
+    expect(said()).toEqual(["Connected Asana as Sales", STAYS + BOTH]);
     expect(toasts()).toEqual([]);
   });
 
@@ -804,17 +749,17 @@ describe("ConnectionsDialog: Reconnect", () => {
     await save(user, "a-typo");
     expect(screen.getByRole("alert")).toHaveTextContent(`${REFUSED} Nothing changed: “Sales” is still there.`);
     expect(ids()).toEqual(["old"]);
-    expect(said()[0]).toBe("HubSpot isn't reconnected");
-    expect(screen.getByText("Reconnect HubSpot")).toBeVisible();
+    expect(said()[0]).toBe("Asana isn't reconnected");
+    expect(screen.getByText("Reconnect Asana")).toBeVisible();
 
     await user.clear(screen.getByTestId("byo-token"));
     await save(user);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(ids()).toEqual(["new"]);
-    expect(said()).toEqual(["Connected HubSpot as Sales"]);
+    expect(said()).toEqual(["Connected Asana as Sales"]);
     expect(toasts()).toEqual([]);
     // What is saved next stands for itself.
-    expect(screen.getByText("Connect HubSpot")).toBeVisible();
+    expect(screen.getByText("Connect Asana")).toBeVisible();
   });
 
   it("says so where a refused key can't be taken back, and still keeps the old one", async () => {
@@ -823,7 +768,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     vi.mocked(envApi.deleteConnection).mockRejectedValue(new Error("offline"));
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual(["HubSpot is saved, but doesn't work", REFUSED]);
+    expect(said()).toEqual(["Asana is saved, but doesn't work", REFUSED]);
   });
 
   it("says a key was refused though the dialog is closed by then", async () => {
@@ -836,7 +781,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     await act(async () => answer.resolve({ ok: false, status: "failed", detail: REFUSED }));
     await waitFor(() =>
       expect(toasts()).toEqual([
-        ["error", "HubSpot isn't reconnected", `${REFUSED} Nothing changed: “Sales” is still there.`],
+        ["error", "Asana isn't reconnected", `${REFUSED} Nothing changed: “Sales” is still there.`],
       ]),
     );
     expect(ids()).toEqual(["old"]);
@@ -854,7 +799,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     vi.mocked(api.testConnection).mockImplementation(check);
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual(["HubSpot is saved", `${why} The old connection stays until you remove it.`]);
+    expect(said()).toEqual(["Asana is saved", `${why} The old connection stays until you remove it.`]);
   });
 
   const inUse = (...slots: string[]) =>
@@ -880,9 +825,9 @@ describe("ConnectionsDialog: Reconnect", () => {
     vi.mocked(envApi.deleteConnection).mockRejectedValue(refuses);
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual(["Connected HubSpot as Sales", STAYS + why]);
+    expect(said()).toEqual(["Connected Asana as Sales", STAYS + why]);
     // What is saved next stands for itself.
-    expect(screen.getByText("Connect HubSpot")).toBeVisible();
+    expect(screen.getByText("Connect Asana")).toBeVisible();
   });
 
   it("names the workspace of environments of one name before it removes a connection they use", async () => {
@@ -920,7 +865,7 @@ describe("ConnectionsDialog: Reconnect", () => {
       oldBecomes(then as Partial<api.Connection> | null);
       await save(user);
       expect(ids()).toEqual(left);
-      expect(said()).toEqual(["Connected HubSpot as Sales", ...(text ? [STAYS + text] : [])]);
+      expect(said()).toEqual(["Connected Asana as Sales", ...(text ? [STAYS + text] : [])]);
       expect(vi.mocked(api.testConnection).mock.calls.filter(([id]) => id === "old")).toHaveLength(1);
     });
   });
@@ -933,7 +878,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     });
     await save(user);
     expect(envApi.deleteConnection).not.toHaveBeenCalled();
-    expect(said()).toEqual(["Connected HubSpot as Sales"]);
+    expect(said()).toEqual(["Connected Asana as Sales"]);
   });
 
   it("leaves the new one the name entered for it, or none", async () => {
@@ -944,14 +889,6 @@ describe("ConnectionsDialog: Reconnect", () => {
   });
 
   const NEW = { id: "new", provider: "asana", display_name: null, auth_type: "oauth2", status: "active" } as const;
-  const OWN = {
-    client_id: "my-own-app",
-    auth_url: "https://asana.example.com/authorize",
-    token_url: "https://asana.example.com/token",
-    scopes: ["tasks:read", "tasks:write"],
-    use_pkce: false,
-  };
-
   describe("of a sign-in, through the app it was made with", () => {
     const own = { provider: "asana", auth_type: "oauth2", oauth_client: OWN } as const;
 
@@ -1029,11 +966,6 @@ describe("ConnectionsDialog: Reconnect", () => {
       vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [] } as never);
       vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: false } as never);
       await reconnect({ ...own, oauth_client: undefined });
-      expect(screen.getByTestId("byo-token")).toBeVisible();
-    });
-
-    it("asks for a new token where one was pasted, though the operator has an app", async () => {
-      await reconnect({ provider: "asana" });
       expect(screen.getByTestId("byo-token")).toBeVisible();
     });
   });

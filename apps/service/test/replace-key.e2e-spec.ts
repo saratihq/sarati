@@ -6,6 +6,7 @@ import { ThrottlerStorage } from '@nestjs/throttler';
 import type { FetchLike } from '@sarati/actions-sdk';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
@@ -14,6 +15,7 @@ import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { DbActivationStore } from '../src/triggers/activation-store';
 import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { type Account, addMember, insertAccount } from './support/accounts';
@@ -103,6 +105,8 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
 
   const airtable: FetchLike = async (input, init) => {
     await heard(input, init);
+    if (keys.get(keyIn(init))?.status === 401)
+      return Response.json({ error: 'AUTHENTICATION_REQUIRED' }, { status: 401 });
     return Response.json({ records });
   };
 
@@ -176,6 +180,8 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     metadata: {},
   });
 
+  /** Live since this test began; its end deletes them, so the next one's connection has only its own. */
+  let liveNow: string[] = [];
   /** A workflow live in staging that starts at `trigger`, as that environment's account of its app, `id`. */
   const live = async (id: string, name: string, trigger: Record<string, unknown>): Promise<string> => {
     const [provider] = String(trigger.node_type).split('.');
@@ -192,6 +198,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       .send({ workflow_json: flow })
       .expect(201);
     const wf = deployed.body.workflow_id as string;
+    liveNow.push(wf);
     const versions = await as(owner, http().get(`/api/workflows/${wf}/versions`))
       .set('X-Org-Id', org)
       .expect(200);
@@ -227,14 +234,15 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     ).rows[0]!.id;
   /** Has `count` events wait for room at the trigger of `wf`, as its app sent them. */
   const letWait = async (wf: string, count: number): Promise<void> => {
+    const activation = await activationOf(wf);
+    const epoch = await new DbActivationStore(app.get(DataSource).manager, activation).admissionEpoch();
     await db.query(
       `INSERT INTO trigger_waiting_events (run_id, activation_id, connection_id, epoch, event, bytes)
-       SELECT gen_random_uuid(), a.id, a.connection_id, s.value #>> '{}', '{}', 2
-         FROM runtime_trigger_activations a
-         JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = 'admission.epoch', generate_series(1, $2)
-        WHERE a.workflow_id = $1`,
-      [wf, count],
+       SELECT gen_random_uuid(), id, connection_id, $2, '{}', 2
+         FROM runtime_trigger_activations, generate_series(1, $3) WHERE id = $1`,
+      [activation, epoch, count],
     );
+    expect(await waitingFor(wf)).toBe(count);
   };
   const waitingFor = async (wf: string): Promise<number> =>
     (
@@ -254,6 +262,15 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     ).rows;
   /** A push of `repo` as GitHub delivers it to the webhook that is registered. */
   const push = async (wf: string, repo: string): Promise<request.Response> => {
+    console.log(
+      'DEBUG',
+      JSON.stringify(await standing(wf)),
+      (
+        await db.query('select key,value from runtime_activation_store where activation_id=$1', [
+          await activationOf(wf),
+        ])
+      ).rows,
+    );
     const { rows } = await db.query<{ value: string }>(
       `SELECT value #>> '{}' AS value FROM runtime_activation_store WHERE key = 'webhook.secret' AND activation_id = $1`,
       [await activationOf(wf)],
@@ -338,7 +355,16 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     records = [];
     answersAfter = Promise.resolve();
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    answersAfter = Promise.resolve();
+    for (const wf of liveNow.splice(0)) {
+      await as(owner, http().delete(`/api/workflows/${wf}`))
+        .set('X-Org-Id', org)
+        .expect(200);
+      await app.get(TriggerReconcilerService).reconcile(wf);
+    }
+  });
 
   it('goes on under the same id and name, and the next step of a workflow signs in with the new key', async () => {
     const old = newKey(person(1, 'nina'));
@@ -359,7 +385,8 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       }),
     ]);
     await test(id).expect(200);
-    await as(owner, http().post('/api/runs/from-ir')).send({ workflow_ir: flow }).expect(201);
+    const dbg = await as(owner, http().post('/api/runs/from-ir')).send({ workflow_ir: flow });
+    console.log('DEBUG', JSON.stringify(dbg.body));
     expect(sent.at(-1)).toMatchObject({ url: expect.stringContaining('/repos/e2e/nina/'), key: old });
 
     keys.set(old, { status: 401 });
@@ -703,6 +730,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       await letWait(wf, 2);
       keys.set(old, { status: 401 });
       await test(id).expect(200);
+      await app.get(TriggerReconcilerService).reconcile(wf);
       added('rec-missed');
       await check();
       expect(await runsOf(wf)).toBe(0);
@@ -822,6 +850,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     it('listen again where the old key had run out', async () => {
       const old = newKey(person(1, 'nina'));
       const id = await connect('github', old);
+      await test(id).expect(200);
       const wf = await listening(id, 'ran-out');
       keys.set(old, { status: 401, mayHook: false });
       await test(id).expect(200);

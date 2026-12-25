@@ -46,6 +46,13 @@ export interface ConnectionReference {
   workflows_affected: number;
 }
 
+/** What uses a connection: each environment with its live workflows that have a step or trigger of its app. */
+export interface ConnectionUse {
+  references: Array<ConnectionReference & { workflows: Array<{ id: string; name: string }> }>;
+  /** How many more there are, in workspaces this person can't open. */
+  unlisted: number;
+}
+
 /** A connection delete 409 — carries the referencing env slots so the caller can warn and retry with force. */
 export class ConnectionInUseError extends ApiError {
   readonly references: ConnectionReference[];
@@ -176,6 +183,11 @@ export async function emptySlot(environmentId: string, app: string): Promise<voi
   await request(`/environments/${encodeURIComponent(environmentId)}/slots/${encodeURIComponent(app)}`, {
     method: "DELETE",
   });
+}
+
+/** The environments and workflows that run as a connection — GET /connections/:id/references. */
+export async function connectionUse(connectionId: string): Promise<ConnectionUse> {
+  return request(`/connections/${encodeURIComponent(connectionId)}/references`);
 }
 
 /** Delete a pool connection, one already gone counting as deleted; throws ConnectionInUseError when env slots reference it — pass force to override. */

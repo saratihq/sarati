@@ -33,8 +33,8 @@ it("says how many apps its icons leave out, not how many accounts", async () => 
 });
 
 it.each<[string, api.Connection["status"][], RegExp]>([
-  ["one", ["expired"], /3 accounts connected · 1 needs reconnectingManage$/],
-  ["several", ["expired", "failed", "active"], /3 accounts connected · 2 need reconnectingManage$/],
+  ["one", ["expired"], /3 accounts connected · 1 needs attentionManage$/],
+  ["several", ["expired", "failed", "active"], /3 accounts connected · 2 need attentionManage$/],
 ])("says that %s of them no longer works", async (_, status, line) => {
   expect(await manage(["airtable", "gmail", "slack"], status)).toHaveTextContent(line);
 });

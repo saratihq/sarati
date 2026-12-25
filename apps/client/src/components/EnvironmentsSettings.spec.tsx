@@ -299,7 +299,7 @@ describe("EnvironmentsSettings assign picker", () => {
 
     await userEvent.click(within(picker).getByRole("button", { name: /Dec 22, 2026/ }));
     const warned = screen.getByRole("dialog", { name: "Assign to qa?" });
-    expect(warned).toHaveTextContent("in qa. The app refuses this key, so qa's Airtable steps will fail until it's reconnected.");
+    expect(warned).toHaveTextContent("in qa. The app refuses this key, so qa's Airtable steps will fail until it works again.");
     expect(within(warned).getByRole("button", { name: "Assign" })).toBeEnabled();
     await userEvent.click(within(warned).getByRole("button", { name: "Cancel" }));
 

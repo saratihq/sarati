@@ -55,7 +55,7 @@ describe("ConnectionHealthBanner", () => {
     render(<ConnectionHealthBanner nodes={nodes} />);
 
     const banner = await screen.findByTestId("connection-health-banner");
-    expect(banner).toHaveTextContent("The Gmail connection needs reconnecting — fix it in Integrations.");
+    expect(banner).toHaveTextContent("The Gmail connection needs attention — fix it in Integrations.");
     expect(runAsAccounts).toHaveBeenCalledWith({ nodes });
     expect(listConnections).toHaveBeenCalledWith("gmail");
   });
@@ -83,7 +83,7 @@ describe("ConnectionHealthBanner", () => {
     render(<ConnectionHealthBanner nodes={[{ id: "remind", node_type: "slack.create_a_reminder" }]} />);
 
     expect(await screen.findByTestId("connection-health-banner")).toHaveTextContent(
-      "The Team Slack connection needs reconnecting",
+      "The Team Slack connection needs attention",
     );
   });
 
@@ -110,7 +110,7 @@ describe("ConnectionHealthBanner", () => {
     render(<ConnectionHealthBanner nodes={[{ id: "post", node_type: "slack.post", parameters: { connectionId: "c1" } }]} />);
 
     expect(await screen.findByTestId("connection-health-banner")).toHaveTextContent(
-      "The Slack connection needs reconnecting",
+      "The Slack connection needs attention",
     );
   });
 });

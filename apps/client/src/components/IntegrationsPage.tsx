@@ -114,7 +114,7 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
             </span>
             <span className="text-[12px] flex-1" style={{ color: "var(--orchestr-ink-muted)" }}>
               {connections.length} account{connections.length === 1 ? "" : "s"} connected
-              {broken > 0 && <span style={{ color: "var(--orchestr-danger)" }}>{` · ${broken} need${broken === 1 ? "s" : ""} reconnecting`}</span>}
+              {broken > 0 && <span style={{ color: "var(--orchestr-danger)" }}>{` · ${broken} need${broken === 1 ? "s" : ""} attention`}</span>}
             </span>
           </>
         )}

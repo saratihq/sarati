@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { motion } from "framer-motion";
-import { Pencil, Activity, RefreshCw, Search, X } from "lucide-react";
+import { Pencil, Activity, KeyRound, RefreshCw, Search, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
@@ -18,6 +18,7 @@ import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import ByoConnectForm from "./ByoConnectForm";
 import NodeIcon from "./NodeIcon";
+import ReplaceKeyForm from "./ReplaceKeyForm";
 import { SaratiLoader } from "./SaratiLogo";
 import { ConfirmDialog } from "./ui/confirm-dialog";
 import { RetryRegion } from "./ui/retry-region";
@@ -73,7 +74,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     null,
   );
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
-  /** The connection whose form is open for a new one in its place. */
+  /** The connection whose form is open for a new one in its place, or for a new key of it. */
   const [replacing, setReplacing] = useState<{ id: string; asked: number }>();
   // `managedAvailable` picks the lead surface; `mode` stays null until known so nothing flashes.
   const [managedAvailable, setManagedAvailable] = useState<boolean | null>(null);
@@ -99,33 +100,45 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
    * a connection never asked yet is asked after the list lands, so a chip without one is honest.
    */
   const asked = useRef(new Set<string>());
+  /** How often each connection's key was replaced here: an answer about the key before is nobody's. */
+  const newKeys = useRef(new Map<string, number>());
+  const keyOf = (id: string) => newKeys.current.get(id) ?? 0;
+  const learn = useCallback((id: string, key: number, account: AccountIdentity) => {
+    if (keyOf(id) === key) setAccounts((prev) => ({ ...prev, [id]: account }));
+  }, []);
   const fillAccounts = useCallback((rows: Connection[]) => {
     for (const row of rows) {
+      const key = keyOf(row.id);
       const known = row.account;
       if (known) {
         setAccounts((prev) => ({ ...prev, [row.id]: known }));
         continue;
       }
       // Once per state it is in: every try of a key reads the list again, and requests are limited by the minute.
-      const question = `${row.id} ${row.status}`;
+      const question = `${row.id} ${row.status} ${key}`;
       if (asked.current.has(question)) continue;
       asked.current.add(question);
       void api
         .connectionAccount(row.id)
         .then(({ account }) => {
-          if (account) setAccounts((prev) => ({ ...prev, [row.id]: account }));
+          if (account) learn(row.id, key, account);
         })
         .catch(() => {
           /* identity is additive — a connection that cannot answer just stays unlabelled */
           asked.current.delete(question);
         });
     }
-  }, []);
+  }, [learn]);
 
+  const lists = useRef({ sent: 0, shown: 0 });
   const refreshConnections = useCallback(() => {
+    const sent = ++lists.current.sent;
     api
       .listConnections()
       .then(({ connections: c }) => {
+        // An earlier list that comes in later tells of what is over.
+        if (sent < lists.current.shown) return;
+        lists.current.shown = sent;
         setConnections(c);
         setConnectionsLoaded(true);
         fillAccounts(c);
@@ -183,9 +196,12 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     void fetchByo();
   }, [refreshConnections, fetchApps, fetchByo]);
 
+  const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      const modal = document.activeElement?.closest('[aria-modal="true"]');
+      // A question opened over this one is answered first.
+      if (e.key === "Escape" && (!modal || modal === dialog.current)) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -223,6 +239,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const testConn = async (c: Connection) => {
     if (testingId) return;
     setTestingId(c.id);
+    const key = keyOf(c.id);
     const label = c.display_name || appLabel(c.provider);
     try {
       const { named, ...res } = await checkConnection(c.id, true);
@@ -230,7 +247,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         settle(c.id);
         toast.success(`${label} is working`, named?.detail ?? res.detail);
         const identity = named?.account;
-        if (identity) setAccounts((prev) => ({ ...prev, [c.id]: identity }));
+        if (identity) learn(c.id, key, identity);
       } else if (res.unchecked) {
         toast.about(c.id, "info", `${label} wasn't checked`, res.detail);
       } else if (res.status === "active") {
@@ -251,14 +268,23 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     c.auth_type === "managed" ||
     (c.auth_type === "oauth2" && !c.oauth_client && envProviders?.has(c.provider) === false && managedAvailable !== false);
 
-  // Reconnect goes the way the connection was made: the form for a pasted key or an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
+  const openFormFor = ({ id }: Connection) => {
+    toast.settled(id);
+    setReplacing((before) => ({ id, asked: (before?.asked ?? 0) + 1 }));
+    setMode("byo");
+  };
+
+  const keyReplaced = (id: string) => {
+    settle(id);
+    newKeys.current.set(id, keyOf(id) + 1);
+    setAccounts(({ [id]: _before, ...others }) => others);
+    refreshConnections();
+  };
+
+  // Reconnect goes the way the sign-in was made: the form for an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
+    if (!isOneClick(c)) return openFormFor(c);
     toast.settled(c.id);
-    if (!isOneClick(c)) {
-      setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
-      setMode("byo");
-      return;
-    }
     setReconnectingId(c.id);
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
@@ -291,6 +317,10 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   );
   // As it stands now: a Test may find it working while its form is open.
   const replaced = named.find((c) => c.id === replacing?.id);
+  const leaveForm = () => {
+    setReplacing(undefined);
+    if (managedAvailable) setMode("managed");
+  };
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
@@ -326,6 +356,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <motion.div
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label="Connect an app"
@@ -384,7 +415,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   reconnecting={reconnectingId === c.id}
                   testing={testingId === c.id}
                   onTest={() => void testConn(c)}
-                  onReconnect={() => void reconnect(c)}
+                  onReconnect={() => (isPastedKey(c) ? openFormFor(c) : void reconnect(c))}
                   onRemove={() => setConfirmRemove(c)}
                   onRename={async (name) => {
                     const trimmed = name.trim();
@@ -445,6 +476,15 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                 <div className="flex justify-center py-10">
                   <SaratiLoader size={28} />
                 </div>
+              ) : replaced && isPastedKey(replaced) ? (
+                <ReplaceKeyForm
+                  key={replacing?.asked}
+                  app={byoApps.find(({ slug }) => slug === replaced.provider) ?? unlistedApp(replaced.provider)}
+                  connection={replaced}
+                  onReplaced={() => keyReplaced(replaced.id)}
+                  onChanged={refreshConnections}
+                  onBack={leaveForm}
+                />
               ) : (
                 <ByoConnectForm
                   key={replacing?.asked}
@@ -454,14 +494,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   apps={byoApps}
                   envProviders={envProviders ?? NO_PROVIDERS}
                   onConnected={refreshConnections}
-                  onBack={
-                    managedAvailable
-                      ? () => {
-                          setReplacing(undefined);
-                          setMode("managed");
-                        }
-                      : undefined
-                  }
+                  onBack={managedAvailable ? leaveForm : undefined}
                 />
               )}
             </RetryRegion>
@@ -567,6 +600,12 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** One whose key was pasted, so a new key can take the old one's place. */
+const isPastedKey = (c: Connection) => c.auth_type === "token";
+
+/** An app with no form of its own here takes its key as it stands. */
+const unlistedApp = (slug: string): ByoApp => ({ slug, name: appDisplayName(slug), scheme: { type: "custom" } });
+
 // "prod (2 workflows), staging" — each referencing environment, with its workflow count when known.
 function referencesLabel(references: ConnectionReference[]): string {
   const names = environmentNames(references);
@@ -575,7 +614,7 @@ function referencesLabel(references: ConnectionReference[]): string {
     .join(", ");
 }
 
-/** One connected-app chip: Test + remove when active, plus a status word and Reconnect when broken. */
+/** One connected-app chip: Test + remove when active, plus a status word and Reconnect when broken; a pasted key can be replaced either way. */
 function ConnectionChip({
   connection,
   label,
@@ -611,6 +650,8 @@ function ConnectionChip({
   const checked = connection.checkable !== false && connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
+  const pasted = isPastedKey(connection);
+  const again = pasted ? "Replace key" : "Reconnect";
   return (
     <span
       className="group inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-h-7 max-w-full py-0.5 pl-2 pr-1.5 rounded-lg"
@@ -654,12 +695,12 @@ function ConnectionChip({
           <button
             onClick={onReconnect}
             disabled={reconnecting}
-            aria-label={`Reconnect ${called}`}
+            aria-label={pasted ? `Replace key of ${called}` : `Reconnect ${called}`}
             className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded disabled:cursor-default disabled:opacity-60"
             style={{ color: "var(--orchestr-accent)" }}
           >
-            {reconnecting ? <SaratiLoader size={11} /> : <RefreshCw size={11} />}
-            Reconnect
+            {reconnecting ? <SaratiLoader size={11} /> : pasted ? <KeyRound size={11} /> : <RefreshCw size={11} />}
+            {again}
           </button>
         </span>
       )}
@@ -687,6 +728,17 @@ function ConnectionChip({
             style={{ color: "var(--orchestr-ink-muted)" }}
           >
             <Pencil size={11} />
+          </button>
+        )}
+        {pasted && !meta && (
+          <button
+            onClick={onReconnect}
+            aria-label={`Replace key of ${called}`}
+            title="Replace its key with a new one"
+            className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
+            <KeyRound size={11} />
           </button>
         )}
         {testable && (

@@ -205,7 +205,7 @@ describe("connectionHealth", () => {
     [{ status: undefined, status_reason: null }, undefined, "success", undefined],
     [{ status: "active", status_reason: null, checkable: false }, undefined, "success", undefined],
     [{ status: "active", status_reason: "Not checked yet." }, undefined, "warning", "Not checked yet."],
-    [{ status: "failed", status_reason: null }, "Failed", "danger", "This connection stopped working — reconnect to fix it"],
+    [{ status: "failed", status_reason: null }, "Failed", "danger", "This connection stopped working"],
     [{ status: "failed", status_reason: "The app refuses this key." }, "Failed", "danger", "The app refuses this key."],
   ] as const)("of %o has the word %s and a %s dot", (health, label, colour, reason) => {
     const { trouble, dot, reason: why } = connectionHealth(health);

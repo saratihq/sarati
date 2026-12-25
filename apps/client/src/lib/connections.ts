@@ -114,7 +114,7 @@ const TROUBLE: Record<Trouble, { label: string; color: string; tint: string; hin
     label: "Failed",
     color: "var(--orchestr-danger)",
     tint: "var(--orchestr-danger-tint)",
-    hint: "This connection stopped working — reconnect to fix it",
+    hint: "This connection stopped working",
   },
 };
 

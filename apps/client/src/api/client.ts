@@ -2795,6 +2795,55 @@ export async function renameConnection(
   });
 }
 
+/** What a person has to say yes to before a key is replaced: the 409 of {@link replaceKey}. */
+export interface KeyQuestion {
+  code: "KEY_UNCHECKED" | "CONFIRM_ACCOUNT" | "KEY_MODE" | "ACCOUNT_UNKNOWN";
+  /** Sent back as `confirmed`, it answers this question and no other. */
+  confirm: string;
+  /** Whose the new key is, and the old one; null where nobody could say. */
+  account: AccountIdentity | null;
+  was: AccountIdentity | null;
+  /** Set where one key is for an app's test data and the other for its live data. */
+  mode: { was: "test" | "live"; now: "test" | "live" } | null;
+}
+
+/** A webhook that starts no runs with a new key; `reason` is null while it is still being set up. */
+export interface WebhookAfterKey {
+  workflow_id: string;
+  workflow_name: string;
+  environment: string;
+  reason: string | null;
+}
+
+/** POST /connections/:id/key: the connection with its new key, and what became of its triggers. */
+export interface KeyReplaced {
+  connection: Connection;
+  /** What the check of the new key left open; null when the app accepts it. */
+  detail: string | null;
+  same_account: boolean;
+  /** Its triggers' events: those since the old key stopped working come in now, or what waited is dropped and they start from now. */
+  events: "catching_up" | "from_now" | null;
+  /** The `unlisted` ones are in workflows this person can't open. */
+  webhooks: {
+    listening: number;
+    failed: WebhookAfterKey[];
+    failed_unlisted: number;
+    setting_up: WebhookAfterKey[];
+    setting_up_unlisted: number;
+  };
+}
+
+/** Put a new pasted key in the place of a connection's old one; `confirmed` is the {@link KeyQuestion.confirm} a person said yes to. */
+export async function replaceKey(
+  id: string,
+  body: { credential: unknown; confirmed?: string },
+): Promise<KeyReplaced> {
+  return request(`/connections/${encodeURIComponent(id)}/key`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 /**
  * Start the OAuth flow; redirect the browser to the returned consent URL. `oauthClient` runs it against
  * the user's OWN app — its secret is sent once, stored encrypted keyed by `state`, and never returned —
