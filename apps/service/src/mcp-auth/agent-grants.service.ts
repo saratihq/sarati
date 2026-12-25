@@ -1,23 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { type Credential, recordCredentialMade } from '../auth/credential-events';
-import { grantableScopesOf } from '../auth/scopes';
+import { grantableScopesOf, grantableTeamNamesOf } from '../auth/scopes';
+import { secretForms, secretHash, storedAs, storedSecret } from '../auth/stored-secret';
+import { TEAM_AGENTS } from '../auth/team-agents';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { FernetError } from '../common/crypto/fernet';
 import { DomainError } from '../common/domain-error';
 import { pkceChallenge } from '../common/pkce';
 import type { EnvConfig } from '../config/env.config';
 import { isIdShape, newId } from '../database/ids';
+import { isForeignKeyViolationOf } from '../database/pg-errors';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
+import { noAgentLetIn, pausedWorkspace } from '../orgs/agents-paused';
 import { personalOrgIdSql } from '../orgs/orgs.service';
 import { authorizationResponse } from './authorization-response';
 import { disconnectAgents } from './disconnect-agents';
 import { OAuthError } from './oauth-error';
-import { mintSecret, sameDigest, SECRET_PREFIX, secretHash } from './secrets';
+import { heldToken, mintSecret, sameDigest, SECRET_PREFIX } from './secrets';
 import { agentSignIn, type AgentSignInUrls } from './urls';
 
 const REQUEST_TTL_S = 30 * 60;
@@ -25,6 +29,7 @@ const CODE_TTL_S = 5 * 60;
 /** How long an agent's access token lasts. */
 export const ACCESS_TTL_S = 60 * 60;
 const REFRESH_TTL_S = 30 * 24 * 60 * 60;
+const AGENT_OF_A_MEMBER = 'agent_grants_membership_fkey';
 /** How long after a rotation the refresh token it replaced still gets the same new pair back, for processes that share one agent's credential. */
 export const REFRESH_GRACE_S = 60;
 
@@ -44,6 +49,8 @@ export interface RequestView {
   client_name: string | null;
   redirect_host: string;
   expires_at: string;
+  /** The shared workspaces the person asking may let it into instead of their personal one, by name; none while that is closed. */
+  workspaces: { id: string; name: string; agents_paused: boolean }[];
 }
 
 /** The token response (RFC 6749 §5.1). */
@@ -61,8 +68,16 @@ export interface ConnectedAgent {
   client_name: string | null;
   client_id: string;
   scopes: string[];
+  /** The shared workspace it works in, or null for its person's personal one. */
+  workspace: { id: string; name: string; agents_paused: boolean } | null;
   created_at: string;
   last_used_at: string | null;
+}
+
+/** Where an approval lets an agent in. */
+interface Place {
+  id: string;
+  personal: boolean;
 }
 
 interface RequestRow {
@@ -81,6 +96,7 @@ interface CodeRow extends Credential {
   code_challenge: string;
   resource: string;
   scopes: string[];
+  personal: boolean;
   code_expires_at: Date;
   code_redeemed_at: Date | null;
 }
@@ -91,6 +107,7 @@ interface RefreshRow {
   client_id: string;
   resource: string;
   scopes: string[];
+  personal: boolean;
   used_at: Date | null;
   expires_at: Date;
   successor: string | null;
@@ -103,6 +120,16 @@ const VERIFIER = /^[A-Za-z0-9\-._~]{43,128}$/;
 
 const requestEnded = (): DomainError =>
   new DomainError('This request has ended. Start again from your agent.', 404, { code: 'request_ended' });
+
+const noPersonalWorkspace = (): DomainError =>
+  new DomainError('This account has no personal workspace, so no agent can be connected to it.', 409, {
+    code: 'no_personal_workspace',
+  });
+
+const notAMember = (): DomainError => new DomainError('Not a member of this organization', 403);
+
+const teamAgentsClosed = (): DomainError =>
+  new DomainError('An agent can work only in your personal workspace.', 403, { code: 'team_agents_closed' });
 
 const invalidGrant = (why: string): OAuthError => new OAuthError('invalid_grant', why);
 
@@ -117,6 +144,7 @@ export class AgentGrantsService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly encryption: EncryptionService,
+    @Inject(TEAM_AGENTS) private readonly teamAgents: boolean,
   ) {}
 
   /** This instance's agent sign-in addresses, refused while it is off. */
@@ -148,7 +176,8 @@ export class AgentGrantsService {
     return handle;
   }
 
-  async readRequest(handle: string): Promise<RequestView> {
+  /** The waiting request `handle` names, as `userId` may answer it. */
+  async readRequest(userId: string, handle: string): Promise<RequestView> {
     const [row] = await rawQuery<RequestRow>(
       this.dataSource.manager,
       'SELECT * FROM agent_oauth_requests WHERE handle_hash = $1 AND expires_at > now()',
@@ -160,43 +189,44 @@ export class AgentGrantsService {
       client_name: row.client_name,
       redirect_host: new URL(row.redirect_uri).hostname,
       expires_at: row.expires_at.toISOString(),
+      workspaces: this.teamAgents ? await this.sharedWorkspacesOf(userId) : [],
     };
   }
 
-  /** Approves a waiting request for `userId` with `scopes`, in their personal workspace as a key is (constitution row 24): where to send the agent, carrying its code. */
-  async approve(userId: string, handle: string, scopes: unknown): Promise<string> {
-    const granted = grantableScopesOf(Array.isArray(scopes) ? (scopes as string[]) : null, 'agent');
+  /** Approves a waiting request for `userId` with `scopes`, in their personal workspace as a key is, or in the shared one `workspaceId` names (constitution row 24): where to send the agent, carrying its code. */
+  async approve(
+    userId: string,
+    handle: string,
+    scopes: string[],
+    workspaceId: string | null = null,
+  ): Promise<string> {
     const { issuer } = this.urls();
     return this.dataSource.transaction(async (em) => {
+      const place = await this.placeOf(em, userId, workspaceId);
+      const granted = place.personal ? grantableScopesOf(scopes, 'agent') : grantableTeamNamesOf(scopes);
       const request = await this.takeRequest(em, handle);
       const code = mintSecret(SECRET_PREFIX.code);
-      const made = await rawQuery<{ id: string }>(
+      await rawQuery(
         em,
         `INSERT INTO agent_grants (id, user_id, org_id, client_id, client_name, scopes, resource, redirect_uri,
                                    code_challenge, code_hash, code_expires_at)
-         SELECT $1, m.user_id, m.org_id, $3, $4, $5::json, $6, $7, $8, $9, now() + make_interval(secs => $10)
-           FROM org_members m WHERE m.user_id = $2 AND m.org_id = ${personalOrgIdSql('$2')}
-         RETURNING id`,
+         VALUES ($1, $2, $3, $4, $5, $6::json, $7, $8, $9, $10, now() + make_interval(secs => $11))`,
         [
           newId(),
           userId,
+          place.id,
           request.client_id,
           request.client_name,
           JSON.stringify(granted),
           request.resource,
           request.redirect_uri,
           request.code_challenge,
-          secretHash(code),
+          storedSecret(code, place.personal),
           CODE_TTL_S,
         ],
-      );
-      if (made.length === 0) {
-        throw new DomainError(
-          'This account has no personal workspace, so no agent can be connected to it.',
-          409,
-          { code: 'no_personal_workspace' },
-        );
-      }
+      ).catch((err: unknown) => {
+        throw isForeignKeyViolationOf(err, AGENT_OF_A_MEMBER) ? notAMember() : err;
+      });
       await rawMutate(em, 'UPDATE agent_oauth_clients SET granted_at = now() WHERE client_id = $1', [
         request.client_id,
       ]);
@@ -223,10 +253,11 @@ export class AgentGrantsService {
     const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
       const [grant] = await rawQuery<CodeRow>(
         em,
-        `SELECT id, user_id, org_id, client_name AS name, client_id, redirect_uri, code_challenge, resource, scopes,
-                code_expires_at, code_redeemed_at
-           FROM agent_grants WHERE code_hash = $1 FOR UPDATE`,
-        [secretHash(p.code)],
+        `SELECT g.id, g.user_id, g.org_id, g.client_name AS name, g.client_id, g.redirect_uri, g.code_challenge,
+                g.resource, g.scopes, g.code_expires_at, g.code_redeemed_at, o.is_personal AS personal
+           FROM agent_grants g JOIN organizations o ON o.id = g.org_id
+          WHERE ${storedAs('g.code_hash', 'o.is_personal', '$1')} FOR UPDATE OF g`,
+        [secretForms(p.code)],
       );
       if (!grant) return { refused: notHeld('code') };
       if (grant.code_redeemed_at) {
@@ -239,7 +270,7 @@ export class AgentGrantsService {
       if (refused) return { refused };
       await rawMutate(em, 'UPDATE agent_grants SET code_redeemed_at = now() WHERE id = $1', [grant.id]);
       await recordCredentialMade(sqlOver(em), 'agent', grant, grant.scopes);
-      return { tokens: await this.issueTokens(em, grant.id, grant.scopes) };
+      return { tokens: await this.issueTokens(em, grant) };
     });
     if ('refused' in outcome) throw outcome.refused;
     return outcome.tokens;
@@ -248,7 +279,7 @@ export class AgentGrantsService {
   /** Swaps a refresh token for a new pair, once; within {@link REFRESH_GRACE_S} of that, and until that pair is itself rotated, the same pair again; any other reuse disconnects the agent. */
   async refresh(clientId: string, refreshToken: string, resource: string): Promise<TokenAnswer> {
     const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
-      const held = await this.lockedRefresh(em, secretHash(refreshToken));
+      const held = await this.lockedRefresh(em, refreshToken);
       if (!held || held.client_id !== clientId) return { refused: notHeld('refresh token') };
       const again = held.used_at ? this.successorOf(held) : null;
       if (held.used_at && !again) {
@@ -275,8 +306,8 @@ export class AgentGrantsService {
     await this.dataSource.transaction((em) => {
       return disconnectAgents(
         em,
-        'g.client_id = $2 AND g.id = (SELECT t.grant_id FROM agent_tokens t WHERE t.token_hash = $1)',
-        [secretHash(token), clientId],
+        `g.client_id = $2 AND g.id = (SELECT t.grant_id FROM agent_tokens t ${heldToken('$1')})`,
+        [secretForms(token), clientId],
         'agent',
       );
     });
@@ -288,10 +319,12 @@ export class AgentGrantsService {
       Omit<ConnectedAgent, 'created_at' | 'last_used_at'> & { created_at: Date; last_used_at: Date | null }
     >(
       this.dataSource.manager,
-      `SELECT id, client_name, client_id, scopes, created_at, last_used_at
-         FROM agent_grants
-        WHERE user_id = $1 AND code_redeemed_at IS NOT NULL
-        ORDER BY created_at DESC, id`,
+      `SELECT g.id, g.client_name, g.client_id, g.scopes, g.created_at, g.last_used_at,
+              CASE WHEN NOT o.is_personal
+                   THEN json_build_object('id', o.id, 'name', o.name, 'agents_paused', o.agents_paused) END AS workspace
+         FROM agent_grants g JOIN organizations o ON o.id = g.org_id
+        WHERE g.user_id = $1 AND g.code_redeemed_at IS NOT NULL
+        ORDER BY g.created_at DESC, g.id`,
       [userId],
     );
     return rows.map((r) => ({
@@ -312,23 +345,24 @@ export class AgentGrantsService {
   }
 
   /** A refresh token and its grant, read once the grant is locked: every rotation and disconnection in a grant takes that lock first. */
-  private async lockedRefresh(em: EntityManager, tokenHash: string): Promise<RefreshRow | undefined> {
+  private async lockedRefresh(em: EntityManager, refreshToken: string): Promise<RefreshRow | undefined> {
+    const forms = secretForms(refreshToken);
     await rawQuery(
       em,
       `SELECT 1 FROM agent_grants
-        WHERE id = (SELECT grant_id FROM agent_tokens WHERE token_hash = $1 AND kind = 'refresh')
+        WHERE id = (SELECT t.grant_id FROM agent_tokens t ${heldToken('$1')} AND t.kind = 'refresh')
           FOR UPDATE`,
-      [tokenHash],
+      [forms],
     );
     const [held] = await rawQuery<RefreshRow>(
       em,
-      `SELECT t.token_hash, t.grant_id, g.client_id, g.resource, g.scopes, t.used_at, t.expires_at,
+      `SELECT t.token_hash, t.grant_id, g.client_id, g.resource, g.scopes, o.is_personal AS personal,
+              t.used_at, t.expires_at,
               CASE WHEN t.used_at > clock_timestamp() - make_interval(secs => $2) THEN t.successor_sealed END
                 AS successor,
               GREATEST(0, $3 - ceil(extract(epoch FROM clock_timestamp() - t.used_at)))::int AS successor_expires_in
-         FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
-        WHERE t.token_hash = $1 AND t.kind = 'refresh'`,
-      [tokenHash, REFRESH_GRACE_S, ACCESS_TTL_S],
+         FROM agent_tokens t ${heldToken('$1')} AND t.kind = 'refresh'`,
+      [forms, REFRESH_GRACE_S, ACCESS_TTL_S],
     );
     return held;
   }
@@ -340,7 +374,7 @@ export class AgentGrantsService {
       'UPDATE agent_tokens SET successor_sealed = NULL WHERE grant_id = $1 AND successor_sealed IS NOT NULL',
       [held.grant_id],
     );
-    const tokens = await this.issueTokens(em, held.grant_id, held.scopes);
+    const tokens = await this.issueTokens(em, { ...held, id: held.grant_id });
     await rawMutate(
       em,
       'UPDATE agent_tokens SET used_at = clock_timestamp(), successor_sealed = $2 WHERE token_hash = $1',
@@ -375,6 +409,34 @@ export class AgentGrantsService {
     };
   }
 
+  /** The shared workspaces `userId` is a member of, by name. */
+  private sharedWorkspacesOf(userId: string): Promise<RequestView['workspaces']> {
+    return rawQuery(
+      this.dataSource.manager,
+      `SELECT o.id, o.name, o.agents_paused FROM org_members m JOIN organizations o ON o.id = m.org_id
+        WHERE m.user_id = $1 AND o.id IS DISTINCT FROM ${personalOrgIdSql('$1')}
+        ORDER BY lower(o.name), o.id`,
+      [userId],
+    );
+  }
+
+  /** Where `userId` may let an agent in: their personal workspace when `workspaceId` names none, else that one, refused unless they are its member and, when it is shared, agents may be let in there now. */
+  private async placeOf(em: EntityManager, userId: string, workspaceId: string | null): Promise<Place> {
+    if (workspaceId !== null && !isIdShape(workspaceId)) throw notAMember();
+    const [place] = await rawQuery<Place>(
+      em,
+      `SELECT m.org_id AS id, m.org_id IS NOT DISTINCT FROM ${personalOrgIdSql('$1')} AS personal FROM org_members m
+        WHERE m.user_id = $1 AND m.org_id = coalesce($2::uuid, ${personalOrgIdSql('$1')})`,
+      [userId, workspaceId],
+    );
+    if (!place) throw workspaceId === null ? noPersonalWorkspace() : notAMember();
+    if (place.personal) return place;
+    if (!this.teamAgents) throw teamAgentsClosed();
+    const paused = await pausedWorkspace(em, place.id);
+    if (paused !== null) throw noAgentLetIn(paused);
+    return place;
+  }
+
   private async takeRequest(em: EntityManager, handle: string): Promise<RequestRow> {
     const [request] = await rawMutateReturning<RequestRow>(
       em,
@@ -406,7 +468,10 @@ export class AgentGrantsService {
     return null;
   }
 
-  private async issueTokens(em: EntityManager, grantId: string, scopes: string[]): Promise<TokenAnswer> {
+  private async issueTokens(
+    em: EntityManager,
+    grant: { id: string; scopes: string[]; personal: boolean },
+  ): Promise<TokenAnswer> {
     const access = mintSecret(SECRET_PREFIX.access);
     const refresh = mintSecret(SECRET_PREFIX.refresh);
     await rawQuery(
@@ -414,14 +479,20 @@ export class AgentGrantsService {
       `INSERT INTO agent_tokens (token_hash, grant_id, kind, expires_at)
        VALUES ($1, $3, 'access', now() + make_interval(secs => $4)),
               ($2, $3, 'refresh', now() + make_interval(secs => $5))`,
-      [secretHash(access), secretHash(refresh), grantId, ACCESS_TTL_S, REFRESH_TTL_S],
+      [
+        storedSecret(access, grant.personal),
+        storedSecret(refresh, grant.personal),
+        grant.id,
+        ACCESS_TTL_S,
+        REFRESH_TTL_S,
+      ],
     );
     return {
       access_token: access,
       token_type: 'Bearer',
       expires_in: ACCESS_TTL_S,
       refresh_token: refresh,
-      scope: scopes.join(' '),
+      scope: grant.scopes.join(' '),
     };
   }
 }

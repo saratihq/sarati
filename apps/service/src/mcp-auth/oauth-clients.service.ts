@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { FetchLike } from '@sarati/actions-sdk';
 import type { DataSource } from 'typeorm';
 
+import { secretHash } from '../auth/stored-secret';
 import { isRecord } from '../common/json-util';
 import { isIdShape, newId, now } from '../database/ids';
 import { rawQuery } from '../database/raw-query';
@@ -17,7 +18,7 @@ import {
 } from './client-metadata-document';
 import { OAuthError } from './oauth-error';
 import { MAX_REDIRECT_URIS, redirectUriFault } from './redirect-uris';
-import { mintSecret, SECRET_PREFIX, secretHash } from './secrets';
+import { mintSecret, SECRET_PREFIX } from './secrets';
 
 const CACHED_DOCUMENTS = 500;
 

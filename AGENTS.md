@@ -92,6 +92,10 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `workflow:call`, `run:preview`, `connection:list`, `connection:use`) — in `api_keys.scopes` and
   `agent_grants.scopes` of each. A release before them must know none of the names, so that such a key can do
   nothing there.
+- The form a team workspace's API key, agent code and agent tokens are stored in, the first 64 hex characters of
+  their SHA-512, and a personal workspace's, their SHA-256 — in `api_keys.key_hash`, `agent_grants.code_hash` and
+  `agent_tokens.token_hash`. Changing either voids every one, and a team workspace's stored as a SHA-256 would work
+  on a release that can't turn its agents off.
 - The `runtime_runs.started_by_kind` values `person`, `api_key` and `agent` — in every run one of them started
   since migration 080, and in its check constraint: which runs a team workspace's agent sees and what a branch
   test takes as its input both read them.

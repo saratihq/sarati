@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { AuthModule } from '../auth/auth.module';
+import { teamAgentsProvider } from '../auth/team-agents';
 import { ConnectionsModule } from '../connections/connections.module';
 import { MailModule } from '../mail/mail.module';
 import { ClustersController } from './clusters.controller';
@@ -13,7 +14,7 @@ import { OrgsController } from './orgs.controller';
 @Module({
   imports: [AuthModule, ConnectionsModule, MailModule],
   controllers: [OrgsController, ClustersController, InvitePreviewController],
-  providers: [OrgManagementService, OrgAgentsService],
+  providers: [OrgManagementService, OrgAgentsService, teamAgentsProvider],
   exports: [OrgManagementService],
 })
 export class OrgsModule {}

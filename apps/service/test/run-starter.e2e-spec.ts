@@ -12,7 +12,7 @@ import type { Maker } from '../src/database/entities/made-by';
 import { rearmUnstarted } from '../src/runtime/run-recorder.service';
 import { RunsService } from '../src/runs/runs.service';
 import { insertAccount, type Account } from './support/accounts';
-import { insertAgent, insertApiKey, keyHash } from './support/api-keys';
+import { insertAgent, insertApiKey, keyIdOf } from './support/api-keys';
 import { bootDeletionApp, deployAs, webhookDoc } from './support/deletion-harness';
 import { callWithKey } from './support/mcp-key';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -100,10 +100,7 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
   };
   const keyFor = async (org: string): Promise<{ token: string; starter: Maker }> => {
     const token = await insertApiKey(db, owner.id, org, { scopes: EVERYTHING, name: ' Nightly \u202eCI' });
-    const { rows } = await db.query<{ id: string }>(`SELECT id FROM api_keys WHERE key_hash = $1`, [
-      keyHash(token),
-    ]);
-    return { token, starter: { kind: 'api_key', id: rows[0]!.id, name: 'Nightly CI' } };
+    return { token, starter: { kind: 'api_key', id: await keyIdOf(db, token), name: 'Nightly CI' } };
   };
 
   beforeAll(async () => {

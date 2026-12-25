@@ -18,6 +18,12 @@ export async function pausedWorkspace(em: EntityManager, orgId: string): Promise
   return off?.name ?? null;
 }
 
+/** What a person approving an agent for the workspace `name` is told meanwhile. */
+export const noAgentLetIn = (name: string): DomainError =>
+  new DomainError(`An owner or admin of ${name} has turned agents off there, so none can be let in.`, 403, {
+    code: 'agents_paused',
+  });
+
 /** What an agent of the workspace `name` is told meanwhile, worded so that it can repeat it to its person. */
 export const agentsPaused = (name: string): DomainError =>
   new DomainError(

@@ -38,7 +38,7 @@ import type { UserEntity } from '../database/entities/user.entity';
 import { MailError } from '../mail/mail-errors';
 import { Mailer } from '../mail/mailer';
 import { inviteMail } from '../mail/templates/invite';
-import { OrgAgentsService, type WorkspaceAgent } from './org-agents.service';
+import { OrgAgentsService, type WorkspaceAgents } from './org-agents.service';
 import { OrgManagementService, type CreatedInvite, type OrgSummary } from './org-management.service';
 import { Scope, SessionOnly } from '../auth/scope.decorator';
 
@@ -262,10 +262,7 @@ export class OrgsController {
   /** The agents members let work here, and whether they are turned off; every member may read it. */
   @SessionOnly()
   @Get(':id/agents')
-  async listAgents(
-    @Req() req: Request,
-    @Param('id') orgId: string,
-  ): Promise<{ paused: boolean; agents: WorkspaceAgent[] }> {
+  async listAgents(@Req() req: Request, @Param('id') orgId: string): Promise<WorkspaceAgents> {
     const principal = requirePrincipal(req);
     const { org, role } = await this.requireMember(orgId, principal);
     return this.agents.list(org, { userId: principal.user.id, role });

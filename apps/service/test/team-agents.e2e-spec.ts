@@ -6,6 +6,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { TEAM_SCOPES } from '../src/auth/scopes';
+import { TEAM_AGENTS_OPEN } from '../src/auth/team-agents';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { insertAgent, insertApiKey } from './support/api-keys';
@@ -17,7 +18,7 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 const SECRET_KEY = 'team-agents-e2e-secret-key-long-enough';
 const EVERYTHING = Object.keys(TEAM_SCOPES);
 
-/** A shared workspace's agents: who sees them, who ends one, and the switch that turns them all off. Its rows are written here, since nothing lets one in yet. */
+/** A shared workspace's agents: who sees them, who ends one, and the switch that turns them all off. Its rows are written here, since nothing lets one in while the door is shut. */
 describe('the agents of a shared workspace (e2e, isolated DB)', () => {
   let app: INestApplication;
   let db: Client;
@@ -116,6 +117,7 @@ describe('the agents of a shared workspace (e2e, isolated DB)', () => {
       ] as const) {
         const { body } = await list(who).expect(200);
         expect(body).toEqual({
+          open: TEAM_AGENTS_OPEN,
           paused: false,
           agents: [
             {
@@ -307,7 +309,7 @@ describe('the agents of a shared workspace (e2e, isolated DB)', () => {
         payload: { name: 'Cursor', user_id: who.id, client_id: 'e2e-client', reason: 'membership_ended' },
       });
       expect(await ended()).toEqual([byEnd(left, viewer), byEnd(removed, member)]);
-      expect((await list(owner).expect(200)).body).toEqual({ paused: true, agents: [] });
+      expect((await list(owner).expect(200)).body).toMatchObject({ paused: true, agents: [] });
       await turn(owner, false).expect(200);
       for (const { token } of [left, removed]) await mcp(token).expect(401);
     });

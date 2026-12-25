@@ -13,6 +13,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
+import { teamSecretHash } from '../src/auth/stored-secret';
 import { configureApp } from '../src/bootstrap';
 import { sweepAgentSignIn } from '../src/mcp-auth/agent-sign-in-sweep';
 import { OrgManagementService } from '../src/orgs/org-management.service';
@@ -285,12 +286,18 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       const agent = new TestAgent(callback, 'Cursor');
       await signIn(agent, cy, BUILD);
       const team = (await app.get(OrgManagementService).createOrg(cy.id, 'Acme Studio')).id;
-      // Approved for the personal workspace, the only one there is yet, and moved.
+      // Approved for the personal workspace, the only one while the door is shut, and moved.
       await db.query('UPDATE agent_grants SET org_id = $2, scopes = $3::json WHERE user_id = $1', [
         cy.id,
         team,
         JSON.stringify(['workflow:view', 'workflow:propose', 'run:preview']),
       ]);
+      for (const secret of [agent.tokens()!.access_token, agent.tokens()!.refresh_token!]) {
+        await db.query('UPDATE agent_tokens SET token_hash = $2 WHERE token_hash = $1', [
+          hashOf(secret),
+          teamSecretHash(secret),
+        ]);
+      }
       const turn = (paused: boolean): request.Test =>
         as(cy.session, http().put(`/api/orgs/${team}/agents`))
           .send({ paused })

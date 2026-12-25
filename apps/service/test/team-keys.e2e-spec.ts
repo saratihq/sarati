@@ -8,7 +8,7 @@ import request from 'supertest';
 import { GRANTABLE_SCOPES, TEAM_ONLY_SCOPE, TEAM_SCOPES } from '../src/auth/scopes';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
-import { insertAgent, insertApiKey, keyHash } from './support/api-keys';
+import { insertAgent, insertApiKey, keyIdOf } from './support/api-keys';
 import { bootDeletionApp, deployAs, webhookDoc } from './support/deletion-harness';
 import { callWithKey, withKey, type ToolAnswer } from './support/mcp-key';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -319,9 +319,7 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
   it('is named by the event of its commit, as an agent is, while a person’s names them alone', async () => {
     const agent = await insertAgent(db, member.id, team, { scopes: EVERYTHING });
     const key = await keyOf(member, EVERYTHING);
-    const { rows: keys } = await db.query<{ id: string }>(`SELECT id FROM api_keys WHERE key_hash = $1`, [
-      keyHash(key),
-    ]);
+    const keyId = await keyIdOf(db, key);
     const main = await mainHead();
     const committed = async (bearer: string, branch: string): Promise<unknown> => {
       await as(member.session, http().post(`/api/workflows/${workflowId}/branches`).set('X-Org-Id', team))
@@ -347,7 +345,7 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
       { actor_type, actor_user_id: member.id, credential },
     ];
     expect(await committed(member.session, 'by-hand')).toEqual(by('user', null));
-    expect(await committed(key, 'by-key')).toEqual(by('api_key', keys[0]!.id));
+    expect(await committed(key, 'by-key')).toEqual(by('api_key', keyId));
     expect(await committed(agent.token, 'by-agent')).toEqual(by('agent', agent.id));
   });
 

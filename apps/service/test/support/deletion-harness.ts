@@ -4,13 +4,20 @@ import { ThrottlerStorage } from '@nestjs/throttler';
 import request from 'supertest';
 
 import { AppModule } from '../../src/app.module';
+import { TEAM_AGENTS, TEAM_AGENTS_OPEN } from '../../src/auth/team-agents';
 import { configureApp } from '../../src/bootstrap';
 import { ComposioProvider } from '../../src/connections/composio.provider';
 import { listenOnLoopback } from './listen';
+import type { HeldPort } from './service-process';
 
-/** The service as the deletion suites boot it: every throttle open, and each Composio account revoke recorded in `revoked` instead of sent. */
-export async function bootDeletionApp(revoked: string[]): Promise<INestApplication> {
+/** The service as the deletion suites boot it: every throttle open, and each Composio account revoke recorded in `revoked` instead of sent; `teamAgents` opens or shuts shared workspaces to agents, which is as released otherwise, and it listens at `held` when given one. */
+export async function bootDeletionApp(
+  revoked: string[],
+  { teamAgents = TEAM_AGENTS_OPEN, held }: { teamAgents?: boolean; held?: HeldPort } = {},
+): Promise<INestApplication> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(TEAM_AGENTS)
+    .useValue(teamAgents)
     .overrideProvider(ThrottlerStorage)
     .useValue({
       increment: () =>
@@ -24,7 +31,7 @@ export async function bootDeletionApp(revoked: string[]): Promise<INestApplicati
     return Promise.resolve();
   });
   await app.init();
-  await listenOnLoopback(app);
+  await (held ? held.handTo(app.getHttpServer()) : listenOnLoopback(app));
   return app;
 }
 

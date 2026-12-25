@@ -53,11 +53,13 @@ export const KEY_SCOPED_TO_OTHER_ORG = 'This API key is scoped to a different or
 /** The refusal when an agent, approved in its holder's personal workspace, is used against another org. */
 export const AGENT_SCOPED_TO_OTHER_ORG = 'This agent acts only in your personal workspace';
 
+/** The refusal when an agent, let into a shared workspace, is used against another org. */
+export const TEAM_AGENT_SCOPED_TO_OTHER_ORG = 'This agent acts only in the workspace it was approved for';
+
 /** The refusal for a principal held to one org that asks for another, worded for what holds it. */
 export function scopedToOtherOrg(principal: Principal): string {
-  return principal.kind === 'api_key' && principal.holder === 'agent'
-    ? AGENT_SCOPED_TO_OTHER_ORG
-    : KEY_SCOPED_TO_OTHER_ORG;
+  if (principal.kind !== 'api_key' || principal.holder !== 'agent') return KEY_SCOPED_TO_OTHER_ORG;
+  return isTeamKey(principal) ? TEAM_AGENT_SCOPED_TO_OTHER_ORG : AGENT_SCOPED_TO_OTHER_ORG;
 }
 
 /** Whether the principal may act in this org at all: a key acts only in the one org it is issued for (constitution row 24). */

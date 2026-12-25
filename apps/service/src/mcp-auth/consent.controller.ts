@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
-import { IsArray, IsString } from 'class-validator';
+import { IsArray, IsOptional, IsString } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -14,6 +14,11 @@ class ApproveDto {
   @IsArray()
   @IsString({ each: true })
   scopes!: string[];
+
+  /** The shared workspace to let it into, which `scopes` then names by `TEAM_SCOPES`; left out for the personal one. */
+  @IsOptional()
+  @IsString()
+  workspace_id?: string;
 }
 
 /** A person's answer to an agent asking to connect: only a signed-in person gives one, and approving needs them to have confirmed it is them recently. */
@@ -25,8 +30,8 @@ export class ConsentController {
 
   @CapabilityPath()
   @Get(':handle')
-  read(@Param('handle') handle: string): Promise<RequestView> {
-    return this.grants.readRequest(handle);
+  read(@Req() req: Request, @Param('handle') handle: string): Promise<RequestView> {
+    return this.grants.readRequest(requirePrincipal(req).user.id, handle);
   }
 
   @CapabilityPath()
@@ -40,7 +45,10 @@ export class ConsentController {
     const principal = requirePrincipal(req);
     // An approval outlives every session, as a key does, so a stolen access token must not be enough to give one.
     assertRecentlyVerified(principal);
-    return { redirect_to: await this.grants.approve(principal.user.id, handle, body.scopes) };
+    const { scopes, workspace_id: workspaceId } = body;
+    return {
+      redirect_to: await this.grants.approve(principal.user.id, handle, scopes, workspaceId ?? null),
+    };
   }
 
   @CapabilityPath()

@@ -53,6 +53,17 @@ export function teamNamesOf(held: readonly string[]): string[] {
   return Object.keys(TEAM_SCOPES).filter((name) => held.includes(name));
 }
 
+/** `names` as an agent may be let into a team workspace with, each once: refused when none is named, or one is not of `TEAM_SCOPES`. */
+export function grantableTeamNamesOf(names: readonly string[]): string[] {
+  const requested = [...new Set(names)];
+  const others = requested.filter((name) => !Object.hasOwn(TEAM_SCOPES, name));
+  const valid = `In a team workspace it may hold: ${Object.keys(TEAM_SCOPES).join(', ')}.`;
+  if (others.length > 0)
+    throw new DomainError(`Not in a team workspace: ${others.join(', ')}. ${valid}`, 400);
+  if (requested.length === 0) throw new DomainError(`Choose what this agent may do there. ${valid}`, 400);
+  return requested;
+}
+
 /** The name a team workspace's key or agent holds `scope` by, for a refusal to name. */
 export function teamNameOf(scope: ApiScope): string {
   return Object.entries(TEAM_SCOPES).find(([, stands]) => stands === scope)?.[0] ?? scope;

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -8,9 +8,10 @@ import { DomainError } from '../common/domain-error';
 import { shownOnceRefusal } from '../common/idempotency.interceptor';
 import { type Credential, recordCredentialMade, recordCredentialsEnded } from '../auth/credential-events';
 import { grantableScopesOf } from '../auth/scopes';
+import { secretForms, secretHash, storedAs } from '../auth/stored-secret';
 import { newId, now } from '../database/ids';
 import { isForeignKeyViolationOf, isUniqueViolationOf } from '../database/pg-errors';
-import { rawMutateReturning } from '../database/raw-query';
+import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
 import { ApiKeyEntity } from '../database/entities/api-key.entity';
 import { OrgsService } from '../orgs/orgs.service';
@@ -28,11 +29,6 @@ export interface IssuedKey {
   created_at: string | null;
 }
 
-/** SHA-256 of the plaintext (stored); lookups hash the presented key, or Idempotency-Key, and compare. */
-function hashKey(plaintext: string): string {
-  return createHash('sha256').update(plaintext, 'utf8').digest('hex');
-}
-
 /** Programmatic access: only the hash is stored — the plaintext exists once. */
 @Injectable()
 export class ApiKeysService {
@@ -45,7 +41,7 @@ export class ApiKeysService {
   async assertNotMadeBy(userId: string, idempotencyKey: string | null): Promise<void> {
     if (!idempotencyKey) return;
     const made = await this.dataSource.manager.exists(ApiKeyEntity, {
-      where: { userId, idempotencyKeyHash: hashKey(idempotencyKey) },
+      where: { userId, idempotencyKeyHash: secretHash(idempotencyKey) },
     });
     if (made) throw shownOnceRefusal();
   }
@@ -78,10 +74,10 @@ export class ApiKeysService {
       userId,
       orgId: personal.id,
       name,
-      keyHash: hashKey(plaintext),
+      keyHash: secretHash(plaintext),
       prefix,
       scopes: requested,
-      idempotencyKeyHash: idempotencyKey ? hashKey(idempotencyKey) : null,
+      idempotencyKeyHash: idempotencyKey ? secretHash(idempotencyKey) : null,
       createdAt: now(),
     });
     try {
@@ -121,7 +117,7 @@ export class ApiKeysService {
   async revokeMadeBy(userId: string, idempotencyKey: string): Promise<'revoked' | 'none'> {
     const revoked = await this.end('user_id = $1 AND idempotency_key_hash = $2', [
       userId,
-      hashKey(idempotencyKey),
+      secretHash(idempotencyKey),
     ]);
     return revoked ? 'revoked' : 'none';
   }
@@ -152,11 +148,15 @@ export class ApiKeysService {
     plaintext: string,
   ): Promise<Pick<ApiKeyEntity, 'id' | 'name' | 'userId' | 'scopes' | 'orgId'> | null> {
     if (!plaintext.startsWith(PREFIX)) return null;
-    const row = await this.dataSource.manager.findOne(ApiKeyEntity, {
-      where: { keyHash: hashKey(plaintext) },
-    });
-    if (!row || row.revokedAt) return null;
-    if (row.expiresAt && row.expiresAt.getTime() < Date.now()) return null;
+    const [row] = await rawQuery<Pick<ApiKeyEntity, 'id' | 'name' | 'userId' | 'scopes' | 'orgId'>>(
+      this.dataSource.manager,
+      `SELECT k.id, k.name, k.user_id AS "userId", k.scopes, k.org_id AS "orgId"
+         FROM api_keys k JOIN organizations o ON o.id = k.org_id
+        WHERE ${storedAs('k.key_hash', 'o.is_personal', '$1')}
+          AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at >= $2)`,
+      [secretForms(plaintext), new Date()],
+    );
+    if (!row) return null;
     // Stamp last_used_at only while un-revoked: a revoke racing the read makes affected 0, and we reject.
     const res = await this.dataSource.manager.update(
       ApiKeyEntity,

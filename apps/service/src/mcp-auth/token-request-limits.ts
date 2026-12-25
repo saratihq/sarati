@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 
+import { secretHash } from '../auth/stored-secret';
 import { Allowance } from '../common/allowance';
 import { RecentMap } from '../common/recent-map';
 import type { TokenAnswer } from './agent-grants.service';
 import { OAuthError } from './oauth-error';
-import { secretHash } from './secrets';
 
 /** Tokens one connected agent may ask for a minute. */
 export const TOKENS_PER_AGENT_PER_MINUTE = 10;

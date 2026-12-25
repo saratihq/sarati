@@ -12,7 +12,7 @@ import { TEAM_SCOPES } from '../src/auth/scopes';
 import { sqlOverClient } from '../src/database/sql-port';
 import { deriveDbosSystemDatabaseUrl } from '../src/dbos/system-db-url';
 import { addMember, insertAccount, type Account } from './support/accounts';
-import { insertAgent, insertApiKey, keyHash } from './support/api-keys';
+import { insertAgent, insertApiKey, keyIdOf } from './support/api-keys';
 import { columnsHolding } from './support/columns-holding';
 import { bootDeletionApp, deployAs, webhookDoc } from './support/deletion-harness';
 import { callWithKey } from './support/mcp-key';
@@ -51,10 +51,11 @@ describe('history says which key or agent acted for a person (e2e, real MCP clie
   const keyOf = async (who: Account, org: string, name = ' Nightly \u202eCI\u0007'): Promise<Acting> => {
     const scopes = org === who.personalOrg ? PERSONAL_SCOPES : Object.keys(TEAM_SCOPES);
     const token = await insertApiKey(db, who.id, org, { scopes, name });
-    const { rows } = await db.query<{ id: string }>(`SELECT id FROM api_keys WHERE key_hash = $1`, [
-      keyHash(token),
-    ]);
-    return { token, id: rows[0]!.id, madeBy: { kind: 'api_key', name: 'Nightly CI', client_id: null } };
+    return {
+      token,
+      id: await keyIdOf(db, token),
+      madeBy: { kind: 'api_key', name: 'Nightly CI', client_id: null },
+    };
   };
   const agentOf = async (
     who: Account,

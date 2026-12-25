@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { AuthModule } from '../auth/auth.module';
+import { teamAgentsProvider } from '../auth/team-agents';
 import { AgentGrantsService } from './agent-grants.service';
 import { AuthorizationService } from './authorization.service';
 import { ConnectedAgentsController } from './connected-agents.controller';
@@ -22,6 +23,7 @@ import { TokenRequestLimits } from './token-request-limits';
     TokenEndpoint,
     TokenRequestLimits,
     { provide: CLIENT_DOCUMENT_FETCH, useValue: undefined },
+    teamAgentsProvider,
   ],
 })
 export class McpAuthModule {}

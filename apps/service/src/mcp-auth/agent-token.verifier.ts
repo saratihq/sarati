@@ -3,12 +3,13 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { TokenExpiredError } from '../auth/auth.errors';
+import { secretForms } from '../auth/stored-secret';
 import type { TokenVerifier, VerifiedIdentity } from '../auth/token-verifier';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { agentsPausedSql } from '../orgs/agents-paused';
-import { SECRET_PREFIX, secretHash } from './secrets';
+import { heldToken, SECRET_PREFIX } from './secrets';
 
-/** An agent's access token resolves to its holder, scoped and pinned to their personal workspace exactly as an API key is, and bound to its one resource. */
+/** An agent's access token resolves to its holder, scoped and pinned to the workspace it was approved for exactly as an API key is, and bound to its one resource. */
 @Injectable()
 export class AgentTokenVerifier implements TokenVerifier {
   readonly name = 'agent-token';
@@ -35,9 +36,8 @@ export class AgentTokenVerifier implements TokenVerifier {
       em,
       `SELECT g.id AS grant_id, g.user_id, g.org_id, g.client_name, g.client_id, g.scopes, g.resource,
               t.expires_at <= now() AS expired
-         FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
-        WHERE t.token_hash = $1 AND t.kind = 'access'`,
-      [secretHash(token)],
+         FROM agent_tokens t ${heldToken('$1')} AND t.kind = 'access'`,
+      [secretForms(token)],
     );
     if (!held) return null;
     if (held.expired) throw new TokenExpiredError();

@@ -1783,12 +1783,12 @@ describe('domain invariants (the constitution), through an API key', () => {
       codeChallenge: pkceChallenge(verifier),
       resource,
     });
-    const approved = await as(
-      await sessionFor(db, ada, secret),
-      http().post(`/api/oauth/requests/${handle}/approve`),
-    )
-      .send({ scopes: ['workflow:read'], org_id: team })
-      .expect(200);
+    const approve = async (body: Record<string, unknown>): Promise<request.Response> =>
+      as(await sessionFor(db, ada, secret), http().post(`/api/oauth/requests/${handle}/approve`)).send(body);
+    const shut = await approve({ scopes: ['workflow:view'], workspace_id: team });
+    expect([shut.status, shut.body.code]).toEqual([403, 'team_agents_closed']);
+    const approved = await approve({ scopes: ['workflow:read'], org_id: team });
+    expect(approved.status).toBe(200);
     expect(
       (await db.query(`SELECT org_id FROM agent_grants WHERE client_id = 'urn:invariant-24'`)).rows,
     ).toEqual([{ org_id: home }]);

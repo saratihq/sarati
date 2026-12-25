@@ -21,7 +21,7 @@ interface Answer {
   body: Record<string, unknown>;
 }
 
-/** The last release before 080, which knows no key or agent of a shared workspace, booted over rows that hold all one may (child processes, password sign-in). */
+/** The last release before 080, booted over a shared workspace's key and agent that hold all one may: it finds neither, since both are stored in a form it doesn't know (child processes, password sign-in). */
 describe(`a team workspace's keys and agents on going back to ${BEFORE_080.tag} (e2e)`, () => {
   const rollback = rollbackSuite(BEFORE_080.sha, () => undefined);
   let base = '';
@@ -97,7 +97,7 @@ describe(`a team workspace's keys and agents on going back to ${BEFORE_080.tag} 
     const opened: string[] = [];
     for (const [method, path, body] of attempts) {
       const { status } = await call(method, path, teamKey, body);
-      if (status !== 403) opened.push(`${method} ${path.replace(id, ':id')} ${status}`);
+      if (status !== 401) opened.push(`${method} ${path.replace(id, ':id')} ${status}`);
     }
     const initialize = {
       jsonrpc: '2.0',
@@ -110,7 +110,7 @@ describe(`a team workspace's keys and agents on going back to ${BEFORE_080.tag} 
       ['agent', agent],
     ] as const) {
       const { status } = await call('POST', '/mcp', bearer, initialize);
-      if (status !== 403) opened.push(`${who} /mcp ${status}`);
+      if (status !== 401) opened.push(`${who} /mcp ${status}`);
     }
     expect(opened).toEqual([]);
     expect(await head()).toBe(before);

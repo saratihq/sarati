@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { secretHash } from '../auth/stored-secret';
 import type { EnvConfig } from '../config/env.config';
 import { AgentGrantsService, type TokenAnswer } from './agent-grants.service';
 import { ClientRefused } from './client-metadata-document';
 import { OAuthClients, type TokenClient } from './oauth-clients.service';
 import { OAuthError } from './oauth-error';
-import { sameDigest, secretHash } from './secrets';
+import { sameDigest } from './secrets';
 import { agentSignIn, canonicalResource, type AgentSignInUrls } from './urls';
 
 type Form = Record<string, string | undefined>;

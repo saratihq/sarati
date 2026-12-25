@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { endedAgentsHolder } from '../auth/credential-events';
 import { teamNamesOf } from '../auth/scopes';
+import { TEAM_AGENTS } from '../auth/team-agents';
 import { DomainError } from '../common/domain-error';
 import type { OrganizationEntity, OrgRole } from '../database/entities/organization.entity';
 import { isIdShape } from '../database/ids';
@@ -29,6 +30,15 @@ export interface WorkspaceAgent {
   can_revoke: boolean;
 }
 
+/** What a member sees of the agents of their workspace. */
+export interface WorkspaceAgents {
+  /** Whether a member may let one in at all. */
+  open: boolean;
+  /** Whether an owner or admin turned them off. */
+  paused: boolean;
+  agents: WorkspaceAgent[];
+}
+
 /** A member acting on the agents of their workspace. */
 export interface ActingMember {
   userId: string;
@@ -48,13 +58,11 @@ export class OrgAgentsService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly events: EventsService,
+    @Inject(TEAM_AGENTS) private readonly open: boolean,
   ) {}
 
   /** The connected agents of `org`, newest first, and whether they are turned off. */
-  async list(
-    org: OrganizationEntity,
-    viewer: ActingMember,
-  ): Promise<{ paused: boolean; agents: WorkspaceAgent[] }> {
+  async list(org: OrganizationEntity, viewer: ActingMember): Promise<WorkspaceAgents> {
     if (org.isPersonal) throw notShared();
     const rows = await rawQuery<{
       id: string;
@@ -80,7 +88,7 @@ export class OrgAgentsService {
       last_used_at: last_used_at?.toISOString() ?? null,
       can_revoke: mayRevoke(viewer, agent.user_id),
     }));
-    return { paused: org.agentsPaused, agents };
+    return { open: this.open, paused: org.agentsPaused, agents };
   }
 
   /** Turns every agent of `org` off from its next request, or on again; asked for what already is, it changes and records nothing. */

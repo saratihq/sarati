@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -7,6 +7,7 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { sessionFor } from './support/accounts';
+import { storedSecret } from '../src/auth/stored-secret';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { listenOnLoopback } from './support/listen';
@@ -88,7 +89,6 @@ describe('a branch test under an environment takes the right to promote there (e
     personalNoDeploy: 'ork_e2e_envrights_mine_nodeploy_eeee',
     personal: 'ork_e2e_envrights_mine_deploy_ffffff',
   };
-  const hash = (k: string): string => createHash('sha256').update(k, 'utf8').digest('hex');
   let asOwner = '';
   let asMember = '';
   let asAdmin = '';
@@ -148,7 +148,7 @@ describe('a branch test under an environment takes the right to promote there (e
       await db.query(
         `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
          VALUES (gen_random_uuid(), $1, $2, 'k', $3, $4, $5::json, now())`,
-        [user, org, hash(key), key.slice(0, 12), JSON.stringify(scopes)],
+        [user, org, storedSecret(key, org === personalOrgId), key.slice(0, 12), JSON.stringify(scopes)],
       );
     }
 

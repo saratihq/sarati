@@ -1,5 +1,3 @@
-import { createHash, randomBytes } from 'node:crypto';
-
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
@@ -10,6 +8,7 @@ import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { RunsService } from '../src/runs/runs.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
+import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -104,15 +103,8 @@ describe('a team workspace’s runs, listed and opened (e2e, isolated DB, real s
     return status === 200 && body.status !== 'not_found';
   };
   // Seeded, since no release issues a key for a shared workspace, whose keys hold permissions of their own.
-  const keyOf = async (who: Account, org: string): Promise<string> => {
-    const key = `ork_${randomBytes(20).toString('hex')}`;
-    await db.query(
-      `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'CI', $3, $4, '["workflow:read", "workflow:view"]'::json, now())`,
-      [who.id, org, createHash('sha256').update(key).digest('hex'), key.slice(0, 12)],
-    );
-    return key;
-  };
+  const keyOf = (who: Account, org: string): Promise<string> =>
+    insertApiKey(db, who.id, org, { scopes: ['workflow:read', 'workflow:view'] });
 
   beforeAll(async () => {
     const url = await createE2eDatabase(ADMIN_URL);
