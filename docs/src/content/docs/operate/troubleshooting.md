@@ -729,6 +729,14 @@ the environment. For the second message, mint a key with `workflow:deploy` as we
 the first: it acts only in your personal workspace, where you may promote. See
 [Who can promote](/run/environments/#who-can-promote).
 
+## An agent says agents are turned off
+
+> An owner or admin of Acme Studio has turned agents off there
+
+The agent works in a [team workspace](/agents/team-workspaces/#see-them-and-stop-them) whose owner or admin
+turned off **Members may let agents work here**. Its sign-in is fine: it works again, by itself, once the
+switch in **Settings → your workspace → Agents** is on.
+
 ## An API call returns 403 naming a scope
 
 ```json

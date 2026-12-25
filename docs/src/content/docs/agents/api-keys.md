@@ -102,7 +102,8 @@ A missing scope is refused by name, so the fix is obvious:
 {"detail":"This API key is missing the \"workflow:write\" scope."}
 ```
 
-A key acts only in the one workspace it is made for: your personal workspace. A request with it acts
+A key acts only in the one workspace it is made for: your personal workspace. (In one you share, let
+[an agent sign in](/agents/team-workspaces/) instead.) A request with it acts
 there, with or without `X-Org-Id`; one whose `X-Org-Id` names another workspace is refused, a team
 organization you belong to included. That organization's workflows answer `404` as if they did not
 exist, even ones you can open yourself. Its organization routes refuse, and so do creating an

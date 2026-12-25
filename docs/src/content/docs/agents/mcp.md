@@ -23,8 +23,8 @@ claude mcp add --transport http --scope user sarati http://localhost:8080/mcp
 ```
 
 The first time the agent connects it opens a Sarati page in your browser. Sign in if you need to,
-choose what the agent may do, and approve. Like a key, the agent acts as you in your personal
-workspace, and only there. It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
+choose what the agent may do, and approve. The agent acts as you in one workspace: your personal one,
+or one you share, where it [reads and proposes](/agents/team-workspaces/). It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
 API. Approving needs you to have confirmed it's you in the last 10 minutes, as making a key does.
 
 The page shows the name the agent gives itself, which Sarati cannot check, and the address it sends

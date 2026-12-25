@@ -72,6 +72,8 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
+- **To v0.2.43 or earlier**, an agent that works in a [team workspace](/agents/team-workspaces/) is refused there.
+  Approved again on that version, it works in your personal workspace. Its branches and reviews stay.
 - **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
   handles a failure and has an error output of its own. A run stops there again once an error output has handled
@@ -427,6 +429,18 @@ Right after it:
 
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
+
+### v0.2.44
+
+#### Agents can work in a team workspace
+
+There is nothing to do. When you connect an agent that signs in, you can now choose
+[a workspace you share](/agents/team-workspaces/) instead of your personal one. There it reads and proposes,
+and a person takes every change from there. Agents and API keys you have already stay in your personal
+workspace.
+
+**Owners and admins:** this is on from the start. To keep agents out of a workspace, turn off **Members may let
+agents work here** in **Settings → your workspace → Agents**. Every member sees there which agents work in it.
 
 ### v0.2.43
 

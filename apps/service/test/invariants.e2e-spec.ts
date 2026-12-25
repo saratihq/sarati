@@ -12,7 +12,11 @@ import { AccountDeletionService } from '../src/accounts/account-deletion.service
 import { deletionFinished } from '../src/accounts/account-deletion.sql';
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
-import { AGENT_SCOPED_TO_OTHER_ORG, KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
+import {
+  AGENT_SCOPED_TO_OTHER_ORG,
+  KEY_SCOPED_TO_OTHER_ORG,
+  TEAM_AGENT_SCOPED_TO_OTHER_ORG,
+} from '../src/auth/principal';
 import { TEAM_SCOPES } from '../src/auth/scopes';
 import { configureApp } from '../src/bootstrap';
 import { compileForRun } from '../src/compiler/compile-for-run';
@@ -1770,45 +1774,58 @@ describe('domain invariants (the constitution), through an API key', () => {
     expect((await db.query(`SELECT 1 FROM organizations WHERE name = 'Another'`)).rows).toEqual([]);
   });
 
-  it("invariant 24: an agent is approved for its holder's personal workspace whatever the approval names, and acts only there — never in another org its holder belongs to", async () => {
+  it("invariant 24: an agent is approved for its holder's personal workspace, or the shared one of theirs its approval names, and acts only there — never in another org its holder belongs to", async () => {
     const grants = app.get(AgentGrantsService);
     const { resource } = grants.urls();
     const verifier = randomUUID().repeat(2);
     const redirectUri = 'http://127.0.0.1:9/callback';
-    const handle = await grants.openRequest({
-      clientId: 'urn:invariant-24',
-      clientName: 'Invariant agent',
-      redirectUri,
-      state: null,
-      codeChallenge: pkceChallenge(verifier),
-      resource,
-    });
-    const approve = async (body: Record<string, unknown>): Promise<request.Response> =>
+    const asking = (): Promise<string> =>
+      grants.openRequest({
+        clientId: 'urn:invariant-24',
+        clientName: 'Invariant agent',
+        redirectUri,
+        state: null,
+        codeChallenge: pkceChallenge(verifier),
+        resource,
+      });
+    const approve = async (handle: string, body: Record<string, unknown>): Promise<request.Response> =>
       as(await sessionFor(db, ada, secret), http().post(`/api/oauth/requests/${handle}/approve`)).send(body);
-    const shut = await approve({ scopes: ['workflow:view'], workspace_id: team });
-    expect([shut.status, shut.body.code]).toEqual([403, 'team_agents_closed']);
-    const approved = await approve({ scopes: ['workflow:read'], org_id: team });
-    expect(approved.status).toBe(200);
-    expect(
-      (await db.query(`SELECT org_id FROM agent_grants WHERE client_id = 'urn:invariant-24'`)).rows,
-    ).toEqual([{ org_id: home }]);
-    const code = new URL(approved.body.redirect_to as string).searchParams.get('code')!;
-    const { access_token } = await grants.redeemCode('urn:invariant-24', {
-      code,
-      redirectUri,
-      codeVerifier: verifier,
-      resource,
-    });
-    const mcp = (orgId?: string): request.Test => {
-      const call = as(access_token, http().post('/mcp'))
-        .set('Accept', 'application/json, text/event-stream')
-        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
-      return orgId ? call.set('X-Org-Id', orgId) : call;
-    };
-    await mcp().expect(200);
-    await mcp(home).expect(200);
-    const refused = await mcp(team).expect(403);
-    expect(refused.body.detail).toBe(AGENT_SCOPED_TO_OTHER_ORG);
+    const approvedFor = async (): Promise<string[]> =>
+      (
+        await db.query<{ org_id: string }>(
+          `SELECT org_id FROM agent_grants WHERE client_id = 'urn:invariant-24' ORDER BY created_at`,
+        )
+      ).rows.map((row) => row.org_id);
+
+    const strange = await approve(await asking(), { scopes: ['workflow:view'], workspace_id: randomUUID() });
+    expect(strange.status).toBe(403);
+    expect(await approvedFor()).toEqual([]);
+
+    const places = [
+      [{ scopes: ['workflow:read'], org_id: team }, home, team, AGENT_SCOPED_TO_OTHER_ORG],
+      [{ scopes: ['workflow:view'], workspace_id: team }, team, home, TEAM_AGENT_SCOPED_TO_OTHER_ORG],
+    ] as const;
+    for (const [body, own, other, refusal] of places) {
+      const approved = await approve(await asking(), body);
+      expect(approved.status).toBe(200);
+      expect((await approvedFor()).at(-1)).toBe(own);
+      const code = new URL(approved.body.redirect_to as string).searchParams.get('code')!;
+      const { access_token } = await grants.redeemCode('urn:invariant-24', {
+        code,
+        redirectUri,
+        codeVerifier: verifier,
+        resource,
+      });
+      const mcp = (orgId?: string): request.Test => {
+        const call = as(access_token, http().post('/mcp'))
+          .set('Accept', 'application/json, text/event-stream')
+          .send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+        return orgId ? call.set('X-Org-Id', orgId) : call;
+      };
+      await mcp().expect(200);
+      await mcp(own).expect(200);
+      expect((await mcp(other).expect(403)).body.detail).toBe(refusal);
+    }
   });
 });
 

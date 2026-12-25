@@ -81,6 +81,7 @@ export default defineConfig({
           label: 'Agents & API',
           items: [
             { label: 'MCP for agents', slug: 'agents/mcp' },
+            { label: 'Agents in a team workspace', slug: 'agents/team-workspaces' },
             { label: 'The AI composer', slug: 'agents/ai-composer' },
             { label: 'API keys', slug: 'agents/api-keys' },
           ],

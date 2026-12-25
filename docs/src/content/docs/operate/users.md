@@ -335,7 +335,7 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
   computer, sign out there too.
 - **Offboarding:** removing someone at the provider does not touch what they already hold here. To
   end their access to an organization at once, remove them from it in Settings → Organization → Members: that
-  covers a session still open. Their [API keys](/agents/api-keys/) act only in their personal
+  covers a session still open, and [their agents there](/agents/team-workspaces/). Their [API keys](/agents/api-keys/) act only in their personal
   workspace, never in an organization, and keep working there until revoked; only their owner sees
   them, in Settings → Keys → API keys.
 
@@ -456,6 +456,8 @@ Three: `owner`, `admin`, `member`.
 | **Publish, promote or un-promote — to any environment** | ❌ | ✅ |
 | [Test a branch](/version-control/reviews/#review-it) under an environment — on Default, anyone can | ❌ | ✅ |
 | Delete a workflow, protect or unprotect a branch | ❌ | ✅ |
+| [Let their own agent work here](/agents/team-workspaces/), and end it | ✅ | ✅ |
+| Turn all agents off here, end somebody else's | ❌ | ✅ |
 | Invite and remove people, org settings | ❌ | ✅ |
 | Change roles, transfer ownership, invite or remove an owner, delete the organization | ❌ | owner only |
 
