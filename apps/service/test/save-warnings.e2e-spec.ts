@@ -142,7 +142,7 @@ describe('what a save would warn of, asked while a workflow is edited (e2e, isol
       .send({ workflow_json: doc })
       .expect(401);
     await request(app.getHttpServer()).post('/api/workflows/check').send({ workflow_json: doc }).expect(401);
-    await check(owner.session, org, [], workflowId).expect(422);
+    await check(owner.session, org, [], workflowId).expect(400);
   });
 
   it('leaves what a save and orchestr_validate answer as it was, to the letter', async () => {
@@ -179,7 +179,7 @@ describe('what a save would warn of, asked while a workflow is edited (e2e, isol
           node_id: 'mail',
           node_name: 'Send mail',
           node_type: 'slack.send_channel_message',
-          auth: 'oauth2',
+          auth: 'connection',
         },
       ],
     };
