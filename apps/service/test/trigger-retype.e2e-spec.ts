@@ -1106,24 +1106,43 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     );
   });
 
-  it('a pending delete the app answers with 403 is given up and named in the log', async () => {
+  it('a pending delete the app answers with 403 is named in the log and shows nowhere on the trigger, and the app is asked again only with a later key', async () => {
     const wfId = await deploy(triggerDoc('stripe.new_customer', {}, 'rejected credential'));
     const { id } = await activation(wfId);
     const original = await endpointOf(id);
-    stripeRefuses = { method: 'DELETE', status: 500 };
-    await commitAndPublish(wfId, triggerDoc('stripe.payment_succeeded', {}, 'rejected credential'));
-
     stripeRefuses = { method: 'DELETE', status: 403 };
     const mark = warnSpy.mock.calls.length;
+    await commitAndPublish(wfId, triggerDoc('stripe.payment_succeeded', {}, 'rejected credential'));
     await reconcile(wfId);
 
-    expect((await activation(wfId)).last_error).toBeNull();
     expect(warnings(mark)).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(new RegExp(`${original} .*can never be deleted.*HTTP 403`)),
+        expect.stringMatching(new RegExp(`${original} .*was not deleted, and its delete is kept.*HTTP 403`)),
       ]),
     );
-    expect(stripeEndpoints.has(original)).toBe(true);
+    const kept = [{ hook: original, last_error: expect.stringMatching(/HTTP 403/) }];
+    expect(await retired(wfId)).toEqual(kept);
+    const { body } = await asA(http().get(`/api/triggers/activations?workflow_id=${wfId}`)).expect(200);
+    expect(body.activations).toEqual([
+      expect.objectContaining({ listening: true, last_error: null, trouble: null }),
+    ]);
+    expect((await db.query(`SELECT 1 FROM failure_alerts WHERE workflow_id = $1`, [wfId])).rows).toEqual([]);
+
+    const asked = providerCalls.length;
+    stripeRefuses = null;
+    await reconcile(wfId);
+    await app.get(TriggerReconcilerService).sweepAll();
+    await retried();
+    expect(providerCalls.slice(asked).filter((call) => call.url.endsWith(original))).toEqual([]);
+    expect(await retired(wfId)).toEqual(kept);
+
+    await db.query(
+      `UPDATE connections SET key_revision = key_revision + 1
+        WHERE id = (SELECT connection_id FROM runtime_trigger_activations WHERE id = $1)`,
+      [id],
+    );
+    await reconcile(wfId);
+    expect(stripeEndpoints.has(original)).toBe(false);
     expect(await retired(wfId)).toEqual([]);
   });
 
@@ -1174,7 +1193,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect(await retired(wfId)).toEqual([]);
   });
 
-  it('a GitHub hook that can never be deleted is named in the log with its repository', async () => {
+  it('a GitHub hook its key may not delete is named in the log with its repository, and given up only once its account is gone', async () => {
     const wfId = await deploy(
       triggerDoc('github.new_push', { owner: 'acme', repo: 'revoked' }, 'revoked github'),
     );
@@ -1190,11 +1209,13 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect(warnings(mark)).toEqual(
       expect.arrayContaining([
         expect.stringMatching(
-          new RegExp(`github.new_push webhook ${hookId} .*acme.*revoked.*can never be deleted`),
+          new RegExp(
+            `github.new_push webhook ${hookId} .*acme.*revoked.*was not deleted, and its delete is kept`,
+          ),
         ),
       ]),
     );
-    expect(await retired(wfId)).toEqual([]);
+    expect(await retired(wfId)).toEqual([{ hook: hookId, last_error: expect.stringMatching(/HTTP 401/) }]);
   });
 
   it('a Typeform slot swap whose delete fails keeps the webhook the new account upserted under the same tag', async () => {
@@ -2444,7 +2465,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect(githubHooks.has(oldHook)).toBe(false);
   });
 
-  it('renaming moves a Linear webhook, and names the old one in the log because Linear never reports a failed delete', async () => {
+  it('renaming moves a Linear webhook, and a delete Linear could not do is kept and done later, though its trigger never reports a failed one', async () => {
     const { org, production } = await workspace('Linear rename');
     const key = await tokenConnection('linear', 'lin_api_rename', org);
     await assignSlot(org, production, 'linear', key);
@@ -2468,13 +2489,12 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect(linearHooks.get(old)).toMatch(new RegExp(`/api/hooks/${wfId}/lin$`));
     expect(warnings(mark)).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(
-          new RegExp(
-            `linear\\.new_issue webhook ${old}.* at .*/api/hooks/${wfId}/lin of .*does not report a failed delete`,
-          ),
-        ),
+        expect.stringMatching(new RegExp(`linear\\.new_issue webhook ${old}.*was not deleted.*HTTP 503`)),
       ]),
     );
+    await reconcile(wfId);
+    expect(linearHooks.has(old)).toBe(false);
+    expect(await retired(wfId)).toEqual([]);
   });
 
   it('deleting an environment whose app does not answer a webhook delete returns once the wait is up, and the retry deletes it', async () => {
@@ -2738,7 +2758,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect(await retired(wfId)).toEqual([]);
   });
 
-  it('a Linear delete that outlasts the wait and is retried is still named in the log, since its success is never confirmed', async () => {
+  it('a Linear delete that outlasts the wait and then fails is kept, and retried until Linear answers that it deleted it', async () => {
     const { org, production } = await workspace('Slow Linear');
     const key = await tokenConnection('linear', 'lin_api_slow', org);
     await assignSlot(org, production, 'linear', key);
@@ -2747,7 +2767,6 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     const wfId = await deploy(triggerDoc('linear.new_issue', {}, 'slow linear'), org);
     await promote(org, wfId, 'lin-slow');
     const old = await endpointOf((await activationIn(wfId, env)).id);
-    const mark = warnSpy.mock.calls.length;
 
     let release = (): void => undefined;
     linearDeleteGate = new Promise((resolve) => (release = resolve));
@@ -2766,17 +2785,11 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
       linearRefusesDelete = false;
     }
 
-    expect(await retired(wfId)).toEqual([]);
+    expect(await retired(wfId)).toEqual([{ hook: old, last_error: expect.stringMatching(/HTTP 503/) }]);
     expect(linearHooks.has(old)).toBe(true);
-    expect(warnings(mark)).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          new RegExp(
-            `linear\\.new_issue webhook ${old}.* at .*/api/hooks/${wfId}/lin-slow of .*does not report a failed delete`,
-          ),
-        ),
-      ]),
-    );
+    await reconcile(wfId);
+    expect(linearHooks.has(old)).toBe(false);
+    expect(await retired(wfId)).toEqual([]);
   });
 
   it('a burst of queued reconciles runs a few at a time, and every one of them runs', async () => {

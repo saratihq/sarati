@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
@@ -9,9 +11,11 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService, KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
+import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
+import { TriggersService } from '../src/triggers/triggers.service';
 import { type Account, addMember, insertAccount } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
@@ -23,11 +27,12 @@ const UNCHECKED = "This key couldn't be checked, because the app gave no clear a
 const NOT_ASKED = "We can't check this key. The first run will show whether it works.";
 const NO_WEBHOOKS = { listening: 0, failed: [], failed_unlisted: 0, setting_up: [], setting_up_unlisted: 0 };
 
-/** What an app says of a key: its answer to the check, and whether the key may change webhooks. */
+/** What an app says of a key: its answer to the check, whether the key may change webhooks, and whether it sees them at all. */
 interface Key {
   status?: number;
   says?: unknown;
   mayHook?: boolean;
+  seesHooks?: boolean;
 }
 
 const person = (id: number, login: string): Key => ({
@@ -54,6 +59,8 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   /** GitHub's hooks by path, and where each delivers to: one for each address in a repository. */
   const hooks = new Map<string, string>();
   let hookSeq = 100;
+  /** What is in the Airtable table every trigger there reads. */
+  let records: { id: string; createdTime: string; fields: object }[] = [];
 
   const keyIn = (init: Parameters<FetchLike>[1]): string => {
     const headers = JSON.stringify([...new Headers(init?.headers)]);
@@ -74,6 +81,9 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     await heard(input, init);
     const { pathname } = new URL(String(input));
     if (!pathname.includes('/hooks')) return Response.json([{ number: 1, title: `seen by ${keyIn(init)}` }]);
+    if (keys.get(keyIn(init))?.seesHooks === false) {
+      return Response.json({ message: 'Not Found' }, { status: 404 });
+    }
     if (keys.get(keyIn(init))?.mayHook === false) {
       return Response.json({ message: 'Must have admin rights to Repository.' }, { status: 403 });
     }
@@ -89,6 +99,11 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     hookSeq += 1;
     hooks.set(`${pathname}/${hookSeq}`, url);
     return Response.json({ id: hookSeq }, { status: 201 });
+  };
+
+  const airtable: FetchLike = async (input, init) => {
+    await heard(input, init);
+    return Response.json({ records });
   };
 
   const http = () => request(app.getHttpServer());
@@ -115,6 +130,12 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     who: Account | string = owner,
   ): request.Test =>
     as(who, http().post(`/api/connections/${id}/key`)).send({ credential: { value: key }, ...more });
+  /** Replaces it as a person does who is asked first and says yes. */
+  const agreed = async (id: string, key: string) => {
+    const { body: asked } = await replace(id, key).expect(409);
+    const { body } = await replace(id, key, { confirmed: asked.confirm as string }).expect(200);
+    return { asked, body };
+  };
   const test = (id: string): request.Test => as(owner, http().post(`/api/connections/${id}/test`));
   const row = async (id: string): Promise<Record<string, unknown>> =>
     (await db.query<Record<string, unknown>>(`SELECT * FROM connections WHERE id = $1`, [id])).rows[0]!;
@@ -155,15 +176,16 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     metadata: {},
   });
 
-  /** A workflow live in staging that listens to pushes of `repo` as that environment's GitHub account, `id`. */
-  const listening = async (id: string, repo: string): Promise<string> => {
-    await as(owner, http().put(`/api/environments/${staging}/slots/github`))
+  /** A workflow live in staging that starts at `trigger`, as that environment's account of its app, `id`. */
+  const live = async (id: string, name: string, trigger: Record<string, unknown>): Promise<string> => {
+    const [provider] = String(trigger.node_type).split('.');
+    await as(owner, http().put(`/api/environments/${staging}/slots/${provider}`))
       .set('X-Org-Id', org)
       .send({ connection_id: id })
       .expect(200);
-    const flow = doc(`Watches ${repo}`, [
-      node({ ...PUSH, parameters: { owner: 'e2e', repo }, metadata: { trigger: true } }),
-      node({ id: 'say', name: 'Say', node_type: 'text.concat', parameters: { texts: ['pushed'] } }),
+    const flow = doc(name, [
+      node({ ...trigger, metadata: { trigger: true } }),
+      node({ id: 'say', name: 'Say', node_type: 'text.concat', parameters: { texts: ['started'] } }),
     ]);
     const deployed = await as(owner, http().post('/api/deploy'))
       .set('X-Org-Id', org)
@@ -179,6 +201,74 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       .expect(201);
     await app.get(TriggerReconcilerService).reconcile(wf);
     return wf;
+  };
+  /** One that listens to pushes of `repo` as the GitHub account `id`. */
+  const listening = (id: string, repo: string): Promise<string> =>
+    live(id, `Watches ${repo}`, { ...PUSH, parameters: { owner: 'e2e', repo } });
+  /** One that checks an Airtable table for new records as the account `id`. */
+  const checking = (id: string, name: string): Promise<string> =>
+    live(id, name, {
+      id: 'record',
+      name: 'On a record',
+      node_type: 'airtable.new_record',
+      parameters: { baseId: 'app1', tableId: 'Tasks' },
+    });
+  const check = (): Promise<unknown> => app.get(TriggersService).checkAppTriggers();
+  const added = (id: string): void => {
+    records.push({ id, createdTime: new Date().toISOString(), fields: {} });
+  };
+  const runsOf = async (wf: string): Promise<number> =>
+    (await db.query(`SELECT 1 FROM runtime_runs WHERE workflow_id = $1`, [wf])).rows.length;
+  const activationOf = async (wf: string): Promise<string> =>
+    (
+      await db.query<{ id: string }>(`SELECT id FROM runtime_trigger_activations WHERE workflow_id = $1`, [
+        wf,
+      ])
+    ).rows[0]!.id;
+  /** Has `count` events wait for room at the trigger of `wf`, as its app sent them. */
+  const letWait = async (wf: string, count: number): Promise<void> => {
+    await db.query(
+      `INSERT INTO trigger_waiting_events (run_id, activation_id, connection_id, epoch, event, bytes)
+       SELECT gen_random_uuid(), a.id, a.connection_id, s.value #>> '{}', '{}', 2
+         FROM runtime_trigger_activations a
+         JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = 'admission.epoch', generate_series(1, $2)
+        WHERE a.workflow_id = $1`,
+      [wf, count],
+    );
+  };
+  const waitingFor = async (wf: string): Promise<number> =>
+    (
+      await db.query(`SELECT 1 FROM trigger_waiting_events WHERE activation_id = $1`, [
+        await activationOf(wf),
+      ])
+    ).rows.length;
+  const pendingDeletes = async (
+    wf: string,
+  ): Promise<{ hook: string; refused_key_revision: number | null }[]> =>
+    (
+      await db.query<{ hook: string; refused_key_revision: number | null }>(
+        `SELECT webhook -> 'registration' ->> 'subscriptionId' AS hook, refused_key_revision
+           FROM trigger_retired_webhooks WHERE workflow_id = $1`,
+        [wf],
+      )
+    ).rows;
+  /** A push of `repo` as GitHub delivers it to the webhook that is registered. */
+  const push = async (wf: string, repo: string): Promise<request.Response> => {
+    const { rows } = await db.query<{ value: string }>(
+      `SELECT value #>> '{}' AS value FROM runtime_activation_store WHERE key = 'webhook.secret' AND activation_id = $1`,
+      [await activationOf(wf)],
+    );
+    const raw = JSON.stringify({
+      ref: 'refs/heads/main',
+      after: 'abc',
+      repository: { full_name: `e2e/${repo}` },
+    });
+    return http()
+      .post(`/api/hooks/${wf}/staging`)
+      .set('content-type', 'application/json')
+      .set('x-github-event', 'push')
+      .set('x-hub-signature-256', `sha256=${createHmac('sha256', rows[0]!.value).update(raw).digest('hex')}`)
+      .send(raw);
   };
   const hooksOf = (repo: string): string[] =>
     [...hooks.keys()].filter((path) => path.startsWith(`/repos/e2e/${repo}/hooks/`));
@@ -215,6 +305,8 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       .useValue(checked)
       .overrideProvider(SDK_WEBHOOK_FETCH)
       .useValue(github)
+      .overrideProvider(SDK_POLLING_FETCH)
+      .useValue(airtable)
       .overrideProvider(SDK_ACTIONS_FETCH)
       .useValue(github)
       .compile();
@@ -243,6 +335,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
 
   beforeEach(() => {
     sent = [];
+    records = [];
     answersAfter = Promise.resolve();
   });
   afterEach(() => jest.restoreAllMocks());
@@ -285,6 +378,8 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
         account: { subject: 'user', id: '1', handle: 'nina', email: 'nina@e2e.local', name: null },
       }),
       detail: null,
+      same_account: true,
+      events: null,
       webhooks: NO_WEBHOOKS,
     });
     expect(JSON.stringify(body)).not.toContain(fresh);
@@ -300,7 +395,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     const id = await connect('notion', newKey(notionOf('w-1', 'Acme')));
     await test(id).expect(200);
     const before = await row(id);
-    for (const more of [{}, { unchecked: true }, { unchecked: true, account_id: 'w-1' }]) {
+    for (const more of [{}, { confirmed: 'KEY_UNCHECKED' }, { confirmed: 'CONFIRM_ACCOUNT:w-1' }]) {
       const { body } = await replace(id, newKey({ status: 401 }), more).expect(422);
       expect(body).toMatchObject({
         code: 'KEY_REFUSED',
@@ -315,12 +410,14 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     await test(id).expect(200);
     const before = await row(id);
     const fresh = newKey({ status: 503 });
-    expect((await replace(id, fresh).expect(409)).body).toMatchObject({ code: 'KEY_UNCHECKED' });
+    await replace(id, fresh, { confirmed: 'ACCOUNT_UNKNOWN' }).expect(409);
     expect(await row(id)).toEqual(before);
 
-    const { body } = await replace(id, fresh, { unchecked: true }).expect(200);
+    const { asked, body } = await agreed(id, fresh);
+    expect(asked).toMatchObject({ code: 'KEY_UNCHECKED', account: null, was: { id: 'w-1' } });
     expect(body).toMatchObject({
       detail: UNCHECKED,
+      same_account: false,
       connection: { status: 'active', status_reason: UNCHECKED, last_checked_at: null, account: null },
     });
     expect(await usedKey(id)).toEqual({ value: fresh });
@@ -328,7 +425,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
 
   it('takes a key that lacks a right, and says which', async () => {
     const id = await connect('hubspot', newKey());
-    const { body } = await replace(id, newKey({ status: 403 })).expect(200);
+    const { body } = await agreed(id, newKey({ status: 403 }));
     const lacks =
       'The app knows this key, but it may not read owners — steps that need a right it lacks will fail.';
     expect(body).toMatchObject({ detail: lacks, connection: { status: 'active', status_reason: lacks } });
@@ -337,13 +434,57 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   it("takes a key of an app that can't be asked, and says so", async () => {
     const id = await connect('openai', newKey());
     const fresh = newKey();
-    const { body } = await replace(id, fresh).expect(200);
+    const { body } = await agreed(id, fresh);
     expect(body).toMatchObject({
       detail: NOT_ASKED,
       connection: { status: 'active', status_reason: null, last_checked_at: null },
     });
     expect(sent).toEqual([]);
     expect(await usedKey(id)).toEqual({ value: fresh });
+  });
+
+  it('asks where nobody can say whose the key is, whether the old one works or not, but not of the very key it holds', async () => {
+    for (const [provider, name] of [
+      ['stripe', 'Stripe'],
+      ['hubspot', 'HubSpot'],
+      ['openai', 'OpenAI'],
+    ] as const) {
+      const old = newKey();
+      const id = await connect(provider, old);
+      const before = await row(id);
+      const { body } = await replace(id, newKey()).expect(409);
+      expect(body).toEqual({
+        detail: `${name} doesn't say which account this key belongs to`,
+        code: 'ACCOUNT_UNKNOWN',
+        confirm: 'ACCOUNT_UNKNOWN',
+        account: null,
+        was: null,
+        mode: null,
+      });
+      expect(await row(id)).toEqual(before);
+      expect((await replace(id, old).expect(200)).body).toMatchObject({ same_account: true });
+    }
+  });
+
+  it.each([
+    ['test', 'live'],
+    ['live', 'test'],
+  ])('asks before a Stripe %s key gives way to a %s one, by name', async (was, now) => {
+    const key = (mode: string): string => {
+      const value = `${mode === 'live' ? 'rk' : 'sk'}_${mode}_e2e${newKey().replace(/\W/g, '')}`;
+      keys.set(value, {});
+      return value;
+    };
+    const id = await connect('stripe', key(was));
+    const { asked, body } = await agreed(id, key(now));
+    expect(asked).toMatchObject({
+      detail: `This is a ${now} key, and the old one a ${was} key`,
+      code: 'KEY_MODE',
+      confirm: `KEY_MODE:${now}`,
+      mode: { was, now },
+    });
+    expect(body.same_account).toBe(false);
+    expect((await replace(id, key(now)).expect(409)).body).toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
   });
 
   describe('a key of another account', () => {
@@ -377,7 +518,9 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
         const connection = await connect(provider, newKey(was));
         await test(connection).expect(200);
         const before = await row(connection);
-        const { body } = await replace(connection, newKey(now), { account_id: id }).expect(422);
+        const { body } = await replace(connection, newKey(now), {
+          confirmed: `CONFIRM_ACCOUNT:${id}`,
+        }).expect(422);
         expect(body).toMatchObject({ code: 'OTHER_ACCOUNT', account: { id } });
         expect(body.was.id).not.toBe(id);
         expect(await row(connection)).toEqual(before);
@@ -395,13 +538,20 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
         await test(connection).expect(200);
         const before = await row(connection);
         const fresh = newKey(c.now);
-        for (const more of [{}, { account_id: 'somebody-else' }, { unchecked: true }]) {
+        for (const more of [
+          {},
+          { confirmed: 'CONFIRM_ACCOUNT:somebody-else' },
+          { confirmed: 'KEY_UNCHECKED' },
+        ]) {
           const { body } = await replace(connection, fresh, more).expect(409);
           expect(body).toMatchObject({ code: 'CONFIRM_ACCOUNT', account: { id: c.id }, was: before.account });
         }
         expect(await row(connection)).toEqual(before);
 
-        const { body } = await replace(connection, fresh, { account_id: c.id }).expect(200);
+        const { body } = await replace(connection, fresh, {
+          confirmed: `CONFIRM_ACCOUNT:${c.id}`,
+        }).expect(200);
+        expect(body.same_account).toBe(false);
         expect(body.connection.account).toMatchObject({ id: c.id });
         expect(await usedKey(connection)).toEqual({ value: fresh });
       },
@@ -414,8 +564,10 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       expect(told.body).toEqual({
         detail: 'This key belongs to Nine (w-9)',
         code: 'CONFIRM_ACCOUNT',
+        confirm: 'CONFIRM_ACCOUNT:w-9',
         account: expect.objectContaining({ subject: 'workspace', id: 'w-9', name: 'Nine' }),
         was: null,
+        mode: null,
       });
 
       const neverAsked = await connect('notion', newKey(notionOf('w-1', 'Acme')));
@@ -427,7 +579,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     });
   });
 
-  it('is only for the person whose connection it is, for a pasted key, and for a key', async () => {
+  it('is only for the person whose connection it is, signed in, for a pasted key, and for a key', async () => {
     const id = await connect('notion', newKey(notionOf('w-1', 'Acme')));
     const before = await row(id);
     const fresh = newKey(notionOf('w-1', 'Acme'));
@@ -436,8 +588,9 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       .post(`/api/connections/${id}/key`)
       .send({ credential: { value: fresh } })
       .expect(401);
-    const reads = await insertApiKey(db, owner.id, owner.personalOrg, { scopes: ['connection:read'] });
-    await replace(id, fresh, {}, reads).expect(403);
+    const full = await insertApiKey(db, owner.id, owner.personalOrg);
+    const writes = await insertApiKey(db, owner.id, owner.personalOrg, { scopes: ['connection:write'] });
+    for (const key of [full, writes]) await replace(id, fresh, {}, key).expect(403);
     await replace('not-an-id', fresh).expect(404);
     for (const credential of [undefined, null, '', { value: '' }, { note: 'no key' }]) {
       await as(owner, http().post(`/api/connections/${id}/key`))
@@ -460,7 +613,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       const late = test(id).then((r) => r);
       await eventually(() => sent.some(({ key }) => key === old));
       answersAfter = Promise.resolve();
-      await replace(id, newKey()).expect(200);
+      await agreed(id, newKey());
       const after = await row(id);
       answer();
       await late;
@@ -474,13 +627,169 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     const [first, second] = [newKey(), newKey()];
     let answer = (): void => undefined;
     answersAfter = new Promise<void>((resolve) => (answer = resolve));
-    const both = [first, second].map((key) => replace(id, key).then((r) => r));
+    const both = [first, second].map((key) =>
+      replace(id, key, { confirmed: 'ACCOUNT_UNKNOWN' }).then((r) => r),
+    );
     await eventually(() => sent.length === 2);
     answer();
     const answers = await Promise.all(both);
     expect(answers.map(({ status }) => status).sort((a, b) => a - b)).toEqual([200, 409]);
     expect(answers.find(({ status }) => status === 409)!.body).toMatchObject({ code: 'KEY_CHANGED' });
     expect(await usedKey(id)).toEqual({ value: answers[0]!.status === 200 ? first : second });
+  });
+
+  it('is recorded in every workspace whose environments use the connection, without the key, and shows there as its account', async () => {
+    const id = await connect('github', newKey(person(1, 'nina')), 'Code');
+    await test(id).expect(200);
+    const wf = await listening(id, 'recorded');
+    const bystander = await live(await connect('airtable', newKey({ says: { id: 'usr1' } })), 'Elsewhere', {
+      id: 'record',
+      name: 'On a record',
+      node_type: 'airtable.new_record',
+      parameters: { baseId: 'app1', tableId: 'Tasks' },
+    });
+    const { body: use } = await as(owner, http().get(`/api/connections/${id}/references`)).expect(200);
+    const [inStaging] = use.references as {
+      environment: string;
+      workflows: { id: string; name: string }[];
+    }[];
+    expect(inStaging).toMatchObject({ environment: 'staging', workspace: 'Keys' });
+    expect(inStaging!.workflows).toContainEqual({ id: wf, name: 'Watches recorded' });
+    expect(inStaging!.workflows.map((w) => w.id)).not.toContain(bystander);
+
+    const label = async (): Promise<unknown> =>
+      (
+        (await as(other, http().get('/api/environments')).set('X-Org-Id', org).expect(200)).body
+          .environments as { id: string; slots: { app: string; account_label: string }[] }[]
+      )
+        .find((e) => e.id === staging)!
+        .slots.find((slot) => slot.app === 'github')!.account_label;
+    expect(await label()).toBe('Code · nina@e2e.local');
+    const events = async (): Promise<Record<string, unknown>[]> =>
+      (
+        await db.query<Record<string, unknown>>(
+          `SELECT org_id, actor_user_id, actor_type, type, payload FROM domain_events WHERE subject_id = $1`,
+          [id],
+        )
+      ).rows;
+    await replace(id, newKey(person(2, 'omar'))).expect(409);
+    expect(await events()).toEqual([]);
+
+    const fresh = newKey(person(2, 'omar'));
+    await agreed(id, fresh);
+    expect(await label()).toBe('Code · omar@e2e.local');
+    const recorded = await events();
+    expect(recorded).toEqual([
+      {
+        org_id: org,
+        actor_user_id: owner.id,
+        actor_type: 'user',
+        type: 'connection.key_replaced',
+        payload: { app: 'github', environments: ['staging'], same_account: false },
+      },
+    ]);
+    expect(JSON.stringify(recorded)).not.toContain(fresh);
+  });
+
+  describe('its events', () => {
+    const table = (id: string): Key => ({ says: { id, email: `${id}@e2e.local` } });
+
+    it('go on where they stopped as the same account: what came since the old key ran out comes in now', async () => {
+      const old = newKey(table('usrNina'));
+      const id = await connect('airtable', old);
+      await test(id).expect(200);
+      const wf = await checking(id, 'Goes on');
+      await check();
+      await letWait(wf, 2);
+      keys.set(old, { status: 401 });
+      await test(id).expect(200);
+      added('rec-missed');
+      await check();
+      expect(await runsOf(wf)).toBe(0);
+
+      const { body } = await replace(id, newKey(table('usrNina'))).expect(200);
+      expect(body).toMatchObject({ same_account: true, events: 'catching_up' });
+      expect(await waitingFor(wf)).toBe(2);
+      await check();
+      expect(await runsOf(wf)).toBe(1);
+      expect(await standing(wf)).toMatchObject({ trouble: null, thrown_away: null });
+    });
+
+    it('say nothing where the old key still worked', async () => {
+      const id = await connect('airtable', newKey(table('usrNina')));
+      await test(id).expect(200);
+      await checking(id, 'Still works');
+      expect((await replace(id, newKey(table('usrNina'))).expect(200)).body.events).toBeNull();
+    });
+
+    it('start from now as another account: what waited is dropped and said so, and what was there is passed over', async () => {
+      const id = await connect('airtable', newKey(table('usrNina')));
+      await test(id).expect(200);
+      const wf = await checking(id, 'Starts anew');
+      await check();
+      await letWait(wf, 2);
+      added('rec-before');
+
+      const { body } = await agreed(id, newKey(table('usrOmar')));
+      expect(body).toMatchObject({ same_account: false, events: 'from_now' });
+      expect(await waitingFor(wf)).toBe(0);
+      expect(await standing(wf)).toMatchObject({ thrown_away: { count: 2 }, trouble: null });
+      await check();
+      expect(await runsOf(wf)).toBe(0);
+      added('rec-after');
+      await check();
+      expect(await runsOf(wf)).toBe(1);
+
+      // The same account again: neither its place nor what waits is touched.
+      await letWait(wf, 1);
+      expect((await replace(id, newKey(table('usrOmar'))).expect(200)).body.events).toBeNull();
+      expect(await waitingFor(wf)).toBe(1);
+    });
+
+    it('never start a run as another account before its triggers are set up anew', async () => {
+      const notYet = (): void => {
+        const signals = app.get(TriggerSignalsService);
+        jest.spyOn(signals, 'settleAll').mockResolvedValue(new Set());
+        jest.spyOn(signals, 'enqueue').mockResolvedValue();
+      };
+      const base = await connect('airtable', newKey(table('usrNina')));
+      await test(base).expect(200);
+      const checks = await checking(base, 'Not yet');
+      const code = await connect('github', newKey(person(1, 'nina')));
+      await test(code).expect(200);
+      const pushes = await listening(code, 'not-yet');
+      expect((await push(pushes, 'not-yet')).status).toBe(202);
+      expect(await runsOf(pushes)).toBe(1);
+      added('rec-early');
+
+      notYet();
+      await agreed(base, newKey(table('usrOmar')));
+      await agreed(code, newKey(person(2, 'omar')));
+      await check();
+      expect(await runsOf(checks)).toBe(0);
+      expect((await push(pushes, 'not-yet')).status).toBeLessThan(300);
+      expect(await runsOf(pushes)).toBe(1);
+
+      jest.restoreAllMocks();
+      for (const wf of [checks, pushes]) await app.get(TriggerReconcilerService).reconcile(wf);
+      expect((await push(pushes, 'not-yet')).status).toBe(202);
+      expect(await runsOf(pushes)).toBe(2);
+      await check();
+      expect(await runsOf(checks)).toBe(0);
+    });
+
+    it('that wait for a webhook stay as the same account and go as another', async () => {
+      const id = await connect('github', newKey(person(1, 'nina')));
+      await test(id).expect(200);
+      const wf = await listening(id, 'waits');
+      await letWait(wf, 2);
+      await replace(id, newKey(person(1, 'nina'))).expect(200);
+      expect(await waitingFor(wf)).toBe(2);
+      const { body } = await agreed(id, newKey(person(2, 'omar')));
+      expect(body).toMatchObject({ events: 'from_now', webhooks: { listening: 1 } });
+      expect(await waitingFor(wf)).toBe(0);
+      expect(await standing(wf)).toMatchObject({ thrown_away: { count: 2 } });
+    });
   });
 
   describe('its webhooks', () => {
@@ -519,7 +828,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       await app.get(TriggerReconcilerService).reconcile(wf);
       expect(await standing(wf)).toMatchObject({ held_back_by_slot: true });
 
-      const { body } = await replace(id, newKey(person(1, 'nina')), { account_id: '1' }).expect(200);
+      const { body } = await replace(id, newKey(person(1, 'nina'))).expect(200);
       expect(body.webhooks).toEqual({ ...NO_WEBHOOKS, listening: 1 });
       expect(await standing(wf)).toMatchObject({ listening: true, held_back_by_slot: false, trouble: null });
       expect(hooksOf('ran-out')).toHaveLength(1);
@@ -550,6 +859,42 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       const { body: put } = await replace(id, newKey(person(1, 'nina'))).expect(200);
       expect(put.webhooks).toEqual({ ...NO_WEBHOOKS, listening: 1 });
       expect(hooksOf('no-admin')).toHaveLength(1);
+    });
+
+    it('that the new key may not even see are kept to be deleted, and deleted with the next key that may', async () => {
+      const id = await connect('github', newKey(person(1, 'nina')));
+      await test(id).expect(200);
+      const wf = await listening(id, 'out-of-sight');
+      const [old] = hooksOf('out-of-sight');
+      const { body } = await agreed(id, newKey({ ...person(2, 'omar'), seesHooks: false }));
+      expect(body.webhooks.failed).toHaveLength(1);
+      expect(hooksOf('out-of-sight')).toEqual([old]);
+      expect(await pendingDeletes(wf)).toEqual([{ hook: old!.split('/').at(-1), refused_key_revision: 1 }]);
+
+      expect((await agreed(id, newKey(person(1, 'nina')))).body.webhooks).toEqual({
+        ...NO_WEBHOOKS,
+        listening: 1,
+      });
+      expect(hooksOf('out-of-sight')).toHaveLength(1);
+      expect(hooksOf('out-of-sight')).not.toEqual([old]);
+      expect(await pendingDeletes(wf)).toEqual([]);
+    });
+
+    it('that somebody removed at the app are registered again, and nobody hears of the old one', async () => {
+      const id = await connect('github', newKey(person(1, 'nina')));
+      const wf = await listening(id, 'by-hand');
+      const [old] = hooksOf('by-hand');
+      hooks.delete(old!);
+      const { body } = await replace(id, newKey(person(1, 'nina'))).expect(200);
+      expect(body.webhooks).toEqual({ ...NO_WEBHOOKS, listening: 1 });
+      expect(await pendingDeletes(wf)).toHaveLength(1);
+      expect(await standing(wf)).toMatchObject({ listening: true, last_error: null, trouble: null });
+      expect((await db.query(`SELECT 1 FROM failure_alerts WHERE workflow_id = $1`, [wf])).rows).toEqual([]);
+
+      sent = [];
+      for (let pass = 0; pass < 2; pass++) await app.get(TriggerReconcilerService).reconcile(wf);
+      await app.get(TriggerReconcilerService).retriesSettled();
+      expect(sent).toEqual([]);
     });
 
     it("are counted, not named, in a workflow the person can't open", async () => {

@@ -4,7 +4,7 @@ import type { FetchLike, FetchLikeResponse, WebhookRegistration } from '@sarati/
 
 import type { ConnectionsService } from '../connections/connections.service';
 import { InMemoryStore } from './provider-store';
-import { SdkWebhookProvider, WebhookCredentialError } from './sdk-webhook.provider';
+import { SdkWebhookProvider, WebhookAccountGoneError, WebhookCredentialError } from './sdk-webhook.provider';
 
 function res(status: number, body: unknown, headers: Record<string, string> = {}): FetchLikeResponse {
   const text = body === undefined ? '' : JSON.stringify(body);
@@ -227,7 +227,7 @@ describe('SdkWebhookProvider', () => {
       () =>
         Promise.resolve(res(status, { message }, headers));
 
-    it.each([401, 403])('a %i from the app can never succeed', async (status) => {
+    it.each([401, 403])('a %i from the app can succeed only with another key', async (status) => {
       const provider = new SdkWebhookProvider(undefined, answering(status));
       await expect(disable(provider, { token: 'ghp_revoked' })).rejects.toBeInstanceOf(
         WebhookCredentialError,
@@ -248,7 +248,7 @@ describe('SdkWebhookProvider', () => {
     it('a webhook with no account recorded can never be deleted, and the app is never called', async () => {
       const fetch = stubFetch();
       const provider = new SdkWebhookProvider(undefined, fetch);
-      await expect(disable(provider, null)).rejects.toBeInstanceOf(WebhookCredentialError);
+      await expect(disable(provider, null)).rejects.toBeInstanceOf(WebhookAccountGoneError);
       expect(fetch.calls).toEqual([]);
     });
 
@@ -266,7 +266,7 @@ describe('SdkWebhookProvider', () => {
       } as unknown as ConnectionsService;
       const provider = new SdkWebhookProvider(connections, fetch);
       await expect(disable(provider, { connectionId: 'conn-gone' })).rejects.toBeInstanceOf(
-        WebhookCredentialError,
+        WebhookAccountGoneError,
       );
       expect(fetch.calls).toEqual([]);
     });
@@ -277,6 +277,53 @@ describe('SdkWebhookProvider', () => {
     ])('a delete the app answers with a %i says whether the app deleted it: %s', async (status, deleted) => {
       const provider = new SdkWebhookProvider(undefined, answering(status));
       await expect(disable(provider, { token: 'ghp_inline' })).resolves.toBe(deleted);
+    });
+  });
+
+  describe("disable at Linear, whose trigger never reports a failed delete, is read off Linear's own answer", () => {
+    const disable = (fetch: FetchLike): Promise<boolean> =>
+      new SdkWebhookProvider(undefined, fetch).disable({
+        externalUserId: 'u1',
+        type: 'linear.new_issue',
+        props: {},
+        auth: { value: 'lin_api_e2e' },
+        store: new InMemoryStore(),
+        webhookUrl: 'https://x/api/hooks/t1',
+        secret: 'sek',
+        registration: { subscriptionId: '555' },
+      });
+    const failing = (type: string, code: string): unknown => ({
+      errors: [{ message: 'no', extensions: { type, code } }],
+    });
+    const answering =
+      (status: number, body: unknown): FetchLike =>
+      () =>
+        Promise.resolve(res(status, body));
+
+    it.each([
+      ['that it deleted it', { data: { webhookDelete: { success: true } } }, true],
+      ['that it did not', { data: { webhookDelete: { success: false } } }, false],
+      ['that there is no such webhook', failing('invalid input', 'INPUT_ERROR'), false],
+    ])('an answer %s', async (_case, body, deleted) => {
+      await expect(disable(answering(200, body))).resolves.toBe(deleted);
+    });
+
+    it.each([
+      ['a key it does not know', 401, failing('authentication error', 'AUTHENTICATION_ERROR')],
+      ['a key it does not know, in a 200', 200, failing('authentication error', 'AUTHENTICATION_ERROR')],
+      ['a key without the right', 200, failing('forbidden', 'FORBIDDEN')],
+    ])('%s can succeed only with another key', async (_case, status, body) => {
+      await expect(disable(answering(status, body))).rejects.toBeInstanceOf(WebhookCredentialError);
+    });
+
+    it.each([
+      ['a spent rate limit', answering(400, failing('ratelimited', 'RATELIMITED'))],
+      ['an outage', answering(503, { errors: [{ message: 'Service unavailable' }] })],
+      ['no answer at all', (() => Promise.reject(new Error('socket hang up')))],
+    ])('%s may succeed later', async (_case, fetch) => {
+      const failure = disable(fetch);
+      await expect(failure).rejects.toThrow(/Linear/);
+      await expect(failure).rejects.not.toBeInstanceOf(WebhookCredentialError);
     });
   });
 

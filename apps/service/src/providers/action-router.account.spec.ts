@@ -57,6 +57,7 @@ function build(
       accountsServing: (_userId: string, apps: readonly string[]) =>
         Promise.resolve(own.map((id) => ({ id, provider: apps[0], managed: false }))),
       accountOf,
+      keyRevisionsOf: ([id]: string[]) => Promise.resolve(new Map([[id, { key: 2, account: 1 }]])),
       recordAccount,
     } as unknown as ConnectionsService,
     {
@@ -137,7 +138,9 @@ describe('{{$account…}} in the action router', () => {
     const probe = runOurs.mock.calls[0]?.[0] as RunActionInput;
     expect(probe).toMatchObject({ actionId: 'gmail.get_profile', auth: { connectionId: 'c1' } });
     expect(probe.dryRun).toBeUndefined();
-    expect(recordAccount).toHaveBeenCalledWith('c1', expect.objectContaining({ email: 'probed@e2e.local' }));
+    expect(recordAccount).toHaveBeenCalledWith('c1', expect.objectContaining({ email: 'probed@e2e.local' }), {
+      keyRevision: 2,
+    });
     expect(sentProps(runOurs)).toEqual({ to: 'probed@e2e.local' });
   });
 

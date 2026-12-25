@@ -16,8 +16,9 @@ describe('migration 090: how often a pasted key was replaced (scratch DB)', () =
     url = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: url });
     await db.connect();
-    await db.query('ALTER TABLE connections DROP COLUMN key_revision');
+    await db.query('ALTER TABLE connections DROP COLUMN key_revision, DROP COLUMN account_revision');
     await db.query('ALTER TABLE runtime_trigger_activations DROP COLUMN key_revision');
+    await db.query('ALTER TABLE trigger_retired_webhooks DROP COLUMN refused_key_revision');
   }, 30_000);
 
   afterAll(async () => {
@@ -37,13 +38,21 @@ describe('migration 090: how often a pasted key was replaced (scratch DB)', () =
     );
     await db.query(M090);
     const columns = await db.query(
-      `SELECT table_name, data_type, is_nullable, column_default FROM information_schema.columns
-        WHERE table_schema = 'public' AND column_name = 'key_revision' ORDER BY table_name`,
+      `SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name LIKE '%\\_revision' ORDER BY table_name, column_name`,
     );
-    const column = { data_type: 'integer', is_nullable: 'NO', column_default: '0' };
+    const counted = { data_type: 'integer', is_nullable: 'NO', column_default: '0' };
     expect(columns.rows).toEqual([
-      { table_name: 'connections', ...column },
-      { table_name: 'runtime_trigger_activations', ...column },
+      { table_name: 'connections', column_name: 'account_revision', ...counted },
+      { table_name: 'connections', column_name: 'key_revision', ...counted },
+      { table_name: 'runtime_trigger_activations', column_name: 'key_revision', ...counted },
+      {
+        table_name: 'trigger_retired_webhooks',
+        column_name: 'refused_key_revision',
+        data_type: 'integer',
+        is_nullable: 'YES',
+        column_default: null,
+      },
     ]);
     const revision = async (): Promise<unknown> =>
       (await db.query(`SELECT key_revision FROM connections WHERE id = $1`, [connection])).rows[0];

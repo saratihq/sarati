@@ -20,7 +20,7 @@ import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
 import { pkceChallenge } from '../src/common/pkce';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
-import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionsService, KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import {
   ENTITLEMENTS_PROVIDER,
   OpenCoreEntitlements,
@@ -38,6 +38,8 @@ import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
 import type { DagAgentNode } from '../src/runtime/dag-plan';
 import { DagInterpreter } from '../src/runtime/dag-interpreter';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
+import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
+import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
 import { composioToolFor } from '../src/providers/sdk-actions.registry';
 import { RunRetentionService } from '../src/runs/run-retention.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
@@ -68,6 +70,21 @@ const MAILBOXES: Record<string, string> = {
   'tok-slot': 'slot@e2e.local',
 };
 const gmailSearches: string[] = [];
+
+/** GitHub and Airtable behind a pasted key `<person>-<n>`: the account is the person, a table is empty, and each webhook made has a number of its own. */
+const HOOK_CALLS: string[] = [];
+const pastedKeyFetch: FetchLike = (input, init) => {
+  const { pathname } = new URL(String(input));
+  const [, key = '', person] =
+    /((nina|omar)-\d)"/.exec(JSON.stringify([...new Headers(init?.headers)])) ?? [];
+  if (!pathname.includes('/hooks')) return Promise.resolve(Response.json({ id: person, records: [] }));
+  HOOK_CALLS.push(`${init?.method} ${key}`);
+  return Promise.resolve(
+    init?.method === 'DELETE'
+      ? new Response(null, { status: 204 })
+      : Response.json({ id: HOOK_CALLS.length }, { status: 201 }),
+  );
+};
 const gmailFetch: FetchLike = (input, init) => {
   const url = new URL(String(input));
   const token = (init?.headers?.authorization ?? '').replace(/^Bearer /, '');
@@ -262,6 +279,12 @@ describe('domain invariants (the constitution)', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SDK_ACTIONS_FETCH)
       .useValue(gmailFetch)
+      .overrideProvider(KEY_CHECK_FETCH)
+      .useValue(pastedKeyFetch)
+      .overrideProvider(SDK_WEBHOOK_FETCH)
+      .useValue(pastedKeyFetch)
+      .overrideProvider(SDK_POLLING_FETCH)
+      .useValue(pastedKeyFetch)
       .overrideProvider(ThrottlerStorage)
       .useValue({
         increment: () =>
@@ -1054,6 +1077,71 @@ describe('domain invariants (the constitution)', () => {
     const cursor2 = await scheduleCursor(activation.id);
     expect(cursor2).not.toBe(cursor0); // RESET — the trigger node's config changed across the promote
     await http().delete(`/api/workflows/${wf}`).expect(200);
+  }, 30_000);
+
+  it("invariant 11: a replaced key registers a webhook again and leaves any other trigger where it was, and only another account's starts that one anew", async () => {
+    const envs = await http().get('/api/environments').expect(200);
+    const staging = (envs.body.environments as Array<{ id: string; name: string }>).find(
+      (e) => e.name === 'staging',
+    )!;
+    const live = async (app: string, trigger: string, parameters: Record<string, unknown>) => {
+      const { body } = await http()
+        .post('/api/connections')
+        .send({ provider: app, credential: { value: 'nina-1' } })
+        .expect(201);
+      const connection = body.id as string;
+      await http().post(`/api/connections/${connection}/test`).expect(200);
+      await http()
+        .put(`/api/environments/${staging.id}/slots/${app}`)
+        .send({ connection_id: connection })
+        .expect(200);
+      const wf = await seedDoc(triggerIr({ node_type: trigger, parameters }, 'v1', `inv11 key ${app}`));
+      await http()
+        .post(`/api/workflows/${wf}/promote`)
+        .send({ environment: 'staging', version_id: await versionId(wf, 1) })
+        .expect(201);
+      await reconciler.reconcile(wf);
+      return { wf, connection, activation: (await activationRow(wf, 'staging')).id };
+    };
+    // All a trigger keeps, which a set-up anew empties first.
+    const kept = async (activation: string): Promise<unknown> =>
+      (
+        await db.query(
+          `SELECT key, value FROM runtime_activation_store WHERE activation_id = $1 ORDER BY key`,
+          [activation],
+        )
+      ).rows;
+    const replace = (connection: string, key: string, confirmed?: string) =>
+      http()
+        .post(`/api/connections/${connection}/key`)
+        .send({ credential: { value: key }, confirmed });
+
+    const hook = await live('github', 'github.new_push', { owner: 'e2e', repo: 'inv11' });
+    const table = await live('airtable', 'airtable.new_record', { baseId: 'app1', tableId: 't' });
+    const [hookBefore, tableBefore] = [await kept(hook.activation), await kept(table.activation)];
+    expect(tableBefore).not.toEqual([]);
+    HOOK_CALLS.length = 0;
+
+    // The same account: the webhook is another key's to make, the table's trigger is nobody else's.
+    await replace(hook.connection, 'nina-2').expect(200);
+    await replace(table.connection, 'nina-2').expect(200);
+    for (const { wf } of [hook, table]) await reconciler.reconcile(wf);
+    expect(HOOK_CALLS).toEqual(['DELETE nina-2', 'POST nina-2']);
+    expect(await kept(hook.activation)).not.toEqual(hookBefore);
+    expect(await kept(table.activation)).toEqual(tableBefore);
+
+    // Another account, which a person has to agree to: both start anew, each once.
+    HOOK_CALLS.length = 0;
+    for (const { connection } of [hook, table]) {
+      await replace(connection, 'omar-1').expect(409);
+      await replace(connection, 'omar-1', 'CONFIRM_ACCOUNT:omar').expect(200);
+    }
+    const tableAnew = await kept(table.activation);
+    for (const { wf } of [hook, table]) await reconciler.reconcile(wf);
+    expect(HOOK_CALLS).toEqual(['DELETE omar-1', 'POST omar-1']);
+    expect(tableAnew).not.toEqual(tableBefore);
+    expect(await kept(table.activation)).toEqual(tableAnew);
+    for (const { wf } of [hook, table]) await http().delete(`/api/workflows/${wf}`).expect(200);
   }, 30_000);
 
   it('invariant 11: a reconcile never resolves while an earlier one for the same workflow is still applying', async () => {
