@@ -3,7 +3,7 @@ import { formatCount } from "@/lib/format";
 import { toast } from "@/lib/toast";
 
 /** How many problems an entry stands for: one, or as many as the service says it left out of a long list. */
-function countOf(message: string): number {
+export function countOf(message: string): number {
   const leftOut = /^And ([\d,]+) more\.$/.exec(message)?.[1];
   return leftOut ? Number(leftOut.replaceAll(",", "")) : 1;
 }

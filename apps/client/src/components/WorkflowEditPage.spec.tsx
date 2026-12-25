@@ -49,6 +49,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listNodeTypes: vi.fn(),
   runAsAccounts: vi.fn(),
   listReviews: vi.fn(),
+  checkWorkflow: vi.fn(),
 }));
 
 const step = (to: string) => ({
@@ -111,6 +112,7 @@ beforeEach(() => {
     workflow_id: "wf-1",
     versions: [{ id: "v1", version_number: 1, workflow_json: head }],
   } as Awaited<ReturnType<typeof api.listVersions>>);
+  vi.mocked(api.checkWorkflow).mockResolvedValue({ warnings: [] });
   branchIsProtected(false);
   runsAs("only", ["conn-gmail"]);
   vi.mocked(api.listNodeTypes).mockResolvedValue({
@@ -937,6 +939,28 @@ describe("WorkflowEditPage from an older version", () => {
 
     await waitFor(() => expect(recipient()).toBe("first@example.test"));
     expect(api.listVersions).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("WorkflowEditPage with a step a save would warn of", () => {
+  const warned = { warnings: [{ code: "broken_reference", message: '"Email the report" references {{gone.x}}', node_id: "send_report" }] };
+  const line = { name: "1 warning: Email the report" };
+
+  it("says so once it is open, with nothing edited, and opens the step", async () => {
+    vi.mocked(api.checkWorkflow).mockResolvedValue(warned);
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", line, { timeout: 3000 }));
+    expect(openStep.mock.calls).toEqual([["send_report"]]);
+    expect(api.checkWorkflow).toHaveBeenCalledExactlyOnceWith("wf-1", head);
+  });
+
+  it("names a required field that is empty first, as that one stops the save", async () => {
+    vi.mocked(api.checkWorkflow).mockResolvedValue(warned);
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", line, { timeout: 3000 });
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "" } }));
+    expect(await screen.findByRole("button", { name: "Fill in to save: Email the report: To" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", line)).not.toBeInTheDocument();
   });
 });
 

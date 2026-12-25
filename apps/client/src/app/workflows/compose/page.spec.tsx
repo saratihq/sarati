@@ -49,6 +49,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   deployWorkflow: vi.fn(),
   listNodeTypes: vi.fn(),
   listOrgs: vi.fn(),
+  checkWorkflow: vi.fn(),
 }));
 
 const step = (id: string, name: string) => ({
@@ -100,6 +101,7 @@ beforeEach(() => {
   vi.mocked(agent.composerStream).mockImplementation(async function* () {});
   useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
   vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [] });
+  vi.mocked(api.checkWorkflow).mockResolvedValue({ warnings: [] });
   vi.mocked(api.listNodeTypes).mockResolvedValue({
     node_types: [
       {
@@ -199,6 +201,20 @@ describe("the compose page where the composer covers the canvas", () => {
 
     expect(await screen.findByRole("button", { name: `Fill in to save: ${long}: shorter name` })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Save/ })).toBeDisabled();
+  });
+});
+
+describe("the compose page with a step a save would warn of", () => {
+  it("says so before the first save, and opens the step", async () => {
+    vi.mocked(api.checkWorkflow).mockResolvedValue({ warnings: [{ code: "loop_without_list", message: "No list", node_id: sendReport("Weekly").id }] });
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    const doc = docOf([trigger, sendReport("Weekly")]);
+    act(() => useWorkflow.getState().resumeDraftIr(doc));
+
+    await userEvent.click(await screen.findByRole("button", { name: /^1 warning: / }, { timeout: 3000 }));
+    expect(openStep.mock.calls).toEqual([[sendReport("Weekly").id]]);
+    expect(vi.mocked(api.checkWorkflow).mock.calls.map(([id]) => id)).toEqual([null]);
   });
 });
 

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import ComposerCanvas from "@/components/ComposerCanvas";
 import InlineRename from "@/components/InlineRename";
 import MissingFields from "@/components/MissingFields";
+import { WarningsInHeader } from "@/components/StepWarnings";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { leaveFocusTo } from "@/lib/focusReturn";
@@ -20,6 +21,7 @@ import { useSessionUserId } from "@/lib/useSessionUserId";
 import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { useWarningCheck } from "@/lib/useWarningCheck";
 import { hasStepBeyondTrigger, useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
@@ -138,6 +140,7 @@ function ComposeNewWorkflow() {
   const hasSteps = hasStepBeyondTrigger(workflowJson);
   // The create gate: nothing incomplete deploys straight to LIVE.
   const missing = useMissingToSave(workflowJson);
+  useWarningCheck(createdId, hasSteps ? workflowJson : null);
   const canvas = useRef<CanvasHandle>(null);
   // Once the agent's save created the workflow, Save MUST disarm — clicking again would duplicate it.
   const canCreate = !isLoading && !streaming && hasSteps && missing.length === 0 && !createdId;
@@ -277,6 +280,7 @@ function ComposeNewWorkflow() {
           {hasSteps && missing.length > 0 && !error && (
             <MissingFields missing={missing} onOpen={openStep} />
           )}
+          {hasSteps && missing.length === 0 && !error && <WarningsInHeader onOpen={openStep} />}
           <Button
             size="sm"
             onClick={() => void handleCreate()}

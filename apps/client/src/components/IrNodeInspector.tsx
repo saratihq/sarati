@@ -20,6 +20,7 @@ import { accountLabel, activeConnections, appDisplayName, connectionInSlot, conn
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
 import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepField } from "./StepField";
+import { WarningsOfStep } from "./StepWarnings";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
@@ -5076,6 +5077,7 @@ export default function IrNodeInspector({
             </div>
           </div>
         )}
+        <WarningsOfStep nodeId={node.id} />
         {schema?.description && !nodeIsTrigger(node) && (
           <p
             className="text-[11px] p-2 rounded-lg leading-relaxed"

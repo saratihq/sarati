@@ -2520,6 +2520,19 @@ export async function composeMerge(
   });
 }
 
+/** What a save of `workflow_json` would warn of, each at its step; nothing is saved. `workflowId` is null for one never saved. */
+export async function checkWorkflow(
+  workflowId: string | null,
+  workflow_json: Record<string, unknown>,
+): Promise<{ warnings: SaveWarning[] }> {
+  return request(
+    `/workflows/${workflowId === null ? "" : `${workflowId}/`}check`,
+    { method: "POST", body: JSON.stringify({ workflow_json }) },
+    // Asked while the person types: a session that ended is theirs to notice at the next save.
+    { redirectOn401: false },
+  );
+}
+
 /** Move the live pointer to a version (default: head). Returns the now-live number. */
 export async function publishWorkflow(
   workflowId: string,
