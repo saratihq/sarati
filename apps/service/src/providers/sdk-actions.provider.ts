@@ -22,7 +22,9 @@ import { withheldWrite } from './dry-run-marker';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import { causedBy } from '../tracing/load';
 import { resolveSdkAuthHandle, type SdkAuthContext } from './sdk-auth';
+import { beforeSending, havingSent } from '../runtime/what-was-sent';
 import type { RunActionInput, RunActionResult } from './managed-integration-provider';
+import { WriteLog } from './write-log';
 
 /** Test-only fetch in place of the network hop: the SDK's SSRF-guarded one for a direct credential, `composioFetch`'s for a managed one. */
 export const SDK_ACTIONS_FETCH = Symbol('SDK_ACTIONS_FETCH');
@@ -57,7 +59,10 @@ export class SdkActionsProvider {
     }
     // Only a run names a step; an account check (the identity probe) runs none, so its failure names none.
     const decided = input.stepName ? { step: actionStep(input), where: input } : undefined;
-    const auth = await this.authFor(input, input.actionId, input.auth, action.auth, decided);
+    const writes = new WriteLog();
+    const auth = await beforeSending(() =>
+      this.authFor(input, input.actionId, input.auth, action.auth, decided, writes),
+    );
     // A dry run refuses mutating requests; otherwise a deterministic Idempotency-Key stops a crash-replay double-firing.
     const dryRun = input.dryRun ? new DryRunHttpClient() : null;
     const http =
@@ -68,7 +73,7 @@ export class SdkActionsProvider {
       return dryRun && dryRun.skipped.length > 0 ? skippedResult(dryRun) : { output };
     } catch (err) {
       if (dryRun && dryRun.skipped.length > 0) return skippedResult(dryRun);
-      throw this.toStepError(input.actionId, err);
+      throw havingSent(this.toStepError(input.actionId, err), writes.sentBefore(err));
     }
   }
 
@@ -113,15 +118,20 @@ export class SdkActionsProvider {
     auth: unknown,
     scheme: AuthScheme,
     decided?: SdkAuthContext['decided'],
+    writes?: WriteLog,
   ): Promise<AuthHandle> {
+    const fetchImpl = writes ? writes.fetch(this.fetchImpl) : this.fetchImpl;
     return resolveSdkAuthHandle(
       scheme,
       {
         externalUserId: owner.externalUserId,
         auth,
         ...(this.connections ? { connections: this.connections } : {}),
-        managedTransport: (accountId, personId) => this.managedTransport(owner, accountId, personId),
-        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+        managedTransport: async (accountId, personId) => {
+          const transport = await this.managedTransport(owner, accountId, personId);
+          return transport && writes ? writes.transport(transport) : transport;
+        },
+        ...(fetchImpl ? { fetchImpl } : {}),
         ...(decided ? { decided } : {}),
       },
       noAccountMessage(decided?.step ?? actionStep({ actionId })),

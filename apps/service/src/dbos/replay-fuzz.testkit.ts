@@ -571,11 +571,13 @@ class FuzzRecorder implements RunRecorder {
     _nodeId: string,
     kind: RuntimeStepKind,
     pinned = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.kinds.set(stepKey, kind);
     await this.stepWrite();
+    const first = !this.rows.has(stepKey);
     this.rows.set(stepKey, { stepKey, kind, pinned });
     if (!this.startedAt.has(stepKey)) this.startedAt.set(stepKey, this.clock.now());
+    return first;
   }
 
   /** Starts a new execution's record of what each step finished with. */

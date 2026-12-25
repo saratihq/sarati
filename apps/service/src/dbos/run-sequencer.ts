@@ -6,6 +6,7 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { whole } from '../common/whole-json';
 import { DeterminismError, type Lane, type Outcome } from '../providers/durable-step';
+import { type Sent, sentBefore } from '../runtime/what-was-sent';
 import { PARK_DELAY_ABOVE_MS, timerTopicFor, WAKE_POLL_MS } from '../runtime/timer-wait';
 
 /**
@@ -43,6 +44,8 @@ export class StepBodyError extends Error {
     readonly status?: number,
     /** A domain refusal's details. */
     readonly details?: Record<string, unknown>,
+    /** What is known of what the step sent; absent where some of it may have worked. */
+    readonly sent?: Sent,
   ) {
     super(message);
     this.name = STEP_BODY_ERROR;
@@ -56,8 +59,8 @@ function isStepBodyFailure(error: unknown): error is StepBodyError {
 
 function recordedFailure(error: unknown): StepBodyError {
   return error instanceof DomainError
-    ? new StepBodyError(whole(error.message), error.status, error.details)
-    : new StepBodyError(whole(errorMessage(error)));
+    ? new StepBodyError(whole(error.message), error.status, error.details, sentBefore(error))
+    : new StepBodyError(whole(errorMessage(error)), undefined, undefined, sentBefore(error));
 }
 
 // What a lane is handed for a body's recorded failure, built from the record alone so a replay hands it the same.
