@@ -74,7 +74,7 @@ under way, and how many events are thrown away.
 
 While a workflow is off:
 
-- **Nothing starts it.** Its schedule and its app triggers start no runs, and what comes in isn't run. A webhook, a form
+- **Nothing starts it.** Its schedule and its app triggers start no runs, and what comes in isn't run. A webhook
   and a chat answer `404` with *This workflow is switched off.* A **Call workflow** step, an agent and the API are told
   the same.
 - **Runs under way finish,** and so do the calls they had already made to other workflows. Events that
