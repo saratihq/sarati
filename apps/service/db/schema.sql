@@ -427,7 +427,8 @@ CREATE TABLE public.runtime_run_steps (
     given_up boolean DEFAULT false NOT NULL,
     failed_tries integer DEFAULT 0 NOT NULL,
     next_try_at timestamp with time zone,
-    handed_on json
+    handed_on json,
+    taken_over boolean DEFAULT false NOT NULL
 );
 
 
@@ -473,6 +474,8 @@ CREATE TABLE public.runtime_runs (
     started_by_id uuid,
     started_by_name character varying(120),
     answered_by character varying(500),
+    again_of character varying(200),
+    start_data json,
     CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 
@@ -1314,6 +1317,13 @@ CREATE INDEX ix_runtime_runs_plan_broken ON public.runtime_runs USING btree (id)
 --
 
 CREATE INDEX ix_runtime_runs_failures_uncounted ON public.runtime_runs USING btree (finished_at, id) WHERE NOT failure_counted AND status = 'error' AND source IN ('trigger', 'webhook') AND parent_run_id IS NULL AND NOT dry_run AND workflow_id IS NOT NULL;
+
+
+--
+-- Name: uq_runtime_runs_again_of; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE UNIQUE INDEX uq_runtime_runs_again_of ON public.runtime_runs USING btree (again_of) WHERE again_of IS NOT NULL AND status <> 'cancelled';
 
 
 --

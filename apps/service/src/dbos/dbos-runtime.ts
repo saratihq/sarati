@@ -12,12 +12,20 @@ import { DagInterpreter } from '../runtime/dag-interpreter';
 import { HeldData } from '../runtime/held-data';
 import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
+import type { TakenOver } from '../runtime/taken-over';
 import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { runBegins, traceLink } from '../tracing/load';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
 import { RecoveryGuard } from './recovery-guard';
-import { RUN_PLAN_V2_WORKFLOW, RUN_PLAN_WORKFLOW, RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
+import {
+  RUN_PLAN_V2_WORKFLOW,
+  RUN_PLAN_V3_WORKFLOW,
+  RUN_PLAN_WORKFLOW,
+  RUN_PLAN_WORKFLOWS,
+  SEQUENCED_WORKFLOWS,
+} from './run-plan-workflow';
+import type { RecordedRun } from './run-walk';
 import { RunsUnderWay } from './runs-under-way';
 import { SequencedDurableStep, dbosOps } from './sequenced-durable-step';
 
@@ -33,7 +41,7 @@ let activeRuns = new RunsUnderWay();
 const durableStep = new DbosDurableStep();
 
 /** The plain-data args the durable workflow checkpoints. */
-interface PlanWorkflowArgs {
+export interface PlanWorkflowArgs {
   plan: DagPlan;
   externalUserId: string;
   runId?: string;
@@ -49,6 +57,8 @@ interface PlanWorkflowArgs {
   limits?: RunLimits;
   /** The request that started it, in the form of the W3C header of that name; absent without one, or with tracing off as it started. */
   traceparent?: string;
+  /** What the run takes over from the one it goes on from; on {@link RUN_PLAN_V3_WORKFLOW} only. */
+  takenOver?: TakenOver;
 }
 
 type Engine = Pick<
@@ -123,6 +133,7 @@ async function runPlanOn(
     // Checkpointed so a resume re-publishes to the same `workflow:env:session` channel.
     chatChannelKey: args.chatChannelKey,
     limits: args.limits ?? null,
+    takenOver: args.takenOver,
     ...engine,
   });
 }
@@ -149,6 +160,12 @@ const runPlanV2Workflow = DBOS.registerWorkflow(
   (args: PlanWorkflowArgs) =>
     runPlan(args, new SequencedDurableStep(dbosOps()), { everyWaitByStep: true, budgetCharged: true }, null),
   { name: RUN_PLAN_V2_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
+);
+
+const runPlanV3Workflow = DBOS.registerWorkflow(
+  (args: PlanWorkflowArgs) =>
+    runPlan(args, new SequencedDurableStep(dbosOps()), { everyWaitByStep: true, budgetCharged: true }, null),
+  { name: RUN_PLAN_V3_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
 );
 
 // A workflow in one of these has ended, on whichever build ran it.
@@ -263,6 +280,7 @@ export class DbosRuntime {
       orgId?: string | null;
       chatChannelKey?: string | null;
       limits?: RunLimits;
+      takenOver?: TakenOver;
     },
   ): Promise<DurableRun> {
     for (const data of Object.values(opts.initialScope ?? {})) {
@@ -273,7 +291,8 @@ export class DbosRuntime {
     if (refusal) throw refusal;
     await this.outsideWorkflowOnceLaunched();
     try {
-      const handle = await DBOS.startWorkflow(runPlanV2Workflow, { workflowID: opts.runId })({
+      const workflow = opts.takenOver ? runPlanV3Workflow : runPlanV2Workflow;
+      const handle = await DBOS.startWorkflow(workflow, { workflowID: opts.runId })({
         plan,
         ...opts,
         ...traceLink(),
@@ -284,6 +303,17 @@ export class DbosRuntime {
       const held = DBOS.retrieveWorkflow<RunResult>(opts.runId);
       return { result: (forHandle) => this.underWay.answered(opts.runId, held.getResult(), forHandle) };
     }
+  }
+
+  /** What a run that has ended started with and what each of its ops came to; null where its record is gone, or isn't one the sequenced engine kept. */
+  async recordOf(runId: string): Promise<RecordedRun | null> {
+    await this.outsideWorkflowOnceLaunched();
+    const [held] = await DBOS.listWorkflows({ workflowIDs: [runId], loadInput: true, loadOutput: false });
+    if (!held || !ENDED.has(held.status) || !SEQUENCED_WORKFLOWS.has(held.workflowName)) return null;
+    const [args] = (held.input ?? []) as [PlanWorkflowArgs?];
+    const ops = await DBOS.listWorkflowSteps(runId);
+    if (!args?.plan || !ops) return null;
+    return { args, ops, cancelled: held.status !== StatusString.ERROR && held.status !== StatusString.SUCCESS };
   }
 
   /** Whether a workflow holds the run id, on any engine and in any state. */

@@ -52,8 +52,8 @@ export class StepBodyError extends Error {
   }
 }
 
-// By name: DBOS replays a recorded error as a plain Error keeping its name, message and own fields.
-function isStepBodyFailure(error: unknown): error is StepBodyError {
+/** Whether `error` is a step body's own failure, by its name: DBOS replays a recorded one as a plain Error keeping its name, message and own fields. */
+export function isStepBodyFailure(error: unknown): error is StepBodyError {
   return error instanceof Error && error.name === STEP_BODY_ERROR;
 }
 

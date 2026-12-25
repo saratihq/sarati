@@ -27,8 +27,8 @@ export interface TakenOver {
   ops: Record<string, TakenOp>;
   /** The output each If and Switch left by, and whether each round of a While was followed by another (0) or the last (1), by key. */
   routes: Record<string, number>;
-  /** The Ifs and Switches decided anew that have steps taken over behind them, and the output those stand behind. */
-  held?: Record<string, number>;
+  /** The Ifs and Switches decided anew that have steps taken over behind them: the output those stand behind, and the router's name. */
+  held?: Record<string, { port: number; name: string }>;
   /** The keys of the steps that are over. */
   steps: string[];
   /** The steps that had begun and run again, by key. */
@@ -56,7 +56,7 @@ export const routeTaken = (taken: TakenOver | undefined, key: string): number | 
   own(taken?.routes, key);
 
 /** The output `key` has to leave by for the steps taken over behind it, where it is decided anew. */
-export const routeHeld = (taken: TakenOver | undefined, key: string): number | undefined =>
+export const routeHeld = (taken: TakenOver | undefined, key: string): { port: number; name: string } | undefined =>
   own(taken?.held, key);
 
 /** The key a request for the step goes out with: the one an earlier run sent, where that one got no answer and this one is the same. */

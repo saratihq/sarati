@@ -104,6 +104,10 @@ export class RuntimeRunEntity {
   @Column({ name: 'answered_by', type: 'varchar', length: 500, nullable: true, insert: false, update: false })
   answeredBy!: string | null;
 
+  /** The run this one runs again, which may be deleted by now. */
+  @Column({ name: 'again_of', type: 'varchar', length: 200, nullable: true })
+  againOf!: string | null;
+
   /** The variables the run was given as it was admitted, by name; null for one that uses none. */
   @Column({ type: 'jsonb', nullable: true })
   vars!: Record<string, VariableValue> | null;
@@ -153,6 +157,10 @@ export class RuntimeRunStepEntity {
   /** True pinning: this step replayed a pinned sample, so no side effect fired. */
   @Column({ type: 'boolean', default: false })
   pinned!: boolean;
+
+  /** Its result is the one of the run this run goes on from: it didn't run here. */
+  @Column({ name: 'taken_over', type: 'boolean', default: false })
+  takenOver!: boolean;
 
   /** Continue-on-fail: this step errored but the run went on (with `status = 'error'`). */
   @Column({ type: 'boolean', default: false })

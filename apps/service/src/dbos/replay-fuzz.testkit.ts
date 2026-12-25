@@ -24,9 +24,12 @@ import { fuzzValue, seeded, type FuzzActionProps, type FuzzPlan } from '../runti
 import { MODEL_TURN, type RecordedOp, type RecordedStep } from '../runtime/recovery-exposure';
 import type { AfterFailedTry, FailedTries, RunRecorder } from '../runtime/run-recorder.service';
 import type { SubWorkflowContext, SubWorkflowRunner } from '../runtime/sub-workflow-runner';
+import type { TakenOver } from '../runtime/taken-over';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { isTimerWait } from '../runtime/timer-wait';
 import { RowGatedDurableStep } from './dbos-durable-step';
 import type { SequencedOps } from './run-sequencer';
+import { type RecordedRun, takenOverFrom, type WalkedRun, walkRun } from './run-walk';
 import { SequencedDurableStep } from './sequenced-durable-step';
 import {
   RECV,
@@ -274,6 +277,89 @@ export async function faultDuring(
   return { injected, absorbed: injected && !(run.error instanceof SimDbFault) && !unwinding };
 }
 
+/** What went wrong as a run that failed was gone on from until it ended well; empty where nothing did. */
+export async function goOnUntilDone(
+  fuzz: FuzzPlan,
+  seed: number,
+  /** Whether the first run is cancelled at a seeded moment, and each later one killed at one and replayed. */
+  { cancels = false, crashes = false } = {},
+): Promise<{ wrong: string[]; runs: number; takenOver: number }> {
+  const wrong: string[] = [];
+  const succeeded = new Set<string>();
+  const outputs = new Map<string, unknown>();
+  let takenOver: TakenOver | undefined;
+  let taken = 0;
+  // Each run fails less often than the one before it, and the last not at all.
+  const failing = [1, 0.5, 0];
+  for (let runs = 1; ; runs++) {
+    const last = runs === failing.length;
+    const world = new World(last ? { ...fuzz, fatal: new Set() } : fuzz, seed, 'sequenced', {
+      takenOver,
+      failing: failing[runs - 1],
+    });
+    let run = world.start(seeded(seed * 7 + runs), 'first');
+    const moment = Math.floor(seeded(seed * 7 + 6 * runs)() * 3_000);
+    if (cancels && runs === 1) {
+      world.clock.at(moment, () => {
+        if (!run.settled) world.wf.cancelled = true;
+      });
+    } else if (crashes && runs > 1) {
+      world.clock.at(moment, () => {
+        if (run.settled) return;
+        run.execution.crash();
+        run = world.start(seeded(seed * 7 + 4), 'replay');
+      });
+    }
+    await world.clock.drive();
+    if (!run.settled) wrong.push(`run ${runs} hangs`);
+    const again = world.provider.succeeded.filter((key) => succeeded.has(key));
+    wrong.push(...again.map((key) => `${key} succeeded twice`));
+    world.provider.succeeded.forEach((key) => succeeded.add(key));
+    for (const [key, output] of finishedIn(world)) {
+      if (outputs.has(key) && !isDeepStrictEqual(outputs.get(key), output)) wrong.push(`${key} changed`);
+      outputs.set(key, output);
+    }
+    // An error lane ends its run as it is over, which a run that takes it over does sooner.
+    const whole = takenOver && run.completed && !fuzz.features.has('error-lane');
+    const missing = whole ? lost(outputs, world) : [];
+    wrong.push(...missing.map((key) => `${key} is lost`));
+    if (run.completed || !run.settled || last) {
+      // Nothing fails by itself any more; a step may still read one whose failure an earlier run went on from.
+      if (last && /^failure in/.test(errorMessage(run.error ?? ''))) wrong.push('the last run failed');
+      return { wrong, runs, takenOver: taken };
+    }
+    const cancelled = run.error instanceof DbosErrors.DBOSWorkflowCancelledError;
+    const walked = await walkRun(world.recorded(cancelled), DEFAULT_STEP_OUTPUT_MAX_BYTES);
+    if (!walked) {
+      wrong.push(`the walk after run ${runs} proves nothing`);
+      return { wrong, runs, takenOver: taken };
+    }
+    wrong.push(...misread(walked, world, isFuzzFatal(run.error)));
+    takenOver = takenOverFrom(world.wf.id, walked);
+    taken = takenOver.steps.length;
+  }
+}
+
+// A step that finished in an earlier run and in none after it.
+const lost = (outputs: ReadonlyMap<string, unknown>, world: World): string[] =>
+  [...outputs.keys()].filter((key) => !world.recorder.rows.has(key));
+
+// Where the walk says something else of the run's steps than its history does.
+function misread(walked: WalkedRun, world: World, cutShort: boolean): string[] {
+  const finished = finishedIn(world);
+  const done = [...walked.steps].filter(([, step]) => step.state === 'done').map(([key]) => key);
+  const unseen = [...finished.keys()].filter((key) => !done.includes(key));
+  // What cuts a run short may come between a step's op and its history.
+  const early = cutShort ? [] : done.filter((key) => !finished.has(key));
+  return [...unseen.map((key) => `${key} is done, unseen`), ...early.map((key) => `${key} isn't done`)];
+}
+
+// Every step of its last execution that finished, but for a router, which has a row only where its condition read nothing.
+function finishedIn({ recorder }: World): Map<string, unknown> {
+  const router = (key: string): boolean => ['if', 'switch'].includes(recorder.rows.get(key)?.kind ?? '');
+  return new Map([...recorder.finished.at(-1)!].filter(([key]) => !router(key)));
+}
+
 /** One durable workflow and the outside world its plan talks to, on one virtual clock. */
 class World {
   readonly clock = new VirtualClock();
@@ -288,10 +374,12 @@ class World {
     private readonly fuzz: FuzzPlan,
     private readonly seed: number,
     private readonly engine: Engine,
+    /** What the run takes over, and how often an action that fails by its props fails in this world. */
+    private readonly onward: { takenOver?: TakenOver; failing?: number } = {},
   ) {
     this.wf = new SimWorkflow(`fuzz-${seed}`, this.clock);
     const latency = seeded(seed * 7 + 2);
-    this.provider = new FuzzProvider(this.clock);
+    this.provider = new FuzzProvider(this.clock, onward.failing);
     this.model = new FuzzModel(this.clock, latency);
     this.recorder = new FuzzRecorder(
       this.clock,
@@ -326,6 +414,22 @@ class World {
     return run;
   }
 
+  /** The run as DBOS keeps it once it has ended. */
+  recorded(cancelled: boolean): RecordedRun {
+    const ops = [...this.wf.rows.values()].map(({ id, name, output, error }) => ({
+      functionID: id,
+      name,
+      output,
+      error: error ? Object.assign(new Error(error.message), error) : null,
+    }));
+    const { plan, pins } = this.fuzz;
+    const args = {
+      ...{ plan, pins, externalUserId: 'fuzz', runId: this.wf.id, initialScope: { ...FUZZ_SCOPE } },
+      takenOver: this.onward.takenOver,
+    };
+    return { args, ops, cancelled };
+  }
+
   private execute(execution: SimExecution, label: string): Promise<unknown> {
     const raised = (): void => {
       this.fatalRaised += 1;
@@ -348,6 +452,7 @@ class World {
       budgetCharged: ['sequenced', 'sequenced-limited', 'unsequenced'].includes(this.engine),
       ownErrorLanePaths: this.engine !== 'legacy',
       limits: this.engine === 'sequenced-limited' ? fuzzLimits(this.seed) : null,
+      takenOver: this.onward.takenOver,
     });
   }
 }
@@ -411,9 +516,14 @@ class SimSequencedStep extends SequencedDurableStep {
 /** Actions answer after their own latency, carrying the step that asked; failures follow their props. */
 class FuzzProvider implements ManagedIntegrationProvider {
   readonly key = 'fuzz';
+  /** The keys of the calls that succeeded, once each time. */
+  readonly succeeded: string[] = [];
   private readonly attempts = new Map<string, number>();
 
-  constructor(private readonly clock: VirtualClock) {}
+  constructor(
+    private readonly clock: VirtualClock,
+    private readonly failing = 1,
+  ) {}
 
   async runAction(input: RunActionInput): Promise<RunActionResult> {
     const props = input.props as unknown as FuzzActionProps;
@@ -421,9 +531,11 @@ class FuzzProvider implements ManagedIntegrationProvider {
     const attempt = (this.attempts.get(key) ?? 0) + 1;
     this.attempts.set(key, attempt);
     await this.clock.sleep(props.latencyMs);
-    if (props.behaviour === 'fails' || (props.behaviour === 'fails-once' && attempt === 1)) {
+    const fails = props.behaviour === 'fails' || (props.behaviour === 'fails-once' && attempt === 1);
+    if (fails && seeded([...key].reduce((sum, c) => sum * 31 + c.charCodeAt(0), 7))() < this.failing) {
       throw new Error(`failure in ${key}`);
     }
+    this.succeeded.push(key);
     return { output: { from: key, ...(props.yields ? { v: fuzzValue(props.yields) } : {}) } };
   }
 

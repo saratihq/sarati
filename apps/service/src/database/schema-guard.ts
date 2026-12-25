@@ -410,6 +410,10 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_runs' AND column_name='answered_by'",
   },
+  {
+    migration: '091_run_again.sql',
+    probe: "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='uq_runtime_runs_again_of'",
+  },
 ];
 
 /**

@@ -13,7 +13,11 @@ import {
 } from '../entitlements/run-limits';
 import { withheldAccount, withheldDelay, withheldWait } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, type DurableStep, type ParkHooks } from '../providers/durable-step';
-import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
+import type {
+  ManagedIntegrationProvider,
+  RunActionInput,
+  RunActionResult,
+} from '../providers/managed-integration-provider';
 import { accountRefFields } from './account-ref';
 import {
   accountNotFilledNote,
@@ -67,6 +71,7 @@ import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { RunAnswers } from './run-answers';
 import { StepWarnings } from './step-warnings';
+import { fieldsOf, requestKey, routeHeld, routeTaken, type TakenOver, TakenOverDurableStep } from './taken-over';
 import { HeldData, heldIn } from './held-data';
 import {
   beforeSending,
@@ -130,6 +135,18 @@ export interface RunOptions {
   calledRunsData?: CalledRunsData;
   /** Whether an earlier process began this called run, which then runs again whole inside its caller's step. */
   calledAgain?: boolean;
+  /** What it takes over from the run it goes on from. */
+  takenOver?: TakenOver;
+  /** Set where a finished run's record is only followed: hears what no op records. */
+  follower?: RunFollower;
+}
+
+/** Hears, of a run whose record is only followed, what no op records. */
+export interface RunFollower {
+  /** A router left by its output `port`, or a While round went on (0) or was the last (1). */
+  routed(key: string, port: number): void;
+  /** The step is about to send its request under `key`; `fields` says what the request is made of. */
+  requests(stepKey: string, key: string, fields: () => string): void;
 }
 
 /** Threaded through the recursion so nested action ids stay durable-key-unique. */
@@ -192,6 +209,9 @@ export interface RunContext {
   begunBefore: Set<string>;
   /** Their ops, by name. */
   opsBegunBefore: Set<string>;
+  /** What this run takes over from the one it goes on from, and the steps of it that are over; null when it starts from the beginning. */
+  taken: { over: TakenOver; steps: ReadonlySet<string> } | null;
+  follower: RunFollower | null;
 }
 
 const ALREADY_ANSWERED = 'This run had already answered, so nobody gets this reply.';
@@ -416,7 +436,10 @@ export abstract class BasePlanInterpreter {
     const runId = opts.runId ?? plan.id;
     const called = opts.calledRunsData !== undefined;
     const startSize = (): number =>
-      startHeldBytes({ plan, pins: opts.pins, initialScope: opts.initialScope }, !called);
+      startHeldBytes(
+        { plan, pins: opts.pins, initialScope: opts.initialScope, takenOver: opts.takenOver },
+        !called,
+      );
     const workspace = heldIn(opts.orgId, opts.externalUserId);
     const heldRun = this.heldData.open(
       runId,
@@ -429,8 +452,10 @@ export abstract class BasePlanInterpreter {
       new OutputCappedDurableStep(tracedSteps(substrate), this.stepOutputMaxBytes, heldRun),
       opsBegunBefore,
     );
+    const metered = meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped;
+    const over = opts.takenOver;
     const ctx: RunContext = {
-      durable: meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped,
+      durable: over ? new TakenOverDurableStep(metered, plan.id, over) : metered,
       externalUserId: opts.externalUserId,
       environment: opts.environment ?? null,
       environmentId: opts.environmentId ?? null,
@@ -464,6 +489,8 @@ export abstract class BasePlanInterpreter {
       answeredBy: null,
       begunBefore: new Set(),
       opsBegunBefore,
+      taken: over ? { over, steps: new Set(over.steps) } : null,
+      follower: opts.follower ?? null,
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
     this.logger.log(
@@ -908,16 +935,19 @@ export abstract class BasePlanInterpreter {
       // post-round do-while condition below reads them (e.g. `{{poll.body.ready}}`).
       perRound.push(await this.runRound(childScope, `${path}${node.id}#${round}/`, runBody));
       const unresolved = new Set<string>();
-      const again = evaluateCondition(
-        node.condition,
-        childScope,
-        (ref) => unresolved.add(ref),
-        this.conditionBudget(ctx, `while "${node.id}"`),
-        ctx.failures(node),
-      );
+      const decision = `${path}${node.id}#${round}:condition`;
+      const holds = (): boolean =>
+        evaluateCondition(
+          node.condition,
+          childScope,
+          (ref) => unresolved.add(ref),
+          this.conditionBudget(ctx, `while "${node.id}"`),
+          ctx.failures(node),
+        );
+      const again = this.routed(ctx, decision, () => (holds() ? 0 : 1)) === 0;
       await this.recordUndecidableRouting(
         ctx,
-        `${path}${node.id}#${round}:condition`,
+        decision,
         node.id,
         'if',
         again ? 0 : 1,
@@ -966,7 +996,10 @@ export abstract class BasePlanInterpreter {
   ): Promise<T> {
     if (!ctx.record) return ctx.held.hold(stepKey, await fn());
     const { runId, recorder } = ctx.record;
-    if (!(await recorder.stepStarted(runId, stepKey, nodeId, kind, pinned))) ctx.begunBefore.add(stepKey);
+    const over = ctx.taken?.steps.has(stepKey) === true;
+    if (!(await recorder.stepStarted(runId, stepKey, nodeId, kind, pinned, over))) {
+      ctx.begunBefore.add(stepKey);
+    }
     try {
       const output = ctx.held.hold(stepKey, await fn());
       await recorder.stepFinished(runId, stepKey, output, null);
@@ -1055,6 +1088,7 @@ export abstract class BasePlanInterpreter {
     // the resolved props or fails the step.
     const unresolved = new Set<string>();
     const input = this.filled(node.props, scope, unresolved, ctx.failures(node));
+    this.follows(ctx, stepKey, () => fieldsOf(node.actionId, input().props, node.auth));
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await this.inStep(ctx, stepKey, async () => {
@@ -1067,8 +1101,7 @@ export abstract class BasePlanInterpreter {
           auth: node.auth,
           stepName: node.name ?? node.id,
           runId: ctx.runId,
-          // Stable across a DBOS crash-replay, so a re-run dedupes side effects.
-          idempotencyKey: `${ctx.runId}:${stepKey}`,
+          idempotencyKey: this.requestKey(ctx, stepKey, () => fieldsOf(node.actionId, filled.props, node.auth)),
           dryRun: ctx.dryRun,
           environment: ctx.environment,
           environmentId: ctx.environmentId,
@@ -1342,25 +1375,24 @@ export abstract class BasePlanInterpreter {
     const reader = ctx.failures({ id: tool.name, name: tool.stepName }, node.id);
     const input = this.filled(tool.props, scope, unresolved, reader, modelInput);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
-    const { output } = await this.inStep(
-      ctx,
-      stepKey,
-      async () =>
-        this.provider.runAction({
-          externalUserId: ctx.externalUserId,
-          actionId: tool.actionId,
-          ...(await beforeSending(input)),
-          auth: tool.auth,
-          stepName: tool.stepName ?? tool.name,
-          runId: ctx.runId,
-          idempotencyKey: `${ctx.runId}:${stepKey}`,
-          dryRun: ctx.dryRun,
-          environment: ctx.environment,
-          environmentId: ctx.environmentId,
-          orgId: ctx.orgId,
-        }),
-      agentKey,
-    );
+    this.follows(ctx, stepKey, () => fieldsOf(tool.actionId, input().props, tool.auth));
+    const body = async (): Promise<RunActionResult> => {
+      const filled = await beforeSending(input);
+      return this.provider.runAction({
+        externalUserId: ctx.externalUserId,
+        actionId: tool.actionId,
+        ...filled,
+        auth: tool.auth,
+        stepName: tool.stepName ?? tool.name,
+        runId: ctx.runId,
+        idempotencyKey: this.requestKey(ctx, stepKey, () => fieldsOf(tool.actionId, filled.props, tool.auth)),
+        dryRun: ctx.dryRun,
+        environment: ctx.environment,
+        environmentId: ctx.environmentId,
+        orgId: ctx.orgId,
+      });
+    };
+    const { output } = await this.inStep(ctx, stepKey, body, agentKey);
     return output;
   }
 
@@ -1468,6 +1500,15 @@ export abstract class BasePlanInterpreter {
     }
   }
 
+  // Stable across a DBOS crash-replay, so a re-run dedupes side effects; an earlier run's for the request it never got an answer to.
+  private requestKey(ctx: RunContext, stepKey: string, fields: () => string): string {
+    return requestKey(ctx.taken?.over, stepKey, `${ctx.runId}:${stepKey}`, fields);
+  }
+
+  private follows(ctx: RunContext, stepKey: string, fields: () => string): void {
+    ctx.follower?.requests(stepKey, this.requestKey(ctx, stepKey, fields), fields);
+  }
+
   private triesOf(stepKey: string, ctx: RunContext): StepTries {
     return {
       before: async () => (await ctx.record?.recorder.failedTries(ctx.record.runId, stepKey)) ?? null,
@@ -1480,6 +1521,16 @@ export abstract class BasePlanInterpreter {
 
   private async recordAttempts(ctx: RunContext, stepKey: string, attempts: number): Promise<void> {
     if (ctx.record) await ctx.record.recorder.stepAttempts(ctx.record.runId, stepKey, attempts);
+  }
+
+  /** The output the router or While round `key` leaves by: the one it left by in the run this one goes on from, else what `decide` answers. */
+  protected routed(ctx: RunContext, key: string, decide: () => number): number {
+    const over = ctx.taken?.over;
+    const port = routeTaken(over, key) ?? decide();
+    const held = routeHeld(over, key);
+    if (held && held.port !== port) throw new Error(decidedAgainstFinished(held.name));
+    ctx.follower?.routed(key, port);
+    return port;
   }
 
   /**
@@ -1519,6 +1570,9 @@ export abstract class BasePlanInterpreter {
     }
   }
 }
+
+const decidedAgainstFinished = (router: string): string =>
+  `"${router}" now takes another way than in the earlier run, whose steps on that way are done and can't be taken back. Run it again from the beginning, or finish it by hand.`;
 
 /** The one phrasing for a full-string `{{ref}}` that resolved to nothing. */
 const unresolvedNote = (ref: string): string => `Reference {{${ref}}} resolved to nothing.`;

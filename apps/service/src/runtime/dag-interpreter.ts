@@ -163,7 +163,9 @@ export class DagInterpreter extends BasePlanInterpreter {
     const route = (node: DagIfNode | DagSwitchNode, unresolved: Set<string>): number | null => {
       try {
         const budget = this.conditionBudget(ctx, `${node.kind} "${node.id}"`);
-        return routedPort(node, scope, (ref) => unresolved.add(ref), budget, ctx.failures(node));
+        const decide = (): number =>
+          routedPort(node, scope, (ref) => unresolved.add(ref), budget, ctx.failures(node));
+        return this.routed(ctx, `${path}${node.id}`, decide);
       } catch (err) {
         halted = true;
         haltError = err;
