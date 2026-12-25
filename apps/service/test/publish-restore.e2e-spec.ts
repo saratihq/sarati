@@ -121,6 +121,7 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
       status: 'published',
       workflow_id: wfId,
       live_version: 3,
+      switched_off: false,
       warnings: [],
       triggers: [],
     });
@@ -170,6 +171,7 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
       status: 'restored',
       workflow_id: wfId,
       live_version: 1,
+      switched_off: false,
       warnings: [],
       triggers: [],
     });

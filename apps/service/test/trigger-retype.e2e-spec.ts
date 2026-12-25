@@ -70,8 +70,7 @@ const headerOf = (headers: Record<string, string> | undefined, name: string): st
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 const RECONCILE_POINTER_READ = /SELECT p\.environment_id, e\.name AS environment, p\.version_id/;
-const ACTIVATION_POINTER_FENCE =
-  /FROM workflow_env_pointers WHERE workflow_id = \$1 AND environment_id = \$2 FOR KEY SHARE/;
+const ACTIVATION_POINTER_FENCE = /FROM workflow_env_pointers p JOIN workflows w [^;]+ FOR KEY SHARE OF p/;
 
 const providerCalls: Array<{ method: string; url: string; body: string; authorization: string }> = [];
 
