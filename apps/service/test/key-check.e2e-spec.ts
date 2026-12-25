@@ -11,7 +11,7 @@ import { KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
-const REFUSED = 'The app refuses this key — connect again with a new one.';
+const REFUSED = 'The app refuses this key — replace it with a new one.';
 const UNCHECKED = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
 const NOT_ASKED = "We can't check this key. The first run will show whether it works.";
 
@@ -153,6 +153,41 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
     expect(await listed(id)).toMatchObject({ status_reason: null });
   });
 
+  it.each([
+    { message: 'API rate limit exceeded for user ID 1.', detail: UNCHECKED },
+    {
+      message: 'Resource not accessible by personal access token',
+      detail:
+        'The app knows this key, but it may not read the account it belongs to — steps that need a right it lacks will fail.',
+    },
+  ])('tells a spent request limit at GitHub from a right the key lacks: $message', async (c) => {
+    const id = await connect('github', { value: 'key-23' });
+    answers(403, { message: c.message });
+    expect(await test(id)).toEqual({ ok: false, status: 'active', detail: c.detail });
+    expect(asked).toEqual([{ url: 'https://api.github.com/user', authorization: 'Bearer key-23' }]);
+  });
+
+  it('keeps whose key it is with the connection, and answers it as the account', async () => {
+    const id = await connect('github', { value: 'key-24' });
+    const account = async (how = ''): Promise<unknown> =>
+      (await http().get(`/api/connections/${id}/account${how}`).expect(200)).body;
+    expect(await account()).toEqual({
+      account: null,
+      detail: "github hasn't said yet which account this is — test the connection to ask it.",
+    });
+    expect(asked).toEqual([]);
+
+    const nina = { subject: 'user', id: '1', handle: 'nina', email: null, name: null };
+    answers(200, { id: 1, login: 'nina' });
+    await test(id);
+    expect(await account()).toMatchObject({ account: nina });
+    expect(asked).toHaveLength(1);
+
+    answers(200, { id: 1, login: 'nina-renamed' });
+    expect(await account('?refresh=1')).toMatchObject({ account: { ...nina, handle: 'nina-renamed' } });
+    expect(asked).toHaveLength(2);
+  });
+
   it('leaves a refused key marked when a later check learns nothing', async () => {
     const id = await connect('stripe', { value: 'key-5' });
     answers(401);
@@ -184,7 +219,7 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
   );
 
   it.each([
-    { provider: 'github', credential: { value: 'key-6' }, why: 'its app has no read for it' },
+    { provider: 'openai', credential: { value: 'key-6' }, why: 'its app has no read for it' },
     { provider: 'jira', credential: { username: 'a', password: 'b' }, why: 'its address is on the step' },
     { provider: 'hubspot', credential: { note: 'no key' }, why: 'no key is in it' },
     { provider: 'an-app-without-steps', credential: { value: 'key-7' }, why: 'we have no steps for it' },
@@ -196,7 +231,7 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
   });
 
   it('takes the mark off a key nobody can ask about once it can be read again', async () => {
-    const id = await connect('github', { value: 'key-20' });
+    const id = await connect('openai', { value: 'key-20' });
     await app
       .get(DataSource)
       .query(`UPDATE connections SET status = 'failed', status_reason = 'unreadable' WHERE id = $1`, [id]);
@@ -206,7 +241,7 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
 
   it.each([
     { provider: 'hubspot', checkable: true, why: 'its app has a read for it' },
-    { provider: 'github', checkable: false, why: 'only a one-click account can be asked whose it is' },
+    { provider: 'github', checkable: true, why: 'it has a read of our own for it' },
     { provider: 'openai', checkable: false, why: 'its app has no read for it' },
     { provider: 'an-app-without-steps', checkable: false, why: 'we have no steps for it' },
   ])('lists a key for $provider as checkable: $checkable, as $why', async ({ provider, checkable }) => {

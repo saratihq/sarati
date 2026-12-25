@@ -124,6 +124,36 @@ describe('TriggerSignalsService.settle', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('sets several up a few at a time, and says which were done', async () => {
+    let under = 0;
+    let most = 0;
+    signals.registerInline(async (workflowId) => {
+      under += 1;
+      most = Math.max(most, under);
+      await new Promise((resolve) => setImmediate(resolve));
+      under -= 1;
+      if (workflowId === 'wf2') throw new Error('the database is away');
+    });
+    const all = ['wf0', 'wf1', 'wf2', 'wf3', 'wf4', 'wf5'];
+    expect([...(await signals.settleAll(all))].sort()).toEqual(['wf0', 'wf1', 'wf3', 'wf4', 'wf5']);
+    expect(most).toBe(3);
+    expect(send.mock.calls.map(([, job]) => job as unknown)).toEqual([{ workflowId: 'wf2' }]);
+  });
+
+  it('waits ten seconds for several together, and queues those it never came to', async () => {
+    jest.useFakeTimers();
+    const started: string[] = [];
+    signals.registerInline((workflowId) => {
+      started.push(workflowId);
+      return workflowId === 'wf0' ? Promise.resolve() : new Promise(() => undefined);
+    });
+    const settled = signals.settleAll(['wf0', 'wf1', 'wf2', 'wf3', 'wf4']);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect([...(await settled)]).toEqual(['wf0']);
+    expect(started).toEqual(['wf0', 'wf1', 'wf2', 'wf3']);
+    expect(send.mock.calls.map(([, job]) => job as unknown)).toEqual([{ workflowId: 'wf4' }]);
+  });
+
   it('never fails the move over a health that cannot be read', async () => {
     signals.registerInline(() => Promise.resolve());
     reader.mockRejectedValueOnce(new Error('the database is away'));

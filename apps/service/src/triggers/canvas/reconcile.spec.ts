@@ -286,6 +286,14 @@ describe('reconcileActivations (idempotent desired-vs-actual sweep)', () => {
     expect(plan.toUpdate.map((u) => u.cursorAction)).toEqual(['reset']);
   });
 
+  it("the account's key was replaced since the webhook was registered → update, cursor RESET", () => {
+    const at = (keyRevision: number): DesiredActivation =>
+      desired({ key, kind: 'registered_webhook', triggerType: 'github.new_push', keyRevision });
+    const plan = reconcileActivations([at(2)], [settled(at(1))]);
+    expect(plan.toUpdate.map((u) => u.cursorAction)).toEqual(['reset']);
+    expect(reconcileActivations([at(2)], [settled(at(2))]).toUpdate).toEqual([]);
+  });
+
   it('nothing recorded as live (a row from before it was) → update, cursor RESET, even when the row matches', () => {
     const d = desired({ key, versionId: 'v5', props: { url: 'x' } });
     const plan = reconcileActivations([d], [{ ...d, materialized: null }]);
