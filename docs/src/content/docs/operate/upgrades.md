@@ -75,7 +75,8 @@ the version you go back to.
 - **To v0.2.41 or earlier**, change four drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, a step that handles a
   failure and has an error output of its own, and an **AI Agent** on an error output that shares a tool with
-  another agent. A workflow that was *too large to run* there is so again. A run stops there again once an error
+  another agent. A workflow that was *too large to run* there is so again. `sarati-failure-report` lists them all
+  on this version, under *Every run of these failed at its start before*. A run stops there again once an error
   output has handled a failure. In v0.2.41, runs under way finish as they would here, but a workflow they call
   there runs the old way.
 - **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
@@ -88,14 +89,14 @@ the version you go back to.
   step sends the text `{{$vars.channel}}` itself.
 
 **To v0.2.41 or earlier**, events that [wait for room](/build/triggers/#events-that-wait-for-room) stay in the
-database and don't start there. Once you come back, those that came less than 24 hours ago start, and each older
-one is recorded as a failed run. To lose none, wait until this counts none, then go back:
+database and don't start there. Once you come back, those that came less than 24 hours ago start, unless you
+changed their trigger or connected its account again there, and each older one is recorded as a failed run. To lose none, wait until this counts none, then go back:
 
 ```bash
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT count(*) FROM trigger_waiting_events"
 ```
 
-**To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
+**To v0.2.41, v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
 v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
 version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there,
 a step it was running when you went back runs again there, and coming back to this version picks it up where it was.
