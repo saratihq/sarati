@@ -1,0 +1,259 @@
+import request from 'supertest';
+
+import { ir, irNode } from './support/golden-docs';
+import { bootLimitsApp, chain, edgeOn, type LimitsApp } from './support/limits-fixture';
+
+const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+
+const named = (name: string, node: ReturnType<typeof irNode>) => ({ ...node, name });
+const code = (id: string, js: string, more: Record<string, unknown> = {}) =>
+  irNode(id, 'orchestr:code', { language: 'js', code: js, ...more });
+const loop = (id: string, items: string, more: Record<string, unknown> = {}) =>
+  irNode(id, 'orchestr:loop', { items, ...more });
+
+// 1,000 orders are far more than the 16,000 characters a step's row keeps of what it returned.
+const ORDERS = `return { orders: Array.from({ length: 1000 }, (_, i) => ({ order: i, email: "c" + i + "@example.com" })) };`;
+
+/** What the run page is told of a loop's rounds, all read back from what the run kept anyway. */
+describe("a loop's rounds (e2e, DBOS on)", () => {
+  let limits: LimitsApp;
+  const http = () => request(limits.app.getHttpServer());
+
+  beforeAll(async () => {
+    limits = await bootLimitsApp({ FERNET_KEY: TEST_FERNET_KEY });
+  }, 60_000);
+
+  afterAll(async () => {
+    await limits.close();
+  });
+
+  const run = async (runId: string, nodes: unknown[], edges: unknown[], more: object = {}) => {
+    const res = await http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: ir(nodes, edges), run_id: runId, ...more });
+    return res.status;
+  };
+  const ask = (runId: string, body: object) => http().post(`/api/runs/${runId}/loop-rounds`).send(body);
+  const told = async (runId: string, body: object) =>
+    (await ask(runId, body).expect(200)).body as Record<string, unknown>;
+  const read = async (runId: string) =>
+    (await http().get(`/api/runs/${runId}?step_outputs=false`).expect(200)).body as {
+      status: string;
+      loop_names: Record<string, string>;
+      steps: Array<{ step_key: string; waiting: unknown }>;
+    };
+  const untilWaiting = async (runId: string) => {
+    for (let i = 0; i < 200 && (await read(runId)).status !== 'waiting'; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect((await read(runId)).status).toBe('waiting');
+  };
+
+  it('counts them all and gives a word for the ones asked about, from a list far larger than the history keeps', async () => {
+    const js = 'if (steps.item.order === 3) throw new Error("no such address"); return steps.item.order;';
+    await run(
+      'long',
+      [
+        code('get', ORDERS),
+        named('Each order', loop('each', '{{get.orders}}')),
+        code('send', js, { onError: 'continue' }),
+      ],
+      chain(['get', 'each', 'send']),
+    );
+    const { rows } = await limits.db.query(
+      `SELECT output ->> 'truncated' AS cut FROM runtime_run_steps WHERE run_id LIKE '%:long' AND step_key = 'get'`,
+    );
+    expect(rows).toEqual([{ cut: 'true' }]);
+
+    expect((await read('long')).loop_names).toEqual({ each: 'Each order' });
+    expect(await told('long', { loop: 'each' })).toEqual({ rounds: 1000, words: {} });
+    expect(await told('long', { loop: 'each', rounds: [3, 999, 1000] })).toEqual({
+      rounds: 1000,
+      words: { 3: 'c3@example.com', 999: 'c999@example.com' },
+    });
+    expect(await told('long', { loop: 'each', text: 'C99' })).toEqual({
+      rounds: 1000,
+      words: {},
+      found: [99, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999],
+    });
+  }, 60_000);
+
+  it('reads the list of a loop in a loop, made from the round around it and from a step in that round', async () => {
+    await run(
+      'nested',
+      [
+        code('get', 'return [{ name: "Ana", lines: ["mug", "tea"] }, { name: "Ben", lines: ["card"] }];'),
+        named('Each order', loop('each', '{{get}}', { item_var: 'order' })),
+        code(
+          'look',
+          'const { name, lines } = steps.order; return { found: lines.map((l) => ({ title: l + " of " + name })) };',
+        ),
+        named('Each line', loop('line', '{{order.lines}}')),
+        code('check', 'return steps.item;'),
+        named('Each found', loop('again', '{{look.found}}')),
+        code('tell', 'return steps.item;'),
+      ],
+      [
+        edgeOn('get', 'each'),
+        edgeOn('each', 'look'),
+        edgeOn('look', 'line'),
+        edgeOn('line', 'check'),
+        edgeOn('look', 'again'),
+        edgeOn('again', 'tell'),
+      ],
+    );
+
+    const { steps, loop_names } = await read('nested');
+    expect(steps.map((s) => s.step_key)).toContain('each#1/line#0/check');
+    expect(loop_names).toEqual({ each: 'Each order', line: 'Each line', again: 'Each found' });
+    expect(await told('nested', { loop: 'each', rounds: [0, 1] })).toEqual({
+      rounds: 2,
+      words: { 0: 'Ana', 1: 'Ben' },
+    });
+    expect(await told('nested', { loop: 'each#0/line', rounds: [0, 1] })).toEqual({
+      rounds: 2,
+      words: { 0: 'mug', 1: 'tea' },
+    });
+    expect(await told('nested', { loop: 'each#1/line', rounds: [0] })).toEqual({
+      rounds: 1,
+      words: { 0: 'card' },
+    });
+    expect(await told('nested', { loop: 'each#1/again', rounds: [0] })).toEqual({
+      rounds: 1,
+      words: { 0: 'card of Ben' },
+    });
+  });
+
+  it("reads a list the trigger sent, while the run waits, once it failed and once it is through, and one in the workflow's own words", async () => {
+    const rows = [{ email: 'ana@example.com' }, { email: 'ben@example.com' }];
+    const trigger = { trigger_payload: { rows } };
+    const both = { rounds: 2, words: { 0: 'ana@example.com', 1: 'ben@example.com' } };
+    const asked = { loop: 'each', rounds: [0, 1] };
+    const each = loop('each', '{{trigger.rows}}');
+
+    await http()
+      .post('/api/runs/async')
+      .send({
+        workflow_ir: ir(
+          [each, irNode('hold', 'orchestr:wait_for_duration', { amount: 1, unit: 'hours' })],
+          chain(['each', 'hold']),
+        ),
+        run_id: 'parked',
+        ...trigger,
+      })
+      .expect(201);
+    await untilWaiting('parked');
+    expect(await told('parked', asked)).toEqual(both);
+
+    expect(
+      await run('broke', [each, code('no', 'throw new Error("no");')], chain(['each', 'no']), trigger),
+    ).not.toBe(201);
+    expect(await told('broke', asked)).toEqual(both);
+
+    await run('through', [each, code('yes', 'return 1;')], chain(['each', 'yes']), trigger);
+    expect(await told('through', asked)).toEqual(both);
+
+    await run(
+      'written',
+      [loop('each', '["ana", "ben", 7]'), code('yes', 'return 1;')],
+      chain(['each', 'yes']),
+    );
+    expect(await told('written', { loop: 'each', rounds: [0, 2] })).toEqual({
+      rounds: 3,
+      words: { 0: 'ana', 2: '7' },
+    });
+  }, 60_000);
+
+  it('reads the list a loop fell back to when the step meant to give it failed, or never ran', async () => {
+    const spare = code('spare', 'return ["spare"];');
+    const after = [loop('each', '{{get.orders ?? spare}}'), code('use', 'return steps.item;')];
+    const edges = [edgeOn('spare', 'get'), edgeOn('get', 'each'), edgeOn('each', 'use')];
+    const one = { rounds: 1, words: { 0: 'spare' } };
+    await run(
+      'failed',
+      [spare, code('get', 'throw new Error("down");', { onError: 'continue' }), ...after],
+      edges,
+    );
+    expect(await told('failed', { loop: 'each', rounds: [0] })).toEqual(one);
+
+    await run(
+      'skipped',
+      [
+        spare,
+        irNode('if', 'orchestr:if', { left: '1', op: 'eq', right: '2' }),
+        code('get', 'return {};'),
+        ...after,
+      ],
+      [
+        edgeOn('spare', 'if'),
+        edgeOn('if', 'get', 0),
+        edgeOn('spare', 'each'),
+        edgeOn('get', 'each'),
+        edgeOn('each', 'use'),
+      ],
+    );
+    expect(await told('skipped', { loop: 'each', rounds: [0] })).toEqual(one);
+  });
+
+  it('says it does not know, never a number, where the list is not kept', async () => {
+    const unknown = { rounds: null, words: {} };
+    await run(
+      'gone',
+      [code('get', ORDERS), loop('each', '{{get.orders}}'), code('use', 'return 1;')],
+      chain(['get', 'each', 'use']),
+    );
+    await limits.db.query(
+      `UPDATE runtime_run_steps SET output = jsonb_set(output::jsonb, '{size_chars}', '99999')::json
+        WHERE run_id LIKE '%:gone' AND step_key = 'get'`,
+    );
+    expect(await told('gone', { loop: 'each', rounds: [0], text: 'c1' })).toEqual({ ...unknown, found: [] });
+
+    // A loop over what another loop gave leaves that nowhere while the run has not completed.
+    await run(
+      'other',
+      [
+        loop('first', '["a", "b"]'),
+        code('one', 'return steps.item;'),
+        loop('second', '{{first}}'),
+        code('two', 'throw new Error("no");'),
+      ],
+      [edgeOn('first', 'one'), edgeOn('first', 'second', 1), edgeOn('second', 'two')],
+    );
+    expect(await told('other', { loop: 'first' })).toEqual({ rounds: 2, words: {} });
+    expect(await told('other', { loop: 'second' })).toEqual(unknown);
+
+    await run(
+      'again',
+      [
+        named(
+          'Try until it works',
+          irNode('try', 'orchestr:loop', {
+            mode: 'while',
+            condition: { left: '{{loopRound}}', op: 'lt', right: 2 },
+            max_iterations: 5,
+          }),
+        ),
+        code('go', 'return 1;'),
+      ],
+      chain(['try', 'go']),
+    );
+    expect((await read('again')).loop_names).toEqual({ try: 'Try until it works' });
+    expect(await told('again', { loop: 'try', rounds: [0] })).toEqual(unknown);
+  }, 60_000);
+
+  it('answers 404 for a loop or a run that is not there, and refuses what it can not read', async () => {
+    await run('small', [loop('each', '["a"]'), code('use', 'return 1;')], chain(['each', 'use']));
+    await ask('small', { loop: 'use' }).expect(404);
+    await ask('small', { loop: 'none#0/each' }).expect(404);
+    await ask('no-such-run', { loop: 'each' }).expect(404);
+    for (const body of [
+      {},
+      { loop: 'each', rounds: [-1] },
+      { loop: 'each', rounds: ['0'] },
+      { loop: 'each', rounds: Array.from({ length: 101 }, (_, i) => i) },
+      { loop: 'each', text: '' },
+    ]) {
+      await ask('small', body).expect(400);
+    }
+  });
+});

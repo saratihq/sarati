@@ -4,24 +4,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
-  AlertTriangle,
-  Check,
   ChevronDown,
   ChevronRight,
-  CircleDashed,
   CornerDownRight,
   CornerUpLeft,
   User,
-  X,
 } from "lucide-react";
 import * as api from "@/api/client";
-import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
-import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
+import type { ListedRun, RunDetail } from "@/api/client";
+import { DRY_RUN_EXPLAINED } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
+import { endedInARound } from "@/lib/runRounds";
+import { isActive, statusMeta } from "@/lib/runStatus";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
-import RunStepOutput from "./RunStepOutput";
+import { RunSteps, StoppedByARound } from "./RunSteps";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
 import { Button } from "./ui/button";
@@ -31,31 +29,6 @@ import { useWorkflowContext } from "./WorkflowDetail";
 import WorkflowFailureEmails from "./WorkflowFailureEmails";
 
 const LIST_POLL_MS = 3000;
-
-// Status presentation — one source for the dot, label, and text color.
-const STATUS_META: Record<api.RunStatus, { label: string; color: string }> = {
-  completed: { label: "Completed", color: "var(--orchestr-success)" },
-  error: { label: "Failed", color: "var(--orchestr-danger)" },
-  cancelled: { label: "Cancelled", color: "var(--orchestr-ink-muted)" },
-  running: { label: "Running", color: "var(--orchestr-ai-bright)" },
-  waiting: { label: "Waiting", color: "var(--orchestr-warning)" },
-};
-
-// A dry run sent nothing, so it never borrows the word or the green of a run that did.
-function statusMeta(status: string, dry = false) {
-  const meta = (STATUS_META as Record<string, { label: string; color: string }>)[status] ?? {
-    label: status,
-    color: "var(--orchestr-ink-muted)",
-  };
-  if (!dry) return meta;
-  if (status === "completed") return { label: "Dry run", color: "var(--orchestr-ink-muted)" };
-  if (status === "error") return { label: "Dry run failed", color: meta.color };
-  return meta;
-}
-
-function isActive(status: string): boolean {
-  return status === "running" || status === "waiting";
-}
 
 function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
   const meta = statusMeta(status, dry);
@@ -69,120 +42,6 @@ function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
         {meta.label}
       </span>
     </span>
-  );
-}
-
-function stepDuration(step: RunStepInfo): string | null {
-  if (!step.started_at || !step.finished_at) return null;
-  const ms = new Date(step.finished_at).getTime() - new Date(step.started_at).getTime();
-  return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
-}
-
-function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
-  const [open, setOpen] = useState(false);
-  const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
-  const withheld = step.withheld ?? null;
-  const succeeded = !withheld && (step.status === "completed" || step.status === "success");
-  const duration = stepDuration(step);
-  const name = step.name || step.node_id;
-  const outputLabel = `Output of ${name}`;
-
-  return (
-    <li className="flex items-start gap-2.5 py-2">
-      {withheld ? (
-        <CircleDashed size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
-      ) : succeeded ? (
-        <Check size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-success)" }} />
-      ) : failed ? (
-        <X size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-danger)" }} />
-      ) : (
-        <span
-          className={`mt-1.5 ml-0.5 mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-            isActive(step.status) ? "animate-pulse" : ""
-          }`}
-          style={{ background: isActive(step.status) ? statusMeta(step.status).color : "var(--orchestr-ink-faint)" }}
-        />
-      )}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <span
-            className="text-[13px] truncate"
-            title={name}
-            style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
-          >
-            {name}
-          </span>
-          {duration && (
-            <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {duration}
-            </span>
-          )}
-          {step.has_output && !withheld && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="ml-auto -my-1"
-              aria-expanded={open}
-              aria-label={outputLabel}
-              onClick={() => setOpen(!open)}
-            >
-              Output
-              {open ? <ChevronDown /> : <ChevronRight />}
-            </Button>
-          )}
-        </div>
-        {step.waiting && (
-          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }} data-testid="run-step-waiting">
-            {waitingLabel(step.waiting)}
-          </p>
-        )}
-        {step.decided_by && (
-          <p
-            className="text-[11px] m-0 mt-1 flex items-center gap-1"
-            style={{ color: "var(--orchestr-ink-subtle)" }}
-            data-testid="run-step-decider"
-          >
-            <User size={11} className="shrink-0" />
-            Resolved by {step.decided_by.name || step.decided_by.email || "a teammate"}
-            {step.decided_at ? ` · ${timeAgo(step.decided_at)}` : ""}
-          </p>
-        )}
-        {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
-            {step.error}
-          </p>
-        )}
-        {withheld && (
-          <p
-            className="text-[12px] m-0 mt-1 break-words"
-            style={{ color: "var(--orchestr-ink-muted)" }}
-            data-testid="run-step-withheld"
-          >
-            {withheldSummary(withheld)}
-          </p>
-        )}
-        {/* Non-fatal honesty notes: the step ran, but the rail ignored an input or
-            a `{{ref}}` resolved to nothing. Amber, not error-red — a dropped input
-            made visible. Null/empty → nothing renders. */}
-        {step.warnings && step.warnings.length > 0 && (
-          <div
-            className="mt-1.5 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5"
-            style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
-            data-testid="run-step-warnings"
-          >
-            <AlertTriangle size={13} className="shrink-0 mt-[2px]" />
-            <div className="min-w-0">
-              {step.warnings.map((w, i) => (
-                <p key={i} className={`text-[11px] leading-snug break-words m-0 ${i > 0 ? "mt-0.5" : ""}`}>
-                  {w}
-                </p>
-              ))}
-            </div>
-          </div>
-        )}
-        {open && <RunStepOutput runId={runId} stepKey={step.step_key} label={outputLabel} />}
-      </div>
-    </li>
   );
 }
 
@@ -255,6 +114,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
       </div>
     );
   }
+  const stoppedBy = endedInARound(detail.steps, detail.error);
   return (
     <div className="px-3.5 pb-3">
       <div className="pt-1 border-t" style={{ borderColor: "var(--orchestr-line)" }}>
@@ -277,16 +137,13 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
             {detail.error}
           </div>
         )}
+        {stoppedBy && <StoppedByARound step={stoppedBy} runId={runId} />}
         {detail.steps.length === 0 ? (
           <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }}>
             No step log for this run.
           </p>
         ) : (
-          <ul className="list-none m-0 p-0 divide-y divide-white/5">
-            {detail.steps.map((step) => (
-              <StepRow key={step.step_key} step={step} runId={runId} />
-            ))}
-          </ul>
+          <RunSteps detail={detail} runId={runId} />
         )}
         {detail.unattributed_decision && (
           <p
@@ -348,6 +205,8 @@ function RunRow({
   detail: RunDetail | null;
   error: string | null;
 }) {
+  // Open, a run that a round of a loop ended says so in full under its row.
+  const shownError = isOpen && detail && endedInARound(detail.steps, detail.error) ? null : run.error;
   return (
     <li id={`run-${run.id}`} style={{ borderColor: "var(--orchestr-line)" }}>
       <button
@@ -411,9 +270,9 @@ function RunRow({
         <span
           className="order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden"
           style={{ color: "var(--orchestr-danger)" }}
-          title={run.error ?? undefined}
+          title={shownError ?? undefined}
         >
-          {run.error ?? ""}
+          {shownError ?? ""}
         </span>
         {isOpen ? (
           <ChevronDown size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />

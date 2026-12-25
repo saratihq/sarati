@@ -11,7 +11,20 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { Allow, IsBoolean, IsInt, IsObject, IsOptional, IsString, Max, Min } from 'class-validator';
+import {
+  Allow,
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -22,6 +35,7 @@ import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
 import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
+import type { LoopRounds } from './loop-rounds';
 import { dryRunFor, ONLY_THEIR_KEYS_RUNS, runAccessOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
 import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
@@ -84,6 +98,31 @@ class StartAsyncDto {
   @IsOptional()
   @IsBoolean()
   dry_run?: boolean;
+}
+
+// What the run page shows of a loop at a time, twice over.
+const MOST_ROUNDS_ASKED = 100;
+
+class LoopRoundsDto {
+  /** The loop: a step key of the run up to the loop's own id. */
+  @IsString()
+  @MaxLength(300)
+  loop!: string;
+
+  /** The rounds to give a word for, by their place in the loop's list, the first being 0. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MOST_ROUNDS_ASKED)
+  @IsInt({ each: true })
+  @Min(0, { each: true })
+  rounds?: number[];
+
+  /** Text to look for in the word of every round. */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  text?: string;
 }
 
 class SendEventDto {
@@ -415,6 +454,7 @@ export class RunsController {
       outputs: s.outputs,
       error: s.error,
       steps: s.steps ?? [],
+      loop_names: s.loop_names,
       started_at: s.started_at ?? null,
       finished_at: s.finished_at ?? null,
       duration_ms: s.duration_ms,
@@ -445,6 +485,23 @@ export class RunsController {
     const returned = await this.runs.stepOutput(runId, stepKey, await this.access(req));
     if (!returned) throw new HttpException({ detail: 'This run, or this step of it, is gone.' }, 404);
     return returned;
+  }
+
+  /** How many rounds a loop of a run has, and a word for what each round asked about worked on. Reads only: a POST, as text people look for belongs in no address. */
+  @Throttle({ default: { limit: 240, ttl: 60_000 } })
+  @HttpCode(200)
+  @Scope('workflow:read')
+  @OpenToTeamKeys()
+  @Post(':runId/loop-rounds')
+  async loopRounds(
+    @Req() req: Request,
+    @Param('runId') runId: string,
+    @Body() { loop, rounds, text }: LoopRoundsDto,
+  ): Promise<LoopRounds> {
+    const asked = { of: rounds ?? [], text };
+    const told = await this.runs.loopRounds(runId, loop, asked, await this.access(req));
+    if (!told) throw new HttpException({ detail: 'This run, or this loop of it, is gone.' }, 404);
+    return told;
   }
 
   /** Resume a run parked on a `waitForEvent` node (deliver an approval decision). */

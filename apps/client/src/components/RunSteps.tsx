@@ -1,0 +1,424 @@
+"use client";
+
+import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, CircleDashed, User, X } from "lucide-react";
+import type { RunDetail, RunStepInfo } from "@/api/client";
+import { withheldSummary } from "@/lib/dryRun";
+import { formatCount, formatDuration, timeAgo } from "@/lib/format";
+import {
+  endedTheRun,
+  foldRounds,
+  goesOn,
+  isFailed,
+  progressIn,
+  roundNumbered,
+  roundsAround,
+  roundsInOrder,
+  roundsListed,
+  roundsSaid,
+  tookMs,
+  type Progress,
+  type Round,
+  type RoundAt,
+  type RunItem,
+  type RunLoop,
+} from "@/lib/runRounds";
+import { isActive, statusMeta } from "@/lib/runStatus";
+import { useFoundRounds, useLoopRounds } from "@/lib/useLoopRounds";
+import RunStepOutput from "./RunStepOutput";
+import { waitingLabel } from "./RunWaitingNote";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { RetryLink } from "./ui/retry-link";
+
+type MarkKind = "done" | "failed" | "warned" | "withheld" | "running" | "waiting" | "idle";
+
+const ICONS = {
+  done: { Icon: Check, color: "var(--orchestr-success)" },
+  failed: { Icon: X, color: "var(--orchestr-danger)" },
+  warned: { Icon: AlertTriangle, color: "var(--orchestr-warning)" },
+  withheld: { Icon: CircleDashed, color: "var(--orchestr-ink-subtle)" },
+} as const;
+
+// How a step, a round or a loop ended; a dot while it hasn't.
+function Mark({ as }: { as: MarkKind }) {
+  if (as in ICONS) {
+    const { Icon, color } = ICONS[as as keyof typeof ICONS];
+    return <Icon size={14} className="mt-0.5 shrink-0" style={{ color }} />;
+  }
+  const active = isActive(as);
+  return (
+    <span
+      className={`mt-1.5 ml-0.5 mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full ${active ? "animate-pulse" : ""}`}
+      style={{ background: active ? statusMeta(as).color : "var(--orchestr-ink-faint)" }}
+    />
+  );
+}
+
+function markOf(step: RunStepInfo): MarkKind {
+  if (step.withheld) return "withheld";
+  if (step.status === "completed" || step.status === "success") return "done";
+  if (isFailed(step)) return "failed";
+  return step.status === "running" || step.status === "waiting" ? step.status : "idle";
+}
+
+function markOfRound(round: Round, live: boolean): MarkKind {
+  if (round.failed.length > 0) return "failed";
+  if (round.waiting) return "waiting";
+  if (round.unfinished) return live ? "running" : "idle";
+  if (round.warned) return "warned";
+  return round.withheld ? "withheld" : "done";
+}
+
+function stepDuration(step: RunStepInfo): string | null {
+  if (!step.started_at || !step.finished_at) return null;
+  const ms = new Date(step.finished_at).getTime() - new Date(step.started_at).getTime();
+  return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
+}
+
+function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
+  const [open, setOpen] = useState(false);
+  const failed = isFailed(step);
+  const withheld = step.withheld ?? null;
+  const duration = stepDuration(step);
+  const name = step.name || step.node_id;
+  const outputLabel = `Output of ${name}`;
+
+  return (
+    <li className="flex items-start gap-2.5 py-2">
+      <Mark as={markOf(step)} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span
+            className="text-[13px] truncate"
+            title={name}
+            style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+          >
+            {name}
+          </span>
+          {duration && (
+            <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              {duration}
+            </span>
+          )}
+          {step.has_output && !withheld && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto -my-1"
+              aria-expanded={open}
+              aria-label={outputLabel}
+              onClick={() => setOpen(!open)}
+            >
+              Output
+              {open ? <ChevronDown /> : <ChevronRight />}
+            </Button>
+          )}
+        </div>
+        {step.waiting && (
+          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }} data-testid="run-step-waiting">
+            {waitingLabel(step.waiting)}
+          </p>
+        )}
+        {step.decided_by && (
+          <p
+            className="text-[11px] m-0 mt-1 flex items-center gap-1"
+            style={{ color: "var(--orchestr-ink-subtle)" }}
+            data-testid="run-step-decider"
+          >
+            <User size={11} className="shrink-0" />
+            Resolved by {step.decided_by.name || step.decided_by.email || "a teammate"}
+            {step.decided_at ? ` · ${timeAgo(step.decided_at)}` : ""}
+          </p>
+        )}
+        {step.error && (
+          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
+            {step.error}
+          </p>
+        )}
+        {withheld && (
+          <p
+            className="text-[12px] m-0 mt-1 break-words"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+            data-testid="run-step-withheld"
+          >
+            {withheldSummary(withheld)}
+          </p>
+        )}
+        {/* Non-fatal honesty notes: the step ran, but the rail ignored an input or
+            a `{{ref}}` resolved to nothing. Amber, not error-red — a dropped input
+            made visible. Null/empty → nothing renders. */}
+        {step.warnings && step.warnings.length > 0 && (
+          <div
+            className="mt-1.5 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5"
+            style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
+            data-testid="run-step-warnings"
+          >
+            <AlertTriangle size={13} className="shrink-0 mt-[2px]" />
+            <div className="min-w-0">
+              {step.warnings.map((w, i) => (
+                <p key={i} className={`text-[11px] leading-snug break-words m-0 ${i > 0 ? "mt-0.5" : ""}`}>
+                  {w}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+        {open && <RunStepOutput runId={runId} stepKey={step.step_key} label={outputLabel} />}
+      </div>
+    </li>
+  );
+}
+
+/** What every row of one opened run needs of it. */
+interface OpenedRun {
+  id: string;
+  /** Its loops' names, by id. */
+  names: Readonly<Record<string, string>>;
+}
+
+/** An opened run's step log, each loop one row that holds its rounds. */
+export function RunSteps({ detail, runId }: { detail: RunDetail; runId: string }) {
+  const items = useMemo(() => foldRounds(detail.steps), [detail.steps]);
+  const run = { id: runId, names: detail.loop_names ?? {} };
+  const progress = { live: isActive(detail.status), over: detail.status === "completed" };
+  return <Items items={items} run={run} progress={progress} />;
+}
+
+function Items({ items, run, progress, className = "" }: { items: RunItem[]; run: OpenedRun; progress: Progress; className?: string }) {
+  return (
+    <ul className={`list-none m-0 p-0 divide-y divide-white/5 ${className}`}>
+      {items.map((item, i) =>
+        item.kind === "step" ? (
+          <StepRow key={item.step.step_key} step={item.step} runId={run.id} />
+        ) : (
+          <LoopRow key={item.key} loop={item} run={run} progress={progress} last={i === items.length - 1} />
+        ),
+      )}
+    </ul>
+  );
+}
+
+// A row that opens onto what it holds.
+function FoldedRow({ mark, name, open, onToggle, children }: { mark: MarkKind; name: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+  const failed = mark === "failed";
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className="w-full flex items-start gap-2.5 p-0 bg-transparent border-none rounded cursor-pointer text-left"
+    >
+      <Mark as={mark} />
+      <span className="min-w-0 flex-1 flex flex-wrap items-baseline gap-x-2">
+        <span
+          className="text-[13px] min-w-0 truncate"
+          title={name}
+          style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+        >
+          {name}
+          {failed && <span className="sr-only">, failed</span>}
+        </span>
+        {children}
+      </span>
+      {open ? (
+        <ChevronDown size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
+      ) : (
+        <ChevronRight size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
+      )}
+    </button>
+  );
+}
+
+function Aside({ children, small = false }: { children: ReactNode; small?: boolean }) {
+  return (
+    <span
+      className={`${small ? "text-[11px]" : "text-[12px]"} min-w-0 truncate`}
+      style={{ color: small ? "var(--orchestr-ink-subtle)" : "var(--orchestr-ink-muted)" }}
+    >
+      {children}
+    </span>
+  );
+}
+
+const NO_ROUNDS: readonly number[] = [];
+
+function LoopRow({ loop, run, progress, last }: { loop: RunLoop; run: OpenedRun; progress: Progress; last: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { total = null } = useLoopRounds(run.id, loop.key, NO_ROUNDS);
+  const failed = useMemo(() => [...loop.rounds.values()].filter((round) => round.failed.length > 0).length, [loop]);
+  const ended = endedTheRun(loop);
+  const going = goesOn(loop, total, progress, last);
+  const took = going ? null : tookMs(loop);
+
+  return (
+    <li className="py-2">
+      <FoldedRow mark={markOfLoop(loop, going, progress)} name={run.names[loop.id] ?? loop.id} open={open} onToggle={() => setOpen(!open)}>
+        <Aside>{roundsSaid(loop, total, progress, last)}</Aside>
+        {/* The one that ended the run is what the row's own red says. */}
+        {failed > (ended ? 1 : 0) && (
+          <span className="text-[12px]" style={{ color: "var(--orchestr-danger)" }}>
+            {`${formatCount(failed)} failed`}
+          </span>
+        )}
+        {took !== null && <Aside small>{formatDuration(took)}</Aside>}
+      </FoldedRow>
+      {open && <Rounds loop={loop} run={run} progress={progress} total={total} />}
+    </li>
+  );
+}
+
+function markOfLoop(loop: RunLoop, going: boolean, { live }: Progress): MarkKind {
+  if (endedTheRun(loop)) return "failed";
+  if (going) return loop.waiting ? "waiting" : "running";
+  if (loop.unfinished) return live ? "running" : "idle";
+  return loop.withheld ? "withheld" : "done";
+}
+
+/** Rounds shown at first, and those a press adds; a loop with more has a field to find one. */
+const ROUNDS = 50;
+
+function Rounds({ loop, run, progress, total }: { loop: RunLoop; run: OpenedRun; progress: Progress; total: number | null }) {
+  const [text, setText] = useState("");
+  const [count, setCount] = useState(ROUNDS);
+  const sought = text.trim();
+  const search = useFoundRounds(run.id, loop.key, total === null ? "" : sought);
+  const listed = roundsListed(loop, total, progress);
+  const all = useMemo(() => roundsInOrder(loop, listed), [loop, listed]);
+
+  const named = sought ? roundNumbered(sought) : null;
+  const found = [...(named === null ? [] : [named]), ...(search.rounds ?? []).filter((round) => round !== named)];
+  const rounds = sought ? found.filter((round) => round < listed) : all;
+  const shown = rounds.slice(0, count);
+  const { words } = useLoopRounds(run.id, loop.key, shown);
+  const looking = sought !== "" && total !== null && search.rounds === null;
+
+  return (
+    <div className="ml-[6.5px] pl-[17px] mt-2 border-l" style={{ borderColor: "var(--orchestr-line)" }}>
+      {listed > ROUNDS && (
+        <Input
+          aria-label="Find a round"
+          placeholder={total === null ? "Round number" : "Round number or text"}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setCount(ROUNDS);
+          }}
+          className="h-8 max-w-[240px] mb-1"
+        />
+      )}
+      {shown.length > 0 && (
+        <ul className="list-none m-0 p-0">
+          {shown.map((round) => (
+            <RoundRow key={round} round={round} word={words.get(round) ?? null} loop={loop} run={run} progress={progress} />
+          ))}
+        </ul>
+      )}
+      {looking && search.failed && (
+        <p role="alert" className="text-[12px] m-0 py-1" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {"The rounds couldn't be searched. "}
+          <RetryLink retrying={false} onRetry={search.retry} className="text-[12px]" />
+        </p>
+      )}
+      <p role="status" className="text-[12px] m-0 py-1 empty:hidden" style={{ color: "var(--orchestr-ink-muted)" }}>
+        {looking && !search.failed ? "Looking…" : sought && !looking && rounds.length === 0 ? noneFound(sought, named, listed) : ""}
+      </p>
+      {rounds.length > shown.length && (
+        <div className="flex items-center gap-2.5 pt-1.5">
+          <Button variant="secondary" size="xs" onClick={() => setCount(count + ROUNDS)}>
+            {`Show ${Math.min(ROUNDS, rounds.length - shown.length)} more`}
+          </Button>
+          <Aside>{`${formatCount(shown.length)} of ${formatCount(rounds.length)}`}</Aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function noneFound(sought: string, named: number | null, listed: number): string {
+  return named === null ? `No round with "${sought}".` : `No round ${formatCount(named + 1)}. The last one is round ${formatCount(listed)}.`;
+}
+
+function RoundRow({ round, word, loop, run, progress }: { round: number; word: string | null; loop: RunLoop; run: OpenedRun; progress: Progress }) {
+  const [open, setOpen] = useState(false);
+  const one = loop.rounds.get(round);
+  const name = `Round ${formatCount(round + 1)}`;
+  if (!one) {
+    return (
+      <li className="py-1.5 flex items-start gap-2.5">
+        <Mark as="idle" />
+        <span className="min-w-0 flex-1 flex flex-wrap items-baseline gap-x-2">
+          <span className="text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+            {name}
+          </span>
+          {word && <Aside>{word}</Aside>}
+          <Aside small>no step ran</Aside>
+        </span>
+      </li>
+    );
+  }
+  const within = progressIn(loop, round, progress);
+  const took = tookMs(one);
+  return (
+    <li className="py-1.5">
+      <FoldedRow mark={markOfRound(one, progress.live)} name={name} open={open} onToggle={() => setOpen(!open)}>
+        {word && <Aside>{word}</Aside>}
+        {took !== null && <Aside small>{formatDuration(took)}</Aside>}
+      </FoldedRow>
+      {open ? (
+        <Items items={one.items} run={run} progress={within} className="pl-6 pt-1" />
+      ) : (
+        one.failed.length > 0 && <Failures failed={one.failed} within={loop.key} />
+      )}
+    </li>
+  );
+}
+
+/** Reasons a closed round gives before it only counts the others. */
+const REASONS = 2;
+
+function Failures({ failed, within }: { failed: RunStepInfo[]; within: string }) {
+  const more = failed.length - REASONS;
+  return (
+    <div className="pl-6 text-[12px]" style={{ color: "var(--orchestr-danger)" }}>
+      {failed.slice(0, REASONS).map((step) => (
+        <p key={step.step_key} className="m-0 mt-0.5 break-words">
+          {`${whereIn(step, within)}: ${step.error || "It failed without a reason."}`}
+        </p>
+      ))}
+      {more > 0 && <p className="m-0 mt-0.5">{`And ${formatCount(more)} more ${more === 1 ? "step" : "steps"} that failed.`}</p>}
+    </div>
+  );
+}
+
+/** A failed step's name, with the rounds it ran in inside the round of the loop `within`. */
+function whereIn(step: RunStepInfo, within: string): string {
+  const around = roundsAround(step);
+  const inside = around.slice(around.findIndex((at) => at.key === within) + 1);
+  return [step.name || step.node_id, ...inside.map((at) => `round ${formatCount(at.round + 1)}`)].join(", ");
+}
+
+/** Above the step log: the step whose failure in a round ended the run, which round that was, and why. */
+export function StoppedByARound({ step, runId }: { step: RunStepInfo; runId: string }) {
+  return (
+    <p className="text-[12px] m-0 mt-2 break-words" style={{ color: "var(--orchestr-danger)" }} data-testid="run-stopped-by">
+      <strong className="font-semibold">
+        {`${step.name || step.node_id} failed in `}
+        {roundsAround(step).map((at, i) => (
+          <Fragment key={at.key}>
+            {i > 0 && ", and there in "}
+            <RoundSaid at={at} runId={runId} />
+          </Fragment>
+        ))}
+        .
+      </strong>{" "}
+      {step.error}
+    </p>
+  );
+}
+
+function RoundSaid({ at, runId }: { at: RoundAt; runId: string }) {
+  const shown = useMemo(() => [at.round], [at.round]);
+  const word = useLoopRounds(runId, at.key, shown).words.get(at.round);
+  return <>{`round ${formatCount(at.round + 1)}${word ? `, ${word}` : ""}`}</>;
+}

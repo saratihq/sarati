@@ -1,0 +1,172 @@
+import type { RunStepInfo } from "@/api/client";
+import { formatCount } from "@/lib/format";
+
+/** What is said of a round, or of a whole loop, from the steps that ran in it. */
+interface Held {
+  /** The steps that failed, in the order they ran. */
+  failed: RunStepInfo[];
+  /** The first step that waits for someone or something. */
+  waiting: RunStepInfo | null;
+  warned: boolean;
+  /** Whether a dry run left a step in it undone. */
+  withheld: boolean;
+  /** Whether a step in it is still at work. */
+  unfinished: boolean;
+  started: number | null;
+  finished: number | null;
+}
+
+/** One round of a loop in which a step ran; `round` counts from 0. */
+export interface Round extends Held {
+  round: number;
+  items: RunItem[];
+}
+
+/** A loop of a run, with the rounds in which a step ran. */
+export interface RunLoop extends Held {
+  kind: "loop";
+  /** The loop's own key in the run: a round's steps have theirs under it. */
+  key: string;
+  id: string;
+  rounds: Map<number, Round>;
+  /** How many rounds began, as far as their steps tell. */
+  begun: number;
+}
+
+/** What stands in a run's step log: a step, or a loop with all its rounds. */
+export type RunItem = { kind: "step"; step: RunStepInfo } | RunLoop;
+
+/** Where a round's steps ran: in which loop, and in which round of it. */
+export interface RoundAt {
+  key: string;
+  id: string;
+  round: number;
+}
+
+/** Whether what holds a loop goes on, or went on past it: a run, or a round of a loop around it. */
+export interface Progress {
+  live: boolean;
+  over: boolean;
+}
+
+export const isFailed = ({ status }: Pick<RunStepInfo, "status">): boolean =>
+  status === "failed" || status === "error" || status === "crashed";
+
+const heldNothing = (): Held => ({
+  failed: [],
+  waiting: null,
+  warned: false,
+  withheld: false,
+  unfinished: false,
+  started: null,
+  finished: null,
+});
+
+/** The rounds a step ran in, outermost first. */
+export function roundsAround({ step_key, node_id }: Pick<RunStepInfo, "step_key" | "node_id">): RoundAt[] {
+  const path = step_key.endsWith(node_id) ? step_key.slice(0, -node_id.length) : step_key.slice(0, step_key.lastIndexOf("/") + 1);
+  const around: RoundAt[] = [];
+  let before = "";
+  for (const part of path.split("/").slice(0, -1)) {
+    const [, id, round] = /^(.+)#(\d+)$/.exec(part) ?? [];
+    if (id && round) around.push({ key: `${before}${id}`, id, round: Number(round) });
+    before += `${part}/`;
+  }
+  return around;
+}
+
+/** A run's steps in the order they began, each loop once, where its first step stands. */
+export function foldRounds(steps: readonly RunStepInfo[]): RunItem[] {
+  const top: RunItem[] = [];
+  const loops = new Map<string, RunLoop>();
+  for (const step of steps) {
+    let into = top;
+    for (const { key, id, round } of roundsAround(step)) {
+      let loop = loops.get(key);
+      if (!loop) {
+        loop = { kind: "loop", key, id, rounds: new Map(), begun: 0, ...heldNothing() };
+        loops.set(key, loop);
+        into.push(loop);
+      }
+      let one = loop.rounds.get(round);
+      if (!one) {
+        one = { round, items: [], ...heldNothing() };
+        loop.rounds.set(round, one);
+        loop.begun = Math.max(loop.begun, round + 1);
+      }
+      note(loop, step);
+      note(one, step);
+      into = one.items;
+    }
+    into.push({ kind: "step", step });
+  }
+  return top;
+}
+
+function note(held: Held, step: RunStepInfo): void {
+  const [started, finished] = [timeOf(step.started_at), timeOf(step.finished_at)];
+  if (isFailed(step)) held.failed.push(step);
+  if (step.waiting) held.waiting ??= step;
+  if (step.warnings?.length) held.warned = true;
+  if (step.withheld) held.withheld = true;
+  if (finished === null) held.unfinished = true;
+  if (started !== null) held.started = Math.min(held.started ?? started, started);
+  if (finished !== null) held.finished = Math.max(held.finished ?? finished, finished);
+}
+
+function timeOf(at: string | null | undefined): number | null {
+  const time = at ? new Date(at).getTime() : NaN;
+  return Number.isFinite(time) ? time : null;
+}
+
+/** How long a finished round or loop took, in milliseconds. */
+export const tookMs = ({ started, finished, unfinished }: Held): number | null =>
+  unfinished || started === null || finished === null ? null : Math.max(0, finished - started);
+
+/** Whether a failure in it ended the run, rather than being gone past. */
+export const endedTheRun = ({ failed }: Held): boolean => failed.some((step) => !step.continued);
+
+/** Whether the loop still goes on; `total` is null where nobody knows how many rounds it has, `last` whether nothing began after it. */
+export function goesOn(loop: RunLoop, total: number | null, { live }: Progress, last: boolean): boolean {
+  return live && !endedTheRun(loop) && (loop.unfinished || (total === null ? last : loop.begun < total));
+}
+
+/** How many rounds the loop's list shows: those that began, and once it is through, also the ones no step ran in. */
+export const roundsListed = (loop: RunLoop, total: number | null, { over }: Progress): number =>
+  over ? Math.max(total ?? 0, loop.begun) : loop.begun;
+
+/** How far the loop is, or came, in words. */
+export function roundsSaid(loop: RunLoop, total: number | null, progress: Progress, last: boolean): string {
+  const going = goesOn(loop, total, progress, last);
+  const cutShort = total !== null && loop.begun < total && !progress.over;
+  if (total !== null && (going || cutShort)) return `round ${formatCount(loop.begun)} of ${formatCount(total)}`;
+  if (going) return `round ${formatCount(loop.begun)}`;
+  const count = roundsListed(loop, total, progress);
+  return count === 1 ? "1 round" : `${formatCount(count)} rounds`;
+}
+
+/** The loop's first `listed` rounds as they are listed: those that failed, wait or have a warning first, then the others. */
+export function roundsInOrder(loop: RunLoop, listed: number): number[] {
+  const [failed, waiting, warned, others]: number[][] = [[], [], [], []];
+  for (let round = 0; round < listed; round++) {
+    const one = loop.rounds.get(round);
+    (one?.failed.length ? failed : one?.waiting ? waiting : one?.warned ? warned : others).push(round);
+  }
+  return [...failed, ...waiting, ...warned, ...others];
+}
+
+/** The round a person's `text` names by its number, counted from 0; null when it names none. */
+export function roundNumbered(text: string): number | null {
+  const digits = text.trim().replace(/^round\s+/i, "").replace(/[,.\s]/g, "");
+  return /^[1-9]\d{0,8}$/.test(digits) ? Number(digits) - 1 : null;
+}
+
+/** How a loop inside `round` of `loop` stands. */
+export const progressIn = (loop: RunLoop, round: number, around: Progress): Progress =>
+  round + 1 < loop.begun ? { live: false, over: true } : around;
+
+/** The step in a loop whose failure ended the run, which then carries the same error. */
+export function endedInARound(steps: readonly RunStepInfo[], error: string | null | undefined): RunStepInfo | null {
+  if (!error) return null;
+  return steps.findLast((step) => isFailed(step) && !step.continued && step.error === error && roundsAround(step).length > 0) ?? null;
+}

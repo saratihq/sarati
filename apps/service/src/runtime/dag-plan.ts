@@ -87,6 +87,8 @@ export interface DagForEachNode {
 export interface DagWhileNode {
   kind: 'while';
   id: string;
+  /** The name a person knows the step by. */
+  name?: string;
   /** Tested AFTER each round (do-while) against that round's child scope; loop on WHILE-true. */
   condition: Condition;
   /** Hard cap on rounds (a positive integer) — the infinite-loop guard; reaching it stops cleanly. */
