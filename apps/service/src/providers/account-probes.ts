@@ -9,9 +9,13 @@ import { type AccountIdentity } from '../connections/account-identity';
  * workspace looks exactly like one on the right workspace. Only the provider's own "who am I" call
  * settles it.
  */
-export interface AccountProbe {
+export interface AccountProbe extends AccountNames {
   actionId: string;
   props: Record<string, unknown>;
+}
+
+/** Where an app's answer names an account. */
+export interface AccountNames {
   subject: AccountIdentity['subject'];
   /** Where the answer gives each field, first hit wins; `a.b` reads one level down. */
   name: readonly string[];
@@ -86,7 +90,7 @@ export function accountProbeFor(provider: string): AccountProbe | undefined {
 }
 
 /** The identity a probe's answer names, or null rather than half an answer when it names nothing. */
-export function identityFrom(output: unknown, probe: AccountProbe): AccountIdentity | null {
+export function identityFrom(output: unknown, probe: AccountNames): AccountIdentity | null {
   const body = isRecord(output) && isRecord(output.response_data) ? output.response_data : output;
   if (!isRecord(body)) return null;
   const identity: AccountIdentity = {
@@ -101,10 +105,7 @@ export function identityFrom(output: unknown, probe: AccountProbe): AccountIdent
 }
 
 function read(body: Record<string, unknown>, path: string): string | null {
-  const [head, tail] = path.split('.');
-  if (head === undefined) return null;
-  const top = body[head];
-  const value = tail === undefined ? top : isRecord(top) ? top[tail] : undefined;
+  const value = path.split('.').reduce<unknown>((at, key) => (isRecord(at) ? at[key] : undefined), body);
   if (typeof value === 'string' && value.trim() !== '') return value.trim();
   return typeof value === 'number' ? String(value) : null;
 }

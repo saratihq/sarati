@@ -79,6 +79,10 @@ export class RuntimeTriggerActivationEntity {
   @Column({ name: 'webhook_url', type: 'text', nullable: true })
   webhookUrl!: string | null;
 
+  /** Which key of its account a registered webhook is made with (`connections.key_revision`); 0 for a kind that registers none. */
+  @Column({ name: 'key_revision', type: 'integer', default: 0 })
+  keyRevision!: number;
+
   /** What the reconciler last stood up — the columns above are what is DESIRED; `null` = not known. */
   @Column({ type: 'jsonb', nullable: true })
   materialized!: MaterializedActivation | null;

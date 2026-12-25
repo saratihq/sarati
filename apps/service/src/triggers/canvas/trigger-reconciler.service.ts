@@ -218,6 +218,11 @@ export class TriggerReconcilerService {
       pointers.map((p) => [p.environment_id, { name: p.environment, personal: p.personal }]),
     );
     const slots = await this.resolveSlots(pointerInputs, placeById);
+    // Read before any set-up reads the key itself, so one replaced meanwhile registers a webhook once more, never once less.
+    const keyRevisions = await this.connections.keyRevisionsOf([
+      ...[...slots.values()].flatMap(({ account }) => account?.id ?? []),
+      ...actualRows.flatMap((r) => r.connectionId ?? []),
+    ]);
     const desired = deriveDesiredActivations({
       workflowId,
       pointers: pointerInputs,
@@ -231,6 +236,8 @@ export class TriggerReconcilerService {
         kind === 'registered_webhook'
           ? this.webhookUrl({ workflowId, environmentId: envId }, envNameById)
           : null,
+      keyRevisionOf: (kind, connection) =>
+        kind === 'registered_webhook' ? (keyRevisions.get(connection?.connectionId ?? '') ?? 0) : 0,
     });
 
     const plan = reconcileActivations(desired, actual);
@@ -364,6 +371,7 @@ export class TriggerReconcilerService {
         kindOf: (node) => activationKindOf(node.node_type),
         connectionOf: () => null,
         webhookUrlOf: () => null,
+        keyRevisionOf: () => 0,
       });
     });
     const versionByKey = new Map(rows.map((r) => [activationKeyString(activationKeyOf(r)), r.versionId]));
@@ -398,6 +406,7 @@ export class TriggerReconcilerService {
       connectionOwnerUserId: desired.connection?.ownerUserId ?? null,
       paused: desired.paused,
       webhookUrl: desired.webhookUrl,
+      keyRevision: desired.keyRevision,
       held: false,
       lastPolledAt: null,
       ...WORKED,
@@ -1108,6 +1117,7 @@ function materializedOf(a: MaterializedActivation): MaterializedActivation {
     connection: a.connection,
     paused: a.paused,
     webhookUrl: a.webhookUrl,
+    keyRevision: a.keyRevision,
   };
 }
 
@@ -1238,6 +1248,7 @@ function describeRow(
     row.connectionOwnerUserId = desired.connection?.ownerUserId ?? null;
     row.paused = desired.paused;
     row.webhookUrl = desired.webhookUrl;
+    row.keyRevision = desired.keyRevision;
   }
   row.held = held;
   const paused = held && faultOf(row)?.during === 'pause';

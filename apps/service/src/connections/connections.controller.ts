@@ -14,7 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { Allow, IsObject, IsOptional, IsString } from 'class-validator';
+import { Allow, IsBoolean, IsObject, IsOptional, IsString } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -22,6 +22,7 @@ import { requirePrincipal } from '../auth/principal';
 import { isIdShape } from '../database/ids';
 import { EnvironmentsService, type ConnectionReferences } from '../environments/environments.service';
 import { ConnectionsService, type ConnectionSummary, type ConnectionTestResult } from './connections.service';
+import { type KeyReplaced, KeyReplacementService } from './key-replacement.service';
 import { planForRunner, type RunAsRefusalReason } from './run-as-account';
 import { Scope } from '../auth/scope.decorator';
 import { PlatformKeysService } from '../platform/platform-keys.service';
@@ -44,6 +45,22 @@ class CreateConnectionDto {
   @IsOptional()
   @IsString()
   display_name?: string;
+}
+
+class ReplaceKeyDto {
+  /** The new key, in the shape a new connection takes it. */
+  @Allow()
+  credential!: unknown;
+
+  /** Replace it though the app gave no clear answer about the new one (`KEY_UNCHECKED`). */
+  @IsOptional()
+  @IsBoolean()
+  unchecked?: boolean;
+
+  /** The id of the account the new key belongs to, as `CONFIRM_ACCOUNT` told it. */
+  @IsOptional()
+  @IsString()
+  account_id?: string;
 }
 
 class RunAsDto {
@@ -78,6 +95,7 @@ export class ConnectionsController {
     private readonly connections: ConnectionsService,
     private readonly environments: EnvironmentsService,
     private readonly platformKeys: PlatformKeysService,
+    private readonly keys: KeyReplacementService,
   ) {}
 
   private userId(req: Request): string {
@@ -160,6 +178,23 @@ export class ConnectionsController {
     const renamed = await this.connections.rename(id, this.userId(req), trimmed === '' ? null : trimmed);
     if (!renamed) throw new NotFoundException('Connection not found');
     return renamed;
+  }
+
+  /** Puts a new pasted key in the place of the old one, which stays where this refuses; throttled because each asks the app. */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Scope('connection:write')
+  @Post(':id/key')
+  @HttpCode(200)
+  replaceKey(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: ReplaceKeyDto,
+  ): Promise<KeyReplaced> {
+    return this.keys.replace(requirePrincipal(req), this.validId(id), {
+      credential: body.credential,
+      unchecked: body.unchecked,
+      accountId: body.account_id,
+    });
   }
 
   /** Refuses with 409 + the references payload while env slots reference it; `?force=true` cascades the slots away. */

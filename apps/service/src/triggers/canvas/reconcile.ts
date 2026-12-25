@@ -36,12 +36,16 @@ export type PauseResolver = (environmentId: string, triggerNode: IRNode) => bool
 /** The intake URL a kind hands its provider under an env; `null` for a kind that registers none. */
 export type WebhookUrlResolver = (environmentId: string, kind: ActivationKind) => string | null;
 
+/** Which key of the account a kind registers its webhook with; 0 for a kind that registers none. */
+export type KeyRevisionResolver = (kind: ActivationKind, connection: ConnectionRef | null) => number;
+
 export interface DeriveInput {
   workflowId: string;
   pointers: EnvPointerInput[];
   kindOf: KindResolver;
   connectionOf: ConnectionResolver;
   webhookUrlOf: WebhookUrlResolver;
+  keyRevisionOf: KeyRevisionResolver;
   pausedOf?: PauseResolver;
 }
 
@@ -59,6 +63,7 @@ export function deriveDesiredActivations(input: DeriveInput): DesiredActivation[
       // A null kind = no runtime activation (the manual trigger) — never materialize it.
       const kind = input.kindOf(node);
       if (kind === null) continue;
+      const connection = input.connectionOf(pointer.environmentId, node);
       desired.push({
         key: {
           workflowId: input.workflowId,
@@ -69,9 +74,10 @@ export function deriveDesiredActivations(input: DeriveInput): DesiredActivation[
         triggerType: node.node_type,
         versionId: pointer.versionId,
         props: triggerPropsOf(node),
-        connection: input.connectionOf(pointer.environmentId, node),
+        connection,
         paused: pausedOf(pointer.environmentId, node),
         webhookUrl: input.webhookUrlOf(pointer.environmentId, kind),
+        keyRevision: input.keyRevisionOf(kind, connection),
       });
     }
   }

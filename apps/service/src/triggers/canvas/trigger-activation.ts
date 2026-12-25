@@ -48,12 +48,14 @@ export interface DesiredActivation {
   paused: boolean;
   /** The intake URL the provider is told to deliver to (public base + env name); `null` for a kind that registers none. */
   webhookUrl: string | null;
+  /** Which key of `connection` a registered webhook is made with, so a replaced key registers it again; 0 for a kind that registers none. */
+  keyRevision: number;
 }
 
 /** What the reconciler last stood up for an activation: the descriptor less its key and version. */
 export type MaterializedActivation = Pick<
   DesiredActivation,
-  'kind' | 'triggerType' | 'props' | 'connection' | 'paused' | 'webhookUrl'
+  'kind' | 'triggerType' | 'props' | 'connection' | 'paused' | 'webhookUrl' | 'keyRevision'
 >;
 
 /** A `runtime_trigger_activations` row: the descriptor last applied to it, and what is actually live. */
@@ -83,6 +85,7 @@ function activationTargetEqual(a: MaterializedActivation, b: MaterializedActivat
     a.triggerType === b.triggerType &&
     a.paused === b.paused &&
     a.webhookUrl === b.webhookUrl &&
+    a.keyRevision === b.keyRevision &&
     connectionEqual(a.connection, b.connection)
   );
 }

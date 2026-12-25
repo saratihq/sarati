@@ -55,6 +55,7 @@ const kindOf = (n: IRNode): ActivationKind | null =>
   n.node_type === 'orchestr:trigger' ? null : n.node_type === 'orchestr:webhook' ? 'webhook' : 'polling';
 
 const noWebhookUrl = (): null => null;
+const noKeyRevision = (): number => 0;
 
 function desired(over: Partial<DesiredActivation> & Pick<DesiredActivation, 'key'>): DesiredActivation {
   return {
@@ -65,6 +66,7 @@ function desired(over: Partial<DesiredActivation> & Pick<DesiredActivation, 'key
     connection: null,
     paused: false,
     webhookUrl: null,
+    keyRevision: 0,
     ...over,
   };
 }
@@ -77,6 +79,7 @@ function live(d: DesiredActivation): MaterializedActivation {
     connection: d.connection,
     paused: d.paused,
     webhookUrl: d.webhookUrl,
+    keyRevision: d.keyRevision,
   };
 }
 
@@ -98,6 +101,7 @@ describe('deriveDesiredActivations (DESIRED = env pointers × version-doc trigge
       kindOf,
       connectionOf: (_env, n) => (kindOf(n) === 'polling' ? { connectionId: 'c1', ownerUserId: 'u1' } : null),
       webhookUrlOf: noWebhookUrl,
+      keyRevisionOf: noKeyRevision,
     });
     expect(result).toHaveLength(2);
     expect(result.map((r) => r.key.triggerNodeId).sort()).toEqual([WEBHOOK.id, POLLER.id].sort());
@@ -117,6 +121,7 @@ describe('deriveDesiredActivations (DESIRED = env pointers × version-doc trigge
       kindOf,
       connectionOf: () => null,
       webhookUrlOf: noWebhookUrl,
+      keyRevisionOf: noKeyRevision,
     });
     expect(result.map((r) => r.key.triggerNodeId)).toEqual([POLLER.id]);
   });
@@ -132,6 +137,7 @@ describe('deriveDesiredActivations (DESIRED = env pointers × version-doc trigge
       kindOf,
       connectionOf: () => null,
       webhookUrlOf: noWebhookUrl,
+      keyRevisionOf: noKeyRevision,
     });
     expect(result.map((r) => r.key.environmentId).sort()).toEqual([PROD, STAGING].sort());
   });
@@ -147,6 +153,7 @@ describe('deriveDesiredActivations (DESIRED = env pointers × version-doc trigge
         kindOf,
         connectionOf: () => null,
         webhookUrlOf: noWebhookUrl,
+        keyRevisionOf: noKeyRevision,
       });
       expect(result!.props).toEqual({});
       expect(reconcileActivations([result!], [settled(result!)])).toEqual({
@@ -168,6 +175,7 @@ describe('deriveDesiredActivations (DESIRED = env pointers × version-doc trigge
       kindOf,
       connectionOf: () => null,
       webhookUrlOf: (env, kind) => (kind === 'polling' ? `https://hooks.example/${env}` : null),
+      keyRevisionOf: noKeyRevision,
     });
     expect(result.map((r) => [r.key.environmentId, r.kind, r.webhookUrl])).toEqual([
       [PROD, 'webhook', null],

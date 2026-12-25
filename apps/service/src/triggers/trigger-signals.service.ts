@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { withDeadline } from '../common/deadline';
+import { runBounded } from '../common/bounded';
 import { errorMessage } from '../common/error-message';
 import { ShutdownDeadline, untilStopping } from '../common/shutdown-deadline';
 import { JobRegistry, JobSender } from '../jobs/jobs.module';
-import type { ActivationHealth } from './activation-health';
+import type { ActivationHealth, ConnectionWebhook } from './activation-health';
 
 /** pg-boss queue that reconciles ONE workflow's trigger activations (payload: `{ workflowId }`), at most one job per workflow waiting. */
 export const RECONCILE_QUEUE = 'trigger-reconcile';
@@ -14,13 +15,18 @@ export const RECONCILE_SWEEP_QUEUE = 'trigger-reconcile-sweep';
 /** At most this many queued inline reconciles run at once, and as many a pointer move waits for, so a burst cannot run the database pool dry. */
 const INLINE_CONCURRENCY = 5;
 
-/** How long a pointer move waits for its triggers to be set up before it answers without them. */
+/** How long a pointer move or a replaced key waits for its triggers to be set up before it answers without them. */
 const SETTLE_MS = 10_000;
+
+/** At most this many of the workflows a replaced key waits for are set up at once, which leaves room for a pointer move. */
+const SETTLE_TOGETHER = 3;
 
 /** The reconcile handler the signal seam drives inline when pg-boss is off. */
 export type InlineReconcile = (workflowId: string) => Promise<void>;
 /** The trigger layer's answer to how the triggers of these workflows stand, by workflow. */
 export type HealthReader = (workflowIds: string[]) => Promise<Map<string, ActivationHealth[]>>;
+/** The trigger layer's answer to how the webhooks registered as a connection stand. */
+export type WebhookReader = (connectionId: string) => Promise<ConnectionWebhook[]>;
 
 /**
  * The pointer/slot-move → reconcile SIGNAL seam: the signal carries only a workflow
@@ -33,6 +39,7 @@ export class TriggerSignalsService {
   private readonly logger = new Logger(TriggerSignalsService.name);
   private inline: InlineReconcile | null = null;
   private health: HealthReader | null = null;
+  private webhooks: WebhookReader | null = null;
   private readonly waiting: string[] = [];
   private readonly running = new Set<string>();
   private settling = 0;
@@ -54,6 +61,16 @@ export class TriggerSignalsService {
     this.health = reader;
   }
 
+  /** The trigger layer wires its read of a connection's webhooks here at boot. */
+  registerWebhooks(reader: WebhookReader): void {
+    this.webhooks = reader;
+  }
+
+  /** How each webhook a trigger registered as connection `id` stands. */
+  async webhooksOf(id: string): Promise<ConnectionWebhook[]> {
+    return this.webhooks ? this.webhooks(id) : [];
+  }
+
   /** How the triggers of each of `workflowIds` stand, a workflow without any left out. */
   async healthOf(workflowIds: string[]): Promise<Map<string, ActivationHealth[]>> {
     return this.health && workflowIds.length > 0 ? this.health(workflowIds) : new Map();
@@ -66,10 +83,34 @@ export class TriggerSignalsService {
    * stops, is queued. Never throws.
    */
   async settle(workflowId: string, environmentId: string | null): Promise<ActivationHealth[] | null> {
+    try {
+      if (!(await this.reconciledWithin(workflowId, SETTLE_MS))) return null;
+      const health = (await this.healthOf([workflowId])).get(workflowId) ?? [];
+      return health.filter((entry) => entry.environment_id === environmentId);
+    } catch (err) {
+      this.logger.warn(`triggers of ${workflowId}: ${errorMessage(err)}`);
+      return null;
+    }
+  }
+
+  /** Reconcile each of `workflowIds`, a few at a time, and answer which of them were done in time; the rest go on, or are queued. Never throws. */
+  async settleAll(workflowIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const until = Date.now() + SETTLE_MS;
+    const done = new Set<string>();
+    await runBounded(workflowIds, SETTLE_TOGETHER, async (workflowId) => {
+      const left = until - Date.now();
+      if (left <= 0) return this.enqueue(workflowId);
+      if (await this.reconciledWithin(workflowId, left)) done.add(workflowId);
+    });
+    return done;
+  }
+
+  // Whether a reconcile of `workflowId` was done within `ms`. Never throws.
+  private async reconciledWithin(workflowId: string, ms: number): Promise<boolean> {
     const { inline } = this;
     if (!inline || this.settling >= INLINE_CONCURRENCY || this.deadline.signal.aborted) {
       await this.enqueue(workflowId);
-      return null;
+      return false;
     }
     this.settling += 1;
     const reconciled = this.registry.track(
@@ -89,13 +130,10 @@ export class TriggerSignalsService {
     );
     try {
       const late = () => new Error('its triggers are still being set up');
-      if (!(await withDeadline(untilStopping(reconciled, this.deadline.signal), SETTLE_MS, late)))
-        return null;
-      const health = (await this.healthOf([workflowId])).get(workflowId) ?? [];
-      return health.filter((entry) => entry.environment_id === environmentId);
+      return await withDeadline(untilStopping(reconciled, this.deadline.signal), ms, late);
     } catch (err) {
       this.logger.warn(`triggers of ${workflowId}: ${errorMessage(err)}`);
-      return null;
+      return false;
     }
   }
 

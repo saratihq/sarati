@@ -33,6 +33,7 @@ import { failureOf, VersionCannotRun } from './activation-failure';
 import { type ActivationOutcome, failedAt, faultOf, pauseEnded, WORKED } from './activation-fault';
 import {
   type ActivationHealth,
+  type ConnectionWebhook,
   LEFT_OUT_KEY,
   MORE_WAITING_KEY,
   notedHealth,
@@ -212,6 +213,7 @@ export class TriggersService implements OnModuleInit {
 
   onModuleInit(): void {
     this.signals.registerHealth((workflowIds) => this.healthOf(workflowIds));
+    this.signals.registerWebhooks((connectionId) => this.webhooksOf(connectionId));
   }
 
   /** The trigger palette for the client's canvas picker — served verbatim from the one trigger source. */
@@ -1444,13 +1446,37 @@ export class TriggersService implements OnModuleInit {
   // Unauthorized: whoever asks has decided that the caller may read these workflows.
   private async healthOf(workflowIds: string[]): Promise<Map<string, ActivationHealth[]>> {
     const em = this.dataSource.manager;
-    const health = new Map<string, ActivationHealth[]>();
-
     const rows = await em.find(RuntimeTriggerActivationEntity, {
       where: { workflowId: In(workflowIds) },
       order: { createdAt: 'ASC' },
     });
-    if (rows.length === 0) return health;
+    const health = new Map<string, ActivationHealth[]>();
+    for (const [row, known] of await this.healthByRow(rows)) {
+      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);
+    }
+    return health;
+  }
+
+  // One an operator paused registers nothing, so it is left out.
+  private async webhooksOf(connectionId: string): Promise<ConnectionWebhook[]> {
+    const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
+      where: { connectionId, kind: 'registered_webhook', paused: false },
+      order: { createdAt: 'ASC' },
+    });
+    const keyRevision = (await this.connections.keyRevisionsOf([connectionId])).get(connectionId);
+    return (await this.healthByRow(rows)).map(([row, { environment, listening, last_error }]) => ({
+      workflow_id: row.workflowId,
+      environment,
+      listening: listening && row.keyRevision === keyRevision,
+      last_error,
+    }));
+  }
+
+  private async healthByRow(
+    rows: RuntimeTriggerActivationEntity[],
+  ): Promise<Array<[RuntimeTriggerActivationEntity, ActivationHealth]>> {
+    if (rows.length === 0) return [];
+    const em = this.dataSource.manager;
 
     // The env FK is always live (cascade delete), so the PROD_ENV fallback is defensive only.
     const envIds = [...new Set(rows.map((r) => r.environmentId))];
@@ -1460,7 +1486,7 @@ export class TriggersService implements OnModuleInit {
     const notes = await this.healthNotes(rows);
     const waiting = await this.waits.counted(rows.map((row) => row.id));
 
-    for (const row of rows) {
+    return rows.map((row) => {
       const entry: Omit<ActivationHealth, 'trouble'> = {
         environment: nameById.get(row.environmentId) ?? PROD_ENV,
         environment_id: row.environmentId,
@@ -1476,10 +1502,8 @@ export class TriggersService implements OnModuleInit {
         waiting_events: waiting.get(row.id) ?? null,
         updated_at: row.updatedAt?.toISOString() ?? null,
       };
-      const known = { ...entry, trouble: troubleOf(entry, faultOf(row)) };
-      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);
-    }
-    return health;
+      return [row, { ...entry, trouble: troubleOf(entry, faultOf(row)) }];
+    });
   }
 
   private async healthNotes(

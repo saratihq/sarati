@@ -54,6 +54,15 @@ export interface ActivationHealth {
   trouble: TriggerTrouble | null;
 }
 
+/** A webhook a trigger registers as a connection, for the person whose connection it is. */
+export interface ConnectionWebhook {
+  workflow_id: string;
+  environment: string;
+  /** Registered with the connection's key as it is now, and taking events. */
+  listening: boolean;
+  last_error: string | null;
+}
+
 export interface WaitingEvents {
   count: number;
   since: string;

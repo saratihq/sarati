@@ -60,4 +60,8 @@ export class ConnectionEntity {
   /** When the provider was last asked which account this is. */
   @Column({ name: 'account_checked_at', type: 'timestamptz', nullable: true })
   accountCheckedAt!: Date | null;
+
+  /** How often its pasted key was replaced; a webhook registered with an earlier one is registered again. */
+  @Column({ name: 'key_revision', type: 'integer', default: 0 })
+  keyRevision!: number;
 }

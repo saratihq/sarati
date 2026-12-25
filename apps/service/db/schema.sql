@@ -179,7 +179,8 @@ CREATE TABLE public.connections (
     last_checked_at timestamp with time zone,
     oauth_client text,
     account jsonb,
-    account_checked_at timestamp with time zone
+    account_checked_at timestamp with time zone,
+    key_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -501,7 +502,8 @@ CREATE TABLE public.runtime_trigger_activations (
     materialized jsonb,
     webhook_url text,
     held boolean DEFAULT false NOT NULL,
-    fault jsonb
+    fault jsonb,
+    key_revision integer DEFAULT 0 NOT NULL
 );
 
 

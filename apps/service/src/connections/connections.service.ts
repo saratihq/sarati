@@ -2,14 +2,7 @@ import { setTimeout as after } from 'node:timers/promises';
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import {
-  ActionError,
-  type AuthScheme,
-  checkKey,
-  type DirectCredential,
-  type FetchLike,
-  type KeyVerdict,
-} from '@sarati/actions-sdk';
+import { ActionError, type FetchLike } from '@sarati/actions-sdk';
 import { ILike, In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 
@@ -24,7 +17,7 @@ import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
 import { environmentPlace, type EnvironmentPlace } from './environment-place';
-import { checkable, keyCheckOf, neverChecked } from './key-check';
+import { askAboutKey, checkable, type KeyAnswer, keyCheckOf, neverChecked } from './key-check';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
 import {
   AccountInactiveError,
@@ -36,8 +29,6 @@ import {
 } from './run-as-account';
 import { lockConnectionsForDelete, lockOrgForWrite } from '../orgs/org-row-lock';
 import type { PlatformKeyScope } from '../platform/platform-keys.service';
-import { toDirectCredential } from '../providers/direct-credential';
-import { sdkAuthScheme } from '../providers/sdk-actions.registry';
 import { isAppSlug } from '../runtime/app-slug';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import {
@@ -64,15 +55,16 @@ const REASON_BROKEN = 'This connection stopped working — reconnect this accoun
 const REASON_UNREADABLE =
   'The stored credential can no longer be read — remove this connection and connect again.';
 
-const REASON_KEY_REFUSED = 'The app refuses this key — connect again with a new one.';
+const REASON_KEY_REFUSED = 'The app refuses this key — replace it with a new one.';
+const REASON_KEY_UNREADABLE = 'The stored key can no longer be read — replace it with a new one.';
 
 /** What an active connection says of a key its app didn't confirm. */
-const NOTE_KEY_UNCHECKED =
+export const NOTE_KEY_UNCHECKED =
   "This key couldn't be checked, because the app gave no clear answer — test it again later.";
 /** What a test says of a key whose app has no read to ask about it. */
-const NOTE_KEY_NOT_ASKED = "We can't check this key. The first run will show whether it works.";
+export const NOTE_KEY_NOT_ASKED = "We can't check this key. The first run will show whether it works.";
 
-const noteKeyLimited = (provider: string): string => {
+export const noteKeyLimited = (provider: string): string => {
   const reads = keyCheckOf(provider)?.reads ?? 'the account it belongs to';
   return `The app knows this key, but it may not read ${reads} — steps that need a right it lacks will fail.`;
 };
@@ -314,11 +306,25 @@ export class ConnectionsService implements RunAsAccounts {
        RETURNING old.status AS before`,
       [id, status, reason, asked ?? now(), asked, credential, now()],
     );
-    if (written && written.before !== status) {
-      const em = this.dataSource.manager;
-      await this.reconcileTriggers(await this.listenersOf(em, [id], await this.slotEnvironmentsOf(em, [id])));
-    }
+    if (written && written.before !== status) await this.reconcileTriggers(await this.listeningAs(id));
     return written !== undefined;
+  }
+
+  /** Which of its keys each of `ids` has now, as `connections.key_revision` counts them. */
+  async keyRevisionsOf(ids: readonly string[]): Promise<Map<string, number>> {
+    if (ids.length === 0) return new Map();
+    const rows = await rawQuery<{ id: string; key_revision: number }>(
+      this.dataSource.manager,
+      `SELECT id, key_revision FROM connections WHERE id = ANY($1::uuid[])`,
+      [[...new Set(ids)]],
+    );
+    return new Map(rows.map((row) => [row.id, row.key_revision]));
+  }
+
+  /** Every workflow a change to connection `id` can move the triggers of. */
+  async listeningAs(id: string): Promise<string[]> {
+    const em = this.dataSource.manager;
+    return this.listenersOf(em, [id], await this.slotEnvironmentsOf(em, [id]));
   }
 
   private async slotEnvironmentsOf(em: EntityManager, connectionIds: readonly string[]): Promise<string[]> {
@@ -451,11 +457,11 @@ export class ConnectionsService implements RunAsAccounts {
     return { provider: row.provider, account: storedAccount(row.account), checkedAt: row.accountCheckedAt };
   }
 
-  /** Store what the provider said; null records that it was asked and named no account. */
-  async recordAccount(id: string, account: AccountIdentity | null): Promise<void> {
+  /** Store what the provider said, null recording that it was asked and named no account; of a `credential` only while that is still the stored one. */
+  async recordAccount(id: string, account: AccountIdentity | null, credential?: string): Promise<void> {
     await this.dataSource.manager.update(
       ConnectionEntity,
-      { id },
+      { id, ...(credential === undefined ? {} : { credential }) },
       { account: whole(account), accountCheckedAt: now() },
     );
   }
@@ -995,23 +1001,16 @@ export class ConnectionsService implements RunAsAccounts {
 
   /** token/API-key rows: the app is asked where it has a read for that, else shape only. Honest about the depth. */
   private async probeStored(row: ConnectionEntity, asked: Date): Promise<ConnectionTestResult | null> {
-    let credential: unknown;
-    try {
-      const decrypted = this.encryption.decryptToken(row.credential);
-      if (!decrypted) throw new Error('empty credential');
-      credential = parsedCredential(decrypted);
-    } catch {
-      return this.found(row, asked, 'failed', REASON_UNREADABLE);
-    }
-    const scheme = sdkAuthScheme(row.provider);
-    const key = scheme && toDirectCredential(scheme, credential);
-    const verdict = key ? await this.askApp(row, scheme, key) : null;
-
-    if (verdict === null) return this.notAsked(row, asked, NOTE_KEY_NOT_ASKED);
+    const credential = this.storedKey(row);
+    if (credential === undefined) return this.found(row, asked, 'failed', REASON_KEY_UNREADABLE);
+    const answer = await this.askApp(row, credential);
+    if (answer === null) return this.notAsked(row, asked, NOTE_KEY_NOT_ASKED);
+    const { verdict, account } = answer;
+    if (account) await this.recordAccount(row.id, account, row.credential);
     if (verdict === 'refused') return this.found(row, asked, 'failed', REASON_KEY_REFUSED);
     if (verdict === 'limited') return this.found(row, asked, 'active', noteKeyLimited(row.provider));
     if (verdict === 'unknown') {
-      await this.noteUnchecked(row.id, asked);
+      await this.noteUnchecked(row, asked);
       const standing = await this.standing(row.id);
       return standing && { ok: false, status: standing.status, detail: NOTE_KEY_UNCHECKED };
     }
@@ -1024,23 +1023,32 @@ export class ConnectionsService implements RunAsAccounts {
     asked: Date,
     detail: string,
   ): Promise<ConnectionTestResult | null> {
-    if (row.status !== 'active') await this.setStatus(row.id, 'active', null, { asked });
+    if (row.status !== 'active') {
+      await this.setStatus(row.id, 'active', null, { asked, credential: row.credential });
+    }
     const standing = await this.standing(row.id);
     return standing && { unchecked: true, ok: false, status: standing.status, detail };
   }
 
-  private async askApp(
-    row: ConnectionEntity,
-    scheme: AuthScheme,
-    key: DirectCredential,
-  ): Promise<KeyVerdict | null> {
+  /** The pasted key a row holds; undefined when it can no longer be read. */
+  storedKey(row: ConnectionEntity): unknown {
     try {
-      return await checkKey(scheme, key, { fetchImpl: this.keyCheckFetch });
+      const decrypted = this.encryption.decryptToken(row.credential);
+      return decrypted ? parsedCredential(decrypted) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What `row`'s app says of `credential`, stored on it or not; null where it can't be asked. */
+  async askApp(row: ConnectionEntity, credential: unknown): Promise<KeyAnswer | null> {
+    try {
+      return await askAboutKey(row.provider, credential, this.keyCheckFetch);
     } catch (err) {
       // Its name only: what broke may quote the key.
       const what = err instanceof Error ? err.name : typeof err;
       this.logger.warn(`Connection ${row.id} (${row.provider}): the check of its key broke off with ${what}`);
-      return 'unknown';
+      return { verdict: 'unknown', account: null };
     }
   }
 
@@ -1052,7 +1060,7 @@ export class ConnectionsService implements RunAsAccounts {
     reason: string | null,
     detail = reason ?? '',
   ): Promise<ConnectionTestResult | null> {
-    if (await this.setStatus(row.id, status, reason, { asked })) {
+    if (await this.setStatus(row.id, status, reason, { asked, credential: row.credential })) {
       return { ok: status === 'active' && reason === null, status, detail };
     }
     return this.standing(row.id);
@@ -1067,13 +1075,13 @@ export class ConnectionsService implements RunAsAccounts {
   }
 
   // Nothing was learned, so an active connection only says that, unless its last check left something to say or one that asked later has written; any other keeps its status and reason.
-  private async noteUnchecked(id: string, asked: Date): Promise<void> {
+  private async noteUnchecked({ id, credential }: ConnectionEntity, asked: Date): Promise<void> {
     await rawQuery(
       this.dataSource.manager,
       `UPDATE connections SET status_reason = $2
-        WHERE id = $1 AND status = 'active' AND status_reason IS NULL
+        WHERE id = $1 AND status = 'active' AND status_reason IS NULL AND credential = $5
           AND (last_checked_at IS NULL OR last_checked_at <= $3 OR last_checked_at > $4)`,
-      [id, NOTE_KEY_UNCHECKED, asked, now()],
+      [id, NOTE_KEY_UNCHECKED, asked, now(), credential],
     );
   }
 }
@@ -1111,7 +1119,8 @@ function withoutSecret(byo: ByoOAuthClient | null): Partial<OwnOAuthApp> {
   };
 }
 
-function toSummary(e: ConnectionEntity): ConnectionSummary {
+/** A connection as its owner is told of it. */
+export function toSummary(e: ConnectionEntity): ConnectionSummary {
   return {
     id: e.id,
     provider: e.provider,
