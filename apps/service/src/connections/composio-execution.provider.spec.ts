@@ -347,7 +347,7 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
         userId: 'u1',
         tool: eventsList,
       }),
-    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('set timeMax') });
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('set "Time Max"') });
     expect(executeCalls).toHaveLength(0);
 
     await provider.execute({
@@ -545,9 +545,10 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       userId: 'user-1',
       tool: GMAIL_SEND,
     });
-    expect(result.warnings).toBeDefined();
-    expect(result.warnings!.some((w) => w.includes('bogusField'))).toBe(true);
-    expect(result.warnings!.some((w) => w.includes('"to"'))).toBe(false); // the alias was rescued, not dropped
+    // `to` was rescued, not dropped, so nothing is said of it.
+    expect(result.warnings).toEqual([
+      'Input "Bogus Field" has no matching argument on GMAIL_SEND_EMAIL and was ignored.',
+    ]);
   });
 
   it('surfaces a coercion skip as a soft warning (value left a string against a declared type)', async () => {
@@ -565,7 +566,9 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
         required: [],
       },
     });
-    expect(result.warnings!.some((w) => w.includes('opt_fields') && w.includes('declared type'))).toBe(true);
+    expect(result.warnings).toEqual([
+      `Input "Opt Fields" couldn't be converted to its declared type; ASANA_GET_TEAM_MEMBERSHIPS may reject it.`,
+    ]);
   });
 
   it('says nothing of a list it sends properly, such as addresses in Cc and Bcc parted by commas', async () => {

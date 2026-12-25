@@ -243,7 +243,9 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     const entry = (res.body.trace as Array<{ nodeId: string; warnings?: string[] }>).find((t) =>
       t.nodeId.endsWith('step'),
     );
-    expect(entry?.warnings?.some((w) => w.includes('totally_unknown_field'))).toBe(true);
+    expect(entry?.warnings).toEqual([
+      'Input "Totally Unknown Field" has no matching argument on GMAIL_SEND_EMAIL and was ignored.',
+    ]);
   });
 
   it('(v) a calendar step emails the guests its Notify guests names, and a choice the tool cannot keep creates no event', async () => {
