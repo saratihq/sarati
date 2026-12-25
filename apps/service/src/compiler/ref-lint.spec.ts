@@ -1,4 +1,7 @@
-import { lintDataRefs } from './ref-lint';
+import * as refLint from './ref-lint';
+
+const lintDataRefs = (...args: Parameters<typeof refLint.lintDataRefs>): string[] =>
+  refLint.lintDataRefs(...args).map(({ message }) => message);
 
 function doc(nodes: Array<Record<string, unknown>>): Record<string, unknown> {
   return { version: '1.0', name: 'wf', nodes, edges: [], settings: {}, metadata: {} };
