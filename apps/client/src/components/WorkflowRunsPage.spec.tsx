@@ -663,6 +663,38 @@ describe("WorkflowRunsPage", () => {
     });
   });
 
+  describe("a failed run, opened", () => {
+    const why = "Google refused the message: 2,000 emails is the most a day.";
+    const openFailed = async (step_key: string) => {
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1", status: "error", error: why })] });
+      getRun.mockResolvedValue({
+        ...run({ run_id: "r-1", status: "error", error: why }),
+        loop_names: { each: "Each order" },
+        steps: [{ step_key, node_id: "send", name: "Send the email", status: "error", error: why }],
+      });
+      render(<WorkflowRunsPage />);
+      const row = (await screen.findAllByRole("button", { expanded: false }))[0]!;
+      expect(within(row).getByText(why)).toBeInTheDocument();
+      await userEvent.click(row);
+      await screen.findByText(/^Run ID/);
+      return row;
+    };
+
+    it("that a round of a loop ended says once, on top, which step it was, in which round, and why", async () => {
+      const row = await openFailed("each#2000/send");
+      expect(screen.getByTestId("run-stopped-by").textContent).toBe(`Send the email failed in round 2,001. ${why}`);
+      expect(within(row).queryByText(why)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Each order, failed/ })).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("that a step outside a loop ended keeps the reason in its row and on the step", async () => {
+      const row = await openFailed("send");
+      expect(within(row).getByText(why)).toBeInTheDocument();
+      expect(screen.getAllByText(why)).toHaveLength(2);
+      expect(screen.queryByTestId("run-stopped-by")).not.toBeInTheDocument();
+    });
+  });
+
   describe("an opened run", () => {
     const STEPS = 'li[id^="run-"] ul > li';
     const answerOf = (id: string, status: api.RunStatus = "completed"): api.RunDetail => ({ ...run({ run_id: id, status }), steps: [{ step_key: `step of ${id}`, node_id: `step of ${id}`, status: "completed" }] });
