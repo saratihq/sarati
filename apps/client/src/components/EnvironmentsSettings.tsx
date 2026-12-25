@@ -11,9 +11,11 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import ConnectAppButton from "@/components/ConnectAppButton";
 import { accountInWords, appDisplayName, connectionDetails, connectionHealth, connectionInSlot, connectionName } from "@/lib/connections";
 import { toast } from "@/lib/toast";
+import { useLandOn } from "@/lib/useLandOn";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
+import VariablesSettings from "./VariablesSettings";
 import { RetryRegion } from "./ui/retry-region";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { isProtectedEnv } from "@/lib/envPresentation";
@@ -42,7 +44,8 @@ interface PendingAssign {
   alsoIn: string[];
 }
 
-export default function EnvironmentsSettings() {
+/** The workspace's environments with their accounts, and its variables under them; `lands` scrolls to the one of the two the address names. */
+export default function EnvironmentsSettings({ lands = true }: { lands?: boolean }) {
   // Members see the curation read-only, and so does anyone until the list says their role; this page has no other part that asks for it.
   const canManage = useOrgs(actsAsOwner) === true;
   useEffect(() => void useOrgs.getState().fetchOrgs(), []);
@@ -88,6 +91,7 @@ export default function EnvironmentsSettings() {
   useEffect(() => {
     void load();
   }, [load]);
+  useLandOn("environments", lands && environments !== null);
 
   // Pool apps plus apps already assigned somewhere, so an assignment owned by another member renders.
   const slotApps = useMemo(() => {
@@ -182,7 +186,8 @@ export default function EnvironmentsSettings() {
   };
 
   return (
-    <section className="mb-10" data-testid="environments-section">
+    <>
+    <section id="environments" className="mb-10 scroll-mt-7" data-testid="environments-section">
       <h2 className="text-xs text-[var(--orchestr-ink-muted)] font-semibold uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
         <Layers size={13} /> Environments
       </h2>
@@ -308,6 +313,8 @@ export default function EnvironmentsSettings() {
         {pendingRename && <UrlChangeList changes={pendingRename.changes} />}
       </ConfirmDialog>
     </section>
+    {environments && <VariablesSettings environments={environments} canManage={canManage} lands={lands} onStale={() => void load()} />}
+    </>
   );
 }
 

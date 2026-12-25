@@ -13,7 +13,7 @@ import { activeConnections } from "@/lib/connections";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useNodeIcons } from "@/store/useNodeIcons";
 
-/** Integrations surface: default connection pool + per-env slots; `?picker=0` skips auto-open. */
+/** Integrations surface: default connection pool, per-env slots and variables; `?picker=0` skips auto-open. */
 export default function IntegrationsPage() {
   useDocumentTitle("Integrations");
   const router = useRouter();
@@ -34,9 +34,9 @@ export default function IntegrationsPage() {
     <div className="min-h-screen" style={{ background: "var(--orchestr-surface)" }}>
       <PageHeader title="Integrations" backLabel="Back" onBack={back} />
 
-      <div className="max-w-[560px] mx-auto py-10 px-4">
+      <div className="max-w-[720px] mx-auto py-10 px-4">
         <DefaultPool epoch={envEpoch} onManage={() => setPoolOpen(true)} />
-        <EnvironmentsSettings key={envEpoch} />
+        <EnvironmentsSettings key={envEpoch} lands={envEpoch === 0} />
       </div>
 
       <ConnectionsDialog

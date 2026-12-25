@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
+import * as variablesApi from "@/api/variables";
 import EnvironmentsSettings from "@/components/EnvironmentsSettings";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { toast } from "@/lib/toast";
@@ -23,6 +24,11 @@ vi.mock("@/api/environments", async (importOriginal) => ({
   emptySlot: vi.fn(),
   renameEnvironment: vi.fn(),
   deleteEnvironment: vi.fn(),
+}));
+
+vi.mock("@/api/variables", async (importOriginal) => ({
+  ...(await importOriginal<typeof variablesApi>()),
+  listVariables: vi.fn(),
 }));
 
 const listEnvironments = vi.mocked(envApi.listEnvironments);
@@ -58,6 +64,34 @@ beforeEach(() => {
   renameEnvironment.mockReset();
   deleteEnvironment.mockReset();
   vi.mocked(api.listConnections).mockResolvedValue({ connections: [] } as never);
+  vi.mocked(variablesApi.listVariables).mockResolvedValue([]);
+});
+
+describe("the variables under the environments", () => {
+  const desk: variablesApi.Variable = { name: "desk", type: "text", default_value: null, values: { e1: "the desk" } };
+
+  it("have a column for each environment, which follows a rename", async () => {
+    vi.mocked(variablesApi.listVariables).mockResolvedValue([desk]);
+    renameEnvironment.mockResolvedValue();
+    render(<EnvironmentsSettings />);
+    const heads = async () => (await screen.findAllByRole("columnheader")).map((head) => head.textContent);
+    expect(await heads()).toEqual(["Name", "Default", "qa"]);
+    await userEvent.click(screen.getByRole("button", { name: "Rename qa" }));
+    await userEvent.clear(screen.getByRole("textbox", { name: "Environment name" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Environment name" }), "uat{Enter}");
+    await waitFor(async () => expect(await heads()).toEqual(["Name", "Default", "uat"]));
+  });
+
+  it("are read-only until the list says you act as an owner or admin", async () => {
+    vi.mocked(api.listOrgs).mockReturnValue(new Promise(() => undefined));
+    vi.mocked(variablesApi.listVariables).mockResolvedValue([desk]);
+    useOrgs.setState({ activeOrgId: "o1" });
+    render(<EnvironmentsSettings />);
+    await screen.findByRole("rowheader", { name: /^desk/ });
+    expect(screen.queryByRole("button", { name: "New variable" })).not.toBeInTheDocument();
+    act(() => useOrgs.setState({ orgs: [{ id: "o1", name: "Acme", is_personal: false, role: "admin" } as api.OrgSummary] }));
+    expect(screen.getByRole("button", { name: "New variable" })).toBeInTheDocument();
+  });
 });
 
 describe("EnvironmentsSettings list", () => {
