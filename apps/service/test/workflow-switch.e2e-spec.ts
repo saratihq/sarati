@@ -330,11 +330,16 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
   it('a call that had begun before the switch goes on when its caller repeats it, and a new one is refused', async () => {
     const called = await deploy(callable('Called twice', 'called_twice'));
     const runner = app.get(SubWorkflowRunnerService);
-    const contexts: Parameters<SubWorkflowRunnerService['run']>[] = [];
     const run = runner.run.bind(runner);
-    jest.spyOn(runner, 'run').mockImplementation((...args) => {
-      contexts.push(args);
-      return run(...args);
+    let again: unknown;
+    let another: unknown;
+    // Its caller is still under way, as when a service that went down takes the step up again.
+    jest.spyOn(runner, 'run').mockImplementationOnce(async (asked, ctx) => {
+      const answer = await run(asked, ctx);
+      await turn(called, false).expect(200);
+      again = await run(asked, ctx);
+      another = await run(asked, { ...ctx, callKey: 'another' }).catch((err: unknown) => err);
+      return answer;
     });
     await as(
       owner,
@@ -342,13 +347,10 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
         .post('/api/runs/from-ir')
         .send({ workflow_ir: callerOf(called) }),
     ).expect(201);
-    expect(contexts).toHaveLength(1);
-    const [asked, ctx] = contexts[0]!;
-    await turn(called, false).expect(200);
-    expect(await run(asked, ctx)).toBe('said');
-    await expect(run(asked, { ...ctx, callKey: 'another' })).rejects.toThrow(
-      'Workflow "Called twice" is switched off',
-    );
+    expect(again).toBe('said');
+    expect(another).toMatchObject({
+      message: expect.stringContaining('Workflow "Called twice" is switched off') as string,
+    });
     expect(await runsOf(called)).toHaveLength(1);
   });
 
