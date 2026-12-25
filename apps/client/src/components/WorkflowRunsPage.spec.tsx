@@ -240,7 +240,7 @@ describe("WorkflowRunsPage", () => {
     const parked = run({ run_id: "parked", status: "waiting" });
     const inTeamAs = (role: string) =>
       useOrgs.setState({ activeOrgId: "org-1", orgs: [{ id: "org-1", name: "Acme", is_personal: false, role } as api.OrgSummary] });
-    const cancels = () => screen.queryAllByRole("button", { name: /^Cancel/ });
+    const cancels = () => screen.queryAllByRole("button", { name: /^Cancel (the )?run/ });
 
     beforeEach(() => {
       useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
