@@ -3,10 +3,10 @@ import Link from "next/link";
 import type { AccountGap, MissingVariable } from "@/api/environments";
 import { RefusalNote } from "@/components/ui/refusal-note";
 import { codeStepsUnchecked } from "@/lib/codeSteps";
+import { VARIABLES_PAGE } from "@/lib/settingsRoutes";
 import type { ReleaseFindings } from "@/lib/useReleaseCheck";
 
 const ENVIRONMENTS = "/integrations?picker=0#environments";
-const VARIABLES = "/integrations?picker=0#variables";
 
 interface Reason {
   key: string;
@@ -25,7 +25,7 @@ const accountReason = ({ app, reason, why }: AccountGap): Reason => ({
 const saidReason = ({ words, about }: NonNullable<ReleaseFindings["said"]>): Reason => ({
   key: "said",
   why: words.endsWith(".") ? words : `${words}.`,
-  ...(about === "accounts" ? { href: ENVIRONMENTS, todo: "Open Environments" } : { href: VARIABLES, todo: "Open Variables" }),
+  ...(about === "accounts" ? { href: ENVIRONMENTS, todo: "Open Environments" } : { href: VARIABLES_PAGE, todo: "Open Variables" }),
 });
 
 function variableReason(environment: string, { name, node_name, exists }: MissingVariable): Reason {
@@ -37,7 +37,7 @@ function variableReason(environment: string, { name, node_name, exists }: Missin
         <code className="font-mono font-semibold">{name}</code>, which “{node_name}” uses.
       </>
     ),
-    href: VARIABLES,
+    href: VARIABLES_PAGE,
     todo: exists ? "Set it in Variables" : "Add it in Variables",
   };
 }

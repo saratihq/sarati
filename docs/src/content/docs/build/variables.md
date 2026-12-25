@@ -46,6 +46,11 @@ Write `{{$vars.channel}}` in any field that can [read an earlier step](/build/da
 holds nothing else gets the value in its own type, so a number stays a number. Inside a longer text it
 becomes part of the text.
 
+**From v0.2.44 on**, the `{}` button on a field lists the variables after the data of earlier steps, each with
+its value in Default. The field keeps the name, and the line under it shows what a run from the editor would
+use: `#test-orders · with Default's value`. It also says when there is no variable of that name or it has no
+value in Default. A [**Loop**](/build/steps/#a-loops-list)'s **Items** need a list, so none is offered there.
+
 Two places fill nothing in, and saving warns you there:
 
 - **A trigger's settings.** Write the value itself.
@@ -60,6 +65,8 @@ Write it without the braces:
 ```js
 return `Orders for ${$vars.channel}`;
 ```
+
+**From v0.2.44 on**, **What your code can read** lists them above the code; click one to copy it.
 
 Reading one that isn't set fails the step, with the variable's name in the error. Sarati doesn't work
 out which variables your code reads, so nothing warns you earlier: a run starts, a version goes live

@@ -9,6 +9,8 @@ import * as api from "@/api/client";
 import type { AccountIdentity, AgentStep, Connection, DropdownOption, NodeParamSchema, NodeTypeEntry, StepCallableWorkflow, TriggerCatalogEntry } from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useStepSamples } from "@/store/useStepSamples";
+import { useStepVariables } from "@/store/useStepVariables";
+import type { Variable } from "@/api/variables";
 import { catalogEntryFor } from "./NodeCatalogPanel";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
@@ -20,6 +22,7 @@ import { accountLabel, activeConnections, appDisplayName, connectionInSlot, conn
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
 import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepField } from "./StepField";
+import { CodeVariables, NoValueNotes, VariableRows } from "./StepVariables";
 import { WarningsOfStep } from "./StepWarnings";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
@@ -30,6 +33,7 @@ import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
 import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
+import { givenByDefault, variablesNamedIn, VARS_ROOT } from "@/lib/variableRefs";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
@@ -637,47 +641,57 @@ function upstreamStepsFor(doc: Record<string, unknown>, nodeId: string): Upstrea
   return out;
 }
 
-/** What a field's `{{ref}}` tokens resolve to: the interpolated text, or the un-sampled step keys. */
-type RefPreview = { kind: "resolved"; text: string } | { kind: "missing"; steps: string[] };
+/** What a field's `{{ref}}` tokens resolve to: the interpolated text, the un-sampled step keys, or the variables without a value here. */
+type RefPreview = { kind: "resolved"; text: string; ofDefault: boolean } | { kind: "missing"; steps: string[] } | { kind: "noValue"; names: string[] };
 
 const PREVIEW_MAX = 80;
 
 /**
  * Client-side twin of the runtime's string interpolation, for the field preview. Returns null when
  * there is nothing to preview: no refs, or a reserved `{{$…}}` ref the runtime owns — an account
- * reference previews as the step's own account when this editor knows it. In a text that is `spelledOut`
- * JSON, a reference is what its escapes stand for.
+ * reference previews as the step's own account when this editor knows it, and a variable as its value in
+ * Default. In a text that is `spelledOut` JSON, a reference is what its escapes stand for.
  */
 function resolveRefsPreview(
   value: string,
   samples: Record<string, unknown>,
-  account?: AccountIdentity | null,
-  spelledOut = false,
+  { account, spelledOut, variables }: { account: AccountIdentity | null; spelledOut: boolean; variables: Variable[] | null },
 ): RefPreview | null {
   if (value.search(REFERENCE) === -1) return null;
   let reserved = false;
+  let ofDefault = false;
   const missing = new Set<string>();
+  const noValue = new Set<string>();
+  const byDefault = givenByDefault(variables ?? []);
+  const known = variables ? { ...samples, [VARS_ROOT]: byDefault } : samples;
   const out = value.replace(REFERENCE, (_m, written: string) => {
     const ref = spelledOut ? String(readJson(`"${written}"`)?.value ?? written) : written;
     if (isAccountRef(ref)) {
-      const known = accountRefValue(ref, account);
-      if (known === null) reserved = true;
-      return known ?? "";
+      const own = accountRefValue(ref, account);
+      if (own === null) reserved = true;
+      return own ?? "";
     }
-    const { names, value: cur } = lookUp(ref, samples);
-    // `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
-    if (names.some((name) => !name || name.startsWith("$"))) reserved = true;
-    for (const name of names) if (!Object.hasOwn(samples, name)) missing.add(name);
+    // A run needs a value for each variable that is named, also for one behind a `??` it never comes to.
+    for (const name of variables ? variablesNamedIn(ref) : []) {
+      if (name === null) reserved = true;
+      else if (!Object.hasOwn(byDefault, name)) noValue.add(name);
+    }
+    const { names, value: cur } = lookUp(ref, known);
+    ofDefault ||= names.includes(VARS_ROOT);
+    // The rest of the `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
+    if (names.some((name) => !name || (name.startsWith("$") && !Object.hasOwn(known, name)))) reserved = true;
+    for (const name of names) if (!Object.hasOwn(known, name)) missing.add(name);
     if (cur === null || cur === undefined) return ""; // field absent in the sample → empty, not "no sample"
     if (typeof cur === "string") return cur;
     if (typeof cur === "number" || typeof cur === "boolean") return String(cur);
     return JSON.stringify(cur) ?? "";
   });
   if (reserved) return null;
+  if (noValue.size > 0) return { kind: "noValue", names: [...noValue] };
   if (missing.size > 0) return { kind: "missing", steps: [...missing] };
   const oneLine = out.replace(/\s+/g, " ").trim();
   const text = oneLine.length > PREVIEW_MAX ? `${oneLine.slice(0, PREVIEW_MAX - 1)}…` : oneLine;
-  return { kind: "resolved", text };
+  return { kind: "resolved", text, ofDefault };
 }
 
 /** A quiet "no sample yet" nudge naming the un-sampled step(s) a field references. */
@@ -937,12 +951,19 @@ function NoMatchingFields({ steps }: { steps: { step: UpstreamStep; all: SampleF
   );
 }
 
-/** The open list of a {@link ReferenceTextInput}: the account the step runs as, then every earlier step's output and the fields in it. */
+/** What the list of a field holds, as its button and the list itself are called. */
+function whatToInsert({ steps, variables }: { steps: boolean; variables: boolean }): string {
+  const held = [steps && "data from an earlier step", variables && "a variable"].filter(Boolean);
+  return `Insert ${held.join(" or ") || "your account's details"}`;
+}
+
+/** The open list of a {@link ReferenceTextInput}: the account the step runs as, then every earlier step's output and the fields in it, then the variables. */
 function ReferencePicker({
   ref,
   place,
   me,
   upstream,
+  variables,
   onPick,
   onTriggerSample,
 }: {
@@ -950,6 +971,7 @@ function ReferencePicker({
   place: CSSProperties;
   me: ReturnType<typeof accountFields>;
   upstream: UpstreamStep[];
+  variables: Variable[];
   /** Takes a reference, and whether the caret goes inside its braces. */
   onPick: (reference: string, caretInside: boolean) => void;
   onTriggerSample: (payload: unknown) => void;
@@ -969,8 +991,9 @@ function ReferencePicker({
       })),
     [upstream],
   );
-  const isSearchable = steps.reduce((rows, { all }) => rows + 1 + all.length, me.length) > ROWS_IN_SIGHT;
+  const isSearchable = steps.reduce((rows, { all }) => rows + 1 + all.length, me.length + variables.length) > ROWS_IN_SIGHT;
   const shownMe = me.filter((f) => holds(f.label, query));
+  const shownVariables = variables.filter(({ name }) => holds(name, query));
   // A field is found by its name, a step's whole output by the step's.
   const shown = useMemo(
     () =>
@@ -1040,16 +1063,16 @@ function ReferencePicker({
           />
         </div>
       )}
-      {shownMe.length + shown.length === 0 ? (
+      {shownMe.length + shown.length + shownVariables.length === 0 ? (
         <NoMatchingFields steps={steps} />
       ) : (
         <div
           role="menu"
-          aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
+          aria-label={whatToInsert({ steps: upstream.length > 0, variables: variables.length > 0 })}
           className="min-h-0 py-1.5 overflow-y-auto overscroll-contain"
         >
           {shownMe.length > 0 && (
-            <div style={shown.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
+            <div style={shown.length + shownVariables.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
               <div className="px-3 pt-1 pb-0.5">
                 <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
                   Me
@@ -1157,6 +1180,11 @@ function ReferencePicker({
               )}
             </div>
           ))}
+          {shownVariables.length > 0 && (
+            <div style={shown.length > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}>
+              <VariableRows variables={shownVariables} onPick={(reference) => onPick(reference, false)} />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -1238,7 +1266,7 @@ function EmptyValuesQuestion({
   );
 }
 
-/** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to the step's own account — at the cursor. */
+/** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to a variable, or to the step's own account — at the cursor. */
 function ReferenceTextInput({
   value,
   onChange,
@@ -1250,6 +1278,7 @@ function ReferenceTextInput({
   spelledOut = false,
   account = null,
   suggestMe = false,
+  takesVariables = true,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -1266,7 +1295,11 @@ function ReferenceTextInput({
   account?: AccountIdentity | null;
   /** A recipient field: an empty one offers "Send to me". */
   suggestMe?: boolean;
+  /** Whether a variable can be what the field needs, which no list is. */
+  takesVariables?: boolean;
 }) {
+  const known = useStepVariables((s) => s.variables);
+  const variables = takesVariables ? known : null;
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1333,7 +1366,8 @@ function ReferenceTextInput({
 
   const me = accountFields(account);
   const myEmail = me.find((f) => f.field === "email");
-  const preview = resolveRefsPreview(value, samples, account, spelledOut);
+  const preview = resolveRefsPreview(value, samples, { account, spelledOut, variables });
+  const holdsMore = { steps: upstream.length > 0, variables: Boolean(variables?.length) };
   return (
     <div className="flex flex-col gap-0.5">
     <div className={`flex gap-1 ${multiline ? "items-start" : "items-center"}`}>
@@ -1359,13 +1393,13 @@ function ReferenceTextInput({
           style={FIELD_STYLE}
         />
       )}
-      {(upstream.length > 0 || me.length > 0) && (
+      {(holdsMore.steps || holdsMore.variables || me.length > 0) && (
         <button
           ref={btnRef}
           type="button"
           onClick={() => (menu ? setMenu(null) : openMenu())}
-          aria-label={upstream.length > 0 ? "Insert data from an earlier step" : "Insert your account's details"}
-          title={upstream.length > 0 ? "Insert data from an earlier step" : "Insert your account's details"}
+          aria-label={whatToInsert(holdsMore)}
+          title={whatToInsert(holdsMore)}
           className="shrink-0 h-8 w-8 flex items-center justify-center rounded-lg cursor-pointer"
           style={{
             background: "var(--orchestr-field)",
@@ -1380,7 +1414,7 @@ function ReferenceTextInput({
         createPortal(
           <>
             <div className="fixed inset-0 z-40" onClick={backToField} />
-            <ReferencePicker ref={menuRef} place={menu} me={me} upstream={upstream} onPick={insertToken} onTriggerSample={onTriggerSample} />
+            <ReferencePicker ref={menuRef} place={menu} me={me} upstream={upstream} variables={variables ?? []} onPick={insertToken} onTriggerSample={onTriggerSample} />
           </>,
           document.body,
         )}
@@ -1396,25 +1430,23 @@ function ReferenceTextInput({
         Send to me · {myEmail.value}
       </button>
     )}
-    {preview &&
-      (preview.kind === "resolved" ? (
-        <FieldNote
-          className="text-[10px] m-0 px-0.5 truncate"
-          style={{ color: "var(--orchestr-ink-subtle)" }}
-          title={preview.text}
-          data-testid="ref-preview"
-        >
-          → {preview.text === "" ? "(empty)" : preview.text}
-        </FieldNote>
-      ) : (
-        <FieldNote
-          className="text-[10px] m-0 px-0.5 truncate"
-          style={{ color: "var(--orchestr-ink-subtle)" }}
-          data-testid="ref-preview-missing"
-        >
-          → {missingSampleHint(preview.steps, upstream)}
-        </FieldNote>
-      ))}
+    {preview?.kind === "resolved" && (
+      <FieldNote
+        className="text-[10px] m-0 px-0.5 flex whitespace-pre"
+        style={{ color: "var(--orchestr-ink-subtle)" }}
+        title={preview.text}
+        data-testid="ref-preview"
+      >
+        <span className="truncate">→ {preview.text === "" ? "(empty)" : preview.text}</span>
+        {preview.ofDefault && <span className="shrink-0"> · with Default&apos;s value</span>}
+      </FieldNote>
+    )}
+    {preview?.kind === "missing" && (
+      <FieldNote className="text-[10px] m-0 px-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }} data-testid="ref-preview-missing">
+        → {missingSampleHint(preview.steps, upstream)}
+      </FieldNote>
+    )}
+    {preview?.kind === "noValue" && <NoValueNotes names={preview.names} variables={variables ?? []} />}
     </div>
   );
 }
@@ -3341,11 +3373,12 @@ function howToListFields(s: UpstreamStep): string {
 
 /**
  * The Code node's in-scope data map: every upstream step as the exact token the snippet reads it by
- * (`trigger` or `steps.<id>`), with its sampled paths. Click copies — an insert would fight the caret.
+ * (`trigger` or `steps.<id>`), with its sampled paths, then the variables. Click copies — an insert would fight the caret.
  */
 function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   const [copied, setCopied] = useState<string | null>(null);
-  if (upstream.length === 0) return null;
+  const variables = useStepVariables((s) => s.variables) ?? [];
+  if (upstream.length + variables.length === 0) return null;
   const tokenFor = (s: UpstreamStep, keys: string[] = []): string =>
     s.isTrigger ? `trigger${codePath(keys)}` : `steps${codePath([s.refKey, ...keys])}`;
   const copy = (token: string) => {
@@ -3404,6 +3437,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
             </div>
           );
         })}
+        {variables.length > 0 && <CodeVariables variables={variables} copied={copied} onCopy={copy} />}
       </div>
       <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Click one to copy it.
@@ -3595,6 +3629,7 @@ function LoopEditor({
               onChange={onItemsChange}
               json
               spelledOut={jsonIn(items.trim()) !== null}
+              takesVariables={false}
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
@@ -4495,6 +4530,7 @@ export default function IrNodeInspector({
     const base = workflowJson ? upstreamStepsFor(workflowJson, nodeId) : [];
     return base.map((s) => ({ ...s, sample: samples[s.refKey] }));
   }, [workflowJson, nodeId, samples]);
+  const hasVariables = useStepVariables((s) => Boolean(s.variables?.length));
   const [schema, setSchema] = useState<NodeTypeEntry | null>(null);
   // A null `schema` can't distinguish "not in the catalog" from "not fetched yet", so the
   // broken-node banner must wait on this or every legit action flashes broken while it loads.
@@ -4775,7 +4811,7 @@ export default function IrNodeInspector({
   };
 
   // The fx hatch exists only where the widget isn't already the expression input, and only once
-  // there are earlier steps to reference or an expression to leave.
+  // there are earlier steps or variables to reference or an expression to leave.
   const FX_KINDS = new Set<FieldKind>(["select", "dropdown", "checkbox", "number", "json"]);
   const fxActive = (key: string): boolean => {
     const kind = fieldKindFor(key);
@@ -4787,7 +4823,7 @@ export default function IrNodeInspector({
     return fxKeys[key] ?? value.includes("{{");
   };
   const fxCapable = (key: string): boolean =>
-    FX_KINDS.has(fieldKindFor(key)) && ((upstream.length > 0 && !isLiteral(key)) || fxActive(key));
+    FX_KINDS.has(fieldKindFor(key)) && (((upstream.length > 0 || hasVariables) && !isLiteral(key)) || fxActive(key));
   const toggleFx = (key: string) => {
     const turningOn = !fxActive(key);
     if (!turningOn) {
@@ -5301,14 +5337,20 @@ export default function IrNodeInspector({
             <span className="font-mono">{`{{${node.id}}}`}</span>.
           </p>
         )}
-        {/* Only explained when the {} button is actually on screen, i.e. when earlier steps exist. */}
-        {!isBroken && !isCode && upstream.length > 0 && !(keys.length > 0 && keys.every(isLiteral)) && (
+        {/* Only explained when the {} button is actually on screen, i.e. when earlier steps or variables exist. */}
+        {!isBroken && !isCode && (upstream.length > 0 || hasVariables) && !(keys.length > 0 && keys.every(isLiteral)) && (
           <p className="text-[10px] mt-2 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                 containing an HTML entity (swc #11568). */}
-            Use the <Braces size={11} className="inline align-[-1px]" />{" "}button on a field to insert an
-            earlier step&apos;s output — or type {"{{step_id.path}}"} yourself ({"{{trigger.path}}"} for
-            the trigger).
+            Use the <Braces size={11} className="inline align-[-1px]" />{" "}button on a field to insert{" "}
+            {upstream.length > 0 ? (
+              <>
+                an earlier step&apos;s output — or type {"{{step_id.path}}"} yourself ({"{{trigger.path}}"} for
+                the trigger).
+              </>
+            ) : (
+              "a variable."
+            )}
           </p>
         )}
 

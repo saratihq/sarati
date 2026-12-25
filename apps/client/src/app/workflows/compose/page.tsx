@@ -21,6 +21,7 @@ import { useSessionUserId } from "@/lib/useSessionUserId";
 import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { useEditedVariables } from "@/lib/useEditedVariables";
 import { useWarningCheck } from "@/lib/useWarningCheck";
 import { hasStepBeyondTrigger, useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
@@ -141,6 +142,8 @@ function ComposeNewWorkflow() {
   // The create gate: nothing incomplete deploys straight to LIVE.
   const missing = useMissingToSave(workflowJson);
   useWarningCheck(createdId, hasSteps ? workflowJson : null);
+  // A new workflow is made in the active workspace.
+  useEditedVariables(undefined);
   const canvas = useRef<CanvasHandle>(null);
   // Once the agent's save created the workflow, Save MUST disarm — clicking again would duplicate it.
   const canCreate = !isLoading && !streaming && hasSteps && missing.length === 0 && !createdId;

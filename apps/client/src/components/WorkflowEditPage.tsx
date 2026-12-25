@@ -17,6 +17,7 @@ import { dropDraft, dropDraftsOf, loadDrafts, withBase, type StoredDraft } from 
 import { irContentKey } from "@/lib/irCompare";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { useEditedVariables } from "@/lib/useEditedVariables";
 import { useWarningCheck } from "@/lib/useWarningCheck";
 import { useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
@@ -164,6 +165,7 @@ export default function WorkflowEditPage() {
   // Create gate uses, so an incomplete node is caught here, not at run time.
   const missing = useMissingToSave(workflowJson);
   useWarningCheck(id ?? null, state === "ready" ? workflowJson : null);
+  useEditedVariables(useWorkflow((s) => s.editOrgId));
   const canvas = useRef<CanvasHandle>(null);
 
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
