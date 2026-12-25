@@ -198,12 +198,14 @@ function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
   return Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
 }
 
+const NO_POSITION = 'invalid_node_position';
+
 /** Layout is presentation, not history: a run does fine without, so this never blocks, and is said after all else. */
 function withoutPosition(nodes: DocNode[]): ValidationError[] {
   return nodes
     .filter((node) => !hasUsablePosition(node.position))
     .map((node) => ({
-      code: 'invalid_node_position',
+      code: NO_POSITION,
       node_id: node.id,
       node_name: node.name,
       message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
@@ -1063,6 +1065,17 @@ export function validateForSave(
   workflowId?: string,
 ): ValidationReport {
   return answered(judgedForSave(ir, facts, workflowId).report);
+}
+
+/** What a save of `ir` would warn of, a broken data reference included, each with the step it is about; nothing of layout, which the canvas shows itself. */
+export function warningsAtSteps(
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+  workflowId?: string,
+): ValidationError[] {
+  const { report, refs } = judgedForSave(ir, facts, workflowId);
+  const warnings = report.warnings.filter(({ code }) => code !== NO_POSITION);
+  return firstProblems([...warnings, ...refs.map((ref) => ({ code: 'broken_reference', ...ref }))]);
 }
 
 function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {

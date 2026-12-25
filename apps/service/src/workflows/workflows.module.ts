@@ -16,6 +16,7 @@ import { DiffService } from './diff.service';
 import { MergeOrchestrationService } from './merge-orchestration.service';
 import { VersionsReadService } from './versions-read.service';
 import { VersionsWriteService } from './versions-write.service';
+import { WorkflowCheckController } from './workflow-check.controller';
 import { WorkflowInvokeController } from './workflow-invoke.controller';
 import { WorkflowInvokeService } from './workflow-invoke.service';
 import { WorkflowLifecycleService } from './workflow-lifecycle.service';
@@ -42,6 +43,7 @@ import { WorkflowsWriteController } from './workflows-write.controller';
   controllers: [
     DeployController,
     WorkflowsWriteController,
+    WorkflowCheckController,
     BranchesController,
     WorkflowInvokeController,
     WorkflowsController,
