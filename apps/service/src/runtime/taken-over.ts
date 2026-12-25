@@ -4,6 +4,8 @@ import { DomainError } from '../common/domain-error';
 import { type EventWait, ForwardingDurableStep, type ParkHooks, type Pause } from '../providers/durable-step';
 import type { DurableStep } from '../providers/durable-step';
 import { PARK_DELAY_ABOVE_MS } from './timer-wait';
+import { heldVariables, withVariables } from './run-names';
+import type { VariableValue } from './variable-rules';
 import type { Sent } from './what-was-sent';
 
 /** What a step's op came to: what it returned, or the failure the run went on from. */
@@ -29,6 +31,9 @@ export interface TakenOver {
   routes: Record<string, number>;
   /** The Ifs and Switches decided anew that have steps taken over behind them: the output those stand behind, and the router's name. */
   held?: Record<string, { port: number; name: string }>;
+  /** The variables the loops over items made their lists with, by key as a place in `vars`: a loop that had begun goes over the same list. */
+  loops?: Record<string, number>;
+  vars?: Array<Record<string, VariableValue>>;
   /** The keys of the steps that are over. */
   steps: string[];
   /** The steps that had begun and run again, by key. */
@@ -58,6 +63,31 @@ export const routeTaken = (taken: TakenOver | undefined, key: string): number | 
 /** The output `key` has to leave by for the steps taken over behind it, where it is decided anew. */
 export const routeHeld = (taken: TakenOver | undefined, key: string): { port: number; name: string } | undefined =>
   own(taken?.held, key);
+
+/** What the loop `key` makes its list with: `scope`, with the variables of the run it began in. */
+export function listScope(
+  taken: TakenOver | undefined,
+  key: string,
+  scope: Record<string, unknown>,
+): Record<string, unknown> {
+  const at = own(taken?.loops, key);
+  const vars = at === undefined ? undefined : taken?.vars?.[at];
+  return vars ? withVariables(scope, vars) : scope;
+}
+
+/** The loops of one run as the next takes them over, each set of variables kept once. */
+export class LoopsBegun {
+  readonly loops: Record<string, number> = {};
+  readonly vars: Array<Record<string, VariableValue>> = [];
+
+  /** The loop `key` made its list with the variables `scope` holds. */
+  add(key: string, scope: Record<string, unknown>): void {
+    const vars = heldVariables(scope);
+    if (Object.keys(vars).length === 0) return;
+    const at = this.vars.indexOf(vars);
+    this.loops[key] = at < 0 ? this.vars.push(vars) - 1 : at;
+  }
+}
 
 /** The key a request for the step goes out with: the one an earlier run sent, where that one got no answer and this one is the same. */
 export function requestKey(taken: TakenOver | undefined, stepKey: string, fresh: string, fields: () => string): string {

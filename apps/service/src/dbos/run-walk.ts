@@ -4,7 +4,14 @@ import { DeterminismError } from '../providers/durable-step';
 import type { RunFollower } from '../runtime/base-plan-interpreter';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { RunRecorder } from '../runtime/run-recorder.service';
-import { type BegunBefore, delayOp, type TakenOp, type TakenOver, waitOp } from '../runtime/taken-over';
+import {
+  type BegunBefore,
+  delayOp,
+  LoopsBegun,
+  type TakenOp,
+  type TakenOver,
+  waitOp,
+} from '../runtime/taken-over';
 import { bothSent, type Sent } from '../runtime/what-was-sent';
 import type { PlanWorkflowArgs } from './dbos-runtime';
 import { isStepBodyFailure, type SequencedOps } from './run-sequencer';
@@ -40,6 +47,7 @@ export interface WalkedRun {
   steps: Map<string, WalkedStep>;
   ops: Record<string, TakenOp>;
   routes: Record<string, number>;
+  loops: LoopsBegun;
   /** What is known of each step that is open. */
   begun: Record<string, BegunBefore>;
 }
@@ -224,8 +232,10 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
   const ops = new RecordedOps(run);
   const walked = new StepsWalked();
   const routes: Record<string, number> = {};
+  const loops = new LoopsBegun();
   const requests = new Map<string, { key: string; fields: () => string }>();
   const follower: RunFollower = {
+    looped: (key, scope) => loops.add(key, scope),
     routed: (key, port) => void (routes[key] = port),
     requests: (stepKey, key, fields) => void requests.set(stepKey, { key, fields }),
   };
@@ -269,11 +279,11 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
     if (spoiled(key, step, done, ops.sent)) step.state = 'spoiled';
     else begun[key] = openStep(key, step, ops.sent, done, requests.get(key), args.takenOver?.begun[key]);
   }
-  return { steps: walked.steps, ops: done, routes: { ...args.takenOver?.routes, ...routes }, begun };
+  return { steps: walked.steps, ops: done, routes: { ...args.takenOver?.routes, ...routes }, loops, begun };
 }
 
 /** All a run of the same plan takes over from the run `runId`, which `walked` followed. */
-export function takenOverFrom(runId: string, { steps, ops, routes, begun }: WalkedRun): TakenOver {
+export function takenOverFrom(runId: string, { steps, ops, routes, loops, begun }: WalkedRun): TakenOver {
   const kept = { ...ops };
   for (const key of Object.keys(begun)) {
     const failed = (op: string): boolean => 'error' in kept[op]!;
@@ -283,7 +293,8 @@ export function takenOverFrom(runId: string, { steps, ops, routes, begun }: Walk
     }
   }
   const over = [...steps].filter(([, { state }]) => state === 'done' || state === 'handled');
-  return { runId, ops: kept, routes, steps: over.map(([key]) => key), begun };
+  const lists = loops.vars.length > 0 ? { loops: loops.loops, vars: loops.vars } : {};
+  return { runId, ops: kept, routes, ...lists, steps: over.map(([key]) => key), begun };
 }
 
 // A step's op ended well, and the step failed all the same: its run's data grew too large with it.

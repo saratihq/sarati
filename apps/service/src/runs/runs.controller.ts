@@ -424,6 +424,8 @@ export class RunsController {
       waiting: s.waiting,
       // Both ends of a sub-workflow call — a nested run is recorded under the workflow
       // that ran it, so these are the only path between the two.
+      again_of: s.again_of,
+      run_again: s.run_again,
       called_by: s.called_by,
       calls: s.calls,
       ...toldFields(s.told),

@@ -71,7 +71,15 @@ import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { RunAnswers } from './run-answers';
 import { StepWarnings } from './step-warnings';
-import { fieldsOf, requestKey, routeHeld, routeTaken, type TakenOver, TakenOverDurableStep } from './taken-over';
+import {
+  fieldsOf,
+  listScope,
+  requestKey,
+  routeHeld,
+  routeTaken,
+  type TakenOver,
+  TakenOverDurableStep,
+} from './taken-over';
 import { HeldData, heldIn } from './held-data';
 import {
   beforeSending,
@@ -145,6 +153,8 @@ export interface RunOptions {
 export interface RunFollower {
   /** A router left by its output `port`, or a While round went on (0) or was the last (1). */
   routed(key: string, port: number): void;
+  /** The loop `key` over items made its list out of `scope`. */
+  looped(key: string, scope: Record<string, unknown>): void;
   /** The step is about to send its request under `key`; `fields` says what the request is made of. */
   requests(stepKey: string, key: string, fields: () => string): void;
 }
@@ -883,9 +893,10 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
     runBody: (childScope: Record<string, unknown>, childPath: string) => Promise<void>,
   ): Promise<void> {
+    const from = listScope(ctx.taken?.over, `${path}${node.id}`, scope);
     const resolved = resolveReference(
       node.items,
-      scope,
+      from,
       undefined,
       this.inputBudget(`forEach "${node.id}"`),
       undefined,
@@ -893,6 +904,7 @@ export abstract class BasePlanInterpreter {
     );
     if (!Array.isArray(resolved)) throw noListToGoThrough(node.name ?? node.id, resolved);
     const items: unknown[] = resolved;
+    ctx.follower?.looped(`${path}${node.id}`, from);
     const max = ctx.limits?.[RUN_LOOP_ROUNDS] ?? null;
     if (max !== null) {
       const left = max - ctx.loopRounds.used;

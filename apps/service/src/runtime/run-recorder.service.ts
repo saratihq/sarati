@@ -172,7 +172,18 @@ export interface RunStartMeta {
   vars?: Record<string, VariableValue> | null;
   /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
   startedBy?: Maker | null;
+  /** The run this one runs again. */
+  againOf?: string | null;
 }
+
+/** What a run that never began would have started with, kept so that it can be run again. */
+export interface StartData {
+  scope: Record<string, unknown>;
+  pins?: Record<string, unknown>;
+}
+
+/** The index that keeps a run from being run again twice. */
+export const AGAIN_OF_INDEX = 'uq_runtime_runs_again_of';
 
 /** What follows a failed try of a step. */
 export type AfterFailedTry = { againInMs: number } | { error: string };
@@ -394,7 +405,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.org_id ?? null;
   }
 
-  /** Record a run refused before any step ran, as already failed; it replaces an earlier refusal on the id, and leaves any run on it as it was, which answers false. */
+  /** Record a run refused before any step ran, as already failed, with what it would have started with; it replaces an earlier refusal on the id, and leaves any run on it as it was, which answers false. */
   runRefused(
     scopedRunId: string,
     runId: string,
@@ -402,8 +413,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     error: string,
     meta?: RunStartMeta,
     failOpen = true,
+    startData: StartData | null = null,
   ): Promise<boolean> {
-    return this.insertRun('runRefused', scopedRunId, runId, userId, null, meta, error, failOpen);
+    // It leaves the run it would have run again as it is, to be run again.
+    const refused = { ...meta, againOf: null };
+    const em = this.dataSource.manager;
+    return this.insertRun('runRefused', scopedRunId, runId, userId, null, refused, error, failOpen, null, em, startData);
   }
 
   private async insertRun(
@@ -417,19 +432,20 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     failOpen = true,
     limits: RunLimits | null = null,
     em: EntityManager = this.dataSource.manager,
+    startData: StartData | null = null,
   ): Promise<boolean> {
     const recorded = await this.write<unknown[]>(
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name, again_of, start_data)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
                ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
                ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')},
-               ${starterSql('started_by_name', '$22::varchar')})
+               ${starterSql('started_by_name', '$22::varchar')}, $23, CAST($24 AS json))
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -441,7 +457,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL, failure_counted = false,
               vars = EXCLUDED.vars,
               started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id,
-              started_by_name = EXCLUDED.started_by_name
+              started_by_name = EXCLUDED.started_by_name, again_of = EXCLUDED.again_of,
+              start_data = EXCLUDED.start_data
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -469,6 +486,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           meta?.startedBy?.kind ?? null,
           meta?.startedBy?.id ?? null,
           meta?.startedBy?.name ?? null,
+          meta?.againOf ?? null,
+          startData ? JSON.stringify(startData) : null,
         ],
       ],
       failOpen,
@@ -975,7 +994,7 @@ export async function rearmUnstarted(
   const rearmed = await rawMutate(
     em,
     `UPDATE runtime_runs
-        SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(),
+        SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(), start_data = NULL,
             plan_id = $2, plan = CAST($3 AS json), source = $4, environment = $5, workflow_version_id = $6,
             review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL,
             failure_counted = false, ${CLEAR_SLOT},
@@ -1004,13 +1023,53 @@ export async function rearmUnstarted(
   return rearmed === 1;
 }
 
-/** Under {@link lockRunRow}: a run whose workflow was never saved reads as refused, for `reason`, so a resend of its id takes it over. */
-export async function refuseUnstarted(em: EntityManager, scopedRunId: string, reason: string): Promise<void> {
+/** Under {@link lockRunRow}: a run whose workflow was never saved reads as refused, for `reason`, so a resend of its id takes it over; the run it would have run again can be run again. */
+export async function refuseUnstarted(
+  em: EntityManager,
+  scopedRunId: string,
+  reason: string,
+  startData: StartData | null,
+): Promise<void> {
   await em.query(
-    `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), ${CLEAR_SLOT}
+    `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), again_of = NULL,
+            start_data = CAST($3 AS json), ${CLEAR_SLOT}
       WHERE id = $1 AND status = 'running' AND ${NO_STEP}`,
-    [scopedRunId, whole(`${REFUSED_RUN_ERROR_PREFIX}${reason}`)],
+    [
+      scopedRunId,
+      whole(`${REFUSED_RUN_ERROR_PREFIX}${reason}`),
+      startData ? JSON.stringify(startData) : null,
+    ],
   );
+}
+
+/** The run that runs `scopedRunId` again; none that was cancelled counts. */
+export async function runAgainOf(
+  em: EntityManager,
+  scopedRunId: string,
+): Promise<{ id: string; run_id: string; status: string; began: boolean } | null> {
+  const [row] = await rawQuery<{ id: string; run_id: string; status: string; began: boolean }>(
+    em,
+    `SELECT id, run_id, status, NOT ${NO_STEP} AS began FROM runtime_runs WHERE again_of = $1 AND status <> 'cancelled'`,
+    [scopedRunId],
+  );
+  return row ?? null;
+}
+
+/** Leaves the run that `scopedRunId` was to run again to be run again by another: `scopedRunId` ended before it began. */
+export async function forgetAgain(em: EntityManager, scopedRunId: string): Promise<void> {
+  await em.query(`UPDATE runtime_runs SET again_of = NULL WHERE id = $1 AND status = 'error' AND ${NO_STEP}`, [
+    scopedRunId,
+  ]);
+}
+
+/** What the refused run `scopedRunId` would have started with; null where that wasn't kept. */
+export async function startDataOf(em: EntityManager, scopedRunId: string): Promise<StartData | null> {
+  const [row] = await rawQuery<{ start_data: StartData | null }>(
+    em,
+    `SELECT start_data FROM runtime_runs WHERE id = $1`,
+    [scopedRunId],
+  );
+  return row?.start_data ?? null;
 }
 
 /** Mark a non-terminal run `cancelled` and unpark its steps; run it holding {@link lockRunRow}. */
