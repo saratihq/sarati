@@ -319,7 +319,7 @@ describe('SdkWebhookProvider', () => {
     it.each([
       ['a spent rate limit', answering(400, failing('ratelimited', 'RATELIMITED'))],
       ['an outage', answering(503, { errors: [{ message: 'Service unavailable' }] })],
-      ['no answer at all', (() => Promise.reject(new Error('socket hang up')))],
+      ['no answer at all', () => Promise.reject(new Error('socket hang up'))],
     ])('%s may succeed later', async (_case, fetch) => {
       const failure = disable(fetch);
       await expect(failure).rejects.toThrow(/Linear/);

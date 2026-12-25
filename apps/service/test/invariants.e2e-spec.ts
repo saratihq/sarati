@@ -1138,10 +1138,11 @@ describe('domain invariants (the constitution)', () => {
       await replace(connection, 'omar-1').expect(409);
       await replace(connection, 'omar-1', 'CONFIRM_ACCOUNT:omar').expect(200);
     }
+    for (const { wf } of [hook, table]) await reconciler.reconcile(wf);
     const tableAnew = await kept(table.activation);
+    expect(tableAnew).not.toEqual(tableBefore);
     for (const { wf } of [hook, table]) await reconciler.reconcile(wf);
     expect(HOOK_CALLS).toEqual(['DELETE omar-1', 'POST omar-1']);
-    expect(tableAnew).not.toEqual(tableBefore);
     expect(await kept(table.activation)).toEqual(tableAnew);
     for (const { wf } of [hook, table]) await http().delete(`/api/workflows/${wf}`).expect(200);
   }, 30_000);

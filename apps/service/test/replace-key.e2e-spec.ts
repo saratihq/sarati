@@ -655,6 +655,38 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     expect(await usedKey(id)).toEqual({ value: answers[0]!.status === 200 ? first : second });
   });
 
+  it('names the workflows that use a connection to a key only where it may read workflows', async () => {
+    const id = await connect('github', newKey(person(1, 'nina')), 'Mine');
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM environments WHERE org_id = $1 AND is_prod`,
+      [owner.personalOrg],
+    );
+    await as(owner, http().put(`/api/environments/${rows[0]!.id}/slots/github`))
+      .send({ connection_id: id })
+      .expect(200);
+    const list = { id: 'list', name: 'List', node_type: 'github.list_issues' };
+    const { body } = await as(owner, http().post('/api/deploy'))
+      .send({
+        workflow_json: doc('Lists mine', [node({ ...list, parameters: { owner: 'e2e', repo: 'mine' } })]),
+      })
+      .expect(201);
+
+    const toldTo = async (...scopes: string[]): Promise<unknown> => {
+      const key = await insertApiKey(db, owner.id, owner.personalOrg, { scopes });
+      const asked = http().get(`/api/connections/${id}/references`).set('Authorization', `Bearer ${key}`);
+      return (await asked.expect(200)).body.references;
+    };
+    const production = { environment: 'production', workspace: 'Personal', workflows_affected: 1 };
+    const named = [{ id: body.workflow_id as string, name: 'Lists mine' }];
+    expect(await toldTo('connection:read', 'workflow:read')).toEqual([
+      { ...production, environment_id: rows[0]!.id, workflows: named },
+    ]);
+    expect(await toldTo('connection:read')).toEqual([{ ...production, environment_id: rows[0]!.id }]);
+
+    await as(owner, http().delete(`/api/workflows/${body.workflow_id as string}`)).expect(200);
+    await as(owner, http().delete(`/api/connections/${id}?force=true`)).expect(200);
+  });
+
   it('is recorded in every workspace whose environments use the connection, without the key, and shows there as its account', async () => {
     const id = await connect('github', newKey(person(1, 'nina')), 'Code');
     await test(id).expect(200);
@@ -673,14 +705,6 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     expect(inStaging).toMatchObject({ environment: 'staging', workspace: 'Keys' });
     expect(inStaging!.workflows).toContainEqual({ id: wf, name: 'Watches recorded' });
     expect(inStaging!.workflows.map((w) => w.id)).not.toContain(bystander);
-    // A key is told their names only where it may read workflows.
-    const toldTo = async (...scopes: string[]): Promise<unknown> => {
-      const key = await insertApiKey(db, owner.id, org, { scopes });
-      const asked = http().get(`/api/connections/${id}/references`).set('Authorization', `Bearer ${key}`);
-      return (await asked.expect(200)).body.references;
-    };
-    expect(await toldTo('connection:list', 'workflow:view')).toEqual([inStaging]);
-    expect(await toldTo('connection:list')).toEqual([{ ...inStaging, workflows: undefined }]);
 
     const label = async (): Promise<unknown> =>
       (
@@ -739,7 +763,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       expect(await waitingFor(wf)).toBe(2);
       await check();
       expect(await runsOf(wf)).toBe(1);
-      expect(await standing(wf)).toMatchObject({ trouble: null, thrown_away: null });
+      expect(await standing(wf)).toMatchObject({ trouble: { kind: 'waiting' }, thrown_away: null });
     });
 
     it('say nothing where the old key still worked', async () => {
