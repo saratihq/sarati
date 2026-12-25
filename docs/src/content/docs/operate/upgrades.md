@@ -483,6 +483,9 @@ showing both as working. Now the account reads as expired and the workflow as no
 If you see that right after the upgrade, the trigger was paused before it: connect the account again and assign it
 under **Integrations → Environments** ([more](/build/triggers/)).
 
+In an organization that uses a Composio key of its own, Sarati doesn't notice this yet, and **Test** can't check a
+one-click account there. A later version mends both.
+
 #### An event an app sends to a full workspace waits
 
 This is about workflows that an app's events start. An event sent while the workspace was full was lost, unless the
