@@ -883,6 +883,7 @@ describe("ConnectionsDialog: Reconnect", () => {
 
   it("leaves the new one the name entered for it, or none", async () => {
     const { user } = await reconnect({});
+    await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
     await user.clear(screen.getByLabelText("Name (optional)"));
     await save(user);
     expect(list.map(({ id, display_name }) => [id, display_name])).toEqual([["new", null]]);
