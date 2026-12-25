@@ -284,6 +284,49 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
     },
   );
 
+  const testLane = async (wf: string, doc: Record<string, unknown>): Promise<string> => {
+    await as(owner, http().post(`/api/workflows/${wf}/branches`).send({ name: 'lane' })).expect(201);
+    const head = await as(owner, http().get(`/api/workflows/${wf}/branches/lane/head`)).expect(200);
+    await as(
+      owner,
+      http().post(`/api/workflows/${wf}/commit`).send({
+        workflow_ir: doc,
+        branch: 'lane',
+        commit_message: 'lane',
+        base_version_id: head.body.head.version_id,
+      }),
+    ).expect(201);
+    const review = await as(
+      owner,
+      http()
+        .post(`/api/workflows/${wf}/reviews`)
+        .send({ source_branch: 'lane', target_branch: 'main', title: 'lane' }),
+    ).expect(201);
+    const { body } = await as(
+      owner,
+      http().post(`/api/workflows/${wf}/reviews/${review.body.id}/test`).send({ trigger_payload: {} }),
+    ).expect(201);
+    return JSON.stringify(body);
+  };
+
+  it('a branch of a workflow that is off can be tested, and one that calls it is refused in its test with the same words', async () => {
+    const called = await deploy(callable('Called in a test', 'called_in_a_test'));
+    const caller = await deploy(callerOf(called));
+    await turn(called, false).expect(200);
+
+    const own = callable('Called in a test', 'called_in_a_test');
+    const tested = await testLane(called, {
+      ...own,
+      nodes: [own.nodes[0], { ...step('said on the lane') }],
+    });
+    expect(tested).not.toContain('switched off');
+    expect(tested).toContain('said on the lane');
+
+    const calls = callerOf(called);
+    const refused = await testLane(caller, { ...calls, description: 'on the lane' });
+    expect(refused).toContain('Workflow \\"Called in a test\\" is switched off');
+  });
+
   it('a call that had begun before the switch goes on when its caller repeats it, and a new one is refused', async () => {
     const called = await deploy(callable('Called twice', 'called_twice'));
     const runner = app.get(SubWorkflowRunnerService);
