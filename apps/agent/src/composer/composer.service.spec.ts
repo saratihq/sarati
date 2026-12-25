@@ -11,6 +11,7 @@ import {
   runApplyOps,
   runAskUser,
   runConnectionsStatus,
+  runListVariables,
   runGetActionSchema,
   runListRuns,
   runNoteAssumption,
@@ -306,6 +307,7 @@ describe('ComposerService.stream', () => {
       'mcp__composer__read_run',
       'mcp__composer__list_runs',
       'mcp__composer__connections_status',
+      'mcp__composer__list_variables',
       'mcp__composer__offer_save',
       'mcp__composer__find_trigger',
       'mcp__composer__need_connection',
@@ -1459,6 +1461,29 @@ describe('A3 accept + evolve tools and bounds', () => {
     );
     expect(text).toContain('{{$account.email}}');
   });
+
+  it("list_variables gives each variable's reference and type, and says where it is not set", async () => {
+    const { context } = makeCtx({
+      listVariables: () =>
+        Promise.resolve([
+          { name: 'channel', type: 'text', set_in: ['Default', 'production'], not_set_in: ['staging'] },
+          { name: 'limit', type: 'number', set_in: ['Default', 'production', 'staging'], not_set_in: [] },
+          { name: 'team', type: 'text', set_in: [], not_set_in: ['Default', 'production', 'staging'] },
+        ]),
+    });
+    const text = (await runListVariables(context)).content[0]!.text;
+    expect(text.split('\n').slice(1, 4)).toEqual([
+      '- {{$vars.channel}} (text): set in Default, production, not set in staging',
+      '- {{$vars.limit}} (number): set in Default, production, staging',
+      '- {{$vars.team}} (text): not set anywhere',
+    ]);
+  });
+
+  it('list_variables says so when there is none, and who can add one', async () => {
+    const { context } = makeCtx({ listVariables: () => Promise.resolve([]) });
+    const text = (await runListVariables(context)).content[0]!.text;
+    expect(text).toMatch(/^This workspace has no variables yet\. Only an owner or admin .* can add/);
+  });
 });
 
 describe('A4 tools: find_trigger / need_connection / fill_params', () => {
@@ -2200,6 +2225,37 @@ describe('WorkflowServiceClient credentials', () => {
       expect(sent).toEqual([
         { ir: null, ops: [], workflow_id: 'w1', known },
         { ir: null, ops: [] },
+      ]);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  it("hands on a variable's name, type and where it is set, never a value, an empty one being set", async () => {
+    const realFetch = global.fetch;
+    const answers: Record<string, unknown> = {
+      '/api/environments': {
+        environments: [
+          { id: 'e1', name: 'production' },
+          { id: 'e2', name: 'staging' },
+        ],
+      },
+      '/api/variables': {
+        variables: [
+          { name: 'channel', type: 'text', default_value: '', values: { e1: '#sales' } },
+          { name: 'limit', type: 'number', default_value: null, values: { e1: 0, e2: 5 } },
+        ],
+      },
+    };
+    global.fetch = (url) =>
+      Promise.resolve(
+        new Response(JSON.stringify(answers[new URL(url as string).pathname]), { status: 200 }),
+      );
+    try {
+      const listed = await clientWith({ ...ENV, mockAuth: true }).listVariables(NO_CALLER);
+      expect(listed).toEqual([
+        { name: 'channel', type: 'text', set_in: ['Default', 'production'], not_set_in: ['staging'] },
+        { name: 'limit', type: 'number', set_in: ['production', 'staging'], not_set_in: ['Default'] },
       ]);
     } finally {
       global.fetch = realFetch;
