@@ -314,6 +314,98 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
     });
   });
 
+  describe('an error output that does otherwise than drawn', () => {
+    const step = (
+      id: string,
+      text = id,
+      node_type = 'text.concat',
+      parameters: object = { texts: [text] },
+    ) => ({
+      ...(irDoc('x').nodes as object[])[0],
+      id,
+      name: id,
+      node_type,
+      parameters,
+    });
+    const wire = (path: string) => {
+      const [source, target] = path.split(/[>!]/);
+      return {
+        id: path,
+        source_node_id: source,
+        source_port: 0,
+        target_node_id: target,
+        target_port: 0,
+        port_type: path.includes('!') ? 'error' : 'main',
+      };
+    };
+    const start = step('start', '', 'orchestr:trigger', {});
+    const loop = step('loop', '', 'orchestr:loop', { items: '["a"]' });
+    const approve = step('approve', '', 'orchestr:wait_for_event', { topic: 'approval' });
+
+    it.each([
+      [
+        'ends the run',
+        [step('pay'), step('send'), step('fix'), loop],
+        'start>pay pay>send pay!fix fix>loop loop>send',
+        'error_outputs_end_the_run',
+        'When "pay" fails and its error output has handled it, the run ends there',
+      ],
+      [
+        'is not followed',
+        [step('pay'), step('send'), step('alert'), loop],
+        'start>pay start>loop loop>send pay!alert send!alert',
+        'error_wire_not_followed',
+        '"alert" doesn\'t run when "pay" fails',
+      ],
+      [
+        'leads to a step that fails too',
+        [step('pay'), step('fix'), step('ship', '{{pay.result}}')],
+        'start>pay pay>ship pay!fix fix>ship',
+        'reads_failed_step',
+        'If "pay" fails, "ship" fails too.',
+      ],
+      [
+        'makes a step wait',
+        [step('log'), approve, step('pay'), step('alert')],
+        'start>log start>approve approve>pay pay!alert alert>log',
+        'waits_when_nothing_fails',
+        '"log" waits for "alert", which comes after "approve", also when nothing fails.',
+      ],
+    ])(
+      'is told of by publish, restore and promote alike, and the version goes live, where it %s',
+      async (_, nodes, edges, code, message) => {
+        const wfId = await newWorkflow();
+        const workflow_ir = {
+          ...irDoc('drawn'),
+          nodes: [start, ...nodes],
+          edges: edges.split(' ').map(wire),
+        };
+        const saved = await http()
+          .post(`/api/workflows/${wfId}/commit`)
+          .send({ workflow_ir, commit_message: 'drawn' })
+          .expect(201);
+        const told = expect.arrayContaining([
+          expect.objectContaining({ code, message: expect.stringContaining(message) }),
+        ]);
+        expect(saved.body.warnings).toEqual(told);
+        const versionId = saved.body.id as string;
+        for (const [door, body] of [
+          ['publish', {}],
+          ['restore', { version_number: 2 }],
+          ['promote', { environment: 'production', version_id: versionId }],
+          ['promote', { environment: 'staging', version_id: versionId }],
+        ] as const) {
+          await http().post(`/api/workflows/${wfId}/publish`).send({ version_number: 1 }).expect(201);
+          const done = await http().post(`/api/workflows/${wfId}/${door}`).send(body).expect(201);
+          expect([door, done.body.warnings]).toEqual([door, saved.body.warnings]);
+        }
+        expect(await state(wfId)).toMatchObject({ live: 1, latest: 2 });
+        await http().post(`/api/workflows/${wfId}/publish`).send({}).expect(201);
+        expect(await state(wfId)).toMatchObject({ live: 2 });
+      },
+    );
+  });
+
   it('authz: a nonexistent id and one you cannot reach answer the same 404', async () => {
     await http().post(`/api/workflows/${randomUUID()}/publish`).send({}).expect(404);
     await http().post(`/api/workflows/not-a-uuid/publish`).send({}).expect(404);

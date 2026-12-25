@@ -1229,6 +1229,81 @@ describe('an error output wired to a step that is not its own', () => {
     expect(warned(drawing, `${beside} alert>log ok>log`)).toEqual([]);
   });
 
+  describe('in a version that goes live', () => {
+    const says = (id: string, text: string) => node({ id, name: id, parameters: { texts: [text] } });
+    const drawn = (nodes: object[], edges: string, start = 'orchestr:webhook', parameters = {}) =>
+      doc({
+        nodes: [node({ id: 'start', name: 'Start', node_type: start, parameters }), ...nodes],
+        edges: wires(edges),
+      });
+    const reading = [says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')];
+    const rejoined = 'start>pay pay>ship pay>fix:0:error fix>ship';
+
+    it.each([
+      [
+        'ends the run',
+        'error_outputs_end_the_run',
+        [...steps('pay', 'send', 'fix'), loop],
+        'start>pay pay>send pay>fix:0:error fix>loop loop>send',
+      ],
+      [
+        'is not followed',
+        'error_wire_not_followed',
+        [...steps('pay', 'send', 'alert'), loop],
+        'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error',
+      ],
+      ['leads to a step that fails too', 'reads_failed_step', reading, rejoined],
+      [
+        'makes a step wait',
+        'waits_when_nothing_fails',
+        [
+          ...steps('log', 'pay', 'alert'),
+          node({
+            id: 'ok',
+            name: 'ok',
+            node_type: 'orchestr:wait_for_event',
+            parameters: { topic: 'approval' },
+          }),
+        ],
+        'start>log start>ok ok>pay pay>alert:0:error alert>log',
+      ],
+    ])(
+      'is told of as at its save, and keeps no version from going live, where it %s',
+      (_, code, nodes, edges) => {
+        const ir = drawn(nodes, edges);
+        const { warnings } = validateForSave(ir, FACTS);
+        expect(warnings.map((w) => w.code)).toContain(code);
+        expect(runVerdict(ir)).toEqual({ problem: null, warnings });
+      },
+    );
+
+    it('is told of for a workflow others call too', () => {
+      const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+      const { problem, warnings } = runVerdict(drawn(reading, rejoined, 'orchestr:tool_trigger', tool));
+      expect([problem, warnings.map((w) => w.code)]).toEqual([null, ['reads_failed_step']]);
+    });
+
+    it('says itself that a run ends there where a save says it of the tool that is why', () => {
+      const agent = node({
+        id: 'agent',
+        name: 'agent',
+        node_type: 'orchestr:agent',
+        parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+      });
+      const ir = doc({
+        nodes: [...steps('pay', 'mail', 'alert'), agent],
+        edges: wires('pay>agent agent>pay:0:tool mail>alert:0:error'),
+      });
+      expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['tool_not_given']);
+      expect(runVerdict(ir).warnings.map((w) => [w.code, w.node_id, w.message])).toEqual([
+        endsTheRun(
+          'mail',
+          '"pay" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
+        ),
+      ]);
+    });
+  });
+
   it('is fine with steps of its own, also shared by steps beside each other, with a loop in them', () => {
     expect(
       warned(steps('pay', 'ship', 'fix', 'tell'), 'start>pay pay>ship pay>fix:0:error fix>tell'),
