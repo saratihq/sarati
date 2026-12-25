@@ -216,6 +216,18 @@ describe('environment readiness (e2e, isolated DB)', () => {
         { node_id: 'post', app: 'slack', reason: 'empty_slot' },
       ],
     });
+    expect(ready.body.accounts_missing).toEqual([
+      {
+        app: 'claude',
+        reason: 'empty_slot',
+        why: 'production has no Claude account yet, so "agent" can\'t run there.',
+      },
+      {
+        app: 'slack',
+        reason: 'empty_slot',
+        why: 'production has no Slack account yet, so "post" can\'t run there.',
+      },
+    ]);
 
     const refused = await publish(owner, wf).expect(428);
     expect(ready.body.refusal).toEqual(refused.body);
@@ -229,7 +241,7 @@ describe('environment readiness (e2e, isolated DB)', () => {
 
     await assign('claude', claudeConn).expect(200);
     const ready = await readinessOf(owner, wf).expect(200);
-    expect(ready.body.refusal).toBeNull();
+    expect(ready.body).toMatchObject({ refusal: null, accounts_missing: [] });
     await publish(owner, wf).expect(201);
   });
 
@@ -377,6 +389,21 @@ describe('environment readiness (e2e, isolated DB)', () => {
         ['floor', true],
         ['nobody', false],
       ]);
+    });
+
+    it('names the Code steps whose variables it does not check, and Publish goes ahead with them', async () => {
+      const code = (id: string, text: string, x: number): Record<string, unknown> =>
+        node(id, 'orchestr:code', { language: 'js', code: text }, x);
+      const wf = await draft(
+        reading(code('sum', 'return $vars.never_added;', 200), code('plain', 'return 1;', 400)),
+      );
+      expect((await readinessOf(owner, wf).expect(200)).body).toMatchObject({
+        refusal: null,
+        variables_refusal: null,
+        variables_missing: [],
+        code_steps_with_variables: [{ node_id: 'sum', node_name: 'sum' }],
+      });
+      await publish(owner, wf).expect(201);
     });
 
     it('is ready once the value is set, an empty text too, and Publish then succeeds', async () => {

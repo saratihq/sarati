@@ -29,6 +29,21 @@ export interface VariableUser {
   environment: string;
 }
 
+/** A Code step that runs in an environment and mentions `$vars`: whether it reads a given variable nobody can tell. */
+export interface LiveCodeStep {
+  workflow_id: string;
+  workflow_name: string;
+  environment_id: string;
+  environment: string;
+  node_id: string;
+  node_name: string;
+}
+
+/** The live Code steps no change or delete of a variable is refused for. */
+export async function listLiveCodeSteps(): Promise<LiveCodeStep[]> {
+  return (await request<{ code_steps: LiveCodeStep[] }>("/variables/code-steps")).code_steps;
+}
+
 /** A workspace's variables by name: `orgId`'s when given, else the active workspace's. */
 export async function listVariables(orgId?: string): Promise<Variable[]> {
   const of = orgId ? { headers: { "X-Org-Id": orgId } } : undefined;

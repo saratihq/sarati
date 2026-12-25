@@ -156,13 +156,30 @@ export interface MissingVariable {
   exists: boolean;
 }
 
+/** An app whose account in an environment can't serve a version's steps, for one reason; `why` is the service's sentence for it. */
+export interface AccountGap {
+  app: string;
+  reason: string;
+  why: string;
+}
+
+/** A step as a message names it. */
+export interface StepSaid {
+  node_id: string;
+  node_name: string;
+}
+
 /** Whether an environment has the accounts and the variables a version needs to go live there. */
 export interface EnvironmentReadiness {
   environment: { id: string; name: string };
   version_id: string;
   version_number: number;
   refusal: SlotRefusal | null;
+  /** What `refusal` says, one app and reason at a time. */
+  accounts_missing: AccountGap[];
   variables_missing: MissingVariable[];
+  /** The Code steps that mention `$vars`: what they read is in none of the above. */
+  code_steps_with_variables: StepSaid[];
 }
 
 /** Judges `versionId`, else the version Publish would release. */

@@ -37,7 +37,7 @@ export default function PublishDialog({
   onPublished,
 }: PublishDialogProps) {
   const [publishing, setPublishing] = useState(false);
-  const { checking, held, blocked, refusedBy } = useReleaseCheck(workflowId, {
+  const { checking, held, findings, refusedBy } = useReleaseCheck(workflowId, {
     environment: { name: "production" },
     versionId: latestVersionId ?? undefined,
   });
@@ -91,7 +91,7 @@ export default function PublishDialog({
       }
       confirmLabel={publishing ? "Publishing…" : checking ? "Checking…" : `Publish v${latestVersion}`}
       confirmDisabled={held}
-      refusal={blocked && <ReleaseBlockedNote {...blocked} />}
+      refusal={<ReleaseBlockedNote {...findings} />}
       confirmIcon={<Rocket size={13} />}
       busy={publishing}
       onConfirm={() => void handlePublish()}

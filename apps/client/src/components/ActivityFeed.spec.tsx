@@ -210,7 +210,7 @@ describe("the variables a review's branch starts to use", () => {
     render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
   };
 
-  beforeEach(() => vi.mocked(variables.listVariables).mockReset());
+  beforeEach(() => void vi.mocked(variables.listVariables).mockReset());
 
   it("are listed under its changes with their workspace's values, and where the branch can't go live for want of one", async () => {
     open(added);

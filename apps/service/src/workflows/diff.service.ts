@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
 
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
-import { varsUsedBy } from '../compiler/vars-used';
+import { codeStepsWithVars, type StepSaid, varsUsedBy } from '../compiler/vars-used';
 import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import {
   computeDiff,
@@ -14,6 +16,7 @@ import {
 } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
 import type { VariableUse } from '../runtime/variable-rules';
+import { BranchService } from './branch.service';
 import { branchIdsOf, VersionsReadService, type VersionRef } from './versions-read.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { WorkflowAccessService } from './workflow-access.service';
@@ -65,6 +68,7 @@ export interface WorkflowChangeSet {
   settings_changes: SettingsChange[];
   renames: RenamePair[];
   variables_added: VariableUse[];
+  code_steps_with_variables: StepSaid[];
 }
 
 /** Two versions compared, both sides resolved. */
@@ -73,8 +77,10 @@ interface Compared {
   to: DiffSide;
   diff: IRDiff;
   sharingAName: Set<string>;
-  /** The variables the newer side reads and the older one doesn't, once for each step that does; no values, since agents read this too. */
+  /** The variables the newer side reads and neither the older one nor their common version does, once for each step that does; no values, since agents read this too. */
   variablesAdded: VariableUse[];
+  /** The newer side's Code steps that mention `$vars`, whose names nobody can tell. */
+  codeStepsWithVariables: StepSaid[];
 }
 
 /**
@@ -87,6 +93,8 @@ export class DiffService {
     private readonly versionsRead: VersionsReadService,
     private readonly workflowsRead: WorkflowsReadService,
     private readonly access: WorkflowAccessService,
+    private readonly branches: BranchService,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   /** The REST shape: the raw ops, plus both sides resolved to their id/number/branch. */
@@ -111,6 +119,7 @@ export class DiffService {
       summary: compared.diff.summary,
       renames: compared.diff.renames,
       variables_added: compared.variablesAdded,
+      code_steps_with_variables: compared.codeStepsWithVariables,
     };
   }
 
@@ -133,6 +142,7 @@ export class DiffService {
       settings_changes: entries.filter(isSettingsOp).map(settingsChange),
       renames: compared.diff.renames,
       variables_added: compared.variablesAdded,
+      code_steps_with_variables: compared.codeStepsWithVariables,
     };
   }
 
@@ -163,14 +173,26 @@ export class DiffService {
       to: side(toVer, branches),
       diff,
       sharingAName: stepsSharingAName(fromIr, toIr),
-      variablesAdded: variablesAdded(fromIr, toIr),
+      variablesAdded: await this.variablesAdded(fromVer, toVer),
+      codeStepsWithVariables: codeStepsWithVars(toIr),
     };
+  }
+
+  // One the older side dropped since the two parted isn't new on the newer side.
+  private async variablesAdded(
+    from: WorkflowVersionEntity,
+    to: WorkflowVersionEntity,
+  ): Promise<VariableUse[]> {
+    const onlyThere = without(varsUsedBy(this.loadIr(to)), this.loadIr(from));
+    if (onlyThere.length === 0) return [];
+    const common = await this.branches.findCommonAncestor(this.dataSource.manager, from.id, to.id);
+    return common ? without(onlyThere, this.loadIr(common)) : onlyThere;
   }
 }
 
-function variablesAdded(from: WorkflowIR, to: WorkflowIR): VariableUse[] {
-  const before = new Set(varsUsedBy(from).map(({ name }) => name));
-  return varsUsedBy(to).filter(({ name }) => !before.has(name));
+function without(uses: VariableUse[], ir: WorkflowIR): VariableUse[] {
+  const read = new Set(varsUsedBy(ir).map(({ name }) => name));
+  return uses.filter(({ name }) => !read.has(name));
 }
 
 const EDGE_OPS: ReadonlySet<string> = new Set([IRDiffOperation.ADD_EDGE, IRDiffOperation.REMOVE_EDGE]);

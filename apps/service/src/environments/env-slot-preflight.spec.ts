@@ -1,6 +1,12 @@
 import { DomainError } from '../common/domain-error';
 import type { RunAsAccounts } from '../connections/run-as-account';
-import { assertEnvSlotsCover, envSlotGaps, slotGapsRefusal, stepsRefusedIn } from './env-slot-preflight';
+import {
+  accountGapsOf,
+  assertEnvSlotsCover,
+  envSlotGaps,
+  slotGapsRefusal,
+  stepsRefusedIn,
+} from './env-slot-preflight';
 
 const staging = { id: 'env-staging', name: 'staging' };
 
@@ -277,10 +283,39 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       expect(answered?.details).toEqual(thrown.details);
     });
 
+    it('says them one app and reason at a time, each in the words of the refusal', async () => {
+      const posts = Array.from({ length: 5 }, (_, i) => node(`post ${i + 1}`, 'slack.send_channel_message'));
+      const many = { nodes: [...watching({}).nodes, ...posts] };
+      const accounts = slots({ asana: 'a', slack: 's', gmail: 'g' }, ['asana', 'slack'], { gmail: 'github' });
+      expect(accountGapsOf(await envSlotGaps(many, staging, accounts))).toEqual([
+        {
+          app: 'claude',
+          reason: 'empty_slot',
+          why: 'staging has no Claude account yet, so "think" can\'t run there.',
+        },
+        {
+          app: 'gmail',
+          reason: 'wrong_app_slot',
+          why: 'The Gmail account for staging is for another app, so "mail" can\'t run there.',
+        },
+        {
+          app: 'asana',
+          reason: 'inactive_slot',
+          why: 'The Asana account for staging no longer works, so "watch" can\'t run there.',
+        },
+        {
+          app: 'slack',
+          reason: 'inactive_slot',
+          why: 'The Slack account for staging no longer works, so "post", "post 1", "post 2" and 3 more can\'t run there.',
+        },
+      ]);
+    });
+
     it('finds no gaps, and so no refusal, once every slot serves the trigger and steps', async () => {
       const gaps = await envSlotGaps(watching({}), staging, slots({ ...covered, asana: 'a' }));
       expect(gaps).toEqual({ triggers: [], steps: [], place: null });
       expect(slotGapsRefusal(gaps)).toBeNull();
+      expect(accountGapsOf(gaps)).toEqual([]);
     });
 
     it('never holds a branch test to a trigger, which the test does not stand up', async () => {

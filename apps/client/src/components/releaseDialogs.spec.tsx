@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
-import type { EnvironmentReadiness, MissingVariable, SlotGap, SlotRefusal } from "@/api/environments";
+import type { AccountGap, EnvironmentReadiness, MissingVariable } from "@/api/environments";
 import PromoteDialog from "@/components/PromoteDialog";
 import PublishDialog from "@/components/PublishDialog";
 import { READINESS_WAIT_MS } from "@/lib/useReadiness";
@@ -23,21 +23,20 @@ vi.mock("@/api/environments", async (importOriginal) => ({
 
 const ask = vi.mocked(envApi.getEnvironmentReadiness);
 const onClose = vi.fn();
-const gap = (app: string, node_name: string, reason = "empty_slot"): SlotGap => ({ node_id: node_name, node_name, app, reason });
-const accounts = (...steps: SlotGap[]): SlotRefusal => ({
-  code: "environment_slots_empty",
-  detail: "The service's own sentence about accounts.",
-  environment: "production",
-  apps: steps.map((step) => step.app),
-  steps,
-});
+const noSlack: AccountGap = {
+  app: "slack",
+  reason: "empty_slot",
+  why: 'production has no Slack account yet, so "Post to sales" can\'t run there.',
+};
 const channel: MissingVariable = { name: "channel", node_id: "post", node_name: "Post to sales", exists: true };
 const answer = (over: Partial<EnvironmentReadiness> = {}): EnvironmentReadiness => ({
   environment: { id: "env-prod", name: "production" },
   version_id: "v-3",
   version_number: 3,
   refusal: null,
+  accounts_missing: [],
   variables_missing: [],
+  code_steps_with_variables: [],
   ...over,
 });
 
@@ -82,6 +81,7 @@ describe.each([
 ])("$dialog says what is missing before the press", ({ shown, press, send, failed }) => {
   const button = () => screen.getByRole("button", { name: press });
   const comeBack = () => fireEvent.focus(window);
+  const sum = { node_id: "sum", node_name: "Sum" };
   const asked = (times: number) => waitFor(() => expect(ask).toHaveBeenCalledTimes(times));
 
   it("opens at once with its button held, reading Checking…, and frees it with focus on it once nothing is missing", async () => {
@@ -110,12 +110,12 @@ describe.each([
   });
 
   it("names every account and variable missing there, each with where to set it in a new tab, and holds the button", async () => {
-    ask.mockResolvedValue(answer({ refusal: accounts(gap("slack", "Post to sales")), variables_missing: [channel] }));
+    ask.mockResolvedValue(answer({ accounts_missing: [noSlack], variables_missing: [channel] }));
     render(shown);
 
     const lines = within(await screen.findByRole("alert")).getAllByRole("listitem");
     expect(lines.map((line) => line.textContent)).toEqual([
-      "production has no Slack account, which “Post to sales” uses. Assign one in Environments",
+      'production has no Slack account yet, so "Post to sales" can\'t run there. Assign one in Environments',
       "production has no value for channel, which “Post to sales” uses. Set it in Variables",
     ]);
     const links = lines.map((line) => within(line).getByRole("link"));
@@ -126,12 +126,15 @@ describe.each([
     expect(button()).toBeDisabled();
   });
 
-  it("asks again when this tab gets focus back, and frees the button once it is set", async () => {
+  it.each([
+    ["gets focus back", () => fireEvent.focus(window)],
+    ["is shown again, as on a phone", () => fireEvent(document, new Event("visibilitychange"))],
+  ])("asks again when this tab %s, and frees the button once it is set", async (_, back) => {
     ask.mockResolvedValueOnce(answer({ variables_missing: [channel] }));
     render(shown);
     await screen.findByRole("alert");
 
-    comeBack();
+    back();
     await waitFor(() => expect(button()).toBeEnabled());
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -165,6 +168,14 @@ describe.each([
     comeBack();
     await waitFor(() => expect(button()).toBeEnabled());
     expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("names the Code steps nobody could check, and holds its button for none of them", async () => {
+    ask.mockResolvedValue(answer({ code_steps_with_variables: [sum] }));
+    render(shown);
+    expect(await screen.findByText("Code steps aren't checked. “Sum” reads variables, and fails if one has no value in production.")).toBeInTheDocument();
+    expect(button()).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("waits five seconds and no longer, and still shows an answer that comes after them", async () => {
@@ -205,14 +216,15 @@ describe.each([
   });
 
   it("says an account refused on the press the same way", async () => {
-    ask.mockResolvedValueOnce(answer()).mockReturnValue(new Promise(() => undefined));
-    const body = accounts(gap("slack", "Post to sales"));
-    send.mockRejectedValue(new api.ApiError(body.detail, 428, body.code, body));
+    ask.mockResolvedValueOnce(answer({ code_steps_with_variables: [sum] })).mockReturnValue(new Promise(() => undefined));
+    const detail = "The service's own sentence about every account.";
+    send.mockRejectedValue(new api.ApiError(detail, 428, "environment_slots_empty", { detail }));
     render(shown);
     await waitFor(() => expect(button()).toBeEnabled());
 
     fireEvent.click(button());
-    expect(await screen.findByRole("alert")).toHaveTextContent("production has no Slack account, which “Post to sales” uses.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(`${detail} Open Environments`);
+    expect(screen.getByText(/^Code steps aren't checked\./)).toBeInTheDocument();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -227,24 +239,9 @@ describe.each([
 
   it.each([
     [
-      "an account that stopped working",
-      { refusal: accounts(gap("gmail", "Send mail", "inactive_slot")) },
-      "production’s Gmail account, which “Send mail” uses, no longer works. Assign another in Environments",
-    ],
-    [
-      "one app several steps use, once",
-      { refusal: accounts(gap("slack", "A"), gap("slack", "B"), gap("slack", "C")) },
-      "production has no Slack account, which “A” and 2 more steps use. Assign one in Environments",
-    ],
-    [
-      "an app trigger",
-      { refusal: { ...accounts(), triggers: [gap("stripe", "New customer")] } },
-      "production has no Stripe account, which “New customer” uses. Assign one in Environments",
-    ],
-    [
-      "what only the service has words for",
-      { refusal: accounts(gap("slack", "A"), gap("gmail", "B", "needs_managed_slot")) },
-      "The service's own sentence about accounts. Open Environments",
+      "an account there is that can't serve, in the service's words",
+      { accounts_missing: [{ app: "gmail", reason: "inactive_slot", why: 'The Gmail account for production no longer works, so "Send" can\'t run there.' }] },
+      'The Gmail account for production no longer works, so "Send" can\'t run there. Assign another in Environments',
     ],
     [
       "a variable the workspace doesn't have",

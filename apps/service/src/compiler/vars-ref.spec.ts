@@ -2,7 +2,7 @@ import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { compileForRun } from './compile-for-run';
 import { compileWorkflowIrDag } from './compile-ir-dag';
 import { seeded } from '../runtime/random-dag-plan.testkit';
-import { varsLeftAsText, varsUsedBy } from './vars-used';
+import { codeStepsWithVars, varsLeftAsText, varsUsedBy } from './vars-used';
 
 const step = (
   parameters: Record<string, unknown>,
@@ -378,5 +378,35 @@ describe('which variables a workflow reads', () => {
       expect(varsUsedBy({ nodes, edges: [null, {}] })).toEqual([]);
       expect(varsLeftAsText({ nodes }).size).toBe(0);
     }
+  });
+});
+
+describe('the Code steps that mention $vars', () => {
+  const code = (id: string, text: unknown): IRNode => step({ code: text }, 'orchestr:code', id);
+
+  it('are named in the order they stand, whatever way they read it, and nothing else is', () => {
+    const nodes = [
+      code('dot', 'return $vars.channel;'),
+      step({ text: '{{$vars.channel}}' }),
+      code('all', 'const { a } = $vars;'),
+      code('mine', 'const my$vars = 1; return my$vars + $varsity;'),
+      code('none', 'return 1;'),
+      { ...code('', 'return $vars[trigger.name];'), id: 'unnamed' },
+    ];
+    expect(codeStepsWithVars(doc(nodes))).toEqual([
+      { node_id: 'dot', node_name: 'dot' },
+      { node_id: 'all', node_name: 'all' },
+      { node_id: 'unnamed', node_name: 'unnamed' },
+    ]);
+  });
+
+  it('are none in a document that has no code, or is not whole', () => {
+    const half = [{ id: 'a', node_type: 'orchestr:code' }, null, 'x', code('b', 5)] as never;
+    expect([doc([]), {}, { nodes: 'x' }, { nodes: half }].map((ir) => codeStepsWithVars(ir))).toEqual([
+      [],
+      [],
+      [],
+      [],
+    ]);
   });
 });

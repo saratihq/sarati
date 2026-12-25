@@ -5,6 +5,7 @@ import type { Request } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import { Scope } from '../auth/scope.decorator';
 import { VARIABLE_TYPES, type VariableType } from '../runtime/variable-rules';
+import type { LiveCodeStep } from './variable-in-use';
 import { VariablesService, type VariableView } from './variables.service';
 import { workspaceManager, workspaceMember } from './workspace-caller';
 
@@ -37,6 +38,13 @@ export class VariablesController {
   @Get()
   async list(@Req() req: Request): Promise<{ variables: VariableView[] }> {
     return { variables: await this.variables.list(workspaceMember(req, 'variables').orgId) };
+  }
+
+  // No variable's name has a hyphen, so none is ever hidden behind this.
+  @Scope('workflow:read')
+  @Get('code-steps')
+  async codeSteps(@Req() req: Request): Promise<{ code_steps: LiveCodeStep[] }> {
+    return { code_steps: await this.variables.codeSteps(workspaceMember(req, 'variables').orgId) };
   }
 
   @Scope('workflow:deploy')

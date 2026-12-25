@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getEnvironmentReadiness, listEnvironments, type EnvironmentReadiness } from "@/api/environments";
+import { onComeBack } from "@/lib/onComeBack";
 
 /** How long an answer may take before nobody waits for it any more. */
 export const READINESS_WAIT_MS = 5_000;
@@ -24,7 +25,7 @@ async function productionId(): Promise<string> {
   return production.id;
 }
 
-/** Whether an environment has what a version needs to go live there: production unless `environmentId` names another, the version Publish would release unless `versionId` does. Asked again when `head` moves and whenever this tab gets focus back, as accounts and variables are set on another page. */
+/** Whether an environment has what a version needs to go live there: production unless `environmentId` names another, the version Publish would release unless `versionId` does. Asked again when `head` moves and whenever the person is back at this tab, as accounts and variables are set on another page. */
 export function useReadiness(
   workflowId: string,
   { environmentId, versionId, head, skip = false }: { environmentId?: string; versionId?: string; head?: string | null; skip?: boolean } = {},
@@ -51,9 +52,7 @@ export function useReadiness(
   useEffect(() => {
     if (skip) return;
     void check();
-    const recheck = () => void check();
-    window.addEventListener("focus", recheck);
-    return () => window.removeEventListener("focus", recheck);
+    return onComeBack(() => void check());
   }, [check, head, skip]);
 
   return { ...readiness, check };

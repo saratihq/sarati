@@ -8,7 +8,7 @@ describe("readTyped", () => {
     ["-1.50", -1.5],
     ["+7", 7],
     [".5", 0.5],
-    ["1e21", 1e21],
+    ["1e3", 1000],
     ["15e-1", 1.5],
     ["0", 0],
     ["-0.0", 0],
@@ -23,7 +23,11 @@ describe("readTyped", () => {
     expect(readTyped("number", typed)).toEqual({ problem: expect.stringMatching(/^Not a number\./) as string });
   });
 
-  it.each(["12345678901234567890", "0.12345678901234567890", "9007199254740993", "1e400", "1e-400"])(
+  it.each(["0123", "-007", "00", "+01.5"])("refuses %s, whose 0 in front a number would drop", (typed) => {
+    expect(readTyped("number", typed)).toEqual({ problem: expect.stringMatching(/^A number has no 0 in front\./) as string });
+  });
+
+  it.each(["12345678901234567890", "0.12345678901234567890", "9007199254740993", "9007199254740992", "1e21", "1e400", "1e-400"])(
     "refuses %s, which a number would not keep as it was typed",
     (typed) => {
       expect(readTyped("number", typed)).toEqual({ problem: expect.stringMatching(/^Too long to be kept exactly\./) as string });

@@ -1,58 +1,45 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Braces, Plus } from "lucide-react";
-import { listVariables, type Variable } from "@/api/variables";
+import type { Variable } from "@/api/variables";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { Button } from "@/components/ui/button";
 import { RetryRegion } from "@/components/ui/retry-region";
-import { useLandOn } from "@/lib/useLandOn";
 import { toast } from "@/lib/toast";
+import { useLandOn } from "@/lib/useLandOn";
+import type { VariableList } from "@/lib/useVariableList";
 import type { ValuePlace } from "@/lib/variableValue";
 import { activeOrgOf, useOrgs } from "@/store/useOrgs";
 import VariableDialog from "./VariableDialog";
 import VariablesTable, { editButtonId } from "./VariablesTable";
 
-const byName = (a: Variable, b: Variable) => (a.name < b.name ? -1 : 1);
-
 /** The workspace's variables: one name, a value of its own in each environment and under Default. */
 export default function VariablesSettings({
+  list,
   environments,
   canManage,
   lands,
   onStale,
 }: {
+  list: VariableList;
   environments: ValuePlace[];
-  canManage: boolean;
+  /** Null until your role is known. */
+  canManage: boolean | null;
   /** Scrolls here when the address names it. */
   lands: boolean;
   /** An environment a value was to be changed in is gone. */
   onStale: () => void;
 }) {
   const org = useOrgs(activeOrgOf);
-  const [variables, setVariables] = useState<Variable[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { variables, error, load, change } = list;
   const [editing, setEditing] = useState<Variable | "new" | null>(null);
   const newButton = useRef<HTMLButtonElement>(null);
-  useLandOn("variables", lands && (variables !== null || loadError !== null));
-
-  const load = useCallback(
-    () =>
-      listVariables()
-        .then((all) => {
-          setVariables(all);
-          setLoadError(null);
-        })
-        .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : "Couldn't load the variables")),
-    [],
-  );
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLandOn("variables", lands && (variables !== null || error !== null));
 
   const edited = editing === "new" ? null : editing;
-  const settle = (done: string, change: (all: Variable[]) => Variable[]) => {
-    setVariables((all) => change(all ?? []).sort(byName));
+  const settle = (done: string, to: (all: Variable[]) => Variable[]) => {
+    change(to);
     setEditing(null);
     toast.success(done);
   };
@@ -69,7 +56,7 @@ export default function VariablesSettings({
         </code>{" "}
         in a step.
       </p>
-      <RetryRegion error={loadError} onRetry={load}>
+      <RetryRegion error={error} onRetry={load}>
         {variables === null ? (
           <div className="flex items-center justify-center py-8">
             <SaratiLoader size={28} />
@@ -88,7 +75,12 @@ export default function VariablesSettings({
                 className="m-0 rounded-xl py-3 px-4 text-[12px]"
                 style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink-muted)" }}
               >
-                {canManage ? "No variables yet." : "No variables yet. An owner or admin adds them."}
+                {canManage === false ? "No variables yet. An owner or admin adds them." : "No variables yet."}
+              </p>
+            )}
+            {canManage === false && variables.length > 0 && (
+              <p className="text-[11px] mt-3 mb-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                Owners and admins change these.
               </p>
             )}
             {canManage && (

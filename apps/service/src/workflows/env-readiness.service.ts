@@ -4,10 +4,11 @@ import type { DataSource, EntityManager } from 'typeorm';
 
 import { shapeKnownError } from '../common/all-exceptions.filter';
 import { DomainError } from '../common/domain-error';
+import { codeStepsWithVars, type StepSaid } from '../compiler/vars-used';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { isIdShape } from '../database/ids';
-import { slotGapsRefusal } from '../environments/env-slot-preflight';
+import { type AccountGap, accountGapsOf, slotGapsRefusal } from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { MissingVariable } from '../environments/run-values';
 import { EnvPointersService } from './env-pointers.service';
@@ -22,10 +23,14 @@ export interface EnvReadiness {
   version_number: number;
   /** The body Publish's 428 would carry for these slots, or null when they serve every app trigger and step. */
   refusal: Record<string, unknown> | null;
+  /** What that refusal says, one app and reason at a time. */
+  accounts_missing: AccountGap[];
   /** The body Publish's 409 would carry for its variables, or null when each one the version reads is set. */
   variables_refusal: Record<string, unknown> | null;
   /** Those variables one by one, each with a step that reads it. */
   variables_missing: MissingVariable[];
+  /** The Code steps that mention `$vars`: what they read is in none of the above, and nothing is refused for it. */
+  code_steps_with_variables: StepSaid[];
 }
 
 /** A dry read of the checks Publish and promote make of an environment's accounts and variables. */
@@ -44,15 +49,17 @@ export class EnvReadinessService {
     const em = this.dataSource.manager;
     const env = await this.environments.byIdForOrg(em, wf.orgId, environmentId);
     const version = await this.versionOf(em, wf, versionId);
-    const slots = slotGapsRefusal(await this.envPointers.slotGapsFor(em, env, version));
+    const slots = await this.envPointers.slotGapsFor(em, env, version);
     const variables = await this.envPointers.missingVariablesFor(em, env, version);
     return {
       environment: { id: env.id, name: env.name },
       version_id: version.id,
       version_number: version.versionNumber,
-      refusal: bodyOf(slots),
+      refusal: bodyOf(slotGapsRefusal(slots)),
+      accounts_missing: accountGapsOf(slots),
       variables_refusal: bodyOf(variables.refusal),
       variables_missing: variables.missing,
+      code_steps_with_variables: codeStepsWithVars(version.workflowIr ?? version.workflowJson),
     };
   }
 

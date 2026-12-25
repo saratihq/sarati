@@ -528,9 +528,7 @@ function ReviewFeedCard({
                 toVersionId={shown?.source}
                 fromBranch={review.target_branch}
                 toBranch={review.source_branch}
-                below={({ variables_added }) =>
-                  actionable && variables_added?.length ? <BranchVariables added={variables_added} place={place} /> : null
-                }
+                below={(diff) => actionable && <BranchVariables diff={diff} place={place} />}
               />
             )}
           </div>

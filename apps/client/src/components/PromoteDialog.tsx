@@ -53,7 +53,7 @@ export default function PromoteDialog({
 }: PromoteDialogProps) {
   const { name } = environment;
   const [promoting, setPromoting] = useState(false);
-  const { checking, held, blocked, refusedBy } = useReleaseCheck(workflowId, { environment, versionId: targetVersionId, skip: byName });
+  const { checking, held, findings, refusedBy } = useReleaseCheck(workflowId, { environment, versionId: targetVersionId, skip: byName });
   // Compare IDENTITY, not the number: version numbers are per-branch, so promoting feature@v3 over
   // a pointer at main@v3 is a real change that a number comparison calls a no-op (invariant #1).
   const canDiff =
@@ -109,7 +109,7 @@ export default function PromoteDialog({
       }
       confirmLabel={promoting ? "Promoting…" : checking ? "Checking…" : `Promote to ${name}`}
       confirmDisabled={held}
-      refusal={blocked && <ReleaseBlockedNote {...blocked} />}
+      refusal={<ReleaseBlockedNote {...findings} />}
       confirmIcon={<Rocket size={13} />}
       busy={promoting}
       onConfirm={() => void handlePromote()}

@@ -12,16 +12,16 @@ const production = { id: "prod", name: "production", is_prod: true } as Environm
 const staging = { id: "stag", name: "staging", is_prod: false } as EnvironmentSummary;
 const text = (name: string, over: Partial<Variable> = {}): Variable => ({ name, type: "text", default_value: null, values: {}, ...over });
 const uses = (...names: string[]) => names.map((name, i) => ({ name, node_id: `n${i}`, node_name: `Step ${i}` }));
-const show = (names: string[], place: Partial<WorkflowPlace> = {}) =>
+const show = (names: string[], place: Partial<WorkflowPlace> = {}, codeSteps: string[] = []) =>
   render(
     <BranchVariables
-      added={uses(...names)}
+      diff={{ variables_added: uses(...names), code_steps_with_variables: codeSteps.map((name) => ({ node_id: name, node_name: name })) }}
       place={{ orgId: "o1", environments: [production, staging], liveIn: new Set(["staging"]), ...place }}
     />,
   );
 const lines = () => screen.queryAllByText(/, so this can't go live/).map((line) => line.textContent);
 
-beforeEach(() => listVariables.mockReset());
+beforeEach(() => void listVariables.mockReset());
 
 it("lists each one once, by name, and only those it starts to use", async () => {
   listVariables.mockResolvedValue([text("channel", { values: { prod: "#a", stag: "#b" } }), text("desk", { values: { prod: "", stag: "x" } }), text("other")]);
@@ -77,4 +77,22 @@ it("shows the names alone where the workflow's workspace isn't known, and asks f
   show(["channel"], { orgId: null });
   expect(screen.getByText("channel")).toBeInTheDocument();
   expect(listVariables).not.toHaveBeenCalled();
+});
+
+it("names its Code steps, whose variables it can't list, beside those it starts to use and without any", async () => {
+  listVariables.mockResolvedValue([text("channel", { values: { prod: "#a", stag: "#b" } })]);
+  const { unmount } = show(["channel"], {}, ["Sum"]);
+  await screen.findByRole("table");
+  expect(screen.getByText("Code steps aren't checked. “Sum” reads variables, and fails where one has no value.")).toBeInTheDocument();
+  unmount();
+
+  listVariables.mockClear();
+  show([], {}, ["Sum", "Total", "Tax", "Round", "Sort"]);
+  expect(screen.getByText("Code steps aren't checked. “Sum”, “Total”, “Tax” and 2 more read variables, and fail where one has no value.")).toBeInTheDocument();
+  expect(screen.queryByText("Variables this branch starts to use")).not.toBeInTheDocument();
+  expect(listVariables).not.toHaveBeenCalled();
+});
+
+it("shows nothing for a branch that starts to use none and has no such Code step", () => {
+  expect(show([]).container).toBeEmptyDOMElement();
 });

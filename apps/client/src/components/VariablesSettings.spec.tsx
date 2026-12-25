@@ -6,6 +6,7 @@ import * as variablesApi from "@/api/variables";
 import type { Variable } from "@/api/variables";
 import VariablesSettings from "@/components/VariablesSettings";
 import { toast } from "@/lib/toast";
+import { useVariableList } from "@/lib/useVariableList";
 import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -15,9 +16,10 @@ vi.mock("@/api/variables", async (importOriginal) => ({
   createVariable: vi.fn(),
   changeVariable: vi.fn(),
   deleteVariable: vi.fn(),
+  listLiveCodeSteps: vi.fn(),
 }));
 
-const { listVariables, createVariable, changeVariable, deleteVariable } = vi.mocked(variablesApi);
+const { listVariables, createVariable, changeVariable, deleteVariable, listLiveCodeSteps } = vi.mocked(variablesApi);
 const ENVIRONMENTS = [
   { id: "prod", name: "production" },
   { id: "stag", name: "staging" },
@@ -27,8 +29,18 @@ const limit: Variable = { name: "limit", type: "number", default_value: 100, val
 const receipts: Variable = { name: "receipts", type: "boolean", default_value: false, values: { prod: true } };
 const onStale = vi.fn();
 
-const show = (over: Partial<Parameters<typeof VariablesSettings>[0]> = {}) =>
-  render(<VariablesSettings environments={ENVIRONMENTS} canManage lands onStale={onStale} {...over} />);
+function Shown(over: Partial<Parameters<typeof VariablesSettings>[0]>) {
+  return <VariablesSettings list={useVariableList()} environments={ENVIRONMENTS} canManage lands onStale={onStale} {...over} />;
+}
+const show = (over: Partial<Parameters<typeof VariablesSettings>[0]> = {}) => render(<Shown {...over} />);
+const codeStep = (node_name: string, environment_id: string, workflow_name = "Order intake"): variablesApi.LiveCodeStep => ({
+  workflow_id: workflow_name,
+  workflow_name,
+  environment_id,
+  environment: environment_id,
+  node_id: node_name,
+  node_name,
+});
 const row = (name: string) => screen.getByRole("rowheader", { name: new RegExp(`^${name}`) }).closest<HTMLElement>('[role="row"]')!;
 const cells = (name: string) => within(row(name)).getAllByRole("cell").map((cell) => cell.textContent);
 const field = (place: string) => screen.getByRole("textbox", { name: place });
@@ -53,6 +65,7 @@ beforeEach(() => {
   createVariable.mockReset();
   changeVariable.mockReset();
   deleteVariable.mockReset().mockResolvedValue(undefined);
+  listLiveCodeSteps.mockReset().mockResolvedValue([]);
   useOrgs.setState({ orgs: [{ id: "o1", name: "Acme", is_personal: false, role: "owner" } as OrgSummary], activeOrgId: "o1" });
 });
 
@@ -77,15 +90,21 @@ describe("the list of variables", () => {
     const { rerender } = show({ environments: some(4) });
     await screen.findByRole("table");
     expect(screen.getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Name", "Default", "env 0", "env 1", "env 2", "env 3"]);
-    rerender(<VariablesSettings environments={some(5)} canManage lands onStale={onStale} />);
+    rerender(<Shown environments={some(5)} />);
     expect(screen.queryByRole("columnheader")).not.toBeInTheDocument();
     expect(cells("limit")).toHaveLength(6);
   });
 
-  it("shows a member the values and nothing to change them with", async () => {
-    show({ canManage: false });
+  it("shows a member the values, nothing to change them with and who may; and says that to nobody whose role isn't known", async () => {
+    const { rerender } = show({ canManage: null });
     await screen.findByRole("table");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByText("Owners and admins change these.")).not.toBeInTheDocument();
+    rerender(<Shown canManage={false} />);
+    expect(screen.getByText("Owners and admins change these.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    rerender(<Shown canManage />);
+    expect(screen.queryByText("Owners and admins change these.")).not.toBeInTheDocument();
   });
 
   it("says there are none yet, and to a member who adds them", async () => {
@@ -93,7 +112,10 @@ describe("the list of variables", () => {
     const { rerender } = show();
     expect(await screen.findByText("No variables yet.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New variable" })).toBeInTheDocument();
-    rerender(<VariablesSettings environments={ENVIRONMENTS} canManage={false} lands onStale={onStale} />);
+    expect(screen.queryByText("Owners and admins change these.")).not.toBeInTheDocument();
+    rerender(<Shown canManage={null} />);
+    expect(screen.getByText("No variables yet.")).toBeInTheDocument();
+    rerender(<Shown canManage={false} />);
     expect(screen.getByText("No variables yet. An owner or admin adds them.")).toBeInTheDocument();
   });
 
@@ -228,7 +250,7 @@ describe("changing a variable", () => {
 
     const refusal = await screen.findByRole("alert");
     expect(refusal).toHaveTextContent(
-      "channel is in use by Order intake in staging, Refunds in staging. First make a version live there that doesn't use it.",
+      "channel is in use by Order intake in staging, Refunds in staging. First make a version live there that doesn't use it. Nothing was saved.",
     );
     expect(within(refusal).getAllByRole("link").map((link) => [link.getAttribute("href"), link.getAttribute("target")])).toEqual([
       ["/workflows/wf1/overview", "_blank"],
@@ -239,13 +261,40 @@ describe("changing a variable", () => {
     expect(onStale).not.toHaveBeenCalled();
   });
 
+  it("doesn't say nothing was saved when it can't know", async () => {
+    changeVariable.mockRejectedValue(new ApiError("Service unavailable", 503));
+    const user = await edit("channel");
+    await user.type(field("Default"), "s");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Service unavailable");
+  });
+
+  it("names the live Code steps that may read a value about to be removed, at the environment they run in", async () => {
+    listVariables.mockResolvedValue([{ ...channel, values: { prod: "#sales", stag: "" } }]);
+    listLiveCodeSteps.mockResolvedValue([codeStep("Sum", "prod"), codeStep("Total", "stag"), codeStep("Tax", "stag", "Billing")]);
+    const user = await edit("channel");
+    const lines = () => screen.queryAllByText(/^Code steps aren't checked/).map((line) => line.textContent);
+    expect(lines()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Remove the value for Default" }));
+    expect(lines()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Remove the value for production" }));
+    expect(lines()).toEqual(["Code steps aren't checked. One that reads it fails from then on. “Sum” in Order intake reads variables."]);
+    await user.click(screen.getByRole("button", { name: "Remove the value for staging" }));
+    expect(lines()[1]).toBe(
+      "Code steps aren't checked. One that reads it fails from then on. “Total” in Order intake and “Tax” in Billing read variables.",
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Set production to empty" }));
+    expect(lines()).toHaveLength(1);
+  });
+
   it("loads the list and the environments again when the variable is gone", async () => {
     changeVariable.mockRejectedValue(new ApiError("Variable not found", 404));
     const user = await edit("channel");
     listVariables.mockResolvedValue([limit]);
     await user.type(field("Default"), "s");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Variable not found");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Variable not found. Nothing was saved.");
     expect(onStale).toHaveBeenCalledOnce();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("rowheader", { name: /^channel/ })).not.toBeInTheDocument();
@@ -255,13 +304,13 @@ describe("changing a variable", () => {
   it("says who reads the values, and in your own workspace only that runs keep them", async () => {
     const user = await edit("channel");
     expect(screen.getByRole("dialog", { name: "channel" })).toHaveAccessibleDescription(
-      "Everyone in Acme can read these, and every run keeps a copy. For passwords and keys, use a connection.",
+      "Everyone in Acme can read these, and runs that use them keep a copy. For passwords and keys, use a connection.",
     );
     await user.keyboard("{Escape}");
     act(() => useOrgs.setState({ orgs: [{ id: "p1", name: "Nina", is_personal: true } as OrgSummary], activeOrgId: null }));
     await user.click(screen.getByRole("button", { name: "Edit channel" }));
     expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
-      "Every run keeps a copy of these. For passwords and keys, use a connection.",
+      "Runs that use these keep a copy. For passwords and keys, use a connection.",
     );
   });
 });
@@ -306,24 +355,42 @@ describe("adding a variable", () => {
     await user.type(field("Name"), "desk");
     await user.type(field("staging"), "the staging desk");
     await user.click(screen.getByRole("button", { name: "Add variable" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This workspace already has a variable named 'desk'");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This workspace already has a variable named 'desk'. Nothing was saved.");
     expect(field("Name")).toHaveValue("desk");
     expect(field("staging")).toHaveValue("the staging desk");
   });
 });
 
 describe("deleting a variable", () => {
-  it("asks once more, says the values are gone for good, and keeps what was typed on Cancel", async () => {
+  it("asks once more, says what becomes of the values, and keeps what was typed on Cancel", async () => {
     const user = await edit("channel");
     await user.type(field("Default"), "ing");
     await user.click(screen.getByRole("button", { name: "Delete" }));
     expect(screen.getByRole("dialog", { name: "Delete channel?" })).toHaveAccessibleDescription(
-      "Its values in every environment are gone for good.",
+      "Its values in every environment go too. Runs that used it keep their copy.",
     );
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(field("Default")).toHaveValue("#testing");
     expect(deleteVariable).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "names the live Code steps that may read it, each once",
+      () => listLiveCodeSteps.mockResolvedValue([codeStep("Sum", "prod"), codeStep("Sum", "stag")]),
+      " “Sum” in Order intake reads variables.",
+    ],
+    ["warns of them without their names when those can't be loaded", () => listLiveCodeSteps.mockRejectedValue(new Error("HTTP 500")), ""],
+  ])("%s, and deletes it all the same", async (_, given, named) => {
+    given();
+    const user = await edit("channel");
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+      new RegExp(`keep their copy\\.\\s*Code steps aren't checked\\. One that reads it fails from then on\\.${named}$`),
+    );
+    await user.click(screen.getByRole("button", { name: "Delete variable" }));
+    expect(deleteVariable).toHaveBeenCalledExactlyOnceWith("channel");
   });
 
   it("takes it off the list, also when somebody else deleted it first", async () => {

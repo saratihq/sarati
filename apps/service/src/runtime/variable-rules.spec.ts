@@ -22,6 +22,7 @@ describe('what a variable may be called and hold', () => {
     ['text', '👍'.repeat(MAX_VARIABLE_TEXT)],
     ['number', 0],
     ['number', -1.5],
+    ['number', Number.MAX_SAFE_INTEGER],
     ['boolean', false],
   ] as const)('takes a %s of %j', (type, value) => {
     expect(valueRefusal(type, value)).toBeNull();
@@ -34,6 +35,8 @@ describe('what a variable may be called and hold', () => {
     ['number', '5', 'must be a number'],
     ['number', NaN, 'must be a number'],
     ['number', Infinity, 'must be a number'],
+    ['number', 9_007_199_254_740_992, 'is too long to be kept exactly. Use a text for it'],
+    ['number', -1e21, 'is too long to be kept exactly. Use a text for it'],
     ['boolean', 'true', 'must be true or false'],
     ['boolean', 0, 'must be true or false'],
     ['text', 'x'.repeat(1_001), 'can have at most 1000 characters, and this one has 1001'],

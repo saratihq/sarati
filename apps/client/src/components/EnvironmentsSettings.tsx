@@ -6,12 +6,14 @@ import * as api from "@/api/client";
 import type { Connection } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { Environment, EnvironmentSlot } from "@/api/environments";
+import type { Variable } from "@/api/variables";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import ConnectAppButton from "@/components/ConnectAppButton";
 import { accountInWords, appDisplayName, connectionDetails, connectionHealth, connectionInSlot, connectionName } from "@/lib/connections";
 import { toast } from "@/lib/toast";
 import { useLandOn } from "@/lib/useLandOn";
+import { useVariableList } from "@/lib/useVariableList";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
@@ -47,7 +49,9 @@ interface PendingAssign {
 /** The workspace's environments with their accounts, and its variables under them; `lands` scrolls to the one of the two the address names. */
 export default function EnvironmentsSettings({ lands = true }: { lands?: boolean }) {
   // Members see the curation read-only, and so does anyone until the list says their role; this page has no other part that asks for it.
-  const canManage = useOrgs(actsAsOwner) === true;
+  const mayManage = useOrgs(actsAsOwner);
+  const canManage = mayManage === true;
+  const list = useVariableList();
   useEffect(() => void useOrgs.getState().fetchOrgs(), []);
   const [environments, setEnvironments] = useState<Environment[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -283,7 +287,7 @@ export default function EnvironmentsSettings({ lands = true }: { lands?: boolean
         title={confirmDelete ? `Delete ${confirmDelete.name}?` : ""}
         message={
           confirmDelete
-            ? whatDeletingStops(confirmDelete)
+            ? whatDeletingStops(confirmDelete) + valuesThatGo(confirmDelete, list.variables)
             : ""
         }
         confirmLabel="Delete environment"
@@ -313,7 +317,7 @@ export default function EnvironmentsSettings({ lands = true }: { lands?: boolean
         {pendingRename && <UrlChangeList changes={pendingRename.changes} />}
       </ConfirmDialog>
     </section>
-    {environments && <VariablesSettings environments={environments} canManage={canManage} lands={lands} onStale={() => void load()} />}
+    {environments && <VariablesSettings list={list} environments={environments} canManage={mayManage} lands={lands} onStale={() => void load()} />}
     </>
   );
 }
@@ -350,6 +354,13 @@ function whatDeletingStops({ name, pointer_count: workflows, trigger_count: trig
   const [workflow, trigger] = [workflows === 1 ? "workflow stops" : "workflows stop", triggers === 1 ? "trigger" : "triggers"];
   if (workflows === 0) return triggers === 0 ? `No workflow runs in ${name}.` : `${triggers} ${trigger} in ${name} will stop.`;
   return `${workflows} ${workflow} running in ${name}${triggers > 0 ? `, with ${triggers} ${trigger}` : ""}.`;
+}
+
+function valuesThatGo({ id }: Environment, variables: Variable[] | null): string {
+  if (variables === null) return " Its variable values go too.";
+  const count = variables.filter(({ values }) => values[id] !== undefined).length;
+  if (count === 0) return "";
+  return ` Its ${count} variable ${count === 1 ? "value goes" : "values go"} too.`;
 }
 
 const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);

@@ -19,7 +19,15 @@ vi.mock("@/api/environments", async (importOriginal) => ({
   getEnvironmentReadiness: vi.fn(),
 }));
 
-const READY = { version_id: "v-3", refusal: null, variables_missing: [] as envApi.MissingVariable[] } as envApi.EnvironmentReadiness;
+const READY: envApi.EnvironmentReadiness = {
+  environment: { id: "env-prod", name: "production" },
+  version_id: "v-3",
+  version_number: 3,
+  refusal: null,
+  accounts_missing: [],
+  variables_missing: [],
+  code_steps_with_variables: [],
+};
 type Published = Awaited<ReturnType<typeof api.publishWorkflow>>;
 
 function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {

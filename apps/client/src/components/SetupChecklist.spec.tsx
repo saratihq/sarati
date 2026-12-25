@@ -43,7 +43,9 @@ const readiness = (
   version_id: `v${version}`,
   version_number: version,
   refusal,
+  accounts_missing: [],
   variables_missing,
+  code_steps_with_variables: [],
 });
 const channel = { name: "channel", node_id: "post", node_name: "Post to Slack", exists: true };
 const refused = (gaps: { steps?: envApi.SlotGap[]; triggers?: envApi.SlotGap[] }): EnvironmentReadiness["refusal"] => ({

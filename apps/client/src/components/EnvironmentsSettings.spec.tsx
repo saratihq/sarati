@@ -83,14 +83,29 @@ describe("the variables under the environments", () => {
   });
 
   it("are read-only until the list says you act as an owner or admin", async () => {
-    vi.mocked(api.listOrgs).mockReturnValue(new Promise(() => undefined));
+    const answer = Promise.withResolvers<{ orgs: api.OrgSummary[] }>();
+    vi.mocked(api.listOrgs).mockReturnValue(answer.promise);
     vi.mocked(variablesApi.listVariables).mockResolvedValue([desk]);
     useOrgs.setState({ activeOrgId: "o1" });
     render(<EnvironmentsSettings />);
     await screen.findByRole("rowheader", { name: /^desk/ });
     expect(screen.queryByRole("button", { name: "New variable" })).not.toBeInTheDocument();
-    act(() => useOrgs.setState({ orgs: [{ id: "o1", name: "Acme", is_personal: false, role: "admin" } as api.OrgSummary] }));
+    expect(screen.queryByText("Owners and admins change these.")).not.toBeInTheDocument();
+    await act(async () => answer.resolve({ orgs: [{ id: "o1", name: "Acme", is_personal: false, role: "admin" } as api.OrgSummary] }));
     expect(screen.getByRole("button", { name: "New variable" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["how many go with it", () => Promise.resolve([desk, { ...desk, name: "room", values: { e1: "" } }, { ...desk, name: "wing", values: { e2: "x" } }]), " Its 2 variable values go too."],
+    ["the one that goes with it", () => Promise.resolve([desk]), " Its 1 variable value goes too."],
+    ["nothing of them where it has none", () => Promise.resolve([{ ...desk, values: {} }]), ""],
+    ["that they go when they couldn't be loaded", () => Promise.reject(new Error("HTTP 500")), " Its variable values go too."],
+  ])("are said to go with a deleted environment: %s", async (_, load, words) => {
+    listEnvironments.mockResolvedValue({ environments: [{ ...qa, pointer_count: 0, trigger_count: 0 }] });
+    vi.mocked(variablesApi.listVariables).mockImplementation(load);
+    render(<EnvironmentsSettings />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete qa" }));
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(`No workflow runs in qa.${words}`);
   });
 });
 

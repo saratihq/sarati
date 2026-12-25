@@ -1,12 +1,14 @@
 "use client";
 
-import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import { isGone } from "@/api/client";
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ApiError, isGone } from "@/api/client";
 import {
   changeVariable,
   createVariable,
   deleteVariable,
+  listLiveCodeSteps,
   usersOf,
+  type LiveCodeStep,
   type ValueChanges,
   type Variable,
   type VariableType,
@@ -16,6 +18,7 @@ import {
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RefusalNote } from "@/components/ui/refusal-note";
 import { SETTINGS_INPUT } from "@/components/ui/settings-section";
+import { takenFromCodeSteps } from "@/lib/codeSteps";
 import { DEFAULT_PLACE, readTyped, valueIn, VARIABLE_NAME, type ValuePlace } from "@/lib/variableValue";
 
 const TYPES: Array<{ value: VariableType; label: string }> = [
@@ -27,6 +30,7 @@ const TYPES: Array<{ value: VariableType; label: string }> = [
 const QUIET = { color: "var(--orchestr-ink-subtle)" } as const;
 const MUTED = { color: "var(--orchestr-ink-muted)" } as const;
 const DANGER = { color: "var(--orchestr-danger)" } as const;
+const WARNING = { color: "var(--orchestr-warning)" } as const;
 const LINK = "bg-transparent border-none p-0 cursor-pointer text-[11px] underline underline-offset-2";
 
 /** What was typed in each place, by the environment's id, Default's under ""; null where nothing is set. */
@@ -69,7 +73,21 @@ function Segments<T extends string>({
   );
 }
 
-function ValueField({
+function ValueField(props: Parameters<typeof ValueInput>[0] & { warning: string | null }) {
+  const { warning, ...input } = props;
+  return (
+    <div>
+      <ValueInput {...input} />
+      {warning && (
+        <p role="status" className="text-[11px] mt-1.5 mb-0 wrap-anywhere" style={WARNING}>
+          {warning}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ValueInput({
   place,
   type,
   typed,
@@ -172,6 +190,17 @@ function refusalOf(e: unknown, name: string): ReactNode {
   return e instanceof Error ? e.message : "Something went wrong. Try again.";
 }
 
+// One value refused refuses them all, so a refusal says that; any other failure may have saved them.
+function unsavedOf(e: unknown, name: string): ReactNode {
+  const why = refusalOf(e, name);
+  if (!(e instanceof ApiError) || e.status < 400 || e.status >= 500) return why;
+  return (
+    <>
+      {typeof why === "string" && !why.endsWith(".") ? `${why}.` : why} Nothing was saved.
+    </>
+  );
+}
+
 /** The values that differ from what `variable` had as the dialog opened: only these are sent, so two people changing two environments don't undo each other. */
 function changesOf(variable: Variable | null, places: ValuePlace[], values: Array<VariableValue | null>): ValueChanges {
   const changed = places
@@ -222,20 +251,41 @@ export default function VariableDialog({
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<ReactNode>(null);
   const [deleting, setDeleting] = useState(false);
+  const [codeSteps, setCodeSteps] = useState<LiveCodeStep[] | "failed">([]);
   const nameId = useId();
+
+  const adding = variable === null;
+  useEffect(() => {
+    if (adding) return;
+    let closed = false;
+    listLiveCodeSteps()
+      .catch(() => "failed" as const)
+      .then((steps) => {
+        if (!closed) setCodeSteps(steps);
+      });
+    return () => {
+      closed = true;
+    };
+  }, [adding]);
 
   const read = places.map((place) => readTyped(type, typed[keyOf(place)] ?? null));
   const values = read.flatMap((one) => ("value" in one ? [one.value] : []));
   const nameFits = VARIABLE_NAME.test(name);
   const ready = values.length === places.length && (variable !== null || nameFits);
 
-  const send = async (request: () => Promise<void>) => {
+  const warningOf = (place: ValuePlace, i: number): string | null => {
+    const now = read[i];
+    if (!variable || place.id === null || valueIn(variable, place) === null || !("value" in now) || now.value !== null) return null;
+    return takenFromCodeSteps(codeSteps === "failed" ? codeSteps : codeSteps.filter((step) => step.environment_id === place.id));
+  };
+
+  const send = async (request: () => Promise<void>, refused = refusalOf) => {
     setBusy(true);
     setRefusal(null);
     try {
       await request();
     } catch (e) {
-      setRefusal(refusalOf(e, name));
+      setRefusal(refused(e, name));
       setBusy(false);
       if (isGone(e)) onStale();
     }
@@ -245,7 +295,7 @@ export default function VariableDialog({
     if (!ready || busy) return;
     const changes = changesOf(variable, places, values);
     if (variable && Object.keys(changes).length === 0) onClose();
-    else void send(async () => onSaved(await (variable ? changeVariable(name, changes) : createVariable(name, type, changes))));
+    else void send(async () => onSaved(await (variable ? changeVariable(name, changes) : createVariable(name, type, changes))), unsavedOf);
   };
 
   const remove = () =>
@@ -266,12 +316,22 @@ export default function VariableDialog({
   };
 
   if (deleting) {
+    const unchecked = takenFromCodeSteps(codeSteps);
     return (
       <ConfirmDialog
         key="delete"
         open
         title={`Delete ${name}?`}
-        message="Its values in every environment are gone for good."
+        message={
+          <>
+            Its values in every environment go too. Runs that used it keep their copy.
+            {unchecked && (
+              <span className="block mt-2" style={WARNING}>
+                {unchecked}
+              </span>
+            )}
+          </>
+        }
         confirmLabel={busy ? "Deleting…" : "Delete variable"}
         destructive
         busy={busy}
@@ -293,7 +353,9 @@ export default function VariableDialog({
       title={variable ? name : "New variable"}
       message={
         <>
-          {workspace === null ? "Every run keeps a copy of these." : `Everyone in ${workspace} can read these, and every run keeps a copy.`}
+          {workspace === null
+            ? "Runs that use these keep a copy."
+            : `Everyone in ${workspace} can read these, and runs that use them keep a copy.`}
           {" For passwords and keys, use a "}
           <a href="/integrations" target="_blank" className="underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }}>
             connection
@@ -341,8 +403,8 @@ export default function VariableDialog({
                 className={`${SETTINGS_INPUT} font-mono`}
               />
               <p id={`${nameId}-rule`} className="text-[11px] mt-1.5 mb-0" style={QUIET}>
-                <span style={name !== "" && !nameFits ? DANGER : undefined}>Small letters, digits and _, a letter first.</span> The name and
-                type can&apos;t be changed later.
+                <span style={name !== "" && !nameFits ? DANGER : undefined}>Small letters, digits and _, a letter first.</span>{" "}
+                The name and type can&apos;t be changed later.
               </p>
             </div>
             <Segments label="Type" options={TYPES} value={type} onChange={setType} />
@@ -355,6 +417,7 @@ export default function VariableDialog({
             type={type}
             typed={typed[keyOf(place)] ?? null}
             autoFocus={variable !== null && i === 0}
+            warning={warningOf(place, i)}
             onChange={(next) => setTyped((all) => ({ ...all, [keyOf(place)]: next }))}
           />
         ))}

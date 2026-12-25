@@ -269,6 +269,10 @@ describe("a workspace's variables (e2e, isolated DB)", () => {
       [{ name: 'limit', type: 'date' }, 'type must be one of'],
       [{ name: 'limit', type: 'number', default_value: '5' }, 'The value for Default must be a number.'],
       ['{"name":"limit","type":"number","default_value":1e999}', 'The value for Default must be a number.'],
+      [
+        '{"name":"limit","type":"number","default_value":12345678901234567890}',
+        'The value for Default is too long to be kept exactly. Use a text for it.',
+      ],
       [{ name: 'channel', type: 'text', values }, 'The value for staging can have at most 1000 characters'],
     ];
     for (const [body, why] of refusals) {

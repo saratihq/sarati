@@ -23,8 +23,17 @@ export function accountProblemText(
   problems: readonly AccountProblem[],
   stops: string,
 ): string {
+  return `${accountProblemFact(place, problems, stops)} ${accountRemedy(place, problems)}`;
+}
+
+/** {@link accountProblemText} without who does what about it. */
+export function accountProblemFact(
+  place: EnvironmentPlace,
+  problems: readonly AccountProblem[],
+  stops: string,
+): string {
   const facts = problems.map((problem) => factOf(place, problem)).join('; ');
-  return `${capitalized(facts)}, so ${stops}. ${accountRemedy(place, problems)}`;
+  return `${capitalized(facts)}, so ${stops}.`;
 }
 
 /** What an environment refuses, as its message's `stops` begins: by name, or by a pronoun where the one problem has just named it. */

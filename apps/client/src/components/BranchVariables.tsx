@@ -5,6 +5,8 @@ import type { DiffResponse } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import { listVariables, type Variable } from "@/api/variables";
 import VariablesTable from "@/components/VariablesTable";
+import { codeStepsUnchecked } from "@/lib/codeSteps";
+import { onComeBack } from "@/lib/onComeBack";
 import { valueIn } from "@/lib/variableValue";
 
 const TITLE = "Variables this branch starts to use";
@@ -31,8 +33,8 @@ function whatIsMissing(names: string[], variables: Variable[], { environments, l
   ];
 }
 
-/** The variables a branch's steps read and its target's don't, with the values their workspace has: the names alone where those can't be read. */
-export default function BranchVariables({ added, place }: { added: NonNullable<DiffResponse["variables_added"]>; place: WorkflowPlace }) {
+/** The variables a branch starts to read, with the values their workspace has: the names alone where those can't be read. */
+function StartsToUse({ added, place }: { added: NonNullable<DiffResponse["variables_added"]>; place: WorkflowPlace }) {
   const { orgId, environments } = place;
   const [held, setHeld] = useState<Variable[] | "failed" | null>(null);
 
@@ -51,17 +53,17 @@ export default function BranchVariables({ added, place }: { added: NonNullable<D
         });
     };
     ask();
-    window.addEventListener("focus", ask);
+    const stop = onComeBack(ask);
     return () => {
       asked = -1;
-      window.removeEventListener("focus", ask);
+      stop();
     };
   }, [orgId]);
 
   const names = [...new Set(added.map(({ name }) => name))].sort();
   const variables = Array.isArray(held) && environments ? held.filter(({ name }) => names.includes(name)) : null;
   return (
-    <div className="mt-3">
+    <>
       <h4 className="text-[11px] font-semibold m-0 mb-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
         {TITLE}
       </h4>
@@ -83,6 +85,23 @@ export default function BranchVariables({ added, place }: { added: NonNullable<D
             {line}
           </p>
         ))}
+    </>
+  );
+}
+
+/** What a review says of variables under its changes: the ones the branch starts to use, and its Code steps that read some nobody can name. */
+export default function BranchVariables({ diff, place }: { diff: Pick<DiffResponse, "variables_added" | "code_steps_with_variables">; place: WorkflowPlace }) {
+  const { variables_added: added = [], code_steps_with_variables: codeSteps = [] } = diff;
+  const unchecked = codeStepsUnchecked(codeSteps);
+  if (added.length === 0 && !unchecked) return null;
+  return (
+    <div className="mt-3">
+      {added.length > 0 && <StartsToUse added={added} place={place} />}
+      {unchecked && (
+        <p className="text-[11px] mt-1.5 mb-0 wrap-anywhere" style={{ color: "var(--orchestr-warning)" }}>
+          {unchecked}
+        </p>
+      )}
     </div>
   );
 }

@@ -10,10 +10,13 @@ const HELD = `steps.${VARS_NAME}`;
 // Answers each variable by its name; JavaScript itself asks an object for the four that never throw. Short, as a plan is stored with it for every step.
 const TAKEN = `(h=>(delete ${HELD},new Proxy(Object.freeze(h),{get(h,n){if(typeof n=="string"&&!Object.hasOwn(h,n)&&!["then","toJSON","toString","valueOf"].includes(n))throw Error('This run has no value for the variable "'+n+'"');return h[n]}})))(${HELD}??{})`;
 
+/** Whether a Code step's text mentions `$vars`. */
+export const mentionsVars = (code: unknown): boolean => typeof code === 'string' && MENTIONED.test(code);
+
 /** Whether a Code step of `plan` mentions `$vars`. Which names it reads nobody can tell, so its run is given every one set. */
 export function codeMentionsVars(plan: DagPlan): boolean {
   return plan.nodes.some(
-    (node) => (node.kind === 'code' && MENTIONED.test(node.code)) || childPlans(node).some(codeMentionsVars),
+    (node) => (node.kind === 'code' && mentionsVars(node.code)) || childPlans(node).some(codeMentionsVars),
   );
 }
 
@@ -21,7 +24,7 @@ export function codeMentionsVars(plan: DagPlan): boolean {
 export function handVarsToCode(plan: DagPlan): void {
   for (const node of plan.nodes) {
     if (node.kind === 'code') {
-      const reads = MENTIONED.test(node.code);
+      const reads = mentionsVars(node.code);
       node.code = reads
         ? `return((${VARS_ROOT})=>${inside(node.code)})(${TAKEN});`
         : `delete ${HELD};return ${inside(node.code)};`;

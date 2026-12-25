@@ -73,7 +73,12 @@ const Output = z.object({
   variables_added: z
     .array(z.object({ name: z.string(), node_id: z.string(), node_name: z.string() }))
     .describe(
-      'Workspace variables, {{$vars.name}}, that the head reads and the base does not, once for each step that reads one. The head goes live only in an environment where each has a value.',
+      'Workspace variables, {{$vars.name}}, that the head reads and neither the base nor their common version does, once for each step that reads one. The head goes live only in an environment where each has a value.',
+    ),
+  code_steps_with_variables: z
+    .array(z.object({ node_id: z.string(), node_name: z.string() }))
+    .describe(
+      "The head's Code steps that mention $vars. Which variables one reads is not checked: it is in no other list, and the step fails where one it reads has no value.",
     ),
   /** Rename collapse is a display heuristic: it never feeds apply/merge, so never replay it as an edit. */
   renames_are_presentational: z.literal(true),

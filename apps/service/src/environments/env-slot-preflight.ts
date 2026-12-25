@@ -1,7 +1,12 @@
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import { appName } from '../connections/app-name';
-import { type AccountProblem, accountProblemText, whoStops } from '../connections/environment-account-texts';
+import {
+  type AccountProblem,
+  accountProblemFact,
+  accountProblemText,
+  whoStops,
+} from '../connections/environment-account-texts';
 import type { EnvironmentPlace } from '../connections/environment-place';
 import {
   planRunAs,
@@ -172,6 +177,27 @@ export async function envSlotGaps(
 /** The refusal a promote gives for these gaps, or null when there are none. */
 export function slotGapsRefusal({ place, steps, triggers }: EnvSlotGaps): DomainError | null {
   return place && slotRefusalError(place, steps, triggers);
+}
+
+/** One app an environment's account can't serve, for one reason; `why` says it in a sentence that names the steps. */
+export interface AccountGap {
+  app: string;
+  reason: SlotRefusalReason;
+  why: string;
+}
+
+/** These gaps one app and reason at a time, in the words and the order of {@link slotGapsRefusal}. */
+export function accountGapsOf({ place, steps, triggers }: EnvSlotGaps): AccountGap[] {
+  if (!place) return [];
+  return REASONS.flatMap((reason) => {
+    const refused = withReason([...triggers, ...steps], reason);
+    return appsOf(refused).map((app) => {
+      const its = refused.filter((step) => step.app === app);
+      const problems = [problemOf(reason, its)];
+      const who = whoStops(problems, its.map(quotedName));
+      return { app, reason, why: accountProblemFact(place, problems, `${who} can't run there`) };
+    });
+  });
 }
 
 /** Refuse to point an environment at a version it cannot run — an app trigger its slot can't serve, or a step its slots can't run. */

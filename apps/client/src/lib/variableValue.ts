@@ -39,7 +39,9 @@ export function readTyped(type: VariableType, typed: string | null): { value: Va
   if (text === "") return { value: null };
   const digits = digitsOf(text);
   if (digits === null) return { problem: "Not a number. Write it like 1500 or 0.5." };
+  if (/^[+-]?0\d/.test(text)) return { problem: "A number has no 0 in front. Use a text to keep it." };
   const value = Number(text);
-  if (digitsOf(String(value)) !== digits) return { problem: "Too long to be kept exactly. Use a text for it." };
+  const kept = digitsOf(String(value)) === digits && (!Number.isInteger(value) || Number.isSafeInteger(value));
+  if (!kept) return { problem: "Too long to be kept exactly. Use a text for it." };
   return { value };
 }
