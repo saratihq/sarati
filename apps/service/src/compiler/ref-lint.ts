@@ -71,31 +71,40 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
   return bindings;
 }
 
-/** Lint one IR document's data refs into human sentences; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here. */
+/** What is wrong with a data ref, as a human sentence, and the step it is in. */
+export interface RefWarning {
+  node_id: string;
+  message: string;
+}
+
+/** Lint one IR document's data refs; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here. */
 export function lintDataRefs(
   irDoc: Record<string, unknown>,
   accountRefsWarnedElsewhere: (node: LintNode) => boolean = () => false,
-): string[] {
+): RefWarning[] {
   const steps = valuesFilledIn(irDoc);
   const nodes = lintableNodes(irDoc, steps);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const loopBindings = collectLoopBindings(nodes);
   const leftAsText = varsLeftAsText(irDoc);
-  const warnings: string[] = [];
+  const warnings: RefWarning[] = [];
   const seen = new Set<string>();
   const isKnown = (root: string): boolean =>
     root === TRIGGER_NAME || root === VARS_ROOT || loopBindings.has(root) || byId.has(root);
 
   for (const node of nodes) {
-    if (!accountRefsWarnedElsewhere(node)) warnings.push(...lintAccountRefs(node));
+    const warn = (messages: string[]): void => {
+      warnings.push(...messages.map((message) => ({ node_id: node.id, message })));
+    };
+    if (!accountRefsWarnedElsewhere(node)) warn(lintAccountRefs(node));
     const asWritten = isTriggerNode(node)
       ? []
       : lintAsWritten(node, byId, (root) => root !== node.id && isKnown(root));
-    if (asWritten.length === 0) warnings.push(...lintVarsLeft(node, leftAsText.get(node.id)));
+    if (asWritten.length === 0) warn(lintVarsLeft(node, leftAsText.get(node.id)));
     // Trigger parameters configure the trigger; they are never resolved against the run scope.
     if (isTriggerNode(node)) continue;
 
-    warnings.push(...lintSpacing(node.name, node.filled, (root) => root !== node.id && isKnown(root)));
+    warn(lintSpacing(node.name, node.filled, (root) => root !== node.id && isKnown(root)));
     for (const { ref, root, isFallback } of rootsIn(node.filled)) {
       if (!root || root.startsWith('$') || root === TRIGGER_NAME) continue;
       // A root that can be no step's id is not our syntax, but for one behind a `??`.
@@ -120,11 +129,11 @@ export function lintDataRefs(
       }
       if (warning) {
         seen.add(dedupeKey);
-        warnings.push(warning);
+        warn([warning]);
       }
     }
 
-    warnings.push(...asWritten);
+    warn(asWritten);
   }
   return [...warnings, ...lintUnreadable(steps)];
 }
@@ -154,12 +163,12 @@ export function writtenIn(values: unknown, read = readingOf): Array<Reading & { 
 }
 
 /** The references whose `??` no run can read, where one fills them in. */
-function lintUnreadable(steps: ReturnType<typeof valuesFilledIn>): string[] {
+function lintUnreadable(steps: ReturnType<typeof valuesFilledIn>): RefWarning[] {
   return steps.flatMap(({ node, values }) => {
     const found = writtenIn(values).flatMap(({ content, unreadable }) =>
       unreadable ? [unreadableText(nameSaid(node.name || node.id), content, unreadable)] : [],
     );
-    return [...new Set(found)];
+    return [...new Set(found)].map((message) => ({ node_id: node.id, message }));
   });
 }
 

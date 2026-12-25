@@ -93,7 +93,9 @@ describe('the shared list of references: what saving warns about', () => {
   });
   for (const { says, text, warns } of cases.filter((row) => row.warns !== undefined)) {
     it(`${says}: ${text}`, () => {
-      expect(lintDataRefs({ nodes: [step('A', {}), step('F', {}), step('C', { text })] })).toEqual([warns]);
+      expect(lintDataRefs({ nodes: [step('A', {}), step('F', {}), step('C', { text })] })).toEqual([
+        { node_id: 'C', message: warns },
+      ]);
     });
   }
 });
