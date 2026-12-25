@@ -228,6 +228,7 @@ describe("AgentConsentPage: in a shared workspace", () => {
     await user.selectOptions(await where(), "Quiet Co");
     expect(screen.getByRole("status")).toHaveTextContent("An owner or admin of Quiet Co has turned agents off there, so none can be let in.");
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/sees its name/)).not.toBeInTheDocument();
     expect(approve()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
     await user.selectOptions(await where(), "Acme Studio");

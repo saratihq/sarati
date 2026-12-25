@@ -295,11 +295,13 @@ function Consent({
           {busy === "deny" ? "Denying…" : "Deny"}
         </Button>
       </div>
-      <p className="text-[11px] leading-4 text-center m-0 mt-4" style={MUTED}>
-        {shared
-          ? `Everyone in ${shared.name} sees its name and that it’s yours. You, an owner or an admin can revoke it.`
-          : "It acts as you in your personal workspace until you revoke it in Settings › Keys."}
-      </p>
+      {!shared?.agents_paused && (
+        <p className="text-[11px] leading-4 text-center m-0 mt-4" style={MUTED}>
+          {shared
+            ? `Everyone in ${shared.name} sees its name and that it’s yours. You, an owner or an admin can revoke it.`
+            : "It acts as you in your personal workspace until you revoke it in Settings › Keys."}
+        </p>
+      )}
       <ReverifyDialog
         open={reverifying}
         why={WHY_REVERIFY}
