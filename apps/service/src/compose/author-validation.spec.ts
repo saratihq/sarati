@@ -20,6 +20,7 @@ import {
   validateForSave,
   verdictSince,
   warnedOf,
+  warningsAtSteps,
   type AuthoringFacts,
 } from './author-validation';
 
@@ -628,6 +629,47 @@ describe('the one author-time gate', () => {
       ],
     });
     expect(validateAuthoredIr(post('{{$vars.channel}}'), FACTS).ref_warnings).toEqual([]);
+  });
+
+  it('says at its step what a save warns of, a broken reference too, and nothing of layout', () => {
+    const wire = (id: string, source: string, target: string): Record<string, unknown> => ({
+      id,
+      source_node_id: source,
+      target_node_id: target,
+      source_port: 0,
+      target_port: 0,
+      port_type: 'main',
+    });
+    const ir = doc({
+      nodes: [
+        node({ parameters: { texts: ['{{gone.x}} {{$vars.chanel}} {{$account.name}}'] }, position: null }),
+        node({ id: 'each', name: 'Each', node_type: 'orchestr:loop', parameters: { items: 'rows' } }),
+      ],
+      edges: [wire('e1', 'say', 'each')],
+    });
+    const { warnings, ref_warnings } = validateForSave(ir, FACTS);
+    expect(warnings.map(({ code }) => code)).toEqual(['loop_without_list', 'invalid_node_position']);
+    const at = warningsAtSteps(ir, FACTS);
+    expect(at.map(({ code, node_id }) => [code, node_id])).toEqual([
+      ['loop_without_list', 'each'],
+      ['broken_reference', 'say'],
+      ['broken_reference', 'say'],
+      ['broken_reference', 'say'],
+    ]);
+    expect(at.slice(1).map(({ message }) => message)).toEqual(ref_warnings);
+  });
+
+  it('cuts what it says at the steps as a save does, and says nothing of one too large to read', () => {
+    const uses = (count: number): Record<string, unknown> =>
+      doc({
+        nodes: Array.from({ length: count }, (_, i) =>
+          node({ id: `s${i}`, parameters: { texts: ['{{gone.x}}'] } }),
+        ),
+      });
+    const at = warningsAtSteps(uses(150), FACTS);
+    expect(at).toHaveLength(101);
+    expect(at.at(-1)).toEqual({ code: 'and_more', message: 'And 50 more.' });
+    expect(warningsAtSteps(uses(1_001), FACTS)).toEqual([]);
   });
 
   it('throws the first error as a 422 carrying its machine code, for the commit path', () => {
