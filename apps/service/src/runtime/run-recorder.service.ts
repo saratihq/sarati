@@ -210,6 +210,8 @@ export interface RunRecorder {
   stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
   /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
   stepContinued(scopedRunId: string, stepKey: string, handedOn: HandedOn): Promise<void>;
+  /** Has the Reply step `stepKey` answer for the run if none has yet: the step that does, or null when it can't be recorded. */
+  runAnswered(scopedRunId: string, stepKey: string): Promise<string | null>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
   /** Record a failed try of a step: how long until its next one, or its error where it has none left. */
@@ -534,6 +536,22 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     await this.write('stepContinued', scopedRunId, [
       `UPDATE runtime_run_steps SET continued = true, handed_on = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
       [scopedRunId, stepKey, cappedJson(fittingHandedOn(handedOn))],
+    ]);
+  }
+
+  async runAnswered(scopedRunId: string, stepKey: string): Promise<string | null> {
+    const updated = await this.write<[Array<{ answered_by: string }>, number]>('runAnswered', scopedRunId, [
+      `UPDATE runtime_runs SET answered_by = COALESCE(answered_by, $2) WHERE id = $1 RETURNING answered_by`,
+      [scopedRunId, stepKey],
+    ]);
+    return updated?.[0][0]?.answered_by ?? null;
+  }
+
+  /** A called run that runs again whole answers anew: its caller never had the earlier answer. */
+  async forgetAnswer(scopedRunId: string): Promise<void> {
+    await this.write('forgetAnswer', scopedRunId, [
+      `UPDATE runtime_runs SET answered_by = NULL WHERE id = $1 AND answered_by IS NOT NULL`,
+      [scopedRunId],
     ]);
   }
 

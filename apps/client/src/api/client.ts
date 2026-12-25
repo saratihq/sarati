@@ -3055,13 +3055,13 @@ export async function clearWebhookSecret(
 }
 
 // ─── Chat trigger intake (orchestr:chat) ───
-// Synchronous front door: POST a message, the run executes, the terminal node's output returns as `reply`.
+// Synchronous front door: POST a message, the run executes, and what it answers returns as `reply`.
 // The server mints a session id when the caller omits one; thread it across turns.
 
 export interface ChatTurnResponse {
   run_id: string;
   session_id: string;
-  /** The terminal node's output — shape is workflow-defined (e.g. an LLM node's `{ text }`). */
+  /** The run's answer — shape is workflow-defined (e.g. an LLM node's `{ text }`). */
   reply: unknown;
 }
 

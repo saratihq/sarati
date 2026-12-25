@@ -16,8 +16,12 @@ const DEFAULT_AWAIT_MS = 15_000;
 /** What a caller gets back: the workflow's answer, or a handle when it outlives the wait. */
 const Output = z.object({
   run_id: z.string(),
-  status: z.string(),
-  result: z.unknown().nullable().describe("The workflow's answer — its Respond node, or its last step."),
+  status: z
+    .string()
+    .describe(
+      '`completed`: the run is over. `answered`: `result` is its answer, and the run goes on with the steps after it; there is nothing to wait for. `running`: it has no answer yet.',
+    ),
+  result: z.unknown().nullable().describe("The workflow's answer: its Reply step's, or its last step's."),
   poll_with: z.string().optional(),
   note: z.string().optional(),
 });

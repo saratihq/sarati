@@ -105,6 +105,11 @@ export function failureSettingsOf(
   return isTrigger ? NO_FAILURE_SETTINGS : { catches: true, retries: true };
 }
 
+/** Whether an agent can use a step of this type as a tool (invariant #14): in lockstep with the compiler's tool-edge peel, so an invalid wire can't be drawn. */
+export function isToolEligibleTarget(nodeType: string): boolean {
+  return nodeType !== "orchestr:agent" && nodeType !== "orchestr:respond" && getNodeCategory(nodeType) === "action";
+}
+
 /** The two-port control nodes (IF then/else, Loop body/after) — one site, so renderer and edges agree. */
 export function hasTwoOutputPorts(nodeType: string): boolean {
   return nodeType === "orchestr:if" || nodeType === "orchestr:loop";
@@ -129,6 +134,7 @@ export function getNodeTypeLabel(nodeType: string): string {
   // "AI Agent", not the bare "Agent" the generic colon-split would yield.
   if (nodeType === "orchestr:agent") return "AI Agent";
   if (nodeType === "orchestr:wait_for_duration") return "Wait";
+  if (nodeType === "orchestr:respond") return "Reply";
   // Control nodes label the part after the colon, not the raw type.
   if (nodeType.startsWith("orchestr:")) {
     const control = nodeType.slice("orchestr:".length).replace(/[_-]+/g, " ").trim();

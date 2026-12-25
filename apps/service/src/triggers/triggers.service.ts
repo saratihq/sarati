@@ -69,10 +69,9 @@ import {
 } from '../providers/sdk-webhook.provider';
 import { AgentStepBus, channelKey } from '../runtime/agent-step-bus';
 import type { DagPlan } from '../runtime/dag-plan';
-import type { RunResult } from '../runtime/run-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import {
-  type AdmittedRun,
+  type AnsweringRun,
   type IrRunOptions,
   isRunExists,
   type RunDispatchOptions,
@@ -80,7 +79,7 @@ import {
 } from '../runs/runs.service';
 import { givenUpError } from '../runs/run-failure';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
-import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
+import { isContinuedFailure, visitorReply } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
   CHAT_RUN_TIMEOUT_MS,
@@ -124,7 +123,7 @@ export interface InboundChat {
 export interface ChatReply {
   runId: string;
   sessionId: string;
-  /** The terminal node's output (unknown shape) as a visitor may read it — see {@link visitorReply}. */
+  /** The run's answer (unknown shape) as a visitor may read it — see {@link visitorReply}. */
   reply: unknown;
 }
 
@@ -274,8 +273,8 @@ export class TriggersService implements OnModuleInit {
 
   /**
    * The SYNCHRONOUS chat intake: resolves the env pointer → PINNED
-   * version → its `orchestr:chat` node, AWAITS the run, and returns the terminal-node
-   * output as the reply. Auth is `none` — the unguessable URL is the capability.
+   * version → its `orchestr:chat` node, AWAITS the run's answer, and returns it as the
+   * reply: a Reply step's while the run goes on. Auth is `none` — the unguessable URL is the capability.
    */
   async fireWorkflowChat(
     workflowId: string,
@@ -306,8 +305,8 @@ export class TriggersService implements OnModuleInit {
     // The `finally` close is the single authoritative stream-end signal for the scoped
     // SSE channel — it must fire on every exit (success, error, and timeout alike).
     try {
-      const result = await runWithTimeout(
-        this.chatResult(ir, {
+      const reply = await runWithTimeout(
+        this.chatAnswer(ir, {
           externalUserId: wf.userId ?? '',
           runId,
           initialScope,
@@ -325,7 +324,6 @@ export class TriggersService implements OnModuleInit {
         runId,
       );
 
-      const reply = extractChatReply(ir, result);
       if (isContinuedFailure(reply)) throw chatRunFailed(runId);
       return { runId, sessionId, reply: visitorReply(reply) };
     } finally {
@@ -334,17 +332,18 @@ export class TriggersService implements OnModuleInit {
   }
 
   // A visitor is told that a run failed, never why: the reason names steps and what they held (ADR 148).
-  private async chatResult(ir: WorkflowIR, opts: IrRunOptions & { runId: string }): Promise<RunResult> {
-    let run: AdmittedRun;
+  private async chatAnswer(ir: WorkflowIR, opts: IrRunOptions & { runId: string }): Promise<unknown> {
+    let run: AnsweringRun;
     try {
-      run = await this.runs.startIr(ir, opts);
+      run = await this.runs.startAnswering(ir, opts);
     } catch (err) {
       const theVisitorsOwn = isDataRefusal(err) || isWorkspaceRunLimit(err);
       throw err instanceof DomainError && !theVisitorsOwn ? chatRunFailed(opts.runId) : err;
     }
-    return run.outcome().catch(() => {
+    const { answer } = await run.answer().catch(() => {
       throw chatRunFailed(opts.runId);
     });
+    return answer;
   }
 
   /**

@@ -65,6 +65,7 @@ import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } 
 import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
+import { RunAnswers } from './run-answers';
 import { StepWarnings } from './step-warnings';
 import { HeldData, heldIn } from './held-data';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
@@ -177,7 +178,11 @@ export interface RunContext {
   held: RunDataTotal;
   /** What the run tree's called runs hold together, handed on to each. */
   calledRunsData: CalledRunsData;
+  /** The key of the Reply step that answered for this run; null until one has. A called run has its own. */
+  answeredBy: string | null;
 }
+
+const ALREADY_ANSWERED = 'This run had already answered, so nobody gets this reply.';
 
 // Take one call from an in-memory budget, or none once it is spent.
 function spendInMemory(budget: { remaining: number }): boolean {
@@ -261,7 +266,7 @@ interface StepTries {
   failed(tries: number, then: AfterFailedTry): Promise<void>;
 }
 
-/** The per-node failure-policy fields shared by every leaf (action, code, agent, call-workflow). */
+/** The per-node failure-policy fields shared by every leaf (action, code, agent, call-workflow, reply). */
 interface LeafPolicy {
   id: string;
   onError?: 'continue';
@@ -278,6 +283,14 @@ const OPEN_TOOL_SCHEMA: JsonSchema = { type: 'object', properties: {} };
 function firstNonEmpty(...values: (string | undefined)[]): string | undefined {
   for (const value of values) if (value !== undefined && value.trim() !== '') return value;
   return undefined;
+}
+
+/** The reply fields the executor needs — the subset `DagReplyNode` carries. */
+export interface ExecutableReply {
+  id: string;
+  name?: string;
+  answer: unknown;
+  onError?: 'continue';
 }
 
 /** Durable-delay fields shared by `DelayNode` / `DagDelayNode`. */
@@ -344,6 +357,8 @@ export abstract class BasePlanInterpreter {
   protected subWorkflowRunner?: SubWorkflowRunner;
   /** Declared contract for a sub-workflow tool; setter-injected for the same cycle. */
   protected agentWorkflowCatalog?: AgentWorkflowCatalog;
+  /** Who waits for the answer of a run this interpreter runs. */
+  readonly answers = new RunAnswers();
 
   constructor(
     provider: ManagedIntegrationProvider,
@@ -430,6 +445,7 @@ export abstract class BasePlanInterpreter {
       loopRounds: { used: 0 },
       held: new RunDataTotal(this.stepOutputMaxBytes, opts.initialScope, opts.calledRunsData),
       calledRunsData: opts.calledRunsData ?? { bytes: 0, cost: 0 },
+      answeredBy: null,
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
     this.logger.log(
@@ -636,9 +652,10 @@ export abstract class BasePlanInterpreter {
     scope: Record<string, unknown>,
     path: string,
     ctx: RunContext,
-    kind: 'action' | 'code' | 'agent' | 'callWorkflow',
+    kind: 'action' | 'code' | 'agent' | 'callWorkflow' | 'reply',
     onFailure: FailureRoute | null,
     run: (stepKey: string) => Promise<unknown>,
+    completed?: (stepKey: string, output: unknown) => Promise<void>,
   ): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(scope, node.id)) {
       throw new Error(ctx.whyTaken(node.id) ?? `Duplicate node id "${node.id}" in plan ${ctx.planId}`);
@@ -657,6 +674,7 @@ export abstract class BasePlanInterpreter {
         isPinned,
       );
       scope[node.id] = output;
+      if (!isPinned) await completed?.(stepKey, output);
       this.traced(ctx, stepKey, node.id, output);
     } catch (err) {
       // A fatal error, a cancel among them, unwinds the run: no error lane or continue-on-fail may absorb it.
@@ -678,6 +696,34 @@ export abstract class BasePlanInterpreter {
       await onFailure?.take();
       if (onFailure?.endsRun) throw new ErrorLaneHalt();
     }
+  }
+
+  /** Execute ONE Reply leaf: the first of a run to be recorded answers for it; a later one answers nobody. */
+  protected async executeReply(
+    node: ExecutableReply,
+    scope: Record<string, unknown>,
+    path: string,
+    ctx: RunContext,
+  ): Promise<void> {
+    const fill = async (stepKey: string): Promise<unknown> => {
+      const unresolved = new Set<string>();
+      const input = this.filled({ answer: node.answer }, scope, unresolved, ctx.failures(node));
+      await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
+      return this.inStep(ctx, stepKey, () => Promise.resolve(input().props.answer ?? null));
+    };
+    // Only once the step is over: one that fails, its run's data grown too large, is no answer.
+    await this.executeLeaf(node, scope, path, ctx, 'reply', null, fill, async (stepKey, value) => {
+      if ((await this.answeredBy(ctx, stepKey)) === stepKey) this.answers.give(ctx.runId, { value });
+      else await this.warn(ctx, stepKey, [ALREADY_ANSWERED]);
+    });
+  }
+
+  // The step that answers for the run: `stepKey` if none has yet. The run's row settles it, so a replay reads the same.
+  private async answeredBy(ctx: RunContext, stepKey: string): Promise<string> {
+    if (ctx.answeredBy !== null) return ctx.answeredBy;
+    const recorded = await ctx.record?.recorder.runAnswered(ctx.record.runId, stepKey);
+    ctx.answeredBy ??= recorded ?? stepKey;
+    return ctx.answeredBy;
   }
 
   /** Durable delay leaf (produces no scope output) — identical across interpreters. */
@@ -1213,7 +1259,8 @@ export abstract class BasePlanInterpreter {
    */
   private publishAgentStep(ctx: RunContext, step: AgentStep): void {
     const channelKey = ctx.chatChannelKey;
-    if (!channelKey || !this.agentStepSink) return;
+    // Once the chat has its answer, the session's channel is its next message's.
+    if (!channelKey || !this.agentStepSink || ctx.answeredBy !== null) return;
     try {
       const [input, output] = [headWhenLarge(step.input), headWhenLarge(step.output)];
       this.agentStepSink.publish(channelKey, { ...step, input, output });

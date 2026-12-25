@@ -152,6 +152,10 @@ an hour. The call waits 15 seconds for an answer; a longer run returns a run id,
 run takes `workflow:read` — a key without it is told so instead of being pointed at a tool it
 cannot see.
 
+The `status` says what came back: `completed` when the run is over, `running` when there is no answer yet, and
+`answered` when a [Reply step](/build/steps/#with-a-reply-step) has given the `result` and the run goes on. Then there
+is nothing to wait for. `POST /api/workflows/<id>/invoke` says the same.
+
 A key holding only `workflow:invoke` can run those automations and see nothing of how they are
 built. When one fails, it gets the error and the run's id, and an AI Agent's answer comes without the
 tool calls it made. The steps are for a key that also holds `workflow:read`. The same goes for `POST /api/workflows/<id>/invoke`.

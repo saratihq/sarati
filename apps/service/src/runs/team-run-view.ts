@@ -4,6 +4,7 @@ import { rawQuery } from '../database/raw-query';
 import type { RuntimeRunEntity } from '../database/entities/runtime-run.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import type { WorkflowIR } from '../ir/models';
+import type { Answer } from '../runtime/run-answers';
 import type { TraceEntry } from '../runtime/run-plan';
 import { stepNameIn, truncatedValueOf } from '../runtime/run-recorder.service';
 import { extractChatReply, visitorReply } from '../runtime/terminal-output';
@@ -12,7 +13,7 @@ import { type FailedStep, failedNodeIdSql, NOT_RESUMED_STEP_ERROR, toldRunError 
 
 /** What stands in for the steps and links of a run a key or agent of a team workspace is not shown whole. */
 export interface TeamRunTold {
-  /** What the workflow answered, on a finished real run this key may read the answer of. */
+  /** What the workflow answered, on a real run this key may read the answer of: one that finished, or whose Reply step has run. */
   answer?: unknown;
   failed_node_id: string | null;
   /** What was left out, and why. */
@@ -28,7 +29,7 @@ const outlineOnly = (dryRun: boolean): string =>
   `In a team workspace only the key or agent that started this run${dryRun ? ', or one with "connection:use",' : ''} sees more than how it ended.`;
 
 /** The run a team key asks about, as its row has it. */
-type Asked = Pick<RuntimeRunEntity, 'id' | 'dryRun' | 'startedById' | 'workflowVersionId'>;
+type Asked = Pick<RuntimeRunEntity, 'id' | 'dryRun' | 'startedById' | 'workflowVersionId' | 'answeredBy'>;
 
 /** Whether `reach` is shown more of the run than how it ended: it started it, or may use the accounts a dry run read from. */
 function seesInside(reach: TeamKeyReach, run: Pick<Asked, 'dryRun' | 'startedById'>): boolean {
@@ -53,10 +54,7 @@ export async function toldInstead(
   ended: { status: string; outputs?: Record<string, unknown>; error?: string | null },
 ): Promise<{ told: TeamRunTold; error: string | undefined }> {
   const failure = (await failuresOf(em, [run.id])).get(run.id);
-  const reply =
-    seesInside(reach, run) && ended.status === 'completed'
-      ? await replyOf(em, run, ended.outputs ?? {})
-      : undefined;
+  const reply = seesInside(reach, run) ? await replyOf(em, run, ended) : undefined;
   // The start of a cut one is raw text, where what a step returned can't be told from the answer.
   const cut = truncatedValueOf(reply) !== null;
   return {
@@ -110,7 +108,15 @@ async function failuresOf(
 }
 
 // By the one rule a caller waiting for the answer is given it, its trace read back from when each step ended.
-async function replyOf(em: EntityManager, run: Asked, outputs: Record<string, unknown>): Promise<unknown> {
+async function replyOf(
+  em: EntityManager,
+  run: Asked,
+  ended: { status: string; outputs?: Record<string, unknown> },
+): Promise<unknown> {
+  // An answer that was given stands, however the run goes on or ends.
+  const given = await givenBy(em, run);
+  if (given) return given.value;
+  if (ended.status !== 'completed') return undefined;
   const version = run.workflowVersionId
     ? await em.findOne(WorkflowVersionEntity, { where: { id: run.workflowVersionId } })
     : null;
@@ -122,5 +128,15 @@ async function replyOf(em: EntityManager, run: Asked, outputs: Record<string, un
     [run.id],
   );
   const ir = version.workflowIr as unknown as WorkflowIR;
-  return extractChatReply(ir, { planId: '', outputs, trace });
+  return extractChatReply(ir, { planId: '', outputs: ended.outputs ?? {}, trace }, null);
+}
+
+async function givenBy(em: EntityManager, run: Asked): Promise<Answer | null> {
+  if (run.answeredBy === null) return null;
+  const [step] = await rawQuery<Answer>(
+    em,
+    `SELECT output AS value FROM runtime_run_steps WHERE run_id = $1 AND step_key = $2`,
+    [run.id, run.answeredBy],
+  );
+  return step ?? null;
 }

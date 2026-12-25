@@ -1,4 +1,4 @@
-import { isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
+import { isReplyNode, isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
@@ -18,6 +18,7 @@ import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import {
   type DagDelayNode,
+  type DagNode,
   type DagPlan,
   type DagWaitForEventNode,
   failureOf,
@@ -28,8 +29,9 @@ import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { usesText } from '../runtime/reference-grammar';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
+import { ReplyWays, repliesInLoops, type Turn } from '../runtime/reply-ways';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
-import { contractOfDocument } from '../runtime/workflow-tool-contract';
+import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
   CHAT_RUN_TIMEOUT_MS,
   INCOMING_CHAT_PUBLIC,
@@ -84,7 +86,8 @@ export function hasTools(node: { node_type: string }): boolean {
 
 /** Can a `port_type:'tool'` edge bind this target as an agent tool (invariant #14)? */
 export function isToolEligibleTarget(node: CategorizableNode): boolean {
-  return node.node_type !== 'orchestr:agent' && getNodeCategory(node.node_type, node.metadata) === 'action';
+  if (node.node_type === 'orchestr:agent' || isReplyNode(node)) return false;
+  return getNodeCategory(node.node_type, node.metadata) === 'action';
 }
 
 /** One thing wrong with a document, named precisely enough for a caller to fix it. */
@@ -430,14 +433,14 @@ function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): Validati
     nodes.filter((node) => loops.has(node.id)),
     'chat_ends_in_loop',
     (name) =>
-      `This chat ends in the loop "${name}", so visitors read a raw list. Connect a step to the loop's "after" output that writes the reply.`,
+      `This chat ends in the loop "${name}", so visitors read a raw list. Connect a Reply step to the loop's "after" output and write the answer there.`,
   );
 }
 
 /** Two last steps of a chat, or of a workflow others call, that both run: which one answers is then a matter of time. */
 function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
-  if (!chat && !contractOfDocument(ir, 'workflow')) return [];
+  if ((!chat && !contractOfDocument(ir, 'workflow')) || nodes.some(isReplyNode)) return [];
   const [first, second] = (lastStepsRunTogether(plan) ?? []).map((id) => nodes.find((n) => n.id === id));
   if (!first || !second) return [];
   const what = chat ? 'chat' : 'workflow';
@@ -445,13 +448,18 @@ function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
     [first],
     'two_last_steps',
     (name) =>
-      `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. Lead both into one step that ${chat ? 'writes the reply' : 'returns the answer'}.`,
+      `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. To always give the same answer, add a Reply step.`,
   ).map((warning) => [warning, second.id]);
 }
 
 /** The Wait or decision a chat's visitor gets no reply after: the intake stops waiting for a run that takes this long. */
 function repliesTooLate(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
+  if (nodes.some(isReplyNode)) return waitsBeforeReply(plan, nodes);
+  return tooLateAt(plan, nodes, 'a chat replies when its whole run is over, and stops waiting');
+}
+
+function tooLateAt(plan: DagPlan, nodes: DocNode[], because: string): ValidationError[] {
   const surely = waitPast(CHAT_RUN_TIMEOUT_MS, plan, false);
   const wait = surely ?? waitPast(CHAT_RUN_TIMEOUT_MS, plan, true);
   if (!wait) return [];
@@ -465,8 +473,118 @@ function repliesTooLate(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
     nodes.filter((node) => node.id === wait.id),
     'chat_waits_too_long',
     (name) =>
-      `When this chat reaches "${name}", visitors get ${gets}: a chat replies when its whole run is over, and stops waiting after ${CHAT_RUN_TIMEOUT_MS / 1000} seconds.${addsUp ? ` The ${before} before it count too.` : ''} The run goes on.`,
+      `When this chat reaches "${name}", visitors get ${gets}: ${because} after ${CHAT_RUN_TIMEOUT_MS / 1000} seconds.${addsUp ? ` The ${before} before it count too.` : ''} The run goes on.`,
   );
+}
+
+// What comes after the reply holds nobody up, nor does what comes before one that another has always answered ahead of.
+function waitsBeforeReply(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const ways = new ReplyWays(plan);
+  const heldUp = ways.replies.map(({ id }) => {
+    const before = ways.before(id);
+    const steps = plan.nodes.filter((node) => before.has(node.id));
+    const name = nodes.find((node) => node.id === id)?.name ?? id;
+    const because = `"${name}" comes after it, and a chat stops waiting`;
+    return { id, warnings: tooLateAt({ ...plan, nodes: steps }, nodes, because) };
+  });
+  const inTime = heldUp.filter(({ warnings }) => warnings.length === 0);
+  const [late] = heldUp.filter(
+    ({ id, warnings }) => warnings.length > 0 && !inTime.some((other) => ways.bringsAlong(id, other.id)),
+  );
+  return late?.warnings ?? [];
+}
+
+/** What a Reply step does otherwise than whoever drew it may think, each about the other step or the turn it names. */
+function repliesAstray(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+  const replies = nodes.filter(isReplyNode);
+  if (replies.length === 0) return [];
+  const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
+  const called = nodes.some((node) => node.node_type === AGENT_TOOL_PUBLIC);
+  if (!chat && !called) return nobodyHears(replies, nodes);
+  const ways = new ReplyWays(plan);
+  return [
+    ...secondReply(ways, nodes),
+    ...repliesInRounds(plan, nodes),
+    ...wayWithoutReply(ways, nodes, chat),
+    ...(contractOfDocument(ir, 'workflow') ? waitsAfterReply(plan, ways, nodes) : []),
+  ];
+}
+
+function nobodyHears(replies: DocNode[], nodes: DocNode[]): Told[] {
+  const hook = nodes.some((node) => node.node_type === 'orchestr:webhook');
+  const why = hook
+    ? 'a webhook is answered at once, before the run begins'
+    : 'only a chat, an agent, an API call or another workflow waits for an answer';
+  return warnAt(
+    replies,
+    'reply_unheard',
+    (name) => `Nobody hears "${name}": ${why}. The run goes on as if the step weren't there.`,
+  ).map((warning) => [warning, null]);
+}
+
+function secondReply(ways: ReplyWays, nodes: DocNode[]): Told[] {
+  const pair = ways.runTogether();
+  if (!pair) return [];
+  const first = nodes.find(({ id }) => id === pair.first)?.name ?? pair.first;
+  return warnAt(
+    nodes.filter(({ id }) => id === pair.second),
+    'two_replies',
+    (name) =>
+      pair.follows
+        ? `"${name}" comes after "${first}", which has answered by then, so nobody gets what "${name}" says. Remove one of them.`
+        : `"${first}" and "${name}" both run, and the one that is ready first answers. Nobody gets what the other says. Keep one, or put them on different ways of an If.`,
+  ).map((warning) => [warning, pair.first]);
+}
+
+function repliesInRounds(plan: DagPlan, nodes: DocNode[]): Told[] {
+  return repliesInLoops(plan).flatMap(({ reply, loop }) => {
+    const around = nodes.find(({ id }) => id === loop)?.name ?? loop;
+    return warnAt(
+      nodes.filter(({ id }) => id === reply),
+      'reply_in_loop',
+      (name) =>
+        `"${name}" is inside the loop "${around}", so the first round to get there answers, and nobody gets what the others say. Put it after the loop.`,
+    ).map((warning): Told => [warning, loop]);
+  });
+}
+
+function wayWithoutReply(ways: ReplyWays, nodes: DocNode[], chat: boolean): Told[] {
+  const without = ways.wayWithout();
+  if (!without) return [];
+  const { turn } = without;
+  const gets = chat ? 'visitors get an empty reply' : 'whoever calls this workflow gets an empty answer';
+  const at = turn ? nodes.filter(({ id }) => id === turn.step) : nodes.filter(isReplyNode).slice(0, 1);
+  return warnAt(at, 'way_without_reply', (name) =>
+    turn
+      ? `This way has no answer: when "${name}" ${turnSaid(turn, nodes)}, the run comes to no Reply step, and ${gets}. Add one on that way.`
+      : `A run can end without coming to "${name}" or any other Reply step. Then ${gets}. Add one on the way it takes.`,
+  ).map((warning) => [warning, turn?.took ?? null]);
+}
+
+function turnSaid({ step, took }: Turn, nodes: DocNode[]): string {
+  if (took === 'failed') return 'fails';
+  if (took === 'went on') return "doesn't fail";
+  const node = nodes.find(({ id }) => id === step);
+  if (node?.node_type !== 'orchestr:switch') return took === 0 ? 'holds' : "doesn't hold";
+  const cases = Array.isArray(node.parameters.cases) ? node.parameters.cases.length : 0;
+  return took < cases ? `takes case ${took + 1}` : 'takes none of its cases';
+}
+
+/** The first Wait after a workflow's Reply step: another workflow that calls it goes on only once the run is over. */
+function waitsAfterReply(plan: DagPlan, ways: ReplyWays, nodes: DocNode[]): Told[] {
+  for (const { id } of plan.nodes.filter(holdsWait)) {
+    const before = ways.before(id);
+    const reply = ways.replies.find((step) => before.has(step.id));
+    if (!reply) continue;
+    const answered = nodes.find((node) => node.id === reply.id)?.name ?? reply.id;
+    return warnAt(
+      nodes.filter((node) => node.id === id),
+      'reply_then_waits',
+      (name) =>
+        `"${name}" waits after "${answered}" has answered. An agent or an API call has the answer by then, but another workflow that calls this one goes on only once this run is over.`,
+    ).map((warning) => [warning, reply.id]);
+  }
+  return [];
 }
 
 /**
@@ -497,6 +615,11 @@ function waitPast(limitMs: number, plan: DagPlan, decisions: boolean, start = 0)
   }
   return null;
 }
+
+const holdsWait = (node: DagNode): boolean =>
+  node.kind === 'delay' ||
+  node.kind === 'waitForEvent' ||
+  childPlans(node).some((child) => child.nodes.some(holdsWait));
 
 type WaitNode = DagDelayNode | DagWaitForEventNode;
 
@@ -1140,6 +1263,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
           ...wiresIntoInnerLoops(ir, plan, nodes),
           ...notGiven,
           ...racingAnswers(ir, plan, nodes),
+          ...repliesAstray(ir, plan, nodes),
         ]
       : [],
   );

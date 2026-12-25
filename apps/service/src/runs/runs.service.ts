@@ -83,7 +83,9 @@ import { takesVariables, withoutVariables, withVariables } from '../runtime/run-
 import type { RunMeter } from '../runtime/run-meter';
 import type { SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
-import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
+import type { Answer } from '../runtime/run-answers';
+import type { RunHandle, RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
+import { extractChatReply } from '../runtime/terminal-output';
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
@@ -389,6 +391,20 @@ export interface AdmittedRun {
   runId: string;
   /** Asked `forHandle` by a caller who takes a handle instead once the service stops. */
   outcome: (forHandle?: boolean) => Promise<RunResult>;
+}
+
+/** What a run answered, by {@link extractChatReply}; `ended` false when its Reply step did while the run goes on. */
+export interface RunAnswer {
+  run_id: string;
+  answer: unknown;
+  ended: boolean;
+}
+
+/** A run whose caller waits for its answer. */
+export interface AnsweringRun {
+  runId: string;
+  /** Settles as its Reply step has answered, else as the run ends; asked once, `forHandle` as `outcome` is. */
+  answer: (forHandle?: boolean) => Promise<RunAnswer>;
 }
 
 function placeOf(meta: Pick<RunStartMeta, 'orgId' | 'environment' | 'environmentId'>): ValuePlace {
@@ -1046,7 +1062,7 @@ export class RunsService implements OnApplicationShutdown {
       /** The variables the caller holds, and the workspace of the CHILD's workflow, which has the ones it lacks. */
       variables: { callers: Record<string, VariableValue>; orgId: string | null };
     },
-  ): Promise<RunResult> {
+  ): Promise<{ result: RunResult; given: Answer | null }> {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
     const { callers, orgId } = opts.variables;
     const variables = await this.calledRunVariables(plan, callers, placeOf({ ...opts, orgId }), {
@@ -1056,6 +1072,7 @@ export class RunsService implements OnApplicationShutdown {
     // A called run runs again whole after its caller's step is cut off: its earlier attempt's charges go first.
     if (opts.budgetCharged) await this.recorder?.forgetSubWorkflowCharges(opts.subWorkflowRoot, scoped);
     const calledAgain = await this.recorder?.begunEarlier(scoped);
+    if (calledAgain) await this.recorder?.forgetAnswer(scoped);
     await this.recorder?.runStarted(scoped, opts.runId, opts.externalUserId, plan, {
       workflowId: opts.workflowId,
       workflowVersionId: opts.workflowVersionId,
@@ -1107,8 +1124,15 @@ export class RunsService implements OnApplicationShutdown {
         this.waiters.delete(scoped);
       }
     };
-    // Part of its caller's step: an in-process caller's cancel reaches it here, and a durable caller's as `endRun` ends it.
-    return caller ? caller.nest(run) : callInStep(run);
+    let given: Answer | null = null;
+    const stop = this.interpreter.answers.listen(scoped, (answer) => (given = answer));
+    try {
+      // Part of its caller's step: an in-process caller's cancel reaches it here, and a durable caller's as `endRun` ends it.
+      const result = await (caller ? caller.nest(run) : callInStep(run));
+      return { result, given };
+    } finally {
+      stop();
+    }
   }
 
   // Read under the root's lock once the called run is registered: an end that commits first is seen here, and one after it reaches the run as `endRun` ends the tree.
@@ -1144,6 +1168,40 @@ export class RunsService implements OnApplicationShutdown {
     return this.admit(plan, dispatch);
   }
 
+  /** {@link startIr} for a caller who waits for the run's answer only: what the run does after it is its own affair. */
+  async startAnswering(ir: WorkflowIR, opts: IrRunOptions): Promise<AnsweringRun> {
+    const { plan, dispatch, runId } = await this.compileIr(ir, opts);
+    let stop = (): void => undefined;
+    // Listening from before the run starts, which may answer before its start is over.
+    const given = new Promise<RunAnswer>((resolve) => {
+      const scoped = this.scopedRunId(dispatch.externalUserId, runId);
+      stop = this.interpreter.answers.listen(scoped, (answer) =>
+        resolve({ run_id: runId, answer: answer.value, ended: false }),
+      );
+    });
+    let run: AdmittedRun;
+    try {
+      run = await this.admit(plan, dispatch);
+    } catch (err) {
+      stop();
+      throw err;
+    }
+    const atItsEnd = async (forHandle?: boolean): Promise<RunAnswer> => {
+      const result = await run.outcome(forHandle);
+      return { run_id: runId, answer: extractChatReply(ir, result, null), ended: true };
+    };
+    return { runId, answer: (forHandle) => Promise.race([given, atItsEnd(forHandle)]).finally(stop) };
+  }
+
+  /** The answer of a WorkflowIR's run with a BOUNDED wait, as {@link runFromIrBounded} waits for its result. */
+  async answerFromIrBounded(
+    ir: WorkflowIR,
+    opts: IrRunOptions & { awaitMs: number },
+  ): Promise<RunAnswer | RunHandle> {
+    const { runId, answer } = await this.startAnswering(ir, opts);
+    return this.settleWithin(answer(true), runId, opts.awaitMs);
+  }
+
   /** {@link startIr} for WorkflowIRs that start together or not at all; each entry is its run, or why it could not compile or start, and the rest still run. */
   async startIrTogether(
     entries: ReadonlyArray<{ ir: WorkflowIR; opts: IrRunOptions }>,
@@ -1163,12 +1221,12 @@ export class RunsService implements OnApplicationShutdown {
   private async compileIr(
     ir: WorkflowIR,
     opts: IrRunOptions,
-  ): Promise<{ plan: DagPlan; dispatch: RunDispatchOptions }> {
+  ): Promise<{ plan: DagPlan; dispatch: RunDispatchOptions; runId: string }> {
     if (opts.workflowId) await this.runnableWorkflow(opts.workflowId, opts.activeOrgId ?? null);
     const runId = opts.runId ?? randomUUID();
     const plan = await this.compile({ ir }, opts, runId);
     assertPinnedWhole(ir, opts.pins ?? {});
-    return { plan, dispatch: { ...opts, runId, orgId: opts.orgId ?? opts.activeOrgId ?? null } };
+    return { plan, runId, dispatch: { ...opts, runId, orgId: opts.orgId ?? opts.activeOrgId ?? null } };
   }
 
   private async assertAuthored(source: PlanSource, opts: IrRunOptions): Promise<void> {
@@ -1253,11 +1311,11 @@ export class RunsService implements OnApplicationShutdown {
   }
 
   // Past `awaitMs`, or once the service starts to stop, the caller takes a handle; the run's outcome lands on its row, which a poll reads.
-  private async settleWithin(
-    pending: Promise<RunResult>,
+  private async settleWithin<T extends object>(
+    pending: Promise<T>,
     runId: string,
     awaitMs: number,
-  ): Promise<RunOutcome> {
+  ): Promise<T | RunHandle> {
     const stopping = this.deadline.signal;
     let handBack!: () => void;
     const handedBack = new Promise<null>((resolve) => (handBack = () => resolve(null)));

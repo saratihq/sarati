@@ -24,6 +24,7 @@ Each entry names its app, or **Control** for the steps below. Hover one to see w
 | Code | Runs a JavaScript or TypeScript snippet in a sandbox to transform data — up to 5 seconds and 128 MB, the run data it is given included. |
 | Wait | Pauses the run for minutes, hours or days, then carries on. |
 | Wait for event | Pauses the run until a person decides or another system answers, or the time is up. See [Approvals](/run/approvals/). |
+| Reply | Answers the visitor of a chat, or whoever called the workflow, and the run goes on. See [What a workflow answers with](#what-a-workflow-answers-with). |
 | AI Agent | Gives a task to an AI model, which calls the steps you connect as tools until it has an answer. |
 | Call workflow | Runs another workflow and hands on its result, also as an agent's tool. That workflow can't have a **Wait for event** step. |
 
@@ -76,13 +77,36 @@ return JSON.parse(steps.ask.text);
 
 ## What a workflow answers with
 
-A chat's reply, and what a **Call workflow** step, an agent or an API call gets back, is what the
-workflow's last step returned. With several endings, it is the one that finished last. A **Wait**
-returns nothing: beside another ending it never answers, and as the only one it leaves the answer empty.
+A chat's reply, and what a **Call workflow** step, an agent or an API call gets back, is what a **Reply**
+step says. In a workflow without one it is what the last step returned.
+
+### With a Reply step
+
+Write the answer into its one field, for example `{{ask.text}}`. A field that holds nothing but one
+reference passes the value on as it is, a list or an object too. In the settings of a **Chat** or a
+**Called by another workflow** trigger, **Add a Reply step** puts one after the step that answers now.
+
+- **Who waits gets the answer as soon as the step runs,** and the steps after it go on: save the
+  conversation there, or tell a colleague. Another workflow is the exception. Its **Call workflow** step, or
+  its agent, gets the answer when the whole run has ended.
+- **Only a Reply step answers.** What the last step returns no longer counts, so a way through the workflow that
+  comes to no Reply step gives an empty answer, `null`. Saving warns you of one.
+- **The first one answers.** You can have one on each way of an If. When a run comes to a second one, that step
+  does nothing, and the run says so.
+- **An answer stays given.** If a later step fails, the run fails, and whoever asked keeps the answer. A **Call
+  workflow** step does fail then, since it was still waiting for the run's end.
+- **A webhook, a schedule or an app** doesn't wait for an answer, so a Reply step does nothing there. Saving tells
+  you. An AI Agent can't use one as a tool.
+
+### Without one
+
+The last step answers, once the whole run has ended. With several endings, it is the one that finished
+last. A **Wait** returns nothing: beside another ending it never answers, and as the only one it leaves the
+answer empty.
 
 A **Loop** with nothing after it answers with a list of what each round's last step returned, and an
-empty list when it had no rounds. To answer with something else, such as one message, add a step after
-the loop. Saving a chat that ends in a loop reminds you of this.
+empty list when it had no rounds. To answer with something else, such as one message, add a **Reply** step
+after the loop. Saving a chat that ends in a loop reminds you of this.
 
 When a round's last step fails and is set to *Continue*, the list holds its error in that place. Someone
 chatting reads [only that the step failed](/build/triggers/#what-a-visitor-reads). When an

@@ -22,7 +22,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import WorkflowNodeComponent from "./WorkflowNode";
 import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordances";
-import { failureSettingsOf, getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
+import { answerSaidOn } from "@/lib/answering";
+import { failureSettingsOf, getNodeColor, getNodeCategory, isToolEligibleTarget, outputPortCount, DIFF_COLORS } from "@/lib/constants";
 import { addedStepView, FRAME, isNarrowScreen, openingView, type Placed } from "@/lib/addedStepView";
 import { NODE_WIDTH, type ErrorOutput } from "./WorkflowNode";
 import { useNodeIcons } from "@/store/useNodeIcons";
@@ -46,12 +47,6 @@ const STEP_KEYS = {
 const CHANGED_STEP_KEYS = {
   "node.a11yDescription.keyboardDisabled": "On a changed step, press Enter or Space to see what changed.",
 };
-
-// Tool-binding eligibility (invariant #14) — must stay in lockstep with the compiler's
-// tool-edge peel, so an invalid wiring can't be drawn rather than being rejected at compile.
-function isToolEligibleTarget(nodeType: string): boolean {
-  return nodeType !== "orchestr:agent" && getNodeCategory(nodeType) === "action";
-}
 
 const edgeTypes = {
   addStep: AddStepEdge,
@@ -198,6 +193,7 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     // React Flow drops a wire whose output isn't drawn, and this one has to be seen to be removed.
     return errorWired.has(n.id) ? "leftover" : undefined;
   };
+  const answerSaid = answerSaidOn(ir);
 
   const nodes: Node[] = rawNodes.map((n, i) => {
     const pos = (n.position as { x?: number; y?: number }) || {};
@@ -218,6 +214,7 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
         nodeType,
         parameters: (n.parameters as Record<string, unknown>) || {},
         errorOutput: errorOutputOf(n),
+        answerSaid: answerSaid.get(String(n.id ?? "")),
         connectable: editable,
       },
     };

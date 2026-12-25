@@ -135,7 +135,8 @@ Catching a sample does not run the workflow.
 
 ## Chat
 
-A chat has its own address in each environment, and answers with what the workflow's last step gave.
+A chat has its own address in each environment. It answers with what the workflow's **Reply** step says, or
+with what its last step gave when it has none.
 Anyone who knows the address can send it a message.
 
 ```bash
@@ -157,21 +158,25 @@ Other answers:
 |---|---|
 | `400` | There is no message in the request. |
 | `404 Chat workflow not found` | No version with a Chat trigger is live in that environment, or the id is wrong. |
-| `422` with a `run_id` | The run failed, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
+| `422` with a `run_id` | The run failed before it answered, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
-| `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
+| `504` | No answer came within 30 seconds. The run goes on, and its result is in Runs. |
 
-A chat replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
+**To answer before the run is over, add a [Reply step](/build/steps/#with-a-reply-step).** The visitor has the
+answer as soon as it runs, and what comes after it takes as long as it needs.
+
+A chat without one replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
 you when Waits of 30 seconds or more, or a **Wait for event** that can take that long, leave a visitor
 without a reply. It adds up those that follow one another, an event at the longest it can take, but not the
 rounds of a loop, and it doesn't look into workflows the chat calls.
 
 ### What a visitor reads
 
-`reply` is what the last step returned, or `null` when that step didn't run or returned nothing. A
+`reply` is what the Reply step says, or `null` when the run came to none. Without a Reply step it is what the
+last step returned, or `null` when that step didn't run or returned nothing, and a
 loop with nothing after it gives [a list with an entry for each
-round](/build/steps/#what-a-workflow-answers-with): draw the step that answers after the loop. Of the
-other steps, `reply` holds only what that last step puts into it, so look at that step before you give
+round](/build/steps/#without-one). Of the
+other steps, `reply` holds only what the step that answers puts into it, so look at that step before you give
 the address to anyone:
 
 - **An AI Agent's answer comes without the tool calls it made.** A text that holds the whole answer,
@@ -182,8 +187,7 @@ the address to anyone:
 
 **With more than one last step, the one that ends last answers.** When two ways run side by side,
 that can be another one for each message, and the visitor may read what a step that saves a record
-returned. To have one step always answer, make it the only last one: draw the other steps before it,
-or lead every way into it. The two ways of an If are no problem, since only one of them runs, nor is a
+returned. To always give the same answer, add a Reply step. The two ways of an If are no problem, since only one of them runs, nor is a
 **Wait** with nothing after it, which returns nothing and never answers beside another step. Saving
 warns you when two last steps are sure to run together.
 

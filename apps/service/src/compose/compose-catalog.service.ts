@@ -47,6 +47,8 @@ const COMPOSER_NODE_DESCRIPTIONS: Record<string, string> = {
     'Branch the flow: connect source_port 0 for when the condition holds (then), source_port 1 for when it does not (else). Parameters: left, op (eq|ne|gt|gte|lt|lte|contains|truthy|falsy), right.',
   'orchestr:switch':
     'Route by condition, N ways — If generalized. Wire each case output in order: source_port 0 for case 0, source_port 1 for case 1, …, and source_port cases.length for the default/fallback (taken when no case matches). Cases are evaluated in order and the FIRST match wins. Parameters: cases — an ordered array of conditions, each {left, op (eq|ne|gt|gte|lt|lte|contains|truthy|falsy), right}.',
+  'orchestr:respond':
+    "Answer whoever waits for this run (a chat visitor, an agent or an API call) as soon as this step runs; the steps after it go on without them. Use it in a workflow with a chat trigger or an orchestr:tool_trigger when work remains after the answer is ready (saving, notifying, waiting), or when more than one step could be last. Without it the last step's result is the answer, once the whole run is over. With one anywhere in the workflow, ONLY Reply steps answer: put one on every way of an If or a Switch, or that way answers with nothing. The first to run answers, a later one does nothing, so never put it inside a loop. Another workflow that calls this one still gets the answer only when the run ends. It does nothing after a webhook, a schedule or an app event, and it can't be an agent's tool. Parameters: answer (what they get; {{step.field}} references are filled in, e.g. {{answer.text}} for an AI Agent's reply).",
   'orchestr:wait_for_duration':
     'Pause the run for a set time, then carry on — minutes, hours or days. The run parks rather than staying in flight, so a wait of days costs nothing while it sleeps and is not cut short by the maximum run duration. Use it for a follow-up ("chase this in 3 days"), a drip sequence, or a cooling-off period. To wait for a PERSON instead, use the wait-for-event step.',
   'orchestr:wait_for_event':
@@ -253,6 +255,7 @@ function pinnedControlTypes(query: string): Array<Record<string, unknown>> {
     if (type === 'orchestr:if') return /\b(if|branch|condition|else|compare|threshold)\b/.test(q);
     if (type === 'orchestr:switch')
       return /\b(switch|route|router|case|cases|multi-?way|dispatch|by (status|type|value))\b/.test(q);
+    if (type === 'orchestr:respond') return /\b(repl(y|ies)|respond|response|answers?|chat ?bot)\b/.test(q);
     if (type === 'orchestr:wait_for_duration')
       return /\b(wait|delay|pause|later|follow.?up|drip|days?|hours?|minutes?|sleep)\b/.test(q);
     if (type === 'orchestr:wait_for_event') return /\b(wait|approval|approve|pause|event)\b/.test(q);

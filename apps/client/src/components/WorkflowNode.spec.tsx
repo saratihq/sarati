@@ -5,6 +5,7 @@ import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import ComposerBar from "@/components/ComposerBar";
 import WorkflowNode from "@/components/WorkflowNode";
+import type { AnswerSaid } from "@/lib/answering";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
 import { useComposer } from "@/store/useComposer";
 import { useStepSamples } from "@/store/useStepSamples";
@@ -62,6 +63,38 @@ describe("what the editor and the composer hold on a step", () => {
     for (const mark of marks) expect(screen.queryByTestId(mark)).not.toBeInTheDocument();
     useStepSamples.setState({ pinned: {} });
     useComposer.getState().reset();
+  });
+});
+
+describe("what a card says about the answer", () => {
+  const show = (nodeType: string, answerSaid?: AnswerSaid) => {
+    const data = { label: "Last", color: "", category: "action", nodeType, parameters: {}, staticEntrance: true, answerSaid };
+    return render(
+      <ReactFlowProvider>
+        <WorkflowNode {...({ id: "last", data, selected: false } as unknown as NodeProps)} />
+      </ReactFlowProvider>,
+    );
+  };
+
+  it("stands under a step that gives it, in the warning's colour where another may", () => {
+    const { unmount } = show("gmail.send_message", { tag: { text: "Answers when the run ends", title: "At the end." } });
+    const tag = screen.getByTestId("node-answer-tag");
+    expect(tag).toHaveTextContent("Answers when the run ends");
+    expect(tag).toHaveAttribute("title", "At the end.");
+    expect(tag.style.color).toBe("var(--orchestr-ink-subtle)");
+    unmount();
+    show("gmail.send_message", { tag: { text: "Answers if it ends last", title: "Two.", warns: true } });
+    expect(screen.getByTestId("node-answer-tag").style.color).toBe("var(--orchestr-warning)");
+  });
+
+  it("takes the place of a Reply step's kind, and is left out where nothing is known of it", () => {
+    const { unmount } = show("orchestr:respond", { subtitle: "Answers now, the run goes on" });
+    expect(screen.getByText("Answers now, the run goes on")).toBeInTheDocument();
+    expect(screen.queryByText("Reply")).not.toBeInTheDocument();
+    unmount();
+    show("orchestr:respond");
+    expect(screen.getByText("Reply")).toBeInTheDocument();
+    expect(screen.queryByTestId("node-answer-tag")).not.toBeInTheDocument();
   });
 });
 

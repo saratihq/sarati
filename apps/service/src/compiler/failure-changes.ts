@@ -822,6 +822,8 @@ function valuesOf(node: DagNode): unknown[] {
       return node.cases;
     case 'forEach':
       return [node.items];
+    case 'reply':
+      return [node.answer];
     default:
       return [];
   }

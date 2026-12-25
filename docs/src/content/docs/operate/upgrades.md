@@ -72,6 +72,9 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
+- **To v0.2.43 or earlier**, take the [Reply steps](#a-reply-step-answers-while-the-run-goes-on) out of your live
+  workflows. No run of one starts there. Let runs under way finish first, or cancel them.
+  [This lists both](#a-reply-step-answers-while-the-run-goes-on).
 - **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
   handles a failure and has an error output of its own. A run stops there again once an error output has handled
@@ -427,6 +430,24 @@ Right after it:
 
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
+
+### v0.2.44
+
+#### A Reply step answers while the run goes on
+
+The new [Reply step](/build/steps/#with-a-reply-step) answers the visitor of a chat, or an agent or script that called
+the workflow, at once. The steps after it go on without them. Nothing changes for a workflow that has none.
+
+A script that calls `POST /api/workflows/<id>/invoke` meets a new `status` once you add one: `answered`, with the answer
+in `output`, while the run goes on.
+
+**Before you go back to v0.2.43 or earlier, take the Reply steps out of every live workflow.** No run of one starts
+there, so a chat answers `422`. A run under way goes on there without its Reply step, or ends in an error when it had
+already answered: let it finish first, or cancel it. This lists the live workflows and the runs under way that have one:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, u.name) AS workflow, coalesce(u.environment, 'Default') AS environment, u.used_by FROM (SELECT p.workflow_id, NULL AS name, p.environment, 'live version' AS used_by, coalesce(v.workflow_ir, v.workflow_json)::text AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id UNION ALL SELECT workflow_id, plan_id, environment, status || ' run of ' || to_char(started_at, 'YYYY-MM-DD HH24:MI'), plan::text FROM runtime_runs WHERE status IN ('running', 'waiting')) u LEFT JOIN workflows w ON w.id = u.workflow_id WHERE u.doc ~ '\"orchestr:respond\"|\"kind\": *\"reply\"' ORDER BY 1, 2, 3"
+```
 
 ### v0.2.43
 

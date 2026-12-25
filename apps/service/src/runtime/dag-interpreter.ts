@@ -313,6 +313,8 @@ export class DagInterpreter extends BasePlanInterpreter {
           ctx,
           this.onFailure(node, scope, path, ctx, onHandled),
         );
+      case 'reply':
+        return this.executeReply(node, scope, path, ctx);
       case 'delay':
         return this.executeDelay(node, scope, path, ctx);
       case 'waitForEvent':

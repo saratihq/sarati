@@ -628,6 +628,15 @@ class FuzzRecorder implements RunRecorder {
     return this.stepWrite();
   }
 
+  /** The step the run's row says answered for it, which a crash keeps. */
+  answeredBy: string | null = null;
+
+  async runAnswered(_run: string, stepKey: string): Promise<string | null> {
+    await this.stepWrite();
+    this.answeredBy ??= stepKey;
+    return this.answeredBy;
+  }
+
   stepAttempts(): Promise<void> {
     return this.stepWrite();
   }

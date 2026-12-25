@@ -22,6 +22,9 @@ const SINGLE_DEFINITION = [
   { symbol: 'CODE_LANGUAGES', definedIn: 'runtime/run-plan.ts' },
   { symbol: 'DEFAULT_CODE_LANGUAGE', definedIn: 'runtime/run-plan.ts' },
   { symbol: 'codeLanguageOf', definedIn: 'compiler/code-node.ts' },
+  // Constitution #38 — which steps are Reply steps, and what a run answers.
+  { symbol: 'isReplyNode', definedIn: 'compiler/compile-ir.ts' },
+  { symbol: 'extractChatReply', definedIn: 'runtime/terminal-output.ts' },
   // Constitution #4 — "did the content change?" is answered ONLY by computeDiff.
   { symbol: 'computeDiff', definedIn: 'ir/diff.ts' },
   // Constitution #7 — the name an environment may take, and the environment a name reaches without making one.

@@ -152,6 +152,15 @@ export interface DagCallWorkflowNode {
   guards: Guard[];
 }
 
+/** Answers whoever waits for the run, if no other has yet; its output is that answer, filled in. */
+export interface DagReplyNode {
+  kind: 'reply';
+  id: string;
+  answer: unknown;
+  onError?: 'continue';
+  guards: Guard[];
+}
+
 /** Durable delay (reuses `DelayNode`), flattened with guards. */
 export type DagDelayNode = DelayNode & { guards: Guard[] };
 
@@ -168,6 +177,7 @@ export type DagNode = (
   | DagParallelNode
   | DagAgentNode
   | DagCallWorkflowNode
+  | DagReplyNode
   | DagDelayNode
   | DagWaitForEventNode
 ) & {

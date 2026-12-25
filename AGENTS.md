@@ -47,8 +47,11 @@ exported symbols and type fields, one line each.
 These strings are written into saved data, issued tokens, live cookies or the database itself.
 **Renaming one is a data migration — never a find-and-replace, and never part of a rebrand.**
 
-- Node types (`orchestr:agent`, `orchestr:code`, `orchestr:if`, …) and the `orchestr_actions`
+- Node types (`orchestr:agent`, `orchestr:code`, `orchestr:if`, `orchestr:respond`, …) and the `orchestr_actions`
   catalog — in every saved workflow document.
+- A Reply step's kind `reply` — in `runtime_runs.plan`, the DBOS arguments of every run of one and
+  `runtime_run_steps.kind` — and `runtime_runs.answered_by`, the key of the step that answered: with either
+  renamed, a run that has answered would answer again.
 - The `orchestr:local` session issuer — in every issued local-session token — and its `method`
   (`password` | `oidc`) and `idp` claims, which decide whether a session still works after the
   sign-in configuration changes.

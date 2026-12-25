@@ -11,9 +11,9 @@ import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
 import { toldFailure, withoutStepLog } from '../runs/run-failure';
 import { cannotPollNote, mayReadRuns } from '../runs/run-read-access';
-import { RunsService } from '../runs/runs.service';
-import type { RunOutcome } from '../runtime/run-plan';
-import { extractChatReply, visitorReply, withoutAgentSteps } from '../runtime/terminal-output';
+import { type RunAnswer, RunsService } from '../runs/runs.service';
+import type { RunHandle } from '../runtime/run-plan';
+import { visitorReply, withoutAgentSteps } from '../runtime/terminal-output';
 import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
 import { EnvPointersService, PROD_ENV } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
@@ -27,8 +27,9 @@ export const MAX_INVOKE_AWAIT_MS = 60_000;
 /** What an invocation answers with: the workflow's own reply, or a handle to poll for it. */
 export interface InvokeResult {
   run_id: string;
-  status: 'completed' | 'running';
-  /** The terminal-node output ({@link extractChatReply}), without an AI Agent's steps for a credential that cannot read runs — absent while the run is still going. */
+  /** `answered`: its Reply step has answered, and the run goes on by itself. */
+  status: 'completed' | 'answered' | 'running';
+  /** The run's answer ({@link extractChatReply}), without an AI Agent's steps for a credential that cannot read runs — absent while it has none. */
   output?: unknown;
   /** Where to read the run once it outlives the bounded wait — only when this credential may read it. */
   poll_with?: string;
@@ -84,7 +85,7 @@ export class WorkflowInvokeService {
         `as user=${principal.user.id} kind=${principal.kind}`,
     );
     const readsRuns = mayReadRuns(principal);
-    const running = this.runs.runFromIrBounded(ir, {
+    const running = this.runs.answerFromIrBounded(ir, {
       externalUserId: principal.user.id,
       activeOrgId: principal.activeOrgId,
       workflowId: wf.id,
@@ -103,7 +104,7 @@ export class WorkflowInvokeService {
       }
       throw readsRuns ? err : withoutStepLog(err);
     });
-    return this.answer(ir, outcome, principal);
+    return this.told(outcome, principal);
   }
 
   /**
@@ -162,17 +163,17 @@ export class WorkflowInvokeService {
   }
 
   /** The workflow's ANSWER, never its whole output scope — one rule, shared with chat and sub-workflows. */
-  private answer(ir: WorkflowIR, outcome: RunOutcome, principal: Principal): InvokeResult {
+  private told(outcome: RunAnswer | RunHandle, principal: Principal): InvokeResult {
     const readsRuns = mayReadRuns(principal);
     if ('status' in outcome) {
       return readsRuns
         ? { run_id: outcome.run_id, status: 'running', poll_with: `/api/runs/${outcome.run_id}` }
         : { run_id: outcome.run_id, status: 'running', note: cannotPollNote(principal) };
     }
-    const reply = extractChatReply(ir, outcome);
+    const reply = outcome.answer;
     return {
-      run_id: outcome.run_id ?? '',
-      status: 'completed',
+      run_id: outcome.run_id,
+      status: outcome.ended ? 'completed' : 'answered',
       output: isTeamKey(principal) ? visitorReply(reply) : readsRuns ? reply : withoutAgentSteps(reply),
     };
   }

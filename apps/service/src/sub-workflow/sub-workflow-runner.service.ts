@@ -51,7 +51,7 @@ interface CalledVersion {
  * DECLARES itself so; RUN-AS-CALLER, so its steps resolve connections through the parent's env
  * slots and never the target owner's; executed nested inside the parent's durable run, while
  * recording as a run in its own right; bounded by the run-time depth guard alongside the compiler's
- * author-time self-reference check; and the result is the terminal-node output via
+ * author-time self-reference check; and the result is the called run's answer via
  * {@link extractChatReply}. Any failure is an honest {@link DomainError} the caller surfaces.
  */
 @Injectable()
@@ -136,13 +136,13 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       calledRunsData: ctx.calledRunsData,
       variables: { callers: ctx.variables, orgId: wf.orgId },
     });
-    const result = await started.catch((err: unknown) => {
+    const { result, given } = await started.catch((err: unknown) => {
       throw isValueMissing(err) ? cannotRun(wf, err) : err;
     });
 
-    // The tool result is the terminal-node output, by the SAME rule the chat intake uses —
-    // never the whole scope.
-    const answer = extractChatReply(ir, result);
+    // The tool result is the run's answer, by the SAME rule the chat intake uses — never the whole
+    // scope. The call is one step of its caller's, so it has a Reply step's answer only as the run ends.
+    const answer = extractChatReply(ir, result, given);
     if (answersWithRounds(ir, result) && typeof stepOutputSize(answer, ctx.stepOutputMaxBytes) !== 'number') {
       throw calledLoopTooLarge();
     }

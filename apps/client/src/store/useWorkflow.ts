@@ -8,6 +8,7 @@ import { localSessionUserId, readLocalSession } from "@/lib/localSession";
 import { firstAndMore, warnSaved } from "@/lib/save-warnings";
 import { nameForNewStep } from "@/lib/stepName";
 import { toast } from "@/lib/toast";
+import { replyStepFor } from "@/lib/answering";
 import * as irGraph from "@/lib/irGraph";
 import { irCanvasKey, irContentKey } from "@/lib/irCompare";
 import { newestVersion } from "@/lib/branchChanges";
@@ -156,6 +157,8 @@ interface WorkflowState {
   setTemplateSlug: (slug: string | null) => void;
   /** Add a catalog action / control node to the IR document, wired from the current leaf. */
   addIrNodeFromCatalog: (entry: import("@/api/client").NodeTypeEntry) => void;
+  /** Adds a Reply step after the step that answers now; its id, or null when the document can't be edited. */
+  addReplyStep: () => string | null;
   /** Patch an IR node's display name, parameters, and/or node_type (inspector). */
   updateIrNode: (
     nodeId: string,
@@ -875,6 +878,23 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       nodeCount: irGraph.getIrNodes(nextJson).length,
       connectionsCount: irGraph.countIrEdges(nextJson),
     });
+  },
+
+  addReplyStep: () => {
+    const s = get();
+    if (!canEditIrGraph(s)) return null;
+    const { node, after } = replyStepFor(s.workflowJson!);
+    const patch = (doc: Record<string, unknown>): Record<string, unknown> =>
+      after.reduce((d, { id, port }) => irGraph.addIrEdge(d, id, node.id, port), irGraph.addIrNode(doc, node));
+    const nextJson = patch(s.workflowJson!);
+    set({
+      workflowJson: nextJson,
+      workflowIr: patch(s.workflowIr!),
+      dirty: dirtyAgainst(nextJson, s.lastGeneratedJson),
+      nodeCount: irGraph.getIrNodes(nextJson).length,
+      connectionsCount: irGraph.countIrEdges(nextJson),
+    });
+    return node.id;
   },
 
   updateIrNode: (nodeId, patch, opts) => {

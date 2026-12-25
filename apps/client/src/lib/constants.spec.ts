@@ -9,6 +9,7 @@ import {
   getNodeTypeLabel,
   hasTwoOutputPorts,
   isNativeOrTriggerType,
+  isToolEligibleTarget,
   opDropsRight,
   opLabel,
   outputPortCount,
@@ -109,10 +110,21 @@ describe("getNodeTypeLabel", () => {
     { type: "orchestr:agent", label: "AI Agent" },
     { type: "orchestr:wait_for_event", label: "Wait for event" },
     { type: "orchestr:if", label: "If" },
+    { type: "orchestr:respond", label: "Reply" },
     { type: "custom", label: "Custom" },
   ])("labels $type as $label", ({ type, label }) => {
     expect(getNodeTypeLabel(type)).toBe(label);
   });
+});
+
+it.each([
+  ["gmail.send_message", true],
+  ["orchestr:call_workflow", true],
+  ["orchestr:agent", false],
+  ["orchestr:respond", false],
+  ["orchestr:if", false],
+])("an agent can use %s as a tool: %s", (type, can) => {
+  expect(isToolEligibleTarget(type)).toBe(can);
 });
 
 describe("condition operators", () => {

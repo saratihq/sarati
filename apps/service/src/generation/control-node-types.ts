@@ -79,6 +79,21 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     },
   },
   {
+    name: 'Reply',
+    type: 'orchestr:respond',
+    category: 'control',
+    description:
+      'Answers whoever asked, a chat visitor, an agent or an API call, and the run goes on. Use it where the answer is ready before the work is done.',
+    auth: 'none',
+    parameters: {
+      answer: {
+        type: 'longText',
+        description: 'What whoever asked gets, e.g. {{answer.text}}',
+        required: true,
+      },
+    },
+  },
+  {
     name: 'Wait',
     type: 'orchestr:wait_for_duration',
     category: 'control',

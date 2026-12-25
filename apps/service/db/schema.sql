@@ -472,6 +472,7 @@ CREATE TABLE public.runtime_runs (
     started_by_kind character varying(20),
     started_by_id uuid,
     started_by_name character varying(120),
+    answered_by character varying(500),
     CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 

@@ -114,6 +114,7 @@ const FAILS: ReadonlySet<DagNode['kind']> = new Set([
   'code',
   'agent',
   'callWorkflow',
+  'reply',
   'waitForEvent',
 ]);
 const NO_OUTPUT: ReadonlySet<DagNode['kind']> = new Set(['if', 'switch', 'delay', 'parallel']);

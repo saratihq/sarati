@@ -2,10 +2,11 @@
 
 import { memo } from "react";
 import { motion } from "framer-motion";
-import { Pin, Zap } from "lucide-react";
+import { CornerUpLeft, Pin, Zap } from "lucide-react";
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react";
 import type { NodeProps } from "@xyflow/react";
 import { DIFF_COLORS, getNodeTypeLabel, hasTwoOutputPorts, opDropsRight, opLabel, outputPortCount } from "@/lib/constants";
+import type { AnswerSaid } from "@/lib/answering";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { pendingQuestionFor, useComposer } from "@/store/useComposer";
 import { useComposerConnectShows } from "@/store/useStepAccounts";
@@ -30,6 +31,7 @@ interface WorkflowNodeData {
   nodeType: string;
   parameters?: Record<string, unknown>;
   errorOutput?: ErrorOutput;
+  answerSaid?: AnswerSaid;
   diffStatus?: DiffStatus;
   /** True on the diff page (set by FlowCanvas whenever a status map is passed). */
   inDiffMode?: boolean;
@@ -110,11 +112,13 @@ function CardBody({
   label,
   nodeType,
   category,
+  subtitle,
   dimmed = false,
 }: {
   label: string;
   nodeType: string;
   category: string;
+  subtitle?: string;
   dimmed?: boolean;
 }) {
   // getNodeCategory buckets the whole built-in trigger family as "trigger", so
@@ -154,10 +158,29 @@ function CardBody({
           style={{ color: "var(--orchestr-ink-subtle)" }}
         >
           {isTrigger && <Zap size={9} strokeWidth={2.5} className="shrink-0" />}
-          {isTrigger ? triggerSubtitle : getNodeTypeLabel(nodeType)}
+          {subtitle ?? (isTrigger ? triggerSubtitle : getNodeTypeLabel(nodeType))}
         </div>
       </div>
     </div>
+  );
+}
+
+function AnswerTag({ text, title, warns }: NonNullable<AnswerSaid["tag"]>) {
+  const color = warns ? "var(--orchestr-warning)" : "var(--orchestr-ink-subtle)";
+  return (
+    <span
+      className="self-start inline-flex items-center gap-1 text-[10.5px] rounded-full px-2 py-0.5"
+      style={{
+        border: `1px solid ${warns ? color : "var(--orchestr-line-strong)"}`,
+        color,
+        background: "var(--orchestr-surface-card)",
+      }}
+      title={title}
+      data-testid="node-answer-tag"
+    >
+      <CornerUpLeft size={10} className="shrink-0" />
+      {text}
+    </span>
   );
 }
 
@@ -171,6 +194,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
     nodeType,
     parameters,
     errorOutput,
+    answerSaid,
     diffStatus,
     inDiffMode,
     isGhost,
@@ -290,7 +314,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
         {!isTrigger && (
           <Handle type="target" position={Position.Left} className="wf-port" isConnectable={connectable ?? false} />
         )}
-        <CardBody label={label} nodeType={nodeType} category={category} />
+        <CardBody label={label} nodeType={nodeType} category={category} subtitle={answerSaid?.subtitle} />
         {twoPorts ? (
           <>
             <Handle
@@ -355,12 +379,13 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
           />
         )}
       </div>
-      {(pinnedQuestion || connectionNeed || (nodeAssumptions && nodeAssumptions.length > 0)) && (
+      {(answerSaid?.tag || pinnedQuestion || connectionNeed || (nodeAssumptions && nodeAssumptions.length > 0)) && (
         <div
           className="nodrag nopan absolute top-full left-0 mt-1.5 flex flex-col gap-1 z-20"
           style={{ width: NODE_WIDTH }}
           onClick={(e) => e.stopPropagation()}
         >
+          {answerSaid?.tag && <AnswerTag {...answerSaid.tag} />}
           {pinnedQuestion && <QuestionChip questionId={pinnedQuestion.questionId} compact />}
           {connectionNeed && (
             <div className="self-start">

@@ -4,6 +4,7 @@ import { edgePortType, MAIN_PORT_TYPE, type IREdge, type IRNode, type WorkflowIR
 import {
   type DagAgentNode,
   type DagCallWorkflowNode,
+  type DagReplyNode,
   type DagForEachNode,
   type DagNode,
   type DagPlan,
@@ -28,6 +29,7 @@ import {
   compileNativeCondition,
   isCodeNode,
   isIfNode,
+  isReplyNode,
   isTriggerNode,
   makeTranslator,
   mapNode,
@@ -910,6 +912,7 @@ function buildDagNode(
   if (isIfNode(node)) {
     return { kind: 'if', id: node.id, condition: compileIfCondition(node, translate), guards };
   }
+  if (isReplyNode(node)) return buildReplyNode(node, translate, guards);
   // mapNode only ever emits action / code / delay / waitForEvent from IR (IF + switch +
   // loop are handled above; parallel has no IR source yet).
   const run = mapNode(node, translate);
@@ -1160,6 +1163,20 @@ function buildCallWorkflowNode(
     workflowId: calledWorkflowId(node, enclosingWorkflowId),
     input,
     ...(node.parameters.onError === 'continue' ? { onError: 'continue' as const } : {}),
+    guards,
+  };
+}
+
+function buildReplyNode(node: IRNode, translate: (value: unknown) => unknown, guards: Guard[]): DagReplyNode {
+  const { answer, onError } = node.parameters;
+  if (answer === undefined || answer === null || (typeof answer === 'string' && answer.trim() === '')) {
+    throw new Error(`Reply "${node.name}" needs an "answer": what whoever asked gets`);
+  }
+  return {
+    kind: 'reply',
+    id: node.id,
+    answer: translate(answer),
+    ...(onError === 'continue' ? { onError } : {}),
     guards,
   };
 }

@@ -43,6 +43,8 @@ const FACTS: AuthoringFacts = {
     'orchestr:code',
     'orchestr:wait_for_duration',
     'orchestr:wait_for_event',
+    'orchestr:respond',
+    'orchestr:call_workflow',
   ]),
   authOf: (type) => (type === 'slack.send_channel_message' ? 'oauth2' : 'none'),
   isTriggerType: (type) => type === 'rss.new_item',
@@ -872,7 +874,7 @@ describe('a chat that ends in a loop', () => {
         node_name: 'Each order',
         node_type: 'orchestr:loop',
         message:
-          'This chat ends in the loop "Each order", so visitors read a raw list. Connect a step to the loop\'s "after" output that writes the reply.',
+          'This chat ends in the loop "Each order", so visitors read a raw list. Connect a Reply step to the loop\'s "after" output and write the answer there.',
       },
     ]);
   });
@@ -1058,7 +1060,7 @@ describe('a chat with two last steps', () => {
         node_name: 'Save order',
         node_type: 'text.concat',
         message:
-          'This chat has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that writes the reply.',
+          'This chat has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. To always give the same answer, add a Reply step.',
       },
     ]);
   });
@@ -1066,7 +1068,7 @@ describe('a chat with two last steps', () => {
   it('warns alike for a workflow others call, and not for one nobody waits for', () => {
     const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
     expect(started('orchestr:tool_trigger', tool).map((w) => w.message)).toEqual([
-      'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that returns the answer.',
+      'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. To always give the same answer, add a Reply step.',
     ]);
     expect(started('orchestr:webhook')).toEqual([]);
   });
@@ -2590,5 +2592,169 @@ describe('a setting that a one-click account cannot carry out', () => {
     const known = warnedOf(doc({ nodes: [change('Sheet1')] }), FACTS);
     const renamed = verdictSince(known, doc({ nodes: [{ ...change('Sheet1'), name: 'Row' }] }), FACTS);
     expect(renamed).toMatchObject({ warnings: [], older_warnings: 1 });
+  });
+});
+
+describe('a workflow with a Reply step', () => {
+  const step = (id: string, node_type = 'text.concat', parameters?: object) =>
+    node({ id, name: id, node_type, ...(parameters && { parameters }) });
+  const reply = (id = 'reply') => step(id, 'orchestr:respond', { answer: 'Hello' });
+  const router = (id = 'if') =>
+    step(id, 'orchestr:if', { left: '{{trigger.chatInput}}', op: 'eq', right: 'a' });
+  const wait = (id: string, seconds: number) =>
+    step(id, 'orchestr:wait_for_duration', { amount: seconds / 60, unit: 'minutes' });
+  const loop = step('loop', 'orchestr:loop', { items: '["a", "b"]' });
+  const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+  const save = (nodes: object[], edges: string, type = 'orchestr:chat', parameters: object = {}) => {
+    const start = step('start', type, parameters);
+    return validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+  };
+  const told = (...args: Parameters<typeof save>): [string, string | undefined, string][] => {
+    const report = save(...args);
+    expect(report.errors).toEqual([]);
+    return report.warnings.map((w) => [w.code, w.node_id, w.message]);
+  };
+  const codes = (...args: Parameters<typeof save>) => told(...args).map(([code, id]) => `${code} ${id}`);
+
+  it('is fine as drawn on its page: the reply, a day of waiting, an email', () => {
+    const steps = [step('answer'), reply(), wait('wait', 86_400), step('email')];
+    expect(told(steps, 'start>answer answer>reply reply>wait wait>email')).toEqual([]);
+  });
+
+  it('needs what to answer with', () => {
+    const { errors } = save([step('reply', 'orchestr:respond', { answer: ' ' })], 'start>reply');
+    expect(errors.map((e) => e.message)).toEqual([
+      expect.stringContaining('Reply "reply" needs an "answer": what whoever asked gets'),
+    ]);
+  });
+
+  it('warns of a second one after the first, and of two side by side', () => {
+    expect(told([reply('one'), reply('two')], 'start>one one>two')).toEqual([
+      [
+        'two_replies',
+        'two',
+        '"two" comes after "one", which has answered by then, so nobody gets what "two" says. Remove one of them.',
+      ],
+    ]);
+    expect(told([reply('one'), reply('two')], 'start>one start>two')).toEqual([
+      [
+        'two_replies',
+        'two',
+        '"one" and "two" both run, and the one that is ready first answers. Nobody gets what the other says. Keep one, or put them on different ways of an If.',
+      ],
+    ]);
+    expect(codes([router(), reply('one'), reply('two')], 'start>if if>one if>two if>one:1')).toEqual([
+      'two_replies two',
+    ]);
+  });
+
+  it('is quiet with one on each way, before or after the ways meet, a failure being a way too', () => {
+    expect(told([router(), reply('one'), reply('two')], 'start>if if>one if>two:1')).toEqual([]);
+    const met = [router(), reply('one'), step('other'), reply('two')];
+    expect(told(met, 'start>if if>one if>other:1 one>two other>two')).toEqual([]);
+    const failing = [step('ask'), reply('one'), reply('sorry')];
+    expect(told(failing, 'start>ask ask>one ask>sorry:0:error')).toEqual([]);
+  });
+
+  it.each([
+    ['if', 'start>if if>reply', "doesn't hold", [router(), reply()]],
+    ['if', 'start>if if>reply:1 if>save', 'holds', [router(), reply(), step('save')]],
+    ['ask', 'start>ask ask>reply ask>save:0:error', 'fails', [step('ask'), reply(), step('save')]],
+    ['ask', 'start>ask ask>save ask>reply:0:error', "doesn't fail", [step('ask'), reply(), step('save')]],
+  ])('warns of a way without one, at %s: %s', (at, edges, when, nodes) => {
+    expect(told(nodes, edges)).toEqual([
+      [
+        'way_without_reply',
+        at,
+        `This way has no answer: when "${at}" ${when}, the run comes to no Reply step, and visitors get an empty reply. Add one on that way.`,
+      ],
+    ]);
+  });
+
+  it('names the case of a Switch without one, the last being none of them', () => {
+    const cases = ['a', 'b'].map((right) => ({ left: '{{trigger.chatInput}}', op: 'eq', right }));
+    const choose = step('choose', 'orchestr:switch', { cases });
+    const said = (edges: string) =>
+      told([choose, reply('one'), reply('two')], edges).map(([, , text]) => text);
+    expect(said('start>choose choose>one choose>two:2')[0]).toContain('when "choose" takes case 2,');
+    expect(said('start>choose choose>one choose>two:1')[0]).toContain(
+      'when "choose" takes none of its cases,',
+    );
+    expect(said('start>choose choose>one choose>two:1 choose>two:2')).toEqual([]);
+  });
+
+  it('doesn’t ask for one after the reply, whichever way the run then takes', () => {
+    expect(told([reply(), router(), step('save')], 'start>reply reply>if if>save')).toEqual([]);
+  });
+
+  it('warns of one inside a loop, and only of that', () => {
+    expect(told([loop, reply()], 'start>loop loop>reply')).toEqual([
+      [
+        'reply_in_loop',
+        'reply',
+        '"reply" is inside the loop "loop", so the first round to get there answers, and nobody gets what the others say. Put it after the loop.',
+      ],
+    ]);
+    expect(told([loop, step('each'), reply()], 'start>loop loop>each loop>reply:1')).toEqual([]);
+  });
+
+  it('counts only the time before the reply', () => {
+    expect(told([wait('wait', 60), reply()], 'start>wait wait>reply')).toEqual([
+      [
+        'chat_waits_too_long',
+        'wait',
+        'When this chat reaches "wait", visitors get no reply: "reply" comes after it, and a chat stops waiting after 30 seconds. The run goes on.',
+      ],
+    ]);
+    expect(told([wait('wait', 60), reply()], 'start>wait start>reply')).toEqual([]);
+    expect(codes([reply('one'), wait('wait', 60), reply('two')], 'start>one one>wait wait>two')).toEqual([
+      'two_replies two',
+    ]);
+  });
+
+  it('says that nobody hears it where nobody waits for an answer', () => {
+    expect(told([reply()], 'start>reply', 'orchestr:webhook')).toEqual([
+      [
+        'reply_unheard',
+        'reply',
+        'Nobody hears "reply": a webhook is answered at once, before the run begins. The run goes on as if the step weren\'t there.',
+      ],
+    ]);
+    expect(told([reply()], 'start>reply', 'orchestr:schedule')[0]![2]).toBe(
+      'Nobody hears "reply": only a chat, an agent, an API call or another workflow waits for an answer. The run goes on as if the step weren\'t there.',
+    );
+    expect(told([reply()], 'start>reply', 'orchestr:tool_trigger', tool)).toEqual([]);
+  });
+
+  it('says that a workflow that calls this one waits for a Wait after the reply', () => {
+    const steps = [reply(), wait('wait', 60)];
+    expect(told(steps, 'start>reply reply>wait', 'orchestr:tool_trigger', tool)).toEqual([
+      [
+        'reply_then_waits',
+        'wait',
+        '"wait" waits after "reply" has answered. An agent or an API call has the answer by then, but another workflow that calls this one goes on only once this run is over.',
+      ],
+    ]);
+    expect(told(steps, 'start>wait wait>reply', 'orchestr:tool_trigger', tool)).toEqual([]);
+  });
+
+  it('is said nothing of two last steps, nor of a loop at the end', () => {
+    expect(told([reply(), step('save'), step('log')], 'start>reply reply>save reply>log')).toEqual([]);
+    expect(told([reply(), loop, step('each')], 'start>reply reply>loop loop>each')).toEqual([]);
+  });
+
+  it('can’t be an agent’s tool', () => {
+    expect(isToolEligibleTarget({ node_type: 'orchestr:respond' })).toBe(false);
+  });
+
+  it('works out nothing where there are too many ways to tell', () => {
+    const ids = Array.from({ length: 6 }, (_, i) => i);
+    const nodes = ids.flatMap((i) => [router(`if${i}`), step(`a${i}`), step(`b${i}`)]);
+    const edges = ids.flatMap((i) => [
+      ...(i === 0 ? ['start>if0'] : [`a${i - 1}>if${i}`, `b${i - 1}>if${i}`]),
+      `if${i}>a${i}`,
+      `if${i}>b${i}:1`,
+    ]);
+    expect(told([...nodes, reply()], `${edges.join(' ')} a5>reply b5>reply`)).toEqual([]);
   });
 });

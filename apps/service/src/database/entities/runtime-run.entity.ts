@@ -12,7 +12,7 @@ export const ENDED_RUN_STATUSES = [
 ] as const satisfies readonly RuntimeRunStatus[];
 export type RuntimeStepStatus = 'running' | 'completed' | 'error';
 export type RuntimeStepKind =
-  'action' | 'code' | 'delay' | 'waitForEvent' | 'agent' | 'callWorkflow' | 'if' | 'switch';
+  'action' | 'code' | 'delay' | 'waitForEvent' | 'agent' | 'callWorkflow' | 'reply' | 'if' | 'switch';
 /**
  * What started the run (best-effort provenance for the runs panel); `mcp` = an agent invoked a
  * published workflow, `sub_workflow` = another workflow called it.
@@ -99,6 +99,10 @@ export class RuntimeRunEntity {
   /** The org the run executed in — its workflow's, else the caller's; kept when the workflow is deleted. */
   @Column({ name: 'org_id', type: 'uuid', nullable: true })
   orgId!: string | null;
+
+  /** The `step_key` of the Reply step that answered whoever waits for the run, its output being the answer; null while none has. */
+  @Column({ name: 'answered_by', type: 'varchar', length: 500, nullable: true, insert: false, update: false })
+  answeredBy!: string | null;
 
   /** The variables the run was given as it was admitted, by name; null for one that uses none. */
   @Column({ type: 'jsonb', nullable: true })

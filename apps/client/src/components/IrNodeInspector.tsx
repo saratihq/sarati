@@ -10,9 +10,11 @@ import type { AccountIdentity, AgentStep, Connection, DropdownOption, NodeParamS
 import { useWorkflow } from "@/store/useWorkflow";
 import { useStepSamples } from "@/store/useStepSamples";
 import { catalogEntryFor } from "./NodeCatalogPanel";
+import { AnswerBox, ReplyNote } from "./AnswerBox";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
 import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
+import { REPLY_STEP } from "@/lib/answering";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
@@ -1442,7 +1444,7 @@ function kindOf(nodeType?: string): TriggerKind {
   return "manual";
 }
 
-/** THE reply-rendering seam: turns the terminal node's unknown-shaped output into display text. */
+/** THE reply-rendering seam: turns an answer of unknown shape into display text. */
 function renderReply(reply: unknown): string {
   if (reply === null || reply === undefined) return "";
   if (typeof reply === "string") return reply;
@@ -1827,6 +1829,7 @@ function TriggerTypeConfig({
   samples,
   onTriggerSample,
   onClearTriggerSample,
+  onOpenStep,
 }: {
   node: IrNodeShape;
   workflowId: string | null;
@@ -1837,6 +1840,7 @@ function TriggerTypeConfig({
   samples: Record<string, unknown>;
   onTriggerSample: (payload: unknown) => void;
   onClearTriggerSample: () => void;
+  onOpenStep?: (nodeId: string) => void;
 }) {
   const [catalog, setCatalog] = useState<TriggerCatalogEntry[] | null>(null);
   const [q, setQ] = useState("");
@@ -2119,6 +2123,8 @@ function TriggerTypeConfig({
               )}
             </div>
 
+            <AnswerBox onOpenStep={onOpenStep} />
+
             <div className="space-y-2">
               <StepField name="Greeting" look="small">
                 <FieldInput
@@ -2156,9 +2162,12 @@ function TriggerTypeConfig({
             <ChatTryIt workflowId={workflowId} placeholder={typeof params.placeholder === "string" ? params.placeholder : undefined} />
           </div>
         ) : (
-          <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            Save this workflow to get its chat endpoint.
-          </p>
+          <>
+            <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              Save this workflow to get its chat endpoint.
+            </p>
+            <AnswerBox onOpenStep={onOpenStep} />
+          </>
         ))}
 
       {kind === "schedule" && (
@@ -2177,7 +2186,10 @@ function TriggerTypeConfig({
       )}
 
       {kind === "tool" && (
-        <ToolTriggerConfig params={params} setParam={setParam} fallbackName={node.name ?? ""} />
+        <>
+          <ToolTriggerConfig params={params} setParam={setParam} fallbackName={node.name ?? ""} />
+          <AnswerBox onOpenStep={onOpenStep} />
+        </>
       )}
 
       {kind === "app" && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
@@ -4431,7 +4443,7 @@ function CallWorkflowEditor({
       <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {isAgentTool
           ? "The agent decides when to run this workflow and fills its input itself."
-          : "Runs this workflow's live version in the current environment, on your accounts, and its last step's output becomes this step's result."}
+          : "Runs this workflow's live version in the current environment, on your accounts. What it answers becomes this step's result, once its whole run has ended."}
       </p>
     </div>
   );
@@ -4559,6 +4571,7 @@ export default function IrNodeInspector({
   const isAgent = node.node_type === "orchestr:agent";
   const isIf = node.node_type === "orchestr:if";
   const isCallWorkflow = node.node_type === "orchestr:call_workflow";
+  const isReply = node.node_type === REPLY_STEP;
   // Schema keys first (declared order), then extra keys the document carries. A trigger's params
   // belong entirely to TriggerTypeConfig, so the generic form renders none of them.
   const keys = nodeIsTrigger(node)
@@ -5076,7 +5089,7 @@ export default function IrNodeInspector({
             </div>
           </div>
         )}
-        {schema?.description && !nodeIsTrigger(node) && (
+        {schema?.description && !nodeIsTrigger(node) && !isReply && (
           <p
             className="text-[11px] p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
@@ -5092,6 +5105,7 @@ export default function IrNodeInspector({
             samples={samples}
             onTriggerSample={onTriggerSample}
             onClearTriggerSample={() => clearSample("trigger")}
+            onOpenStep={onOpenStep}
           />
         )}
         {needsConnection && (
@@ -5248,6 +5262,7 @@ export default function IrNodeInspector({
         ) : (
           <>
             {keys.filter((key) => !isOptionalHidden(key)).map(renderParamField)}
+            {isReply && <ReplyNote node={node} />}
             {hiddenOptionalCount > 0 && (
               <button
                 type="button"
@@ -5501,8 +5516,9 @@ export default function IrNodeInspector({
             )}
             {!isBroken && (
               <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                Runs just this step with its current inputs and shows the real output — its fields then
-                appear in the data picker of later steps.
+                {isReply
+                  ? "Shows the answer filled in. Nobody gets it."
+                  : "Runs just this step with its current inputs and shows the real output — its fields then appear in the data picker of later steps."}
               </p>
             )}
             {/* A step test hits the provider for real, so say so, in the shared wording. */}

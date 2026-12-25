@@ -21,11 +21,12 @@ const SCOPE = { kind: 'user', userId: '11111111-1111-1111-1111-111111111111' } a
  * intentionally excluded from the comparison.
  */
 
-// The 7 control constructs both surfaces share (the composer additionally emits a
+// The 9 control constructs both surfaces share (the composer additionally emits a
 // presentational `orchestr:trigger` head node the palette has no catalog row for).
 const SHARED_CONTROL_TYPES = [
   'orchestr:if',
   'orchestr:switch',
+  'orchestr:respond',
   'orchestr:wait_for_duration',
   'orchestr:wait_for_event',
   'orchestr:code',
@@ -67,7 +68,7 @@ describe('control-node schema parity — palette (node-types controller) vs comp
     {} as DataSource,
   );
 
-  it('the palette serves exactly the 8 shared control constructs', () => {
+  it('the palette serves exactly the 9 shared control constructs', () => {
     expect([...CONTROL_NODE_SCHEMAS].map((s) => s.type).sort()).toEqual([...SHARED_CONTROL_TYPES].sort());
   });
 
