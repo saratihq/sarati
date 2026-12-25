@@ -14,7 +14,7 @@ function SoFar({ run }: { run: RunDetail }) {
   const { done, underWay, closing, calling } = runSoFar(run);
   const rest = [
     underWay.length > 0 && `Under way, and may still finish: ${quoted(underWay)}.`,
-    closing.length > 0 && `No longer waiting for a decision: ${quoted(closing)}.`,
+    closing.length > 0 && `Stops waiting for a decision: ${quoted(closing)}.`,
     calling.length > 0 && `Cancelled with it: ${quoted(calling)}, which it is calling.`,
   ].filter((line) => line !== false);
   return (
@@ -54,13 +54,13 @@ const ENDED: Partial<Record<api.RunStatus, string>> = {
 /** Asks before a run is cancelled, saying what it has done by now. */
 export default function CancelRunDialog({
   run,
-  rowOf,
+  lineOfRun,
   onClose,
   onCancelled,
 }: {
   run: ListedRun;
   /** The control that opens the run, which focus goes to once Cancel is gone. */
-  rowOf: () => HTMLElement | null | undefined;
+  lineOfRun: () => HTMLElement | null | undefined;
   onClose: () => void;
   /** The run has ended, by this or before it. */
   onCancelled: () => void;
@@ -104,7 +104,7 @@ export default function CancelRunDialog({
       cancelLabel="Keep it running"
       confirmDisabled={soFar === "loading"}
       busy={busy}
-      returnFocusTo={() => (ended.current ? rowOf() : null)}
+      returnFocusTo={() => (ended.current ? lineOfRun() : null)}
       onConfirm={() => void cancel()}
       onCancel={onClose}
     >

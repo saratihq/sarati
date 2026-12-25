@@ -32,6 +32,8 @@ import { useWorkflowContext } from "./WorkflowDetail";
 import WorkflowFailureEmails from "./WorkflowFailureEmails";
 
 const LIST_POLL_MS = 3000;
+/** How often an ended run is asked for again while a step of it still closes: a cancelled one's wait takes up to ten seconds. */
+const CLOSING_POLLS = 20;
 
 // Status presentation — one source for the dot, label, and text color.
 const STATUS_META: Record<api.RunStatus, { label: string; color: string }> = {
@@ -437,7 +439,7 @@ function RunRow({
         </Button>
       )}
       {onCancel && isOpen && (
-        <div className="flex flex-wrap items-center gap-2 px-3.5 pb-3">
+        <div className="flex flex-wrap items-center gap-2 px-3.5 pt-1.5 pb-3">
           <Button variant="secondary" size="sm" onClick={onCancel}>
             Cancel run
           </Button>
@@ -558,13 +560,14 @@ export default function WorkflowRunsPage() {
     if (!expanded) return;
     let cancelled = false;
     let next: ReturnType<typeof setTimeout> | undefined;
+    let closing = CLOSING_POLLS;
     const fetchDetail = async () => {
       try {
         const d = await api.getRun(expanded, { stepOutputs: false });
         if (cancelled) return;
         setDetail(d);
         setDetailError(null);
-        if (!isActive(d.status)) return;
+        if (!isActive(d.status) && (!d.steps.some((s) => isActive(s.status)) || closing-- === 0)) return;
       } catch (e) {
         if (cancelled) return;
         setDetail((prev) => {
@@ -719,7 +722,7 @@ export default function WorkflowRunsPage() {
       {cancelling && (
         <CancelRunDialog
           run={cancelling}
-          rowOf={() => document.getElementById(`run-${cancelling.id}`)?.querySelector("button")}
+          lineOfRun={() => document.getElementById(`run-${cancelling.id}`)?.querySelector("button")}
           onClose={() => setCancelling(null)}
           onCancelled={cancelled}
         />

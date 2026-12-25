@@ -280,7 +280,7 @@ describe("WorkflowRunsPage", () => {
       await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
       const dialog = screen.getByRole("dialog", { name: "Cancel this run?" });
       expect(await within(dialog).findByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
-      expect(dialog).toHaveTextContent("No longer waiting for a decision: “Ask Maya”.");
+      expect(dialog).toHaveTextContent("Stops waiting for a decision: “Ask Maya”.");
       expect(getRun).toHaveBeenCalledWith(parked.id, { stepOutputs: false });
       await user.click(within(dialog).getByRole("button", { name: "Keep it running" }));
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -849,6 +849,27 @@ describe("WorkflowRunsPage", () => {
       await click("b");
       await later();
       expect(asked).toHaveLength(4);
+    });
+
+    it("is asked for again after a cancel until the step that was under way has closed, though not for ever", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const { asked, click } = await open();
+      const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
+      const cancelled = (id: string, step: Partial<api.RunStepInfo>) => ({ ...answerOf(id, "cancelled"), steps: [{ step_key: "s", node_id: "s", status: "running", ...step }] });
+      await click("a");
+      await act(async () => asked[0]!.answer(cancelled("a", {})));
+      await later();
+      expect(asked).toHaveLength(2);
+      await act(async () => asked[1]!.answer(cancelled("a", { status: "error", error: "Cancelled before it finished" })));
+      expect(screen.getByText("Cancelled before it finished")).toBeInTheDocument();
+      await later();
+      expect(asked).toHaveLength(2);
+
+      getRun.mockResolvedValue(cancelled("b", {}));
+      getRun.mockClear();
+      await click("b");
+      await act(() => vi.advanceTimersByTimeAsync(600_000));
+      expect(getRun).toHaveBeenCalledTimes(21);
     });
   });
 });
