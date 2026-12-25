@@ -297,7 +297,7 @@ has expired, it reads as expired everywhere, and the overview reads **Not listen
 and assign it. If the account still works, Sarati first tries to set the trigger up again. If that doesn't
 help, the overview reads **Live, but its trigger is failing** until Composio runs the trigger again. Events from
 the time in between are not caught up. In an organization that uses a Composio key of its own, Sarati
-doesn't notice the pause yet.
+notices neither the pause nor the expired account yet.
 
 Calls turned away for a wrong signature don't show here, as anybody who knows the address can send them.
 
