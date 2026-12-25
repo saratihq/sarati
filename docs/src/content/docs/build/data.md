@@ -78,7 +78,7 @@ the [environment](/run/environments/) once it is promoted — a workflow promote
 to production's account, not yours. When Sarati can't tell which account that is, the step stops
 before it calls the app instead of sending to an empty address. A step that signs in to nothing —
 joining text, say — has no account to refer to, so `{{$account…}}` there stops it too, whatever
-account it holds, and saving it warns you. A step with no account picked gets no warning: its run
+account it holds, and the editor warns you. A step with no account picked gets no warning: its run
 decides the account. In a **Call workflow** step, use it in the app step of the workflow it calls.
 An **AI Agent**'s task and system prompt don't fill it in: use it in a separate app step after the
 agent.

@@ -445,6 +445,14 @@ Use a text for one.
 
 There is nothing to do. A number saved before stays as it is.
 
+#### Warnings stand at the step they are about
+
+The editor now shows [what a run would trip over](/build/canvas/#warnings) while you edit: a few words under the
+step's card, the whole sentence on top of its settings, and how many there are beside the save button. Until now a
+message told you after each save, and only the first. A new workflow has them before its first save too.
+
+Merging, publishing and promoting still tell you in a message. There is nothing to do.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails
