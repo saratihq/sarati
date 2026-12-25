@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import { type Principal, reachesOrg } from '../auth/principal';
+import { type Principal, principalScopes, reachesOrg } from '../auth/principal';
+import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import { accountLabel, storedAccount } from '../connections/account-identity';
@@ -113,9 +114,9 @@ export interface ConnectionReferences {
   unlisted: number;
 }
 
-/** What refers to a connection, with the workflows whose live version there has a step or trigger of its app. */
+/** What refers to a connection, with the workflows whose live version there has a step or trigger of its app; without them for a key that may not read workflows. */
 export interface ConnectionUse {
-  references: Array<ConnectionReference & { workflows: Array<{ id: string; name: string }> }>;
+  references: Array<ConnectionReference & { workflows?: Array<{ id: string; name: string }> }>;
   unlisted: number;
 }
 
@@ -553,6 +554,7 @@ export class EnvironmentsService {
   /** {@link referencesOf} with the workflows that use the connection in each environment. */
   async useOf(connectionId: string, principal: Principal): Promise<ConnectionUse> {
     const { references, unlisted } = await this.referencesOf(connectionId, principal);
+    if (!scopeSatisfied(principalScopes(principal), 'workflow:read')) return { references, unlisted };
     const live = await rawQuery<{
       environment_id: string;
       app: string;

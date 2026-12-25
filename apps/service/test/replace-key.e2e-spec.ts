@@ -365,13 +365,13 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       node({
         id: 'list',
         name: 'List',
-        node_type: 'github.list_repository_issues',
+        node_type: 'github.list_issues',
         parameters: { owner: 'e2e', repo: 'steps', connectionId: id },
       }),
       node({
         id: 'who',
         name: 'Who',
-        node_type: 'github.list_repository_issues',
+        node_type: 'github.list_issues',
         parameters: { owner: 'e2e', repo: '{{$account.handle}}', connectionId: id },
       }),
     ]);
@@ -673,6 +673,14 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     expect(inStaging).toMatchObject({ environment: 'staging', workspace: 'Keys' });
     expect(inStaging!.workflows).toContainEqual({ id: wf, name: 'Watches recorded' });
     expect(inStaging!.workflows.map((w) => w.id)).not.toContain(bystander);
+    // A key is told their names only where it may read workflows.
+    const toldTo = async (...scopes: string[]): Promise<unknown> => {
+      const key = await insertApiKey(db, owner.id, org, { scopes });
+      const asked = http().get(`/api/connections/${id}/references`).set('Authorization', `Bearer ${key}`);
+      return (await asked.expect(200)).body.references;
+    };
+    expect(await toldTo('connection:list', 'workflow:view')).toEqual([inStaging]);
+    expect(await toldTo('connection:list')).toEqual([{ ...inStaging, workflows: undefined }]);
 
     const label = async (): Promise<unknown> =>
       (
@@ -727,6 +735,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
 
       const { body } = await replace(id, newKey(table('usrNina'))).expect(200);
       expect(body).toMatchObject({ same_account: true, events: 'catching_up' });
+      await app.get(TriggerReconcilerService).reconcile(wf);
       expect(await waitingFor(wf)).toBe(2);
       await check();
       expect(await runsOf(wf)).toBe(1);
@@ -750,6 +759,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
 
       const { body } = await agreed(id, newKey(table('usrOmar')));
       expect(body).toMatchObject({ same_account: false, events: 'from_now' });
+      await app.get(TriggerReconcilerService).reconcile(wf);
       expect(await waitingFor(wf)).toBe(0);
       expect(await standing(wf)).toMatchObject({ thrown_away: { count: 2 }, trouble: null });
       await check();
@@ -761,6 +771,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       // The same account again: neither its place nor what waits is touched.
       await letWait(wf, 1);
       expect((await replace(id, newKey(table('usrOmar'))).expect(200)).body.events).toBeNull();
+      await app.get(TriggerReconcilerService).reconcile(wf);
       expect(await waitingFor(wf)).toBe(1);
     });
 

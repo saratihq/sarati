@@ -2526,7 +2526,26 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     await app.get(TriggerReconcilerService).sweepAll();
     await retried();
     expect(stripeEndpoints.has(endpoint)).toBe(false);
-    expect(await retired(wfId)).toEqual([]);
+    await eventually(async () => (await retired(wfId)).length === 0);
+  });
+
+  it('a webhook delete the app answers only after the wait is over needs no retry', async () => {
+    const wfId = await deploy(triggerDoc('stripe.new_customer', {}, 'late answer'));
+    const { id } = await activation(wfId);
+    const endpoint = await endpointOf(id);
+    let release = (): void => undefined;
+    deleteGate = {
+      handle: endpoint,
+      reached: () => undefined,
+      release: new Promise((resolve) => (release = resolve)),
+    };
+    await asA(http().delete(`/api/workflows/${wfId}`).set('X-Org-Id', orgId)).expect(200);
+    expect(await retired(wfId)).toEqual([
+      { hook: endpoint, last_error: expect.stringMatching(/did not answer the delete/) },
+    ]);
+    release();
+    await eventually(async () => (await retired(wfId)).length === 0);
+    expect(stripeEndpoints.has(endpoint)).toBe(false);
   });
 
   it('two deletes of one environment at once delete it once', async () => {

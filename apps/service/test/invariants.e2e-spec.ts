@@ -173,7 +173,7 @@ describe('domain invariants (the constitution)', () => {
 
   /** A version doc whose SOURCE is a native canvas trigger node feeding an `announce` step. */
   const triggerIr = (
-    trigger: { node_type: string; parameters?: Record<string, unknown> },
+    trigger: { node_type: string; parameters?: Record<string, unknown>; metadata?: { trigger: true } },
     marker: string,
     name = 'canvas trigger probe',
   ) => ({
@@ -188,7 +188,7 @@ describe('domain invariants (the constitution)', () => {
         type_version: 1,
         parameters: trigger.parameters ?? {},
         position: { x: 0, y: 0 },
-        metadata: {},
+        metadata: trigger.metadata ?? {},
       },
       {
         id: 'announce',
@@ -1095,7 +1095,9 @@ describe('domain invariants (the constitution)', () => {
         .put(`/api/environments/${staging.id}/slots/${app}`)
         .send({ connection_id: connection })
         .expect(200);
-      const wf = await seedDoc(triggerIr({ node_type: trigger, parameters }, 'v1', `inv11 key ${app}`));
+      const wf = await seedDoc(
+        triggerIr({ node_type: trigger, parameters, metadata: { trigger: true } }, 'v1', `inv11 key ${app}`),
+      );
       await http()
         .post(`/api/workflows/${wf}/promote`)
         .send({ environment: 'staging', version_id: await versionId(wf, 1) })

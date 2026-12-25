@@ -707,11 +707,13 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     wfId = dep.body.workflow_id as string;
 
     const refs = await asA(http().get(`/api/connections/${c2}/references`)).expect(200);
+    // The one live workflow has no step of Slack, so it is counted and not named as one that uses the account.
+    const read = (rows: object[]): object[] => rows.map((row) => ({ ...row, workflows: [] }));
     const team = [
       { environment_id: prodId, environment: 'production', workspace: 'Acme Envs', workflows_affected: 1 },
       { environment_id: uatId, environment: 'uat', workspace: 'Acme Envs', workflows_affected: 0 },
     ];
-    expect(refs.body).toEqual({ references: team, unlisted: 0 });
+    expect(refs.body).toEqual({ references: read(team), unlisted: 0 });
     // A foreign caller can't even see the references (indistinguishable 404).
     await asB(http().get(`/api/connections/${c2}/references`)).expect(404);
 
@@ -720,7 +722,7 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     expect(blocked.body.detail).toBe(
       'At least one environment uses this account, so what runs there would fail without it',
     );
-    expect(blocked.body.references).toEqual(refs.body.references);
+    expect(blocked.body.references).toEqual(team);
 
     // A key is told the names in its own workspace, and of the others only how many there are.
     const key = await insertApiKey(db, userA, personalA);
@@ -729,8 +731,8 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
       references: Array<{ environment: string }>;
       unlisted: number;
     }): Promise<void> => {
-      const read = await byKey(http().get(`/api/connections/${c2}/references`)).expect(200);
-      expect(read.body).toEqual(told);
+      const asked = await byKey(http().get(`/api/connections/${c2}/references`)).expect(200);
+      expect(asked.body).toEqual({ ...told, references: read(told.references) });
       const refused = await byKey(http().delete(`/api/connections/${c2}`)).expect(409);
       expect(refused.body).toMatchObject({ code: 'CONNECTION_IN_USE', ...told });
     };
@@ -753,7 +755,7 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     const everywhere = await asA(http().get(`/api/connections/${c2}/references`)).expect(200);
     expect(everywhere.body.unlisted).toBe(0);
     expect(everywhere.body.references).toHaveLength(3);
-    expect(everywhere.body.references).toEqual(expect.arrayContaining([own, ...team]));
+    expect(everywhere.body.references).toEqual(expect.arrayContaining(read([own, ...team])));
 
     // …and force removes it, cascading its slot rows away.
     const forced = await asA(http().delete(`/api/connections/${c2}?force=true`)).expect(200);

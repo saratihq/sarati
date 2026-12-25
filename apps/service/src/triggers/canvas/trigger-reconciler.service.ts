@@ -606,14 +606,36 @@ export class TriggerReconcilerService {
       return;
     }
     const key = await this.keyRevisionOf(webhook);
+    // A delete still running past the wait stays in the fence, so a stand-up handed its handle waits for it to land.
+    const attempt = this.deleteFence.deleting(webhook, () =>
+      this.disableWebhook(webhook, new InMemoryStore()),
+    );
     try {
-      if (!(await this.boundedDelete(webhook))) await this.retire(row, webhook, NOT_SAID_DELETED, key);
+      if (!(await this.withinDeleteWait(attempt))) await this.retire(row, webhook, NOT_SAID_DELETED, key);
     } catch (err) {
-      this.logger.warn(
-        `activation ${row.id}: ${webhookLabel(webhook)} was not deleted, and its delete is kept: ${errorMessage(err)}`,
-      );
-      await this.retire(row, webhook, errorMessage(err), err instanceof WebhookCredentialError ? key : null);
+      // One whose account is gone is named by the retry that gives it up.
+      if (!(err instanceof WebhookAccountGoneError)) {
+        this.logger.warn(
+          `activation ${row.id}: ${webhookLabel(webhook)} was not deleted, and its delete is kept: ${errorMessage(err)}`,
+        );
+      }
+      const refusedWith = err instanceof WebhookCredentialError ? key : null;
+      this.dropOnceDeleted(await this.retire(row, webhook, errorMessage(err), refusedWith), attempt);
     }
+  }
+
+  // An app that answers only after the wait that it deleted the webhook answers a retry with a 404, which proves nothing.
+  private dropOnceDeleted(entryId: string, attempt: Promise<boolean>): void {
+    attempt
+      .catch(() => false)
+      .then(async (deleted) => {
+        if (deleted) await this.dataSource.manager.delete(TriggerRetiredWebhookEntity, { id: entryId });
+      })
+      .catch((err: unknown) =>
+        this.logger.warn(
+          `pending webhook delete ${entryId} landed but was not dropped: ${errorMessage(err)}`,
+        ),
+      );
   }
 
   // Read before a delete reads the key itself, so with one replaced meanwhile the app is asked once more, never once less.
@@ -635,11 +657,7 @@ export class TriggerReconcilerService {
     return own.get(account.connectionId)?.status;
   }
 
-  // A delete still running past the wait stays in the fence, so a stand-up handed its handle waits for it to land.
-  private boundedDelete(webhook: RegisteredWebhook): Promise<boolean> {
-    const attempt = this.deleteFence.deleting(webhook, () =>
-      this.disableWebhook(webhook, new InMemoryStore()),
-    );
+  private withinDeleteWait(attempt: Promise<boolean>): Promise<boolean> {
     return withDeadline(
       attempt,
       this.deleteWaitMs,
@@ -693,7 +711,7 @@ export class TriggerReconcilerService {
     webhook: RegisteredWebhook,
     lastError: string,
     refusedKeyRevision: number | null = null,
-  ): Promise<void> {
+  ): Promise<string> {
     const em = this.dataSource.manager;
     const ts = now();
     const entry = em.create(TriggerRetiredWebhookEntity, {
@@ -708,6 +726,7 @@ export class TriggerReconcilerService {
       updatedAt: ts,
     });
     await em.save(TriggerRetiredWebhookEntity, entry);
+    return entry.id;
   }
 
   private queueRetries(entries: TriggerRetiredWebhookEntity[]): void {
