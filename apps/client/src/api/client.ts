@@ -1883,6 +1883,8 @@ export interface DiffResponse {
   entries: DiffEntry[];
   summary: string;
   renames?: RenamePair[];
+  /** The workspace variables the newer side reads and the older one doesn't, once for each step that does. */
+  variables_added?: Array<{ name: string; node_id: string; node_name: string }>;
 }
 
 /** Version numbers are per-branch, so each side needs an id or a branch — the service 400s a bare ambiguous number. */

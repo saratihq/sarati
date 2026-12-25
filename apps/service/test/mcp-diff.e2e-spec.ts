@@ -45,6 +45,7 @@ interface ChangeSet {
   edge_changes: EdgeChange[];
   settings_changes: unknown[];
   renames: { old_id: string; old_name: string; new_id: string; new_name: string }[];
+  variables_added: { name: string; node_id: string; node_name: string }[];
   renames_are_presentational: boolean;
 }
 
@@ -388,6 +389,47 @@ describe('orchestr_diff (e2e, real MCP client, isolated DB)', () => {
       ['remove_edge', 'Start → Send Email', true],
       ['rename_node', 'Note', false],
     ]);
+  });
+
+  it('names the variables only the newer side reads, once for each step that does, and never a value', async () => {
+    const [before, after] = [randomUUID(), randomUUID()];
+    const holding = (...subjects: string[]): string =>
+      JSON.stringify({
+        ...ir(''),
+        nodes: subjects.map((subject, i) => ({
+          id: `send_${i}`,
+          name: `Send ${i}`,
+          node_type: 'email.send',
+          parameters: { subject },
+        })),
+        edges: [],
+      });
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, commit_message, branch_id, created_at)
+       SELECT v.id::uuid, $3, v.n, v.doc::json, 'variables', b.id, now()
+         FROM workflow_branches b, (VALUES ($1, 6, $4), ($2, 7, $5)) AS v(id, n, doc)
+        WHERE b.workflow_id = $3`,
+      [
+        before,
+        after,
+        otherWfId,
+        holding('{{$vars.desk}}', '{{$vars.gone}}'),
+        holding('{{$vars.channel}} {{$vars.channel}}', '{{$vars.desk}} {{$vars.channel}} {{$vars.limit}}'),
+      ],
+    );
+
+    const added = [
+      { name: 'channel', node_id: 'send_0', node_name: 'Send 0' },
+      { name: 'channel', node_id: 'send_1', node_name: 'Send 1' },
+      { name: 'limit', node_id: 'send_1', node_name: 'Send 1' },
+    ];
+    expect((await diff(before, after, otherWfId)).variables_added).toStrictEqual(added);
+    expect((await diff(after, after, otherWfId)).variables_added).toStrictEqual([]);
+    const page = await request(app.getHttpServer())
+      .get(`/api/workflows/${otherWfId}/diff?from_version_id=${before}&to_version_id=${after}`)
+      .set('Authorization', `Bearer ${readKey}`)
+      .expect(200);
+    expect(page.body.variables_added).toStrictEqual(added);
   });
 
   it('the bare-number path REFUSES the same pair instead of guessing a branch', async () => {

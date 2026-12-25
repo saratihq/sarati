@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as environments from "@/api/environments";
+import * as variables from "@/api/variables";
 import ActivityFeed from "@/components/ActivityFeed";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { toast } from "@/lib/toast";
@@ -31,6 +32,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
 vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn() },
 }));
+vi.mock("@/api/variables", async (importOriginal) => ({ ...(await importOriginal<typeof variables>()), listVariables: vi.fn() }));
 vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof environments>()),
   listEnvironments: vi.fn(),
@@ -187,6 +189,54 @@ describe("ActivityFeed review card", () => {
     expect(screen.getByText("closed")).toBeInTheDocument();
     expect(screen.queryByText(/no longer blocks merging/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test this branch" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the variables a review's branch starts to use", () => {
+  const added = [{ name: "channel", node_id: "post", node_name: "Post" }];
+  const entries = [{ operation: "modify_node", target_id: "post", target_name: "Post", path: "parameters.channel", old_value: "#sales", new_value: "{{$vars.channel}}" }];
+  const open = (variables_added: api.DiffResponse["variables_added"], detail: Partial<api.ReviewDetail> = {}) => {
+    vi.mocked(api.listVersions).mockResolvedValue({ ...laneVersions, env_pointers: [{ environment: "staging", version_id: "v-main", version_number: 1 }] });
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, ...detail });
+    vi.mocked(api.getVersionDiff).mockResolvedValue({ from_version: 1, to_version: 2, entries, summary: "", variables_added } as api.DiffResponse);
+    vi.mocked(environments.listEnvironments).mockResolvedValue({
+      environments: [
+        { id: "e-uat", name: "uat", is_prod: false },
+        { id: "e-prod", name: "production", is_prod: true },
+        { id: "e-stag", name: "staging", is_prod: false },
+      ],
+    } as never);
+    vi.mocked(variables.listVariables).mockResolvedValue([{ name: "channel", type: "text", default_value: null, values: {} }]);
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+  };
+
+  beforeEach(() => vi.mocked(variables.listVariables).mockReset());
+
+  it("are listed under its changes with their workspace's values, and where the branch can't go live for want of one", async () => {
+    open(added);
+    const table = await screen.findByRole("table", { name: "Variables this branch starts to use" });
+    expect(screen.getByRole("group", { name: "Changes" })).toContainElement(table);
+    expect(variables.listVariables).toHaveBeenCalledExactlyOnceWith("org-a");
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Name", "Default", "production", "uat", "staging"]);
+    // uat runs no version of it, so nothing is said of it.
+    expect(screen.getAllByText(/has no value for/).map((line) => line.textContent)).toEqual([
+      "production has no value for channel, so this can't go live there until it is set.",
+      "staging has no value for channel, so this can't go live there until it is set.",
+    ]);
+  });
+
+  it("aren't asked for when it starts to use none, or by a service that doesn't say", async () => {
+    open([]);
+    expect(await screen.findByText("parameters.channel")).toBeInTheDocument();
+    expect(screen.queryByText("Variables this branch starts to use")).not.toBeInTheDocument();
+    expect(variables.listVariables).not.toHaveBeenCalled();
+  });
+
+  it("aren't shown on a closed one", async () => {
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, status: "closed" }] });
+    open(added, { status: "closed" });
+    expect(await screen.findByText("parameters.channel")).toBeInTheDocument();
+    expect(variables.listVariables).not.toHaveBeenCalled();
   });
 });
 

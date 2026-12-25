@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
+import { varsUsedBy } from '../compiler/vars-used';
 import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import {
   computeDiff,
@@ -12,6 +13,7 @@ import {
   type RenamePair,
 } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
+import type { VariableUse } from '../runtime/variable-rules';
 import { branchIdsOf, VersionsReadService, type VersionRef } from './versions-read.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { WorkflowAccessService } from './workflow-access.service';
@@ -62,6 +64,17 @@ export interface WorkflowChangeSet {
   edge_changes: EdgeChange[];
   settings_changes: SettingsChange[];
   renames: RenamePair[];
+  variables_added: VariableUse[];
+}
+
+/** Two versions compared, both sides resolved. */
+interface Compared {
+  from: DiffSide;
+  to: DiffSide;
+  diff: IRDiff;
+  sharingAName: Set<string>;
+  /** The variables the newer side reads and the older one doesn't, once for each step that does; no values, since agents read this too. */
+  variablesAdded: VariableUse[];
 }
 
 /**
@@ -97,6 +110,7 @@ export class DiffService {
       })),
       summary: compared.diff.summary,
       renames: compared.diff.renames,
+      variables_added: compared.variablesAdded,
     };
   }
 
@@ -118,6 +132,7 @@ export class DiffService {
       edge_changes: entries.filter(isEdgeOp).map(edgeChange),
       settings_changes: entries.filter(isSettingsOp).map(settingsChange),
       renames: compared.diff.renames,
+      variables_added: compared.variablesAdded,
     };
   }
 
@@ -131,7 +146,7 @@ export class DiffService {
     workflowId: string,
     from: VersionRef,
     to: VersionRef,
-  ): Promise<{ from: DiffSide; to: DiffSide; diff: IRDiff; sharingAName: Set<string> }> {
+  ): Promise<Compared> {
     await this.access.require(principal, workflowId, 'read');
 
     const fromVer = await this.versionsRead.resolveVersion(workflowId, from);
@@ -148,8 +163,14 @@ export class DiffService {
       to: side(toVer, branches),
       diff,
       sharingAName: stepsSharingAName(fromIr, toIr),
+      variablesAdded: variablesAdded(fromIr, toIr),
     };
   }
+}
+
+function variablesAdded(from: WorkflowIR, to: WorkflowIR): VariableUse[] {
+  const before = new Set(varsUsedBy(from).map(({ name }) => name));
+  return varsUsedBy(to).filter(({ name }) => !before.has(name));
 }
 
 const EDGE_OPS: ReadonlySet<string> = new Set([IRDiffOperation.ADD_EDGE, IRDiffOperation.REMOVE_EDGE]);

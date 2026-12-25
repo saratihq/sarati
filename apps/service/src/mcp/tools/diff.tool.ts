@@ -70,6 +70,11 @@ const Output = z.object({
     }),
   ),
   renames: Renames,
+  variables_added: z
+    .array(z.object({ name: z.string(), node_id: z.string(), node_name: z.string() }))
+    .describe(
+      'Workspace variables, {{$vars.name}}, that the head reads and the base does not, once for each step that reads one. The head goes live only in an environment where each has a value.',
+    ),
   /** Rename collapse is a display heuristic: it never feeds apply/merge, so never replay it as an edit. */
   renames_are_presentational: z.literal(true),
 });

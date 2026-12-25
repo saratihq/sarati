@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import * as api from "@/api/client";
 import type { DiffEntry, DiffResponse } from "@/api/client";
 import { hasValue, kindAt } from "@/lib/changedValue";
@@ -21,6 +21,8 @@ interface DiffViewProps {
   fromBranch?: string;
   /** Cross-branch compare: resolve toVersion on this branch (api.getVersionDiff opts.toBranch). */
   toBranch?: string;
+  /** What else to say of the change, under it. */
+  below?: (diff: DiffResponse) => ReactNode;
 }
 
 const CHANGED = { label: "changed", bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)" };
@@ -86,6 +88,7 @@ export default function DiffView({
   toVersionId,
   fromBranch,
   toBranch,
+  below,
 }: DiffViewProps) {
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -220,6 +223,7 @@ export default function DiffView({
           ),
         )}
       </div>
+      {below?.(diff)}
     </div>
   );
 }
