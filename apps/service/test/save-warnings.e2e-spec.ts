@@ -58,6 +58,7 @@ describe('what a save would warn of, asked while a workflow is edited (e2e, isol
   let viewer: Account;
   let stranger: Account;
   let org: string;
+  let elsewhere: string;
   let workflowId: string;
 
   const as = (token: string, workspace: string, path: string, body: object): request.Test =>
@@ -92,6 +93,7 @@ describe('what a save would warn of, asked while a workflow is edited (e2e, isol
 
     org = (await app.get(OrgManagementService).createOrg(owner.id, 'Acme')).id;
     await addMember(db, org, viewer.id, 'viewer');
+    elsewhere = (await app.get(OrgManagementService).createOrg(stranger.id, 'Elsewhere')).id;
     await as(owner.session, org, '/api/variables', {
       name: 'channel',
       type: 'text',
@@ -133,7 +135,8 @@ describe('what a save would warn of, asked while a workflow is edited (e2e, isol
     const doc = says('{{gone.x}}');
     expect((await check(viewer.session, org, doc, workflowId).expect(200)).body.warnings).toHaveLength(1);
     await check(viewer.session, org, doc).expect(403);
-    await check(stranger.session, org, doc, workflowId).expect(404);
+    await check(stranger.session, org, doc, workflowId).expect(403);
+    await check(stranger.session, elsewhere, doc, workflowId).expect(404);
     await request(app.getHttpServer())
       .post(`/api/workflows/${workflowId}/check`)
       .send({ workflow_json: doc })
@@ -157,7 +160,7 @@ describe('what a save would warn of, asked while a workflow is edited (e2e, isol
     expect(made.text).toContain(`"ref_warnings":${JSON.stringify(SENTENCES)}`);
 
     const { port } = app.getHttpServer().address() as AddressInfo;
-    const key = await insertApiKey(db, owner.id, org, { scopes: ['workflow:read'] });
+    const key = await insertApiKey(db, owner.id, org, { scopes: ['workflow:view'] });
     const { structuredContent, content } = await callWithKey(
       `http://127.0.0.1:${port}`,
       key,

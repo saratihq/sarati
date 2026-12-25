@@ -5,7 +5,7 @@ import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal } from '../auth/principal';
-import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
+import { Scope } from '../auth/scope.decorator';
 import { type ValidationError, warningsAtSteps } from '../compose/author-validation';
 import { type AuthoringScope, ComposeCatalogService } from '../compose/compose-catalog.service';
 import { WorkflowAccessService } from './workflow-access.service';
@@ -42,7 +42,6 @@ export class WorkflowCheckController {
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @HttpCode(200)
   @Scope('workflow:read')
-  @OpenToTeamKeys()
   @Post(':workflowId/check')
   async check(
     @Req() req: Request,
