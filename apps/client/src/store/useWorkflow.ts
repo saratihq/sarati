@@ -5,7 +5,7 @@ import * as api from "@/api/client";
 import { dropDraftsOf, type DraftBase } from "@/lib/drafts";
 import { draftOnScreen, type OwnDraft } from "@/lib/useDraftAutosave";
 import { localSessionUserId, readLocalSession } from "@/lib/localSession";
-import { firstAndMore, warnSaved } from "@/lib/save-warnings";
+import { warnOf, warnSaved } from "@/lib/save-warnings";
 import { nameForNewStep } from "@/lib/stepName";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
@@ -260,7 +260,7 @@ function saidOfSaving(workflowId: string, branch: string) {
 /** W2: the save succeeded — but say which data refs would break the run. */
 function warnBrokenRefs(warnings: string[] | undefined): number | undefined {
   if (!warnings || warnings.length === 0) return undefined;
-  return toast.warning("Saved, but a data reference looks broken", firstAndMore(warnings));
+  return warnOf("Saved, but a data reference looks broken", warnings);
 }
 
 /** The workflow was created — but its trigger never came up, so nothing will fire it yet. */

@@ -2,7 +2,7 @@
 
 import { motion, AnimatePresence } from "framer-motion";
 import { CheckCircle2, AlertTriangle, Info, X } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useId, useState } from "react";
 import { sayCarriedError, useToasts, type ToastKind } from "@/lib/toast";
 
 // Renders the toast stack; state and the `toast.*` helpers live in lib/toast.ts.
@@ -14,6 +14,40 @@ const KIND_STYLE: Record<ToastKind, { color: string; tint: string; Icon: typeof 
   warning: { color: "var(--orchestr-warning)", tint: "var(--orchestr-warning-tint)", Icon: AlertTriangle },
 };
 
+/** A description that stands for several, with a button that shows them all in its place. */
+function Expandable({ description, all }: { description?: string; all: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  const shown = useId();
+  return (
+    <>
+      <div id={shown} className="text-xs mt-0.5 leading-snug text-[var(--orchestr-ink-muted)]">
+        {open ? (
+          <ul
+            aria-label="All of them"
+            tabIndex={0}
+            className="m-0 p-0 list-none flex flex-col gap-2 max-h-[40vh] overflow-y-auto overscroll-contain"
+          >
+            {all.map((message, i) => (
+              <li key={i}>{message}</li>
+            ))}
+          </ul>
+        ) : (
+          description
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-controls={shown}
+        className="mt-1.5 -ml-1 px-1 py-0.5 rounded text-xs font-semibold cursor-pointer bg-transparent border-none text-[var(--orchestr-ink)] hover:bg-[var(--orchestr-accent-tint)]"
+      >
+        {open ? "Show less" : "Show all"}
+      </button>
+    </>
+  );
+}
+
 export function Toaster() {
   const toasts = useToasts((s) => s.toasts);
   const dismiss = useToasts((s) => s.dismiss);
@@ -22,7 +56,7 @@ export function Toaster() {
   return (
     <div className="fixed bottom-5 right-5 z-[400] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-40px)]">
       <AnimatePresence>
-        {toasts.map(({ id, kind, title, description, action }) => {
+        {toasts.map(({ id, kind, title, description, all, action }) => {
           const { color, tint, Icon } = KIND_STYLE[kind];
           return (
             <motion.div
@@ -50,10 +84,10 @@ export function Toaster() {
                 <p className="text-[13px] font-medium leading-snug" style={{ color: "var(--orchestr-ink)" }}>
                   {title}
                 </p>
-                {description && (
-                  <p className="text-xs mt-0.5 leading-snug" style={{ color: "var(--orchestr-ink-muted)" }}>
-                    {description}
-                  </p>
+                {all ? (
+                  <Expandable description={description} all={all} />
+                ) : (
+                  description && <p className="text-xs mt-0.5 leading-snug text-[var(--orchestr-ink-muted)]">{description}</p>
                 )}
               </div>
               {action && (
