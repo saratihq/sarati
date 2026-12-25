@@ -21,6 +21,7 @@ const rowOf = (n: number, over: Partial<RuntimeTriggerActivationEntity> = {}) =>
     connectionOwnerUserId: 'owner',
     composioTriggerInstanceId: `ti_${n}`,
     webhookUrl: null,
+    keyRevision: 0,
     paused: false,
     held: false,
     lastPolledAt: null,

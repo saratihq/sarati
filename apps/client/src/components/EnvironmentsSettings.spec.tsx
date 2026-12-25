@@ -272,7 +272,7 @@ describe("EnvironmentsSettings assign picker", () => {
     const connections = [
       airtable("c-1", "2026-12-20T12:00:00Z"),
       airtable("c-2", "2026-12-21T12:00:00Z", { status_reason: "This key couldn't be checked." }),
-      airtable("c-3", "2026-12-22T12:00:00Z", { status: "failed", status_reason: "The app refuses this key — connect again with a new one." }),
+      airtable("c-3", "2026-12-22T12:00:00Z", { status: "failed", status_reason: "The app refuses this key — replace it with a new one." }),
     ];
     vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
     vi.mocked(envApi.assignSlot).mockResolvedValue({ replaced_connection_id: "c-1", also_in_environments: [] });

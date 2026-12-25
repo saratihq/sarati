@@ -181,7 +181,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   });
 
   /** Live since this test began; its end deletes them, so the next one's connection has only its own. */
-  let liveNow: string[] = [];
+  const liveNow: string[] = [];
   /** A workflow live in staging that starts at `trigger`, as that environment's account of its app, `id`. */
   const live = async (id: string, name: string, trigger: Record<string, unknown>): Promise<string> => {
     const [provider] = String(trigger.node_type).split('.');
@@ -228,9 +228,10 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     (await db.query(`SELECT 1 FROM runtime_runs WHERE workflow_id = $1`, [wf])).rows.length;
   const activationOf = async (wf: string): Promise<string> =>
     (
-      await db.query<{ id: string }>(`SELECT id FROM runtime_trigger_activations WHERE workflow_id = $1`, [
-        wf,
-      ])
+      await db.query<{ id: string }>(
+        `SELECT id FROM runtime_trigger_activations WHERE workflow_id = $1 AND environment_id = $2`,
+        [wf, staging],
+      )
     ).rows[0]!.id;
   /** Has `count` events wait for room at the trigger of `wf`, as its app sent them. */
   const letWait = async (wf: string, count: number): Promise<void> => {
@@ -262,15 +263,6 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     ).rows;
   /** A push of `repo` as GitHub delivers it to the webhook that is registered. */
   const push = async (wf: string, repo: string): Promise<request.Response> => {
-    console.log(
-      'DEBUG',
-      JSON.stringify(await standing(wf)),
-      (
-        await db.query('select key,value from runtime_activation_store where activation_id=$1', [
-          await activationOf(wf),
-        ])
-      ).rows,
-    );
     const { rows } = await db.query<{ value: string }>(
       `SELECT value #>> '{}' AS value FROM runtime_activation_store WHERE key = 'webhook.secret' AND activation_id = $1`,
       [await activationOf(wf)],
@@ -370,7 +362,6 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     const old = newKey(person(1, 'nina'));
     const id = await connect('github', old);
     const flow = doc('Reads issues', [
-      node({ id: 'start', name: 'Start', node_type: 'orchestr:manual', metadata: { trigger: true } }),
       node({
         id: 'list',
         name: 'List',
@@ -385,8 +376,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       }),
     ]);
     await test(id).expect(200);
-    const dbg = await as(owner, http().post('/api/runs/from-ir')).send({ workflow_ir: flow });
-    console.log('DEBUG', JSON.stringify(dbg.body));
+    await as(owner, http().post('/api/runs/from-ir')).send({ workflow_ir: flow }).expect(201);
     expect(sent.at(-1)).toMatchObject({ url: expect.stringContaining('/repos/e2e/nina/'), key: old });
 
     keys.set(old, { status: 401 });
