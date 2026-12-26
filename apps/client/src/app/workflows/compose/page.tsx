@@ -26,7 +26,8 @@ import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { composerCovers } from "@/lib/composerCovers";
 import { irContentKey } from "@/lib/irCompare";
 import { ApiError } from "@/api/client";
-import { getTemplate } from "@/api/templates";
+import { getExample, getTemplate, saveExample } from "@/api/templates";
+import { EXAMPLE_SLUG } from "@/lib/example";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { InlineError } from "@/components/ui/inline-error";
 
@@ -53,6 +54,14 @@ function whatFirstSaveDoes(mayPublish: boolean | null): string {
     : "Save keeps it off until an owner or admin turns it on";
 }
 
+// The line under the name: what is on the canvas, and what Save makes of it.
+function headline(fromTemplate: string | null, untouchedExample: boolean, mayPublish: boolean | null): string {
+  if (untouchedExample) return "Example · not saved";
+  return fromTemplate
+    ? "From a template · Save keeps it as a draft until you publish it"
+    : `New workflow · ${whatFirstSaveDoes(mayPublish)}`;
+}
+
 type TemplateLoad =
   | { state: "loading" }
   | { state: "failed"; message: string; missing: boolean }
@@ -63,7 +72,9 @@ function ComposeNewWorkflow() {
   const searchParams = useSearchParams();
   // Read once: dropping the parameter after the person picks their draft must not reload the template.
   const [templateSlug, setTemplateSlug] = useState<string | null>(() => searchParams.get("template"));
+  const isExample = templateSlug === EXAMPLE_SLUG;
   const [template, setTemplate] = useState<TemplateLoad>({ state: "loading" });
+  const [savingExample, setSavingExample] = useState(false);
   const canvasArea = useRef<HTMLElement>(null);
   const templateHandBack = useRetryHandBack(template.state !== "failed" || template.missing, () => canvasArea.current);
   const startScratch = useWorkflow((s) => s.startScratch);
@@ -106,7 +117,8 @@ function ComposeNewWorkflow() {
   const loadTemplate = useCallback(async () => {
     if (!templateSlug) return;
     try {
-      setTemplate({ state: "ready", ir: (await getTemplate(templateSlug)).workflow });
+      const { workflow } = templateSlug === EXAMPLE_SLUG ? await getExample() : await getTemplate(templateSlug);
+      setTemplate({ state: "ready", ir: workflow });
     } catch (e) {
       setTemplate(templateLoadFailure(e));
     }
@@ -149,11 +161,13 @@ function ComposeNewWorkflow() {
   useEffect(() => {
     const canvas = useWorkflow.getState();
     if (!templateSlug || !templateIr || resumeDraft !== null || canvas.templateSlug || canvas.workflowJson) return;
-    startFromTemplate(templateIr, templateSlug);
+    // Unlike a template's draft, the example saves as any new workflow does.
+    startFromTemplate(templateIr, templateSlug === EXAMPLE_SLUG ? null : templateSlug);
   }, [templateSlug, templateIr, resumeDraft, startFromTemplate]);
 
   // A stored draft is never written over before the person answers "Resume your draft?"; an untouched template is not a draft.
   const edited = templateIr ? irContentKey(workflowJson) !== irContentKey(templateIr) : hasSteps;
+  const untouchedExample = isExample && templateIr !== null && !edited && docName === templateIr.name;
   // Once the workflow exists, what was edited since it was sent is a draft of that workflow.
   const keepsDraft = (createdId ? dirty : edited) && resumeDraft === null;
   const draft = useDraftAutosave({
@@ -199,9 +213,31 @@ function ComposeNewWorkflow() {
     canvas.current?.openStep(nodeId);
   };
 
+  const onPage = useRef(false);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+
   const handleBack = () => {
     if (keepsDraft && draft.flush()) toast.success("Draft saved");
     router.push("/");
+  };
+
+  // Left as it is, the example is saved whole, with its change waiting for review; edited, it is a workflow of their own.
+  const handleSaveExample = async () => {
+    setSavingExample(true);
+    try {
+      const { workflow_id } = await saveExample();
+      if (!onPage.current) return;
+      leaveFocusTo();
+      router.replace(editorUrl(workflow_id, null));
+    } catch (e) {
+      toast.error("Couldn't save the example", e instanceof Error ? e.message : undefined);
+      setSavingExample(false);
+    }
   };
 
   // Manual create — the composer is optional here, not a gate. Lands on the workflow's EDITOR.
@@ -258,9 +294,7 @@ function ComposeNewWorkflow() {
             />
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {fromTemplate
-              ? "From a template · Save keeps it as a draft until you publish it"
-              : `New workflow · ${whatFirstSaveDoes(mayPublish)}`}
+            {headline(fromTemplate, untouchedExample, mayPublish)}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
@@ -279,13 +313,13 @@ function ComposeNewWorkflow() {
           )}
           <Button
             size="sm"
-            onClick={() => void handleCreate()}
-            disabled={!canCreate}
-            focusableWhenDisabled={isLoading || createdId !== null}
-            pending={isLoading}
+            onClick={() => void (untouchedExample ? handleSaveExample() : handleCreate())}
+            disabled={!canCreate || savingExample}
+            focusableWhenDisabled={isLoading || savingExample || createdId !== null}
+            pending={isLoading || savingExample}
           >
             <Rocket size={13} />
-            {saveLabel(isLoading, fromTemplate)}
+            {saveLabel(isLoading || savingExample, fromTemplate)}
           </Button>
         </div>
       </header>
@@ -295,7 +329,7 @@ function ComposeNewWorkflow() {
           <div className="flex-1 flex flex-col items-center justify-center gap-3">
             <SaratiLoader size={44} />
             <p className="text-sm m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Loading the template…
+              {isExample ? "Opening the example…" : "Loading the template…"}
             </p>
           </div>
         )}
@@ -345,9 +379,9 @@ function ComposeNewWorkflow() {
       {resumeDraft && templateSlug && template.state === "ready" && (
         <ResumeDraftModal
           title="Keep your draft?"
-          message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. Using the template replaces it.`}
+          message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. ${isExample ? "Opening the example" : "Using the template"} replaces it.`}
           continueLabel="Keep your draft"
-          startFreshLabel="Use the template"
+          startFreshLabel={isExample ? "Open the example" : "Use the template"}
           onContinue={() => {
             setTemplateSlug(null);
             window.history.replaceState(null, "", "/workflows/compose");

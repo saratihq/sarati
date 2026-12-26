@@ -23,7 +23,7 @@ import {
   exampleDocument,
 } from './example-document';
 
-/** The example a person opens to see a change before it ships: one in their personal workspace, live, with a review waiting. */
+/** The example a person saves to see a change before it ships: one in their personal workspace, live, with a review waiting. */
 @Injectable()
 export class ExampleService {
   constructor(
@@ -35,6 +35,11 @@ export class ExampleService {
     private readonly versions: VersionsWriteService,
     private readonly reviews: ReviewsService,
   ) {}
+
+  /** The example as its unsaved canvas shows it; reading it makes nothing. */
+  document(): Record<string, unknown> {
+    return exampleDocument(EXAMPLE_LIVE);
+  }
 
   /** The id of the caller's own example as they left it, made whole on the first ask and again once it is deleted; from any workspace, always their personal one. */
   async open(principal: Principal): Promise<string> {

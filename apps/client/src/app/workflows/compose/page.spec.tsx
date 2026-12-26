@@ -11,19 +11,23 @@ import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { loadDrafts } from "@/lib/drafts";
 import { takeFocusOver } from "@/lib/focusReturn";
 import { windowOf } from "@/lib/windowWidth.testing";
+import { toast } from "@/lib/toast";
 import { useComposer } from "@/store/useComposer";
 import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const replace = vi.fn();
+const push = vi.fn();
 let search = "";
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), replace }),
+  useRouter: () => ({ push, replace }),
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/api/templates", async (importOriginal) => ({
   ...(await importOriginal<typeof templatesApi>()),
   getTemplate: vi.fn(),
+  getExample: vi.fn(),
+  saveExample: vi.fn(),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
 let composer = true;
@@ -614,5 +618,81 @@ describe("the compose page opened from a template", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+  });
+});
+
+describe("the compose page opened on the example", () => {
+  const example = docOf([trigger, step("convert", "Convert the amount")]);
+  const save = () => screen.getByRole("button", { name: "Save" });
+  const opened = async () => {
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "convert"]));
+  };
+
+  beforeEach(() => {
+    search = "template=example";
+    vi.mocked(templatesApi.getExample).mockResolvedValue({ workflow: example });
+  });
+
+  it("only shows it: Back leaves no workflow and no draft behind", async () => {
+    await opened();
+    expect(screen.getByText("Example · not saved")).toBeInTheDocument();
+    await pastAutosave();
+    await userEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+
+    expect(push.mock.calls).toEqual([["/"]]);
+    expect(storedDraft()).toBeNull();
+    expect(templatesApi.saveExample).not.toHaveBeenCalled();
+    expect(api.deployWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("Save makes it once, however often it is pressed, and opens its editor", async () => {
+    const answer = Promise.withResolvers<{ workflow_id: string }>();
+    vi.mocked(templatesApi.saveExample).mockReturnValue(answer.promise);
+    await opened();
+    await userEvent.dblClick(save());
+
+    expect(screen.getByRole("button", { name: "Saving…" })).toHaveAttribute("aria-disabled", "true");
+    await act(async () => answer.resolve({ workflow_id: "wf-example" }));
+    expect(templatesApi.saveExample).toHaveBeenCalledTimes(1);
+    expect(replace.mock.calls).toEqual([["/workflows/wf-example/edit"]]);
+    expect(api.deployWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("doesn't pull you back to it when it is saved after you left", async () => {
+    const answer = Promise.withResolvers<{ workflow_id: string }>();
+    vi.mocked(templatesApi.saveExample).mockReturnValue(answer.promise);
+    const { unmount } = render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "convert"]));
+    await userEvent.click(save());
+    unmount();
+    await act(async () => answer.resolve({ workflow_id: "wf-example" }));
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("says why it couldn't be saved, and can be saved again", async () => {
+    const failed = vi.spyOn(toast, "error");
+    vi.mocked(templatesApi.saveExample).mockRejectedValueOnce(new Error("The service is busy"));
+    await opened();
+    await userEvent.click(save());
+
+    await waitFor(() => expect(failed.mock.calls).toEqual([["Couldn't save the example", "The service is busy"]]));
+    expect(save()).toBeEnabled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["edited", () => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("send", "Send it")]))],
+    ["renamed", () => useWorkflow.getState().setWorkflowDocName("Mine")],
+  ])("%s, it is saved as a workflow of your own", async (how, change) => {
+    vi.mocked(api.deployWorkflow).mockResolvedValue({ workflow_id: "wf-mine", name: "Mine", ref_warnings: [], warnings: [] } as unknown as api.DeployResult);
+    await opened();
+    act(change);
+    if (how === "edited") await waitFor(() => expect(screen.queryByText("Example · not saved")).toBeNull());
+    await userEvent.click(save());
+
+    await waitFor(() => expect(replace.mock.calls).toEqual([["/workflows/wf-mine/edit"]]));
+    expect(vi.mocked(api.deployWorkflow).mock.calls[0]?.[1]).toEqual({});
+    expect(templatesApi.saveExample).not.toHaveBeenCalled();
   });
 });

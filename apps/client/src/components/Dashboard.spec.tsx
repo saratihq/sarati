@@ -6,7 +6,6 @@ import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import Dashboard from "@/components/Dashboard";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
-import { toast } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -19,7 +18,7 @@ vi.mock("@/api/agent", async (importOriginal) => ({
 vi.mock("@/api/templates", async (importOriginal) => ({
   ...(await importOriginal<typeof templatesApi>()),
   listTemplates: vi.fn(),
-  openExample: vi.fn(),
+  saveExample: vi.fn(),
 }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -60,35 +59,19 @@ describe("Dashboard of an empty personal workspace", () => {
     render(<Dashboard />);
 
     await waitFor(() => expect(emptyState()).toBeInTheDocument());
-    expect(screen.getByText("Run a small example, then review the change waiting for you.")).toBeInTheDocument();
+    expect(screen.getByText("Run a small example, save it, then review the change waiting for you.")).toBeInTheDocument();
     expect(example()).toHaveAttribute("data-variant", "ai");
     expect(screen.getAllByRole("button").filter((b) => b.getAttribute("data-variant") === "ai")).toHaveLength(1);
     expect(screen.queryByText(/API key|composer/i)).toBeNull();
   });
 
-  it("asks for the example once however often it is pressed, says it is opening, and goes to its editor", async () => {
-    const answer = Promise.withResolvers<{ workflow_id: string }>();
-    vi.mocked(templatesApi.openExample).mockReturnValue(answer.promise);
-    render(<Dashboard />);
-    await waitFor(() => expect(emptyState()).toBeInTheDocument());
-    await userEvent.dblClick(example());
-
-    expect(screen.getByRole("button", { name: "Opening…" })).toHaveAttribute("aria-disabled", "true");
-    await act(async () => answer.resolve({ workflow_id: "wf-example" }));
-    expect(templatesApi.openExample).toHaveBeenCalledTimes(1);
-    expect(push.mock.calls).toEqual([["/workflows/wf-example/edit"]]);
-  });
-
-  it("says why it couldn't be opened, and can be asked again", async () => {
-    const failed = vi.spyOn(toast, "error");
-    vi.mocked(templatesApi.openExample).mockRejectedValueOnce(new Error("The service is busy"));
+  it("opens the example on the unsaved canvas, and asks for nothing to be made", async () => {
     render(<Dashboard />);
     await waitFor(() => expect(emptyState()).toBeInTheDocument());
     await userEvent.click(example());
 
-    await waitFor(() => expect(failed.mock.calls).toEqual([["Couldn't open the example", "The service is busy"]]));
-    expect(example()).toBeEnabled();
-    expect(push).not.toHaveBeenCalled();
+    expect(push.mock.calls).toEqual([["/workflows/compose?template=example"]]);
+    expect(templatesApi.saveExample).not.toHaveBeenCalled();
   });
 });
 
