@@ -59,8 +59,13 @@ export function getTemplate(slug: string): Promise<TemplateDetail> {
   return request(`/templates/${encodeURIComponent(slug)}`);
 }
 
-/** The caller's own example workflow, in their personal workspace: made on the first ask, the same one after that. */
-export function openExample(): Promise<{ workflow_id: string }> {
+/** The example's document, for an unsaved canvas; asking for it makes nothing. */
+export function getExample(): Promise<{ workflow: Record<string, unknown> }> {
+  return request("/templates/example");
+}
+
+/** Saves the example as the caller's own, in their personal workspace: made on the first ask, the same one after that. */
+export function saveExample(): Promise<{ workflow_id: string }> {
   return request("/templates/example", { method: "POST" });
 }
 

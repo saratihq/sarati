@@ -151,7 +151,7 @@ interface WorkflowState {
   /** Seed a fresh built-in document (trigger only) for from-scratch authoring. */
   startScratch: () => void;
   /** Start a new workflow from a template's document, which is the undo floor. */
-  startFromTemplate: (ir: Record<string, unknown>, slug: string) => void;
+  startFromTemplate: (ir: Record<string, unknown>, slug: string | null) => void;
   /** Mark the new workflow on the canvas as started from a template (a resumed draft of one), or as not. */
   setTemplateSlug: (slug: string | null) => void;
   /** Add a catalog action / control node to the IR document, wired from the current leaf. */

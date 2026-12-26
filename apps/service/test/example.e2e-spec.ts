@@ -54,6 +54,14 @@ describe('opening the example (e2e, isolated DB, sessions)', () => {
     restoreEnv();
   });
 
+  it('shows its document to look at, and makes nothing', async () => {
+    const who = await person('looking');
+    const { body } = await as(who, from(app).get('/api/templates/example')).expect(200);
+    expect(body.workflow.name).toBe('Example: invoice in other currencies');
+    expect(await workflowsIn(who.personalOrg)).toEqual([]);
+    await from(app).get('/api/templates/example').expect(401);
+  });
+
   it('makes version 1 live on main and one change waiting on its branch in an open review', async () => {
     const who = await person('first');
     const id = await open(who);

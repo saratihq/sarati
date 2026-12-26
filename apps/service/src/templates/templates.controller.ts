@@ -8,19 +8,26 @@ import { Scope } from '../auth/scope.decorator';
 import { ExampleService } from './example.service';
 import { TemplatesService } from './templates.service';
 
-/** The template gallery: what ships with this build, and whether the caller's workspace can use each; and the example a person opens. */
+/** The template gallery: what ships with this build, and whether the caller's workspace can use each; and the example, looked at first and made only when saved. */
 @Controller('api/templates')
 @UseGuards(AuthGuard)
 export class TemplatesController {
   constructor(
     private readonly templates: TemplatesService,
-    private readonly example: ExampleService,
+    private readonly examples: ExampleService,
   ) {}
 
   @Scope('workflow:read')
   @Get()
   async list(@Req() req: Request): Promise<Record<string, unknown>> {
     return { templates: await this.templates.list(requirePrincipal(req)) };
+  }
+
+  // Before `:slug`, which would answer it as a template this build lacks.
+  @Scope('workflow:read')
+  @Get('example')
+  example(): Record<string, unknown> {
+    return { workflow: this.examples.document() };
   }
 
   @Scope('workflow:read')
@@ -33,7 +40,7 @@ export class TemplatesController {
   @Scope('workflow:write', 'workflow:deploy')
   @Post('example')
   @HttpCode(200)
-  async openExample(@Req() req: Request): Promise<Record<string, unknown>> {
-    return { workflow_id: await this.example.open(requirePrincipal(req)) };
+  async saveExample(@Req() req: Request): Promise<Record<string, unknown>> {
+    return { workflow_id: await this.examples.open(requirePrincipal(req)) };
   }
 }
