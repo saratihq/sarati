@@ -452,6 +452,22 @@ describe("a new workflow and the drafts kept", () => {
     expect(storedDrafts().find((d) => d.id === MINE)).toMatchObject(unsaved);
   });
 
+  it("is kept with nothing but a chosen start, and opens with it again", async () => {
+    const { unmount } = render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    const daily = { node_type: "orchestr:schedule", parameters: { interval_minutes: 15 }, metadata: {} };
+    act(() => useWorkflow.getState().updateIrNode("trigger", daily));
+    await userEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+    expect(push.mock.calls).toEqual([["/"]]);
+    expect(storedDrafts()).toHaveLength(1);
+    expect(api.deployWorkflow).not.toHaveBeenCalled();
+    unmount();
+
+    search = `?draft=${storedDraft()?.id}`;
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(useWorkflow.getState().workflowJson).toMatchObject({ nodes: [{ id: "trigger", ...daily }] }));
+  });
+
   it("writes its draft's name in the address, which opens it again after a reload", async () => {
     const { unmount } = render(<ComposeNewWorkflowPage />);
     await waitFor(() => expect(inAddress()).toMatch(/^[0-9a-f-]{36}$/));
