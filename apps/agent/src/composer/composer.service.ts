@@ -336,8 +336,9 @@ export class ComposerService implements BeforeApplicationShutdown {
   /** Find-or-create the caller's thread and bind it to the session — fail-soft (memory-only on error). */
   private async bindThread(session: ComposerSession, userKey: string | null): Promise<void> {
     if (!this.threads.enabled || !userKey || session.threadId) return;
+    const { workflowId, draftId } = session;
     try {
-      this.adoptThread(session, userKey, await this.threads.resolve(userKey, session));
+      this.adoptThread(session, userKey, await this.threads.resolve(userKey, { workflowId, draftId }));
     } catch (err) {
       this.logger.warn(
         `thread resolve failed — session ${session.id} continues memory-only: ${messageOf(err)}`,

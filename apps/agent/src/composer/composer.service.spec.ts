@@ -2399,8 +2399,7 @@ describe('durable threads (write-through + rehydrate)', () => {
     expect(threads.resolve).not.toHaveBeenCalled();
 
     await collect(service.stream({ message: 'build it', session_id: id }, never, NO_CALLER, 'user_1'));
-    expect(threads.resolve.mock.calls).toHaveLength(1);
-    expect(threads.resolve.mock.calls[0]).toMatchObject(['user_1', { workflowId: null, draftId: 'draft-1' }]);
+    expect(threads.resolve.mock.calls).toEqual([['user_1', { workflowId: null, draftId: 'draft-1' }]]);
     expect(sessions.findByThread('thread-scratch')?.id).toBe(id);
     expect(await open('draft-1')).toBe(id);
   });
