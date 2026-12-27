@@ -731,12 +731,26 @@ describe("WorkflowRunsPage", () => {
       expect(asked).toHaveLength(4);
     });
 
+    const refused = (refusal: api.AgainOffer["refusal"]): api.AgainOffer => ({
+      ...{ refusal, versions: [], done: [], failed: [], from: null },
+      ...{ unsure: [], called: [], agents: [] },
+    });
+
+    it("whose step is still at work isn't asked about any more once it is closed", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      getRunAgainOffer.mockResolvedValue(refused("at_work"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
+      await screen.findByText("A step of this run is still working. You can run it again once that is done.");
+      const count = getRunAgainOffer.mock.calls.length;
+      await click("a");
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(count);
+    });
+
     it("that was cancelled gets its button once the step still at work has ended, and shows that step's end", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
-      const refused = (refusal: api.AgainOffer["refusal"]): api.AgainOffer => ({
-        ...{ refusal, versions: [], done: [], failed: [], from: null },
-        ...{ unsure: [], called: [], agents: [] },
-      });
       const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
       const offer = { ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] };
       getRunAgainOffer.mockResolvedValueOnce(refused("at_work")).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(offer);

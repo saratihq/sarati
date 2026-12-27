@@ -116,6 +116,11 @@ describe("what running a run again says", () => {
     expect(stopped("asked_again", { version_number: 13, live: false }).message).toBe('V13 can\'t go on from here: "Charge" would ask again, but a later loop has begun.');
   });
 
+  it("nothing is in the way where the live version goes on and only the earlier one can't", () => {
+    const earlier = live({ version_id: "v13", version_number: 13, live: false, goes_on: null, in_the_way: { why: "too_large", step: "Charge", rounds: null } });
+    expect(goingOn({ versions: [live(), earlier] })).toMatchObject({ message: "These 2 steps are done and won't run again:", intro: null });
+  });
+
   it("what else is different is no warning", () => {
     const goes_on = { changed: ["Charge"], added: ["Tell Nina"], gone: ["Old"], asked_again: ["Ask Nina"] };
     const versions = [live({ goes_on, variables: ["channel"] })];
