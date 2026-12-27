@@ -18,7 +18,16 @@
       "node_id": "add_row",
       "field": "spreadsheetId",
       "note": "The sheet your leads go to. Name its first four columns Name, Email, Message and Page.",
-      "blocks_save": true
+      "blocks_save": true,
+      "make": {
+        "title": "Website leads",
+        "columns": [
+          "Name",
+          "Email",
+          "Message",
+          "Page"
+        ]
+      }
     },
     {
       "node_id": "tell_team",
@@ -48,6 +57,13 @@
         "where": {
           "field": "range",
           "unnamed": "the first tab"
+        },
+        "did": {
+          "says": "Added a row to {where}",
+          "where": {
+            "field": "spreadsheetId",
+            "unnamed": "your sheet"
+          }
         }
       },
       {
@@ -56,10 +72,20 @@
         "where": {
           "field": "channel",
           "unnamed": "the channel you picked"
+        },
+        "did": {
+          "says": "Sent a message to {where}",
+          "where": {
+            "field": "channel",
+            "unnamed": "your channel"
+          }
         }
       }
     ],
-    "later": "Real leads come in once you publish and put the address in “Website form” on your website."
+    "next": {
+      "says": "To get real leads: save, publish, then put the address from “Website form” on your website.",
+      "live": "Put the address from “Website form” on your website."
+    }
   },
   "revision": 1
 }
