@@ -25,7 +25,8 @@ export type MailPurpose =
   | 'backup_codes_regenerated'
   | 'two_step_paused'
   | 'confirm_paused'
-  | 'workflow_failed';
+  | 'workflow_failed'
+  | 'backup';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {

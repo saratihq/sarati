@@ -1,0 +1,107 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { BackupStorage, regionOf } from './backup-storage';
+
+const NOW = new Date('2027-01-20T03:00:00Z');
+const YOUNG = '2027-01-14T03:00:00Z';
+const OLD = '2027-01-14T01:59:00Z';
+
+describe('BackupStorage', () => {
+  let server: Server;
+  let asked: string[];
+  let answers: Record<string, { status: number; body?: string }>;
+  let storage: BackupStorage;
+
+  beforeEach(async () => {
+    asked = [];
+    answers = {};
+    server = createServer((req, res) => {
+      const { pathname, searchParams } = new URL(req.url!, 'http://storage');
+      const query = searchParams.get('versionId') ?? searchParams.get('key-marker') ?? 'first';
+      asked.push(`${req.method} ${pathname} ${query}`);
+      const { status, body } = answers[`${req.method} ${query}`] ?? { status: 204 };
+      res.writeHead(status, { 'content-type': 'application/xml' }).end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    storage = new BackupStorage(`http://127.0.0.1:${port}/copies`, 'id', 'secret-key');
+  });
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const page = (inside: string): { status: number; body: string } => ({
+    status: 200,
+    body: `<?xml version="1.0"?><ListVersionsResult>${inside}</ListVersionsResult>`,
+  });
+  const entry = (tag: string, key: string, id: string, latest: boolean): string =>
+    `<${tag}><Key>${key}</Key><VersionId>${id}</VersionId><IsLatest>${latest}</IsLatest><LastModified>${YOUNG}</LastModified>${tag === 'Version' ? '<Size>5</Size>' : ''}</${tag}>`;
+  const error = (status: number, code: string): { status: number; body: string } => ({
+    status,
+    body: `<?xml version="1.0"?><Error><Code>${code}</Code><Message>secret-key and more</Message></Error>`,
+  });
+  const stored = (versionId: string, storedAt = YOUNG) => ({
+    key: `f/${versionId}`,
+    versionId,
+    size: 1,
+    storedAt: new Date(storedAt),
+    latest: true,
+    deleteMarker: false,
+  });
+
+  it('lists every version on every page, hidden ones and delete markers too', async () => {
+    answers['GET first'] = page(
+      `<IsTruncated>true</IsTruncated><NextKeyMarker>b</NextKeyMarker><NextVersionIdMarker>2</NextVersionIdMarker>${entry('Version', 'a', '1', false)}${entry('DeleteMarker', 'a', '2', true)}`,
+    );
+    answers['GET b'] = page(`<IsTruncated>false</IsTruncated>${entry('Version', 'b', '3', true)}`);
+    expect(await storage.versions()).toEqual([
+      { key: 'a', versionId: '1', size: 5, storedAt: new Date(YOUNG), latest: false, deleteMarker: false },
+      { key: 'a', versionId: '2', size: 0, storedAt: new Date(YOUNG), latest: true, deleteMarker: true },
+      { key: 'b', versionId: '3', size: 5, storedAt: new Date(YOUNG), latest: true, deleteMarker: false },
+    ]);
+  });
+
+  it('refuses a list that breaks off or names no file, rather than take it for the whole', async () => {
+    answers['GET first'] = page('<IsTruncated>true</IsTruncated>');
+    await expect(storage.versions()).rejects.toThrow('breaks off');
+    answers['GET first'] = page('<Version><VersionId>1</VersionId></Version>');
+    await expect(storage.versions()).rejects.toThrow('no name');
+  });
+
+  it('counts only "access denied" within the lock’s six days as locked', async () => {
+    answers = {
+      'DELETE young': error(403, 'AccessDenied'),
+      'DELETE old': error(403, 'AccessDenied'),
+      'DELETE odd': error(400, 'InvalidRequest'),
+      'DELETE gone': error(404, 'NoSuchVersion'),
+    };
+    const [ok, young, old, odd, gone] = [
+      stored('ok'),
+      stored('young'),
+      stored('old', OLD),
+      stored('odd'),
+      stored('gone'),
+    ];
+    expect(await storage.remove([ok, young, old, odd, gone], NOW)).toEqual({
+      deleted: [ok, gone],
+      locked: [young],
+      refused: [old, odd],
+    });
+    expect(asked[0]).toBe('DELETE /copies/f/ok ok');
+  });
+
+  it('says what the storage answered, without the words that may repeat a value', async () => {
+    answers['GET first'] = error(403, 'InvalidAccessKeyId');
+    await expect(storage.versions()).rejects.toThrow(/^the storage answered 403 InvalidAccessKeyId$/);
+    answers['GET first'] = error(404, 'NoSuchBucket');
+    await expect(storage.versions()).rejects.toThrow(/^the storage has no such bucket$/);
+  });
+
+  it('takes the region from the address, where it has one', () => {
+    expect(regionOf(new URL('https://s3.us-east-005.backblazeb2.com/b'))).toBe('us-east-005');
+    expect(regionOf(new URL('https://s3.eu-central-1.amazonaws.com/b'))).toBe('eu-central-1');
+    expect(regionOf(new URL('https://abc.r2.cloudflarestorage.com/b'))).toBe('us-east-1');
+  });
+});
