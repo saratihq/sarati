@@ -86,24 +86,17 @@ export interface CanvasHandle {
   openStep: (nodeId: string) => void;
 }
 
-/** The Review workspace — a real editor: drag, wire ports, add steps, configure in the inspector. */
-// `scratch` (build page) speaks building rather than editing; `bare` (compose)
-// drops the AI chrome but keeps the manual editing tools.
+/** The canvas editor: drag, wire ports, add steps, configure in the inspector. Fills the box it is given. */
 export default function PreviewPanel({
-  scratch = false,
-  bare = false,
   belowTrigger,
   ref,
 }: {
-  scratch?: boolean;
-  bare?: boolean;
   /** What stands below the trigger of an otherwise empty canvas; memoize it. */
   belowTrigger?: ReactNode;
   ref?: Ref<CanvasHandle>;
 }) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowIr = useWorkflow((s) => s.workflowIr);
-  const editorMode = useWorkflow((s) => s.editorMode);
   const setStripReady = useWorkflow((s) => s.setStripReady);
   const updateNodePositions = useWorkflow((s) => s.updateNodePositions);
   const addIrNodeFromCatalog = useWorkflow((s) => s.addIrNodeFromCatalog);
@@ -256,15 +249,9 @@ export default function PreviewPanel({
 
   if (!workflowJson) return null;
 
-  const helper = canEditIr
-    ? "Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire"
-    : irBacked
-      ? "Preview of your workflow — create it on the engine when it looks right."
-      : "Click a step to configure it · drag cards to rearrange · drag port → port to wire steps";
-
   return (
     <div ref={rootRef} className="flex flex-col h-full min-h-0">
-      {bare && canEditIr && (
+      {canEditIr && (
         // pr-3 keeps the toolbar off the edge while the canvas below runs edge-to-edge.
         <div className="relative flex justify-end items-center gap-2 mb-2 pr-3">
           <HistoryButtons
@@ -279,71 +266,10 @@ export default function PreviewPanel({
           </Button>
         </div>
       )}
-      {/* Canvas state, not AI chrome — it stays in bare mode. */}
-      {bare && canEditIr && <ConnectCaptureBanner />}
-      {!bare && (
-        <>
-          <div className="relative flex flex-wrap items-center justify-between gap-3 mb-1.5">
-            <div className="min-w-0">
-              <h3
-                className="text-[17px] font-semibold m-0"
-                style={{ color: "var(--orchestr-ink)" }}
-              >
-                {scratch
-                  ? "Build your workflow"
-                  : editorMode === "deployed"
-                    ? "Edit workflow"
-                    : "Review & refine"}
-              </h3>
-              <p
-                className="hidden sm:block text-[12px] m-0 mt-1"
-                style={{ color: "var(--orchestr-ink-muted)" }}
-              >
-                {helper}
-              </p>
-            </div>
-            {canEditIr && (
-              <div className="shrink-0 flex items-center gap-2">
-                <HistoryButtons
-                  undo={undo}
-                  redo={redo}
-                  canUndo={canUndo}
-                  canRedo={canRedo}
-                />
-                <EditorRunButton besidePanel={slotOpen} onOpenStep={openStep} />
-                <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
-                  {catalogOpen ? "Close catalog" : "+ Add step"}
-                </Button>
-              </div>
-            )}
-          </div>
+      {canEditIr && <ConnectCaptureBanner />}
 
-          {/* Post-generation capture — purely additive; Create/Deploy never gate on it. */}
-          {canEditIr && <ConnectCaptureBanner />}
-        </>
-      )}
-
-      {/* Non-bare hosts don't bound their flex chain, so the row needs a fixed height —
-          otherwise a long panel grows the row and the page scrolls instead of the panel.
-          Panels float over the canvas's right edge so opening one doesn't shrink it. */}
-      <div
-        className={`relative ${bare ? "flex-1 min-h-0" : "mt-3"}`}
-        style={
-          bare
-            ? undefined
-            : {
-                height: Math.max(
-                  440,
-                  Math.min(
-                    620,
-                    typeof window !== "undefined"
-                      ? window.innerHeight - 300
-                      : 500,
-                  ),
-                ),
-              }
-        }
-      >
+      {/* Panels float over the canvas's right edge so opening one doesn't shrink it. */}
+      <div className="relative flex-1 min-h-[280px]">
         <FlowCanvas
           workflowJson={workflowJson}
           workflowIr={workflowIr}

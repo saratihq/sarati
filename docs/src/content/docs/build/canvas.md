@@ -18,11 +18,8 @@ workflow, and the catalog has no other. **Undo** brings it back, and so does an 
 **+ Add step** opens the catalog. Picking a step drops it on the canvas and wires it to the step
 you had selected.
 
-To wire by hand, drag from one step's output port to another's input port.
-
-```
-Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire
-```
+To wire by hand, drag from one step's output port to another's input port. Drag a card to move its step.
+**Delete** removes the selected step or wire.
 
 A step with several wires into it runs once. It waits until every step before it has run or been
 skipped, and runs if at least one wire was taken. So a step wired straight from the trigger always runs,

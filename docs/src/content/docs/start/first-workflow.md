@@ -6,7 +6,7 @@ description: Build a workflow, run it, then branch it, review it and merge it.
 Twelve minutes, no accounts to connect. You will build a workflow, fire it, change it on a branch,
 review the change, and merge it.
 
-Follow it on [your own install](/start/install/) or on [try.sarati.io](https://try.sarati.io), our
+Follow it on [your own install](/start/install/) or on [app.sarati.io](https://app.sarati.io), our
 free demo. The demo supplies no AI model (AI steps need your own provider key), allows 50 app actions
 a month on one-click connections, and keeps no backups. This guide needs none of the three.
 
@@ -18,7 +18,7 @@ approve it and merge it. Up to v0.2.44 the dashboard of an empty personal worksp
 
 - **Your own install:** open <http://localhost:8080>. The first account is the owner; everyone after
   joins by invite ([single sign-on](/operate/users/#single-sign-on) admits people differently).
-- **try.sarati.io:** [sign up](https://try.sarati.io/signup). You get a workspace of your own.
+- **app.sarati.io:** [sign up](https://app.sarati.io/signup). You get a workspace of your own.
 
 ## 2. New workflow
 
@@ -63,7 +63,7 @@ is only saved — an owner or admin publishes it.
 ## 7. Fire it
 
 Click the **Trigger** step and copy the webhook URL. It starts with your Sarati's address,
-`http://localhost:8080` or `https://try.sarati.io`. Then:
+`http://localhost:8080` or `https://app.sarati.io`. Then:
 
 ```bash
 curl -X POST '<webhook URL>' \

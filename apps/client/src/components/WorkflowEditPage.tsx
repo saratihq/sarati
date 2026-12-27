@@ -95,7 +95,7 @@ export default function WorkflowEditPage() {
   const state = failed?.id === id ? "error" : loadedId === id ? "ready" : "loading";
   // The store loads while it opens a workflow, too.
   const saving = isLoading && state === "ready";
-  // The composer serves every canvas; an instance without one gets the classic surface, and while the probe is out we assume present.
+  // The composer serves every canvas; an instance without one keeps the row for the canvas, and while the probe is out we assume present.
   const composer = useComposerAvailable();
   const composerHere = state === "ready" && composer?.available !== false;
   useDocumentTitle("Edit", workflowName ?? undefined);
@@ -263,7 +263,7 @@ export default function WorkflowEditPage() {
 
   return (
     <div
-      className={`${composerHere ? "h-dvh" : "min-h-screen"} flex flex-col`}
+      className="h-dvh flex flex-col"
       style={{ background: "var(--orchestr-surface)" }}
     >
       <header
@@ -407,13 +407,18 @@ export default function WorkflowEditPage() {
         />
       )}
 
-      {/* Body — composer-first when the composer serves this canvas, the classic editor otherwise. */}
-      {composerHere && workflowJson ? (
-        <ComposerCanvas open={panelOpen} onOpenChange={setPanelOpen} workflowId={id} saveBlocked={saveBlocked}>
-          <PreviewPanel ref={canvas} bare />
+      {state === "ready" && workflowJson ? (
+        <ComposerCanvas
+          here={composerHere}
+          open={panelOpen}
+          onOpenChange={setPanelOpen}
+          workflowId={id}
+          saveBlocked={saveBlocked}
+        >
+          <PreviewPanel ref={canvas} />
         </ComposerCanvas>
       ) : (
-        <main className="flex-1 min-h-0 w-full max-w-[1400px] mx-auto px-6 py-5 flex flex-col gap-3">
+        <main className="flex-1 min-h-0 px-6 py-5 flex flex-col">
           {state === "loading" && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">
               <SaratiLoader size={40} />
@@ -442,11 +447,6 @@ export default function WorkflowEditPage() {
                   {failed.gone ? "All workflows" : "Back to overview"}
                 </Button>
               </div>
-            </div>
-          )}
-          {state === "ready" && workflowJson && (
-            <div className="flex-1 min-h-0">
-              <PreviewPanel ref={canvas} />
             </div>
           )}
         </main>

@@ -821,20 +821,37 @@ describe("Connect your AI assistant: letting the agent sign in", () => {
     return connect();
   }
 
-  it("opens on the one line that adds Sarati, with no key, and makes none", async () => {
+  it("opens on the lines that add Sarati and sign in, with no key, and makes none", async () => {
     const user = setup();
     const dialog = await openSigningIn(user);
 
-    expect(command()).toHaveTextContent(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
+    expect([...command().children].map((row) => row.textContent)).toEqual([
+      `claude mcp add --transport http --scope user sarati ${RESOURCE}`,
+      "claude mcp login sarati",
+    ]);
     expect(command()).not.toHaveTextContent("ork_");
-    expect(within(dialog).getByText(/opens Sarati in your browser\. Choose what it may do, then approve\./)).toBeInTheDocument();
-    await user.click(commandCopy());
-    expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
+    expect(within(dialog).getByText("Paste both into a terminal and press Enter. The second one opens your browser.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Choose what your assistant may do, then approve.")).toBeInTheDocument();
+    expect(within(dialog).getByText(/^No browser\?/)).toHaveTextContent("No browser? Type /mcp in Claude Code and pick sarati.");
+    expect(within(dialog).getByRole("heading", { name: "Try it" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Start a new Claude Code session and ask: “Show my Sarati workflows.”")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Copy both Claude Code commands" }));
+    expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}\nclaude mcp login sarati`);
 
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog", { name: "Connect your AI assistant" })).not.toBeInTheDocument();
     expect(createApiKey).not.toHaveBeenCalled();
     expect(guard()).not.toBeInTheDocument();
+  });
+
+  it("selects both commands where copying is refused, and says so", async () => {
+    const user = setup();
+    writeText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+    const dialog = await openSigningIn(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "Copy both Claude Code commands" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Copy didn’t work here. Both commands are selected — press Ctrl+C.");
+    expect(window.getSelection()?.toString()).toContain("claude mcp login sarati");
   });
 
   it("gives Grok Build and other clients only the address", async () => {
@@ -843,6 +860,9 @@ describe("Connect your AI assistant: letting the agent sign in", () => {
 
     await user.click(within(dialog).getByRole("tab", { name: "Grok Build" }));
     expect(JSON.parse(command().textContent ?? "")).toEqual({ mcpServers: { sarati: { url: RESOURCE } } });
+    expect(within(dialog).getByText("Your assistant opens Sarati there. Choose what it may do, then approve.")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Claude Code session|No browser/)).not.toBeInTheDocument();
+    expect(commandCopy("Grok Build")).toHaveTextContent(/^Copy$/);
     await user.click(within(dialog).getByRole("tab", { name: "Other assistants" }));
     expect(command()).toHaveTextContent(RESOURCE);
     expect(within(dialog).getByText("Add it as a remote MCP server in an assistant that signs in.")).toBeInTheDocument();

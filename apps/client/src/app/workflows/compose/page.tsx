@@ -304,7 +304,7 @@ function ComposeNewWorkflow({ draftId, copy, templateInAddress }: { draftId: str
 
   const canvasBody = (
     <>
-      {seeded && <PreviewPanel ref={canvas} scratch bare belowTrigger={instead} />}
+      {seeded && <PreviewPanel ref={canvas} belowTrigger={instead} />}
       {!seeded && templateSlug && (template.state === "loading" || theirExample) && (
         <div className="flex-1 flex flex-col items-center justify-center gap-3">
           <SaratiLoader size={44} />
