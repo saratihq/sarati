@@ -105,8 +105,13 @@ export function reasonOf(stderr: string): string {
   return (last.includes('command failed') && firstError(stderr)) || last;
 }
 
-/** `text` with every value of the settings taken out. */
+// No storage takes a shorter key and no backup a shorter passphrase; blanking out one letter would garble the text and tell which it is.
+const SHORTEST_SECRET = 8;
+
+/** `text` with every value of the settings taken out that is long enough to be one. */
 export function withoutValues(text: string, settings: BackupSettings): string {
   const { to, keyId, key, passphrase, email } = settings;
-  return [passphrase, key, keyId, to, email].reduce((said, value) => said.replaceAll(value, '[…]'), text);
+  return [passphrase, key, keyId, to, email]
+    .filter((value) => value.length >= SHORTEST_SECRET)
+    .reduce((said, value) => said.replaceAll(value, '[…]'), text);
 }

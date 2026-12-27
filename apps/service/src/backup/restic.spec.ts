@@ -7,7 +7,7 @@ import type { BackupSettings } from './settings';
 
 const settings: BackupSettings = {
   to: 'https://s3.example.com/copies',
-  keyId: '005abc',
+  keyId: '005abcdef012',
   key: 'K005secret',
   passphrase: 'a passphrase of twenty',
   email: 'owner@example.com',
@@ -20,6 +20,13 @@ describe('what restic says', () => {
     expect(withoutValues(said, settings)).toBe(
       'Fatal: s3:[…]/x refused […] and […], […] again, for […] of […]',
     );
+  });
+
+  it('is not garbled by a value that is empty or a few letters long', () => {
+    const said = 'Fatal: an empty password is not allowed by default';
+    for (const passphrase of ['', 'a', 'pass']) {
+      expect(withoutValues(said, { ...settings, passphrase })).toBe(said);
+    }
   });
 
   it('names what the command said whose output it was to save', () => {

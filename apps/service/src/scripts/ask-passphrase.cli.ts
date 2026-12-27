@@ -11,6 +11,7 @@ async function main(): Promise<void> {
   );
   const passphrase = await promptHidden('Passphrase: ', process.stderr);
   clearTimeout(limit);
+  if (!passphrase) fail('No passphrase was typed.');
   process.stdout.write(passphrase);
 }
 
