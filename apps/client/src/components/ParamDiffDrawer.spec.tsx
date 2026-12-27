@@ -40,6 +40,14 @@ describe("ParamDiffDrawer", () => {
     expect(screen.getByText("Data › team")).toHaveAttribute("title", "parameters.data.team");
   });
 
+  it("prints the path beside two fields that share a name, and beside no other", () => {
+    const at = (path: string) => ({ section: "parameters", path, kind: "modified", oldValue: "a", newValue: "b" }) as const;
+    const changes = [at("parameters.team_Id"), at("parameters.team_id"), at("parameters.limit")];
+    render(<ParamDiffDrawer detail={{ key: "send", name: "Send", nameShared: false, status: "modified", changes }} onClose={vi.fn()} />);
+    expect(screen.getAllByText("Team ID").map((name) => name.textContent)).toEqual(["Team ID parameters.team_Id", "Team ID parameters.team_id"]);
+    expect(screen.getByText("Limit")).toHaveTextContent(/^Limit$/);
+  });
+
   it("says a changed step type in words", () => {
     const change = { section: "type", path: "node_type", kind: "modified", oldValue: "gmail.send_message", newValue: "slack.send_message" } as const;
     render(
