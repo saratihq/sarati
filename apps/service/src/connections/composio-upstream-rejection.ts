@@ -1,3 +1,4 @@
+import { cutText } from '../common/whole-json';
 import { isRecord } from '../common/json-util';
 import { unwrapComposioEnvelope } from '../providers/composio-output-shape';
 
@@ -27,6 +28,8 @@ function reasonOf(body: Record<string, unknown>): string | null {
   return text(body.error) ?? text(body.message) ?? text(nested.message) ?? text(nested.code);
 }
 
+const REASON_MAX_CHARS = 1000;
+
 function text(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() !== '' ? value : null;
+  return typeof value === 'string' && value.trim() !== '' ? cutText(value, REASON_MAX_CHARS) : null;
 }

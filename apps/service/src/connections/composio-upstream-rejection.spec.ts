@@ -52,6 +52,12 @@ describe('the reason of a call that failed without an error text', () => {
     expect(failureReason({ response_data: { error: { message: 'quota used up' } } })).toBe('quota used up');
   });
 
+  it('is cut when the app answers with a whole page', () => {
+    const page = `<html>${'x'.repeat(5000)}</html>`;
+    expect(failureReason({ error: page })?.length).toBeLessThan(1100);
+    expect(upstreamRejection({ ok: false, error: page })?.length).toBeLessThan(1100);
+  });
+
   it('is nothing when the provider gives none', () => {
     expect(failureReason({})).toBeNull();
     expect(failureReason(null)).toBeNull();
