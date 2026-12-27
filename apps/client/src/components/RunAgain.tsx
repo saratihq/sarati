@@ -4,9 +4,9 @@ import { useRef, useState, type CSSProperties, type RefObject } from "react";
 import Link from "next/link";
 import { CornerDownRight, CornerUpLeft } from "lucide-react";
 import * as api from "@/api/client";
-import type { AgainOffer, AgainVersion, RunDetail, RunLink } from "@/api/client";
+import type { AgainOffer, AgainVersion, ListedRun, RunDetail, RunLink } from "@/api/client";
 import { timeAgo } from "@/lib/format";
-import { type AgainNote, type AgainWords, goesOnWith, goingOnWords, isAnythingOver, startingOverWords, versionLabel } from "@/lib/runAgain";
+import { type AgainNote, type AgainWords, goesOnWith, goingOnWords, isAnythingOver, startingOverWords, versionLabel, whyNotAgain } from "@/lib/runAgain";
 import { Button } from "./ui/button";
 import { ChipGroup } from "./ui/chip-group";
 import { ConfirmDialog } from "./ui/confirm-dialog";
@@ -56,14 +56,14 @@ function Words({ words: { message, intro, done, notes, twice } }: { words: Again
   return (
     <>
       {message}
-      {intro && <span className="block mt-2">{intro}</span>}
+      {intro && <span className={message ? "block mt-2" : "block"}>{intro}</span>}
       {done.length > 0 && (
         <span className="block mt-1 max-h-[40vh] overflow-y-auto" style={{ color: "var(--orchestr-ink)" }}>
           <Names names={done} />
         </span>
       )}
       {notes.length > 0 && (
-        <span className="block mt-2 space-y-1" data-testid="run-again-notes">
+        <span className={`block space-y-1 ${message ? "mt-2" : ""}`} data-testid="run-again-notes">
           <NoteLines notes={notes} names={{ color: "var(--orchestr-ink)" }} />
         </span>
       )}
@@ -204,6 +204,27 @@ export function RunAgainButton({
         />
       )}
     </div>
+  );
+}
+
+/** Why a failed run has no button, in its place; nothing where that goes without saying. */
+export function WhyNotAgain({ offer, run }: { offer: AgainOffer; run: ListedRun }) {
+  const switchedOff = offer.refusal === "switched_off";
+  const why = whyNotAgain(offer, run);
+  if (!why && !switchedOff) return null;
+  return (
+    <p className="text-[12px] m-0 my-2" style={{ color: "var(--orchestr-ink-muted)" }}>
+      {why}
+      {switchedOff && (
+        <>
+          This workflow is switched off.{" "}
+          <Link href={`/workflows/${run.workflow_id}/overview`} className="underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }}>
+            Switch it on
+          </Link>{" "}
+          to run this again.
+        </>
+      )}
+    </p>
   );
 }
 

@@ -904,15 +904,16 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
-  /** Whether a step of a run that ended is at work still, as a cancel lets it be; one that the service went down with is not. */
-  async isStillAtWork(scopedRunId: string): Promise<boolean> {
-    const rows = await rawQuery(
+  /** The steps of a run that ended which are at work still, as a cancel lets them be, by id; one that the service went down with is none. */
+  async stillAtWork(scopedRunId: string): Promise<string[]> {
+    const rows = await rawQuery<{ node_id: string }>(
       this.dataSource.manager,
-      `SELECT 1 FROM runtime_run_steps
-        WHERE run_id = $1 AND status = 'running' AND ($2::bigint IS NULL OR COALESCE(begun_in, 0) >= $2::bigint) LIMIT 1`,
+      `SELECT node_id FROM runtime_run_steps
+        WHERE run_id = $1 AND status = 'running' AND ($2::bigint IS NULL OR COALESCE(begun_in, 0) >= $2::bigint)
+        GROUP BY node_id ORDER BY min(started_at)`,
       [scopedRunId, this.ends.thisStart],
     );
-    return rows.length > 0;
+    return rows.map(({ node_id }) => node_id);
   }
 
   /** The outputs a run's row holds; throws when they can't be read. */

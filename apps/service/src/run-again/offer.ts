@@ -72,6 +72,8 @@ export interface AgainVersion {
 /** What is known of a run as a person asks to run it again. */
 export interface AgainOffer {
   refusal: AgainRefusal | null;
+  /** The steps it waits for, where it is refused as `at_work`. */
+  at_work: string[];
   /** The version that is live first. */
   versions: AgainVersion[];
   done: DonePart[];
@@ -83,7 +85,7 @@ export interface AgainOffer {
   agents: PartDone[];
 }
 
-const NOTHING: Omit<AgainOffer, 'refusal'> = {
+const NOTHING: Omit<AgainOffer, 'refusal' | 'at_work'> = {
   versions: [],
   done: [],
   failed: [],
@@ -93,7 +95,11 @@ const NOTHING: Omit<AgainOffer, 'refusal'> = {
   agents: [],
 };
 
-export const refused = (refusal: AgainRefusal): AgainOffer => ({ ...NOTHING, refusal });
+export const refused = (refusal: AgainRefusal, atWork: string[] = []): AgainOffer => ({
+  ...NOTHING,
+  refusal,
+  at_work: atWork,
+});
 
 const isOver = ({ state }: WalkedStep): boolean => state === 'done' || state === 'handled';
 
@@ -170,7 +176,7 @@ export function whatHappened(
   plan: DagPlan,
   nameOf: (id: string) => string,
   partsOf: ReadonlyMap<string, string[]>,
-): Omit<AgainOffer, 'refusal' | 'versions'> {
+): Omit<AgainOffer, 'refusal' | 'at_work' | 'versions'> {
   const nodes = nodesOf(plan);
   const open = [...walked.steps].filter(([, { state }]) => state === 'open');
   const [first] = open;

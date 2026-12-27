@@ -16,6 +16,7 @@ const live = (over: Partial<AgainVersion> = {}): AgainVersion => ({
 const done = (...names: string[]) => names.map((name) => ({ name, rounds: null }));
 const offer = (over: Partial<AgainOffer> = {}): AgainOffer => ({
   refusal: null,
+  at_work: [],
   versions: [live()],
   done: done("Charge", "Log"),
   failed: [],
@@ -96,10 +97,13 @@ describe("what running a run again says", () => {
     const step = (name: string, may_have_worked: boolean, parts: string[] = []) => ({ name, app: "Stripe", may_have_worked, no_answer: may_have_worked, parts });
     const failed = [step("Charge", true), step("Look up", false), step("Tag", false)];
     const on = goingOn({ done: [], failed });
-    expect(on).toMatchObject({ title: 'Run again from "Post to Slack"?', message: "No step is done yet.", twice: [] });
-    expect(lines(on.notes)).toEqual(['"Look up" and "Tag" failed and won\'t run again.', '"Charge" failed and won\'t run again, though it may have worked.']);
+    expect(on).toMatchObject({ title: 'Run again from "Post to Slack"?', message: null, intro: null, twice: [] });
+    expect(lines(on.notes)).toEqual([
+      '"Look up" and "Tag" won\'t run again: they failed, and the run went on without them.',
+      '"Charge" won\'t run again: it failed, and the run went on without it. It may still have worked, so check that.',
+    ]);
     expect(lines(goingOn({ failed: [step("Charge", true), step("Refund", true)] }).notes)).toEqual([
-      '"Charge" and "Refund" failed and won\'t run again, though they may have worked.',
+      '"Charge" and "Refund" won\'t run again: they failed, and the run went on without them. They may still have worked, so check that.',
     ]);
     expect(lines(startingOver({ done: [], failed }).twice)).toEqual(["Stripe didn't answer, but it may have worked. Look there first."]);
     const agent = { ...step("Support agent", false, ["Create ticket"]), app: null };
@@ -110,7 +114,7 @@ describe("what running a run again says", () => {
   it("no version can go on: why, whichever it is", () => {
     const stopped = (why: "too_large" | "asked_again", over: Partial<AgainVersion> = {}) =>
       startingOver({ versions: [live({ goes_on: null, in_the_way: { why, step: "Charge", rounds: null }, ...over })] });
-    const large = '"Charge" worked, but its result was too large to keep, so this run can\'t go on from here.';
+    const large = '"Charge" worked, but its result was too large to keep. Unless it returns less now, the run stops there again.';
     expect(stopped("too_large")).toMatchObject({ message: large, intro: "Every step runs again." });
     expect(stopped("too_large", { version_id: null, version_number: null, live: false }).message).toBe(large);
     expect(stopped("asked_again", { version_number: 13, live: false }).message).toBe('V13 can\'t go on from here: "Charge" would ask again, but a later loop has begun.');
@@ -165,8 +169,10 @@ describe("why a run has no button", () => {
     expect(why("never_began")).toBe("This run stopped before its first step. Run the earlier one again instead.");
     expect(why("no_data")).toBe("This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.");
     expect(why("cannot_tell")).toBe("This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.");
-    expect(why("switched_off")).toBe("This workflow is switched off. Switch it on to run this again.");
-    expect(why("at_work")).toBe("A step of this run is still working. You can run it again once that is done.");
+    const atWork = (...at_work: string[]) => whyNotAgain(offer({ refusal: "at_work", at_work }), run);
+    expect(atWork("Ask Ben")).toBe('"Ask Ben" is still working. Once it is done, you can run this again.');
+    expect(atWork("Ask Ben", "Mail Nina")).toBe('"Ask Ben" and "Mail Nina" are still working. Once they are done, you can run this again.');
+    expect(atWork()).toBe("One step is still working. Once it is done, you can run this again.");
     expect(why("environment_deleted")).toBe("This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.");
     expect(why("called")).toBe("Another workflow called this run: run that one again.");
     expect(why("no_promote")).toBe("Only someone who may promote to Production can run this again.");

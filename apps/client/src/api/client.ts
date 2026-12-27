@@ -2465,6 +2465,8 @@ export interface AgainOffer {
     | "no_data"
     | "cannot_tell"
     | null;
+  /** The steps it waits for, where it is refused as `at_work`. */
+  at_work: string[];
   /** The live one first. */
   versions: AgainVersion[];
   /** What is done, in the order it began: a step, or so many rounds of a loop. */

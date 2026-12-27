@@ -732,7 +732,7 @@ describe("WorkflowRunsPage", () => {
     });
 
     const refused = (refusal: api.AgainOffer["refusal"]): api.AgainOffer => ({
-      ...{ refusal, versions: [], done: [], failed: [], from: null },
+      ...{ refusal, at_work: refusal === "at_work" ? ["Ask the warehouse"] : [], versions: [], done: [], failed: [], from: null },
       ...{ unsure: [], called: [], agents: [] },
     });
 
@@ -742,7 +742,7 @@ describe("WorkflowRunsPage", () => {
       const { asked, click } = await open();
       await click("a");
       await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
-      await screen.findByText("A step of this run is still working. You can run it again once that is done.");
+      await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.');
       const count = getRunAgainOffer.mock.calls.length;
       await click("a");
       await act(() => vi.advanceTimersByTimeAsync(20_000));
@@ -758,7 +758,7 @@ describe("WorkflowRunsPage", () => {
       const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
       await click("a");
       await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
-      expect(await screen.findByText("A step of this run is still working. You can run it again once that is done.")).toBeInTheDocument();
+      expect(await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.')).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
       await later();
       const ended = answerOf("a", "cancelled");

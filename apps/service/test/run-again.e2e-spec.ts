@@ -235,6 +235,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const run = await failed(workflow, { order: 1 });
     expect(await offered(run)).toEqual({
       refusal: null,
+      at_work: [],
       versions: [
         {
           ...{ version_id: expect.any(String) as string, version_number: 1, live: true, goes_on: PLAIN },
@@ -966,7 +967,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       await until(async () => (await stepsOf(run)).mail?.status === 'error', 'the failed step');
       await until(() => Promise.resolve(told.count('/beside/slow') === 1), 'the slow step');
       await cancel(run);
-      expect((await offered(run)).refusal).toBe('at_work');
+      expect(await offered(run)).toMatchObject({ refusal: 'at_work', at_work: ['slow'] });
       const early = await press(run, null).expect(409);
       expect(early.body).toMatchObject({ code: 'run_again_at_work' });
 

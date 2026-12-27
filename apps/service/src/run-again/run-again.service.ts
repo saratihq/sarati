@@ -81,7 +81,10 @@ interface ReadRun {
 }
 
 class NotAgain extends Error {
-  constructor(readonly refusal: AgainRefusal) {
+  constructor(
+    readonly refusal: AgainRefusal,
+    readonly atWork: string[] = [],
+  ) {
     super(refusal);
   }
 }
@@ -93,7 +96,7 @@ const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
   again: { message: 'This run was run again already.', status: 409 },
   switched_off: { message: 'This workflow is switched off. Switch it on to run this again.', status: 409 },
   at_work: {
-    message: 'A step of this run is still working. You can run it again once that is done.',
+    message: 'One step is still working. Once it is done, you can run this again.',
     status: 409,
   },
   called: { message: 'Another workflow called this run: run that one again.', status: 409 },
@@ -160,11 +163,12 @@ export class RunAgainService {
         const read = await this.read(runRef, principal);
         return {
           refusal: null,
+          at_work: [],
           ...(await this.told(read)),
           versions: read.candidates.map((c) => versionOf(c, read)),
         };
       } catch (err) {
-        if (err instanceof NotAgain) return refused(err.refusal);
+        if (err instanceof NotAgain) return refused(err.refusal, err.atWork);
         throw err;
       }
     });
@@ -259,7 +263,11 @@ export class RunAgainService {
     }
     if (wf.switchedOffAt !== null) throw new NotAgain('switched_off');
     // What it sends may work yet, and its record doesn't have it.
-    if (await this.recorder.isStillAtWork(row.id)) throw new NotAgain('at_work');
+    const atWork = await this.recorder.stillAtWork(row.id);
+    if (atWork.length > 0) {
+      const nameOf = (id: string): string => stepNameIn(row.plan?.step_names, id) ?? id;
+      throw new NotAgain('at_work', atWork.map(nameOf));
+    }
     if (newer && toStart) await forgetAgain(em, newer.id);
     const env = await this.environmentOf(row);
     return this.readRecord(row, wf, env, principal);
@@ -496,7 +504,7 @@ export class RunAgainService {
     walked,
     plan,
     nameOf,
-  }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'versions'>> {
+  }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'at_work' | 'versions'>> {
     if (!walked || !plan) {
       const { done, failed, from, unsure, called, agents } = refused('no_data');
       return { done, failed, from, unsure, called, agents };

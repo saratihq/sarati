@@ -4,8 +4,8 @@ import { formatCount } from "@/lib/format";
 /** What the dialog says for one choice; every line whole. */
 export interface AgainWords {
   title: string;
-  /** Under the title, in the muted colour. */
-  message: string;
+  /** Under the title, in the muted colour; null where the notes say enough. */
+  message: string | null;
   /** Over the names in `done`, where `message` says something else. */
   intro: string | null;
   done: string[];
@@ -52,15 +52,15 @@ function inTheWayOf(offer: AgainOffer): string | null {
   const version = stopped.find(({ live }) => live) ?? (goesOnWith(offer) ? undefined : stopped[0]);
   if (!version?.in_the_way) return null;
   const { why, step } = version.in_the_way;
-  if (why === "too_large") return `${quoted(step)} worked, but its result was too large to keep, so this run can't go on from here.`;
+  if (why === "too_large") return `${quoted(step)} worked, but its result was too large to keep. Unless it returns less now, the run stops there again.`;
   const cannot = `${version.live ? "the live " : ""}${versionName(version)} can't go on from here`;
   if (why === "asked_again") return `${upperFirst(cannot)}: ${quoted(step)} would ask again, but a later loop has begun.`;
   if (why === "new_value") return `${quoted(step)} had begun, and a variable it uses was changed since, so ${cannot}.`;
   return `${quoted(step)} was ${why === "moved" ? "moved" : "changed"} since, so ${cannot}.`;
 }
 
-function introOf({ done, agents, failed }: AgainOffer): string {
-  if (done.length === 0 && agents.length === 0) return failed.length > 0 ? "No step is done yet." : "No step is done yet, so every step runs.";
+function introOf({ done, agents, failed }: AgainOffer): string | null {
+  if (done.length === 0 && agents.length === 0) return failed.length > 0 ? null : "No step is done yet, so every step runs.";
   if (done.some(({ rounds }) => rounds !== null) || agents.length > 0) return "This is done and won't run again:";
   return done.length === 1 ? "This step is done and won't run again:" : `These ${done.length} steps are done and won't run again:`;
 }
@@ -95,11 +95,14 @@ const runsTwice = (parts: AgainPart[], words: (step: string, these: string) => s
   parts.map(({ name, parts: names }) => ({ text: words(quoted(name), names.length === 1 ? "This runs" : "These run"), names }));
 
 function stayFailed({ failed }: AgainOffer): AgainNote[] {
-  const said = (may: boolean, though: (they: string) => string): AgainNote[] => {
+  const said = (may: boolean): AgainNote[] => {
     const names = failed.filter(({ may_have_worked }) => may_have_worked === may).map(({ name }) => quoted(name));
-    return names.length === 0 ? [] : [{ text: `${listed(names)} failed and won't run again${though(names.length === 1 ? "it" : "they")}.`, names: [] }];
+    if (names.length === 0) return [];
+    const [it, them] = names.length === 1 ? ["it", "it"] : ["they", "them"];
+    const text = `${listed(names)} won't run again: ${it} failed, and the run went on without ${them}.`;
+    return [{ text: may ? `${text} ${upperFirst(it)} may still have worked, so check that.` : text, names: [] }];
   };
-  return [...said(false, () => ""), ...said(true, (they) => `, though ${they} may have worked`)];
+  return [...said(false), ...said(true)];
 }
 
 function changedSince(names: string[]): AgainNote[] {
@@ -164,12 +167,14 @@ export function startingOverWords(offer: AgainOffer, version: AgainVersion): Aga
 
 type Refusal = NonNullable<AgainOffer["refusal"]>;
 
-const WHY_NOT: Partial<Record<Refusal, (run: AgainRun) => string>> = {
+const WHY_NOT: Partial<Record<Refusal, (run: AgainRun, offer: AgainOffer) => string>> = {
   never_began: () => "This run stopped before its first step. Run the earlier one again instead.",
   no_data: () => "This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.",
   cannot_tell: () => "This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.",
-  switched_off: () => "This workflow is switched off. Switch it on to run this again.",
-  at_work: () => "A step of this run is still working. You can run it again once that is done.",
+  at_work: (_, { at_work: steps }) => {
+    const one = steps.length < 2;
+    return `${steps.length === 0 ? "One step" : listed(steps.map(quoted))} ${one ? "is" : "are"} still working. Once ${one ? "it is" : "they are"} done, you can run this again.`;
+  },
   environment_deleted: () => "This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.",
   personal: ({ triggered_by: { name } }) =>
     name
@@ -182,5 +187,5 @@ const WHY_NOT: Partial<Record<Refusal, (run: AgainRun) => string>> = {
 /** What a run's own row tells of it. */
 type AgainRun = Pick<ListedRun, "triggered_by" | "environment">;
 
-/** Why `run` has no button, in the one sentence shown in its place; null where that goes without saying. */
-export const whyNotAgain = ({ refusal }: AgainOffer, run: AgainRun): string | null => (refusal && WHY_NOT[refusal]?.(run)) || null;
+/** Why `run` has no button, in the one sentence shown in its place; null where that goes without saying, or the page has a link in it. */
+export const whyNotAgain = (offer: AgainOffer, run: AgainRun): string | null => (offer.refusal && WHY_NOT[offer.refusal]?.(run, offer)) || null;

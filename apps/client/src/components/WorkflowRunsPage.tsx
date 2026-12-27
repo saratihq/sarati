@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -18,11 +18,10 @@ import * as api from "@/api/client";
 import type { AgainOffer, ListedRun, RunDetail, RunStepInfo } from "@/api/client";
 import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
-import { whyNotAgain } from "@/lib/runAgain";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
-import { RunAgainButton, RunAgainLinks } from "./RunAgain";
+import { RunAgainButton, RunAgainLinks, WhyNotAgain } from "./RunAgain";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
@@ -254,7 +253,7 @@ function RunDetailPanel({
   detail: RunDetail | null;
   error: string | null;
   /** Why the run can't be run again, where that has to be said. */
-  notAgain: string | null;
+  notAgain: ReactNode;
   /** Opens a run of this page; false for one it doesn't hold. */
   onOpenRun: (runId: string) => boolean;
 }) {
@@ -284,11 +283,7 @@ function RunDetailPanel({
           </p>
         )}
         <RunAgainLinks detail={detail} onOpen={onOpenRun} />
-        {notAgain && (
-          <p className="text-[12px] m-0 my-2" style={{ color: "var(--orchestr-ink-muted)" }}>
-            {notAgain}
-          </p>
-        )}
+        {notAgain}
         {detail.waiting && (
           <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }} data-testid="run-waiting">
             {`${waitingLabel(detail.waiting)}.`} <RunWaitingNote waiting={detail.waiting} />
@@ -459,7 +454,7 @@ function RunRow({
         )}
       </button>
       {offer && <RunAgainButton runId={run.id} offer={offer} onStarted={onAgain} onStale={onStale} />}
-      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again && whyNotAgain(again, run)} onOpenRun={onOpenRun} />}
+      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again && <WhyNotAgain offer={again} run={run} />} onOpenRun={onOpenRun} />}
     </li>
   );
 }
