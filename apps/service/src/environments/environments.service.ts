@@ -6,14 +6,18 @@ import { type Principal, principalScopes, reachesOrg } from '../auth/principal';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
-import { isRecord } from '../common/json-util';
 import { accountLabel, storedAccount } from '../connections/account-identity';
 import { appName } from '../connections/app-name';
-import { type AccountProblem, accountRemedy, endedAccount } from '../connections/environment-account-texts';
+import {
+  type AccountProblem,
+  accountRemedy,
+  anAccount,
+  endedAccount,
+} from '../connections/environment-account-texts';
 import { environmentPlace, type EnvironmentPlace } from '../connections/environment-place';
 import { checkable, neverChecked } from '../connections/key-check';
 import { pastedKeyIn } from '../connections/refused-key';
-import { providersServing, stepsRunningAsAccounts } from '../connections/run-as-account';
+import { providersServing } from '../connections/run-as-account';
 import { isIdShape } from '../database/ids';
 import { isUniqueViolation } from '../database/pg-errors';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -31,6 +35,7 @@ import { INCOMING_CHAT_PUBLIC, INCOMING_WEBHOOK_PUBLIC } from '../triggers/trigg
 import type { WorkflowIR } from '../ir/models';
 import { type EnvironmentLock, findEnvironmentByName } from './env-lookup';
 import { admitEnvName, PROD_ENV, UAT_ENV } from './env-name';
+import { type AccountUser, accountUsersOf } from './shared-accounts';
 import { assertManages } from './workspace-caller';
 import { shownEmailSql } from '../accounts/deleted-user';
 
@@ -435,14 +440,14 @@ export class EnvironmentsService {
     const filled: FilledSlot[] = [];
     for (const change of inOrder(changes, ({ app }) => app)) {
       const slot = replaceable.has(change.app) ? await fillSlot(em, env.id, change) : null;
-      if (slot) filled.push(slot);
-      else if ((await heldBy(em, env.id, change.app)) !== change.connectionId) {
-        throw new DomainError(
-          `Somebody just changed the ${appName(change.app)} account. Look again, then ${env.isProd ? 'publish' : 'promote'}.`,
-          409,
-          { code: 'environment_account_changed', app: change.app },
-        );
+      if (slot) {
+        filled.push(slot);
+        continue;
       }
+      const held = await heldBy(em, env.id, change.app);
+      if (held === change.connectionId) continue;
+      const works = held !== null && held === change.replaces && !replaceable.has(change.app);
+      throw works ? accountWorks(env, change.app) : accountChanged(env, change.app);
     }
     return filled;
   }
@@ -629,31 +634,34 @@ export class EnvironmentsService {
   async useOf(connectionId: string, principal: Principal): Promise<ConnectionUse> {
     const { references, unlisted } = await this.referencesOf(connectionId, principal);
     if (!scopeSatisfied(principalScopes(principal), 'workflow:read')) return { references, unlisted };
-    const live = await rawQuery<{
-      environment_id: string;
-      app: string;
-      id: string;
-      name: string;
-      workflow_ir: unknown;
-    }>(
-      this.dataSource.manager,
-      `SELECT ec.environment_id, ec.app, w.id, w.name, v.workflow_ir
-         FROM environment_connections ec
-         JOIN workflow_env_pointers p ON p.environment_id = ec.environment_id
-         JOIN workflows w ON w.id = p.workflow_id
-         JOIN workflow_versions v ON v.id = p.version_id
-        WHERE ec.connection_id = $1 AND ec.environment_id = ANY($2::uuid[])
-        ORDER BY w.name, w.id`,
+    const em = this.dataSource.manager;
+    const held = await rawQuery<{ org_id: string; environment_id: string; app: string }>(
+      em,
+      `SELECT e.org_id, ec.environment_id, ec.app
+         FROM environment_connections ec JOIN environments e ON e.id = ec.environment_id
+        WHERE ec.connection_id = $1 AND ec.environment_id = ANY($2::uuid[])`,
       [connectionId, references.map((reference) => reference.environment_id)],
     );
-    const using = live.filter(({ workflow_ir, app }) => runsAs(workflow_ir, app));
+    const users: AccountUser[] = [];
+    for (const orgId of new Set(held.map(({ org_id }) => org_id))) {
+      const its = held.filter(({ org_id }) => org_id === orgId);
+      const live = await accountUsersOf(
+        em,
+        orgId,
+        its.map(({ environment_id }) => environment_id),
+      );
+      users.push(
+        ...live.filter((user) =>
+          its.some((slot) => slot.environment_id === user.environmentId && slot.app === user.app),
+        ),
+      );
+    }
     return {
-      references: references.map((reference) => ({
-        ...reference,
-        workflows: using
-          .filter((w) => w.environment_id === reference.environment_id)
-          .map(({ id, name }) => ({ id, name })),
-      })),
+      references: references.map((reference) => {
+        const there = users.filter((user) => user.environmentId === reference.environment_id);
+        const names = new Map(there.map(({ workflowId, workflowName }) => [workflowId, workflowName]));
+        return { ...reference, workflows: [...names].map(([id, name]) => ({ id, name })) };
+      }),
       unlisted,
     };
   }
@@ -700,12 +708,6 @@ function labelOf(connection: { display_name: string | null; account: unknown; pr
   return name && label && name !== label ? `${name} · ${label}` : (name ?? label ?? connection.provider);
 }
 
-function runsAs(document: unknown, app: string): boolean {
-  if (stepsRunningAsAccounts(document).some((step) => step.app === app)) return true;
-  const nodes = isRecord(document) && Array.isArray(document.nodes) ? document.nodes : [];
-  return nodes.some((node) => isRecord(node) && validatedAppSlug(String(node.node_type)) === app);
-}
-
 function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[], why: AccountProblem[]): string {
   return `${heldWebhooksFact(place.name, held)}. ${accountRemedy(place, byKind(why))} Then it can be renamed.`;
 }
@@ -734,6 +736,25 @@ function heldWebhooksFact(environment: string, held: HeldWebhook[]): string {
     (w) => `"${w.node_name}" in "${w.workflow_name}" (${appName(w.app)} account ${w.account_label})`,
   );
   return `${leaves}, because the accounts they were registered with no longer work: ${named.join(', ')}`;
+}
+
+const lookAgain = (env: EnvironmentEntity): string =>
+  `Look again, then ${env.isProd ? 'publish' : 'promote'}.`;
+
+function accountChanged(env: EnvironmentEntity, app: string): DomainError {
+  return new DomainError(`Somebody just changed the ${appName(app)} account. ${lookAgain(env)}`, 409, {
+    code: 'environment_account_changed',
+    app,
+  });
+}
+
+// The one its caller was shown, which by now runs the version, or did all along.
+function accountWorks(env: EnvironmentEntity, app: string): DomainError {
+  return new DomainError(
+    `${env.name} already has ${anAccount(appName(app))} that works, so nothing was changed. ${lookAgain(env)}`,
+    409,
+    { code: 'environment_account_works', app },
+  );
 }
 
 // By code unit, one order for every release, so two never wait for each other.

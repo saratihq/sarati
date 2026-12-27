@@ -282,8 +282,25 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
     const wf = await draft(workflow(post()));
     await publish(owner, wf, [set('slack', slack)]).expect(201);
     const refused = await publish(owner, wf, [set('slack', slackToo, slack)]).expect(409);
-    expect(refused.body.code).toBe('environment_account_changed');
+    expect(refused.body).toMatchObject({
+      code: 'environment_account_works',
+      app: 'slack',
+      detail:
+        'production already has a Slack account that works, so nothing was changed. Look again, then publish.',
+    });
     expect(await slotsOf()).toEqual({ slack });
+  });
+
+  it('leaves the one that works again by the time of the press, and says so', async () => {
+    await publish(owner, await draft(workflow(post())), [set('slack', slack)]).expect(201);
+    await statusOf(slack, 'error');
+    const wf = await draft(workflow(post()));
+    expect((await readinessOf(owner, wf)).accounts).toMatchObject([{ chosen: slackToo }]);
+    await statusOf(slack, 'active');
+    const refused = await publish(owner, wf, [set('slack', slackToo, slack)]).expect(409);
+    expect(refused.body.code).toBe('environment_account_works');
+    expect(await slotsOf()).toEqual({ slack });
+    expect(await liveOf(wf)).toBeNull();
   });
 
   it('replaces one that no longer works, and sets up anew the triggers of the other workflows there', async () => {
@@ -376,6 +393,42 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
       });
       expect(await slotsOf()).toEqual({ slack });
       expect(await liveOf(wf)).toBeNull();
+    });
+
+    it('counts the very workflows that replacing its key names, those an older release put live too', async () => {
+      const goLive = async (name: string, doc = workflow(post())): Promise<string> => {
+        const id = await draft({ ...doc, name });
+        await publish(owner, id).expect(201);
+        return id;
+      };
+      const listens = await goLive('A listens', listening('A listens'));
+      const byName = await goLive('B by name');
+      await db.query(`UPDATE workflow_env_pointers SET environment_id = NULL WHERE workflow_id = $1`, [
+        byName,
+      ]);
+      const unpointed = await goLive('C unpointed');
+      await db.query(`DELETE FROM workflow_env_pointers WHERE workflow_id = $1`, [unpointed]);
+      const off = await goLive('D switched off');
+      await db.query(`UPDATE workflows SET switched_off_at = now() WHERE id = $1`, [off]);
+      await goLive(
+        'E without Slack',
+        workflow({ id: 'say', type: 'text.concat', parameters: { texts: ['x'] } }),
+      );
+
+      const { body } = await as(owner, http().get(`/api/connections/${slack}/references`)).expect(200);
+      expect(body.references).toMatchObject([
+        {
+          environment_id: productionId,
+          workflows: [
+            { id: listens, name: 'A listens' },
+            { id: byName, name: 'B by name' },
+            { id: unpointed, name: 'C unpointed' },
+            { id: off, name: 'D switched off' },
+          ],
+        },
+      ]);
+      const [row] = (await readinessOf(owner, await draft(workflow(remind)))).accounts;
+      expect(row.other_workflows).toBe(body.references[0].workflows.length);
     });
 
     it('sets it where the one before no longer works, whoever else ran on it', async () => {

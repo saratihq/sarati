@@ -558,6 +558,7 @@ describe.each([
   it.each([
     ["environment_account_changed", "Somebody just changed the Slack account. Look again, then publish."],
     ["environment_account_in_use", "1 other workflow runs on the Slack account production has now, so nothing was changed. Change it under Integrations → Environments."],
+    ["environment_account_works", "production already has a Slack account that works, so nothing was changed. Look again, then publish."],
   ])("keeps saying what the service refused with %s, beside what is set now", async (code, detail) => {
     const shows = await openWith([slack({ choices: [sara], chosen: "sara" })]);
     send.mockRejectedValue(new api.ApiError(detail, 409, code, { detail }));

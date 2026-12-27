@@ -160,7 +160,9 @@ says whether you may set them. To do so, send them with `POST …/publish` or `P
 ```
 
 `replaces` is the `connection_id` you saw in `slot`, or `null` for none. If the environment has another by then,
-the answer is `409` with the code `environment_account_changed`, and nothing has changed. `409` with
+the answer is `409` with the code `environment_account_changed`, and nothing has changed. A release never
+replaces an account that can run the version: naming one in `replaces` is a `409` with
+`environment_account_works`, "production already has a Slack account that works", so leave that app out. `409` with
 `environment_account_in_use` means the account there still works and other workflows use it, which counts those
 that are switched off; `other_workflows` says how many, as in `accounts`, and `choices` is empty then. An API key needs `connection:write` for it, besides `workflow:deploy`.
 

@@ -318,7 +318,8 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
     it('says them one app and reason at a time, each in the words of the refusal', async () => {
       const posts = Array.from({ length: 5 }, (_, i) => node(`post ${i + 1}`, 'slack.send_channel_message'));
       const many = { nodes: [...watching({}).nodes, ...posts] };
-      const accounts = slots({ asana: 'a', slack: 's', gmail: 'g' }, ['asana', 'slack'], { gmail: 'github' });
+      const filled = { asana: 'a', slack: 's', gmail: 'g' };
+      const accounts = slots(filled, ['asana'], { gmail: 'github' }, [], ['slack']);
       expect(accountGapsOf(await envSlotGaps(many, staging, accounts))).toEqual([
         {
           app: 'claude',
@@ -338,7 +339,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
         {
           app: 'slack',
           reason: 'inactive_slot',
-          why: 'The Slack account for staging no longer works, so "post", "post 1", "post 2" and 3 more can\'t run there.',
+          why: 'Slack refused the key of the account for staging, so "post", "post 1", "post 2" and 3 more can\'t run there.',
         },
       ]);
     });

@@ -36,7 +36,7 @@ export interface ReleaseAccounts {
 
 const NOTHING = { accounts: [], variables: [], said: null, codeSteps: [] };
 // What refuses an account the window offered: the next answer says how things stand now.
-const OUTDATED = new Set(["environment_account_changed", "environment_account_in_use"]);
+const OUTDATED = new Set(["environment_account_changed", "environment_account_in_use", "environment_account_works"]);
 
 const isEnvironmentRefusal = (e: ApiError) =>
   e.code === "variables_not_set" || OUTDATED.has(e.code ?? "") || Boolean(e.code?.startsWith("environment_slots_"));

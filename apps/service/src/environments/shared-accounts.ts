@@ -6,22 +6,43 @@ import type { EnvironmentEntity } from '../database/entities/environment.entity'
 import { appNeedsOf } from './env-slot-preflight';
 import { documentsOf, liveVersionsOf } from './live-versions';
 
-/** How many workflows besides `workflowId` have a version live in `env` that needs an account for an app, by app; one that is switched off counts, since it runs as that account once it is on again. */
+/** A workflow whose version live in an environment runs something as the account set there for `app`; one that is switched off too, since it does once it is on again. */
+export interface AccountUser {
+  environmentId: string;
+  app: string;
+  workflowId: string;
+  workflowName: string;
+}
+
+/** THE answer to who runs as the accounts of these environments of `orgId`, by the workflows' names. */
+export async function accountUsersOf(
+  em: EntityManager,
+  orgId: string,
+  environmentIds: readonly string[],
+): Promise<AccountUser[]> {
+  const live = (await liveVersionsOf(em, orgId)).filter((row) => environmentIds.includes(row.environmentId));
+  const appsByVersion = new Map<string | null, string[]>();
+  for (const { id, document } of await documentsOf(em, live)) {
+    const needs = await appNeedsOf(document);
+    appsByVersion.set(
+      id,
+      needs.map(({ app }) => app),
+    );
+  }
+  return live.flatMap(({ environmentId, workflowId, workflowName, versionId }) =>
+    (appsByVersion.get(versionId) ?? []).map((app) => ({ environmentId, app, workflowId, workflowName })),
+  );
+}
+
+/** How many workflows besides `workflowId` run as the account `env` has for an app, by app. */
 export async function othersUsing(
   em: EntityManager,
   env: EnvironmentEntity,
   workflowId: string,
 ): Promise<ReadonlyMap<string, number>> {
-  const live = (await liveVersionsOf(em, env.orgId)).filter(
-    (row) => row.environmentId === env.id && row.workflowId !== workflowId,
-  );
-  const documents = new Map((await documentsOf(em, live)).map(({ id, document }) => [id, document]));
   const users = new Map<string, number>();
-  for (const { versionId } of live) {
-    if (!versionId) continue;
-    for (const { app } of await appNeedsOf(documents.get(versionId))) {
-      users.set(app, (users.get(app) ?? 0) + 1);
-    }
+  for (const user of await accountUsersOf(em, env.orgId, [env.id])) {
+    if (user.workflowId !== workflowId) users.set(user.app, (users.get(user.app) ?? 0) + 1);
   }
   return users;
 }
