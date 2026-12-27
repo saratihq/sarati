@@ -427,7 +427,7 @@ describe.each([
       slack({ slot: slot("slack", "old@acme.com"), why: "It can't run this.", choices: [sara], chosen: "sara", ...over });
     const refusal = {
       steps: [
-        { node_id: "remind", node_name: "Remind me", app: "slack", reason: "needs_managed" },
+        { node_id: "remind", node_name: "Remind me", app: "slack", reason: "needs_managed_slot" },
         { node_id: "write", node_name: "Write it down", app: "notion", reason: "empty_slot" },
       ],
       triggers: [],
@@ -462,7 +462,7 @@ describe.each([
     it("names both where the one that is set works, but can't run it, and nobody else uses it", async () => {
       send.mockReturnValue(new Promise(() => undefined) as never);
       const shows = await openWith([unfit({})], { refusal });
-      expect(says(shows)).toBe("old@acme.com can't run “Remind me”. sara@acme.com takes its place.");
+      expect(says(shows)).toBe("old@acme.com can't run “Remind me”: it needs a one-click account. sara@acme.com takes its place.");
       fireEvent.click(button());
       expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "sara", replaces: "set-slack" }]]);
     });
@@ -472,7 +472,7 @@ describe.each([
       [3, "3 other workflows run"],
     ])("offers nothing in its place where %i others run on it, says where to change it, and holds the button", async (other_workflows, others) => {
       const shows = await openWith([unfit({ choices: [], chosen: null, other_workflows, own_credentials: true })], { refusal });
-      expect(says(shows)).toBe(`old@acme.com can't run “Remind me”, and ${others} on it. Change it under Environments.`);
+      expect(says(shows)).toBe(`old@acme.com can't run “Remind me”: it needs a one-click account. ${others} on old@acme.com. Change it under Environments.`);
       const link = shows.getByRole("link", { name: "Environments" });
       expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/integrations?picker=0#environments", "_blank"]);
       expect(shows.queryByRole("combobox")).not.toBeInTheDocument();
@@ -488,9 +488,20 @@ describe.each([
 
       fireEvent.click(button());
       expect(await shows.findByRole("link", { name: "Environments" })).toBeInTheDocument();
-      expect(says(shows)).toBe("old@acme.com can't run “Remind me”, and 1 other workflow runs on it. Change it under Environments.");
+      expect(says(shows)).toBe("old@acme.com can't run “Remind me”: it needs a one-click account. 1 other workflow runs on old@acme.com. Change it under Environments.");
       expect(screen.getByRole("alert")).toHaveTextContent(/^This changed while the window was open, so nothing went live\.$/);
       expect(button()).toBeDisabled();
+    });
+
+    it.each([
+      ["needs_own_credentials_slot", 0, "old@acme.com can't run “New message” and “Remind me”: they need an account with its own credentials. sara@acme.com takes its place."],
+      ["another_reason", 0, "old@acme.com can't run “New message” and “Remind me”. sara@acme.com takes its place."],
+      ["another_reason", 2, "old@acme.com can't run “New message” and “Remind me”, and 2 other workflows run on it. Change it under Environments."],
+    ])("says why only where it knows: %s, with %i others on it", async (reason, other_workflows, words) => {
+      const gap = (node_name: string) => ({ node_id: node_name, node_name, app: "slack", reason });
+      const both = { steps: [gap("Remind me")], triggers: [gap("New message")] } as unknown as EnvironmentReadiness["refusal"];
+      const mine = other_workflows > 0 ? { choices: [], chosen: null } : {};
+      expect(says(await openWith([unfit({ ...mine, other_workflows })], { refusal: both }))).toBe(words);
     });
 
     it("tells the old one from a new one of the same name by when they were connected", async () => {
@@ -518,6 +529,14 @@ describe.each([
     expect(shows.queryByRole("button")).not.toBeInTheDocument();
     expect(shows.queryByRole("combobox")).not.toBeInTheDocument();
     expect(button()).toBeDisabled();
+  });
+
+  it("says of one without a name that stands alone that it is when it was connected", async () => {
+    const nameless = account("a", "", { account: null, created_at: "2026-12-28T10:04:05.000Z" });
+    const unnamed = { ...slot("notion", "notion"), connected_at: "2026-12-27T09:30:00.000Z" };
+    const shows = await openWith([slack({ choices: [nameless], chosen: "a" }), slack({ app: "notion", slot: unnamed, why: null })]);
+    expect(shows.getByText(/^connected Dec 28, \d\d:04$/)).toBeInTheDocument();
+    expect(shows.getByText(/^connected Dec 27, \d\d:30$/)).toBeInTheDocument();
   });
 
   it("tells accounts of one name, or of none, apart by when they were connected, to the second only where the minute is the same", async () => {

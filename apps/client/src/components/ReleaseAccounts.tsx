@@ -82,16 +82,31 @@ const starting = (called: string): string => (called.startsWith("the account") ?
 
 const otherWorkflows = (count: number): string => (count === 1 ? "1 other workflow" : `${count} other workflows`);
 
+const NEEDS = new Map([
+  ["needs_managed_slot", "a one-click account"],
+  ["needs_own_credentials_slot", "an account with its own credentials"],
+]);
+
+/** Which account the steps need that the one that is set can't run, in half a sentence; null where the service doesn't say. */
+function needOf({ unserved, unfit }: ReleaseAccount): string | null {
+  const need = NEEDS.get(unfit ?? "");
+  return need ? `${unserved.length === 1 ? "it needs" : "they need"} ${need}` : null;
+}
+
 /** What becomes of the account that is set and can't run the version: which one takes its place, and for whom else, or that it stays because others run on it. */
 function outcome(row: ReleaseAccount, slot: EnvironmentSlot): ReactNode {
   const { choices, picked, unserved, other_workflows: others } = row;
   const among = [connectionInSlot(slot), ...choices];
-  const old = starting(accountCalled(among[0], among));
-  const fact = works(slot) ? `${old} can't run ${listed(unserved.map((name) => `“${name}”`))}` : `${old} no longer works`;
+  const called = accountCalled(among[0], among);
+  const need = needOf(row);
+  const cannot = `can't run ${listed(unserved.map((name) => `“${name}”`))}${need ? `: ${need}` : ""}`;
+  const fact = `${starting(called)} ${works(slot) ? cannot : "no longer works"}`;
   if (inUse(row)) {
     return (
       <>
-        {fact}, and {otherWorkflows(others)} {others === 1 ? "runs" : "run"} on it. Change it under{" "}
+        {fact}
+        {need ? ". " : ", and "}
+        {otherWorkflows(others)} {others === 1 ? "runs" : "run"} on {need ? called : "it"}. Change it under{" "}
         <Link href={ENVIRONMENTS_PAGE} target="_blank" className="font-medium underline underline-offset-2" style={{ color: "inherit" }}>
           Environments
         </Link>
@@ -155,7 +170,7 @@ export default function ReleaseAccounts({ environment, accounts, busy }: { envir
       <ul className="m-0 p-0 list-none rounded-xl" style={{ border: "1px solid var(--orchestr-line)" }}>
         {accounts.rows.map((row, i) => (
           <li key={row.app} className="px-3 py-1.5" style={i > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}>
-            <div className="flex items-center gap-2.5 min-h-9 text-[13px]">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-h-9 text-[13px]">
               <NodeIcon nodeType={`${row.app}.connection`} size={18} />
               <span className="shrink-0 font-medium" style={{ color: "var(--orchestr-ink)" }}>
                 {appDisplayName(row.app)}

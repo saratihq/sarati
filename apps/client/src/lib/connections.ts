@@ -75,10 +75,11 @@ function toldByMoment(c: Connection, among: Connection[], called: (o: Connection
   return alike.some((o) => formatShortMoment(o.created_at) === moment) ? formatShortMoment(c.created_at, true) : moment;
 }
 
-/** `c` in a list that says its app beside it: its name and account, or when it was connected where that doesn't tell it apart from `among`. */
-export function accountChoice(c: Connection, among: Connection[] = []): string {
+/** `c` where its app is said beside it: its name and account, or when it was connected where that doesn't tell it apart from `among`, the list it is in; without one it stands alone. */
+export function accountChoice(c: Connection, among?: Connection[]): string {
   const called = (o: Connection) => [connectionName(o), accountBesideName(o)].join("\n");
-  const parts = [c.display_name, c.account && accountLabel(c.account), toldByMoment(c, among, called)];
+  const moment = toldByMoment(c, among ?? [], called);
+  const parts = [c.display_name, c.account && accountLabel(c.account), moment && !among ? `connected ${moment}` : moment];
   return [...new Set(parts.filter(Boolean))].join(", ") || "An unnamed account";
 }
 

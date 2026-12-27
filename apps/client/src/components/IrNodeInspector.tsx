@@ -4606,6 +4606,9 @@ export default function IrNodeInspector({
   // A single-step test runs as you on Default, so a step the service can give no account can only fail.
   const accountRefusal =
     needsConnection && account && !settling ? refusalFor(account, node.name || node.id) : null;
+  // "Needs setup" is the step type's mark, so it goes once this step runs, and waits for the first answer so it never flashes.
+  const isSetUp = account === undefined ? runAsError === null : account?.message === null;
+  const support = schema?.support?.tier === "needs_setup" && isSetUp ? undefined : schema?.support;
 
   // Emptied, these are not set, so their default applies; in a text or a choice "" can be meant, so there it stays.
   const unsetWhenEmptied = (key: string): boolean =>
@@ -5036,10 +5039,10 @@ export default function IrNodeInspector({
             className="text-[10px] mt-0.5 flex items-center gap-1.5 min-w-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
-            <span className="truncate" title={schema?.support?.reason}>
+            <span className="truncate" title={support?.reason}>
               {nodeIsTrigger(node) ? triggerKindLabel(node.node_type) : getNodeTypeLabel(node.node_type ?? "")}
             </span>
-            <SupportBadge support={schema?.support} />
+            <SupportBadge support={support} />
             <span aria-hidden>·</span>
             {/* The node id IS the reference key, so it's shown to make `{{id}}` legible. */}
             <span className="font-mono truncate" title={`Reference this step as {{${node.id}}}`}>

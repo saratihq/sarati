@@ -19,6 +19,8 @@ export interface ReleaseAccount extends VersionAccount {
   picked: Connection | null;
   /** The steps and triggers the account that is set can't run, by name. */
   unserved: string[];
+  /** Why it can't, by the service's name for it. */
+  unfit: string | null;
 }
 
 /** What the environment runs the version's apps as once it is released. */
@@ -78,6 +80,7 @@ function rowOf(account: VersionAccount, picked: string | undefined, refusal: Env
     ...account,
     picked: runsAsSet(account) ? null : (mine(picked) ?? mine(account.chosen) ?? null),
     unserved: refused.map(({ node_name }) => node_name),
+    unfit: refused[0]?.reason ?? null,
   };
 }
 
