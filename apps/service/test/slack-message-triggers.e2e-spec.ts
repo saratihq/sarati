@@ -94,7 +94,7 @@ describe('triggers for Slack messages and the Slack app in use (e2e, isolated DB
       http().put(`/api/environments/${rows[0]!.id}/slots/slack`).send({ connection_id: id }),
     ).expect(200);
   };
-  /** Gives them another key of the same Composio project, which has `setups` of Slack by then. */
+  /** Gives them another Composio key, whose project has `setups` of Slack already. */
   const anotherKey = async (who: Person, setups: Array<{ id: string; app: string }>): Promise<void> => {
     who.project = `${who.project}_next`;
     composio.slackSetupsBefore.set(who.project, setups);
@@ -270,17 +270,28 @@ describe('triggers for Slack messages and the Slack app in use (e2e, isolated DB
     expect(askedOf(who, 'POST /api/v3/connected_accounts/link')).toMatchObject([{ auth_config_id: taken }]);
   });
 
-  it('after a new key of the same project, a trigger on an account from before still says why it starts no runs', async () => {
-    const who = await person(400);
-    await connect(who);
-    await anotherKey(who, []);
-    const wf = await liveSince(who, NEW_MESSAGE);
-    expect(setUps(who)).toEqual([]);
-    expect(await health(who, wf)).toMatchObject({
-      last_error: `${NO_SLACK_MESSAGES}.`,
-      trouble: { kind: 'not_listening', fix: 'version' },
-    });
-  });
+  it.each([
+    ['the same project', ['ma_default'], NO_SLACK_MESSAGES, 'version', []],
+    ['a new project, where Slack isn’t set up yet', [], OLD_SLACK_ACCOUNT, 'trigger', MESSAGES],
+  ])(
+    'after a new key of %s, a trigger on an account from before says what helps',
+    async (_, apps, reason, fix, offers) => {
+      const who = await person(400);
+      await connect(who);
+      expect((await offered(who)).filter((type) => MESSAGES.includes(type))).toEqual([]);
+      await anotherKey(
+        who,
+        apps.map((name) => ({ id: 'ac_from_before', app: name })),
+      );
+      const wf = await liveSince(who, NEW_MESSAGE);
+      expect(setUps(who)).toEqual([]);
+      expect(await health(who, wf)).toMatchObject({
+        last_error: `${reason}.`,
+        trouble: { kind: 'not_listening', fix },
+      });
+      expect((await offered(who)).filter((type) => MESSAGES.includes(type))).toEqual([...offers].sort());
+    },
+  );
 
   it('with a setup on each app in one project, a trigger is judged by the one its own account is on', async () => {
     const approved = { id: 'ac_two_approved', app: 'ma_default' };

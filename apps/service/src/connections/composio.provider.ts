@@ -228,6 +228,12 @@ export class ComposioProvider {
     return (await this.apiKey(scope)) !== '';
   }
 
+  /** Names the Composio project `scope`'s key opens, another one once the key is another; null without a key. */
+  async projectOf(scope: PlatformKeyScope): Promise<string | null> {
+    const apiKey = await this.apiKey(scope);
+    return apiKey ? projectKeyOf(apiKey) : null;
+  }
+
   /** The cache partition of the Composio project `scope`'s calls reach. */
   partitionOf(scope: PlatformKeyScope): string {
     return this.platformKeys.composioPartition(scope);
@@ -302,13 +308,14 @@ export class ComposioProvider {
     return winner?.authConfigId ?? authConfigId;
   }
 
-  /** The id of the Composio-managed app a new account of `toolkitSlug` is connected through; null before the first is, or where Composio names none. */
+  /** The id of the Composio-managed app a new account of `toolkitSlug` would be connected through, asked of Composio while this key has set up none; null where Composio names none. */
   async managedAppInUse(scope: PlatformKeyScope, toolkitSlug: string): Promise<string | null> {
     const projectKey = projectKeyOf(await this.requireApiKey(scope));
-    const setup = await this.dataSource.manager.findOne(ComposioAuthConfigEntity, {
+    const remembered = await this.dataSource.manager.findOne(ComposioAuthConfigEntity, {
       where: { projectKey, toolkitSlug },
     });
-    return setup ? this.managedAppOfSetup(scope, setup.authConfigId) : null;
+    const setup = remembered?.authConfigId ?? (await this.findManagedAuthConfig(scope, toolkitSlug));
+    return setup ? this.managedAppOfSetup(scope, setup) : (managedAppFor(toolkitSlug) ?? null);
   }
 
   /** The id of the Composio-managed app `connectedAccountId` was connected through, whichever setup of the project made it; null where Composio names none. */

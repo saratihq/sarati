@@ -72,6 +72,7 @@ const SAMPLE_MANAGED_TOOLKITS: ComposioToolkit[] = [
 
 interface FakeComposio {
   isConfigured: jest.Mock<Promise<boolean>, []>;
+  projectOf: jest.Mock<Promise<string | null>, []>;
   listTriggerTypes: jest.Mock<Promise<ComposioTriggerType[]>, []>;
   listManagedToolkits: jest.Mock<Promise<ComposioToolkit[]>, []>;
   createTriggerInstance: jest.Mock;
@@ -97,6 +98,7 @@ function makeProvider(opts?: {
   const managed = opts?.managed ?? SAMPLE_MANAGED_TOOLKITS;
   const fake: FakeComposio = {
     isConfigured: jest.fn(() => Promise.resolve(opts?.configured ?? true)),
+    projectOf: jest.fn(() => Promise.resolve((opts?.configured ?? true) ? 'project-1' : null)),
     listTriggerTypes: jest.fn(() =>
       types instanceof Error ? Promise.reject(types) : Promise.resolve(types),
     ),
@@ -118,8 +120,6 @@ function makeProvider(opts?: {
   // The webhook secret is the scope's project's, not read from env.
   const keys = {
     composioWebhookSecret: () => Promise.resolve(opts?.secret ?? ''),
-    composioPartition: (scope: { kind: string; userId?: string; orgId?: string }) =>
-      `${scope.kind}:${scope.userId ?? scope.orgId ?? ''}`,
   } as unknown as PlatformKeysService;
   const provider = new ComposioTriggerProvider(fake as unknown as ComposioProvider, keys);
   return { provider, fake };
