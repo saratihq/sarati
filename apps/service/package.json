@@ -76,6 +76,7 @@
     "quickjs-emscripten": "^0.32.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "s3mini": "1.0.3",
     "typeorm": "^1.0.0",
     "undici": "^7.0.0",
     "zod": "^4.4.3"
