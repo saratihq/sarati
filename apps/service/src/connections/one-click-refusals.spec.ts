@@ -6,15 +6,22 @@ describe('oneClickRefusal', () => {
     (action) =>
       expect(oneClickRefusal(action, 'not_in_channel')).toEqual({
         message:
-          "You aren't in that Slack channel, so nothing was posted. Join it in Slack, then run this again.",
+          "The Slack account this step uses isn't in that channel, so nothing was posted. Join the channel with that account, then run this again.",
         details: { code: 'refused_by_app', app_code: 'not_in_channel' },
       }),
   );
 
   it('speaks of no post where the step makes none', () =>
     expect(oneClickRefusal('slack.fetch_conversation_history', 'not_in_channel')?.message).toBe(
-      "You aren't in that Slack channel. Join it in Slack, then run this again.",
+      "The Slack account this step uses isn't in that channel. Join the channel with that account, then run this again.",
     ));
+
+  it('finds the code in a sentence of Composio’s, as a whole word', () => {
+    expect(
+      oneClickRefusal('slack.send_message', 'Slack API error: not_in_channel. Check the channel.')?.details,
+    ).toEqual({ code: 'refused_by_app', app_code: 'not_in_channel' });
+    expect(oneClickRefusal('slack.send_message', 'user_not_in_channel_group')).toBeNull();
+  });
 
   it.each([
     ['slack.send_message', 'channel_not_found'],

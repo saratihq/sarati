@@ -7,7 +7,12 @@ import {
   type ComposioTriggerType,
   type ListedTriggerInstance,
 } from '../connections/composio.provider';
-import { firesOnSlackMessages, SLACK_APP_WITH_MESSAGES } from '../connections/composio-slack-app';
+import {
+  firesOnSlackMessages,
+  NO_SLACK_MESSAGES,
+  OLD_SLACK_ACCOUNT,
+  SLACK_APP_WITH_MESSAGES,
+} from '../connections/composio-slack-app';
 import { toOurSlug } from '../connections/managed-connections.service';
 import { verifyComposioWebhook, type ComposioWebhookVerifyResult } from './composio-webhook-verify';
 import { isAppTriggerType } from './sdk-actions.registry';
@@ -88,12 +93,12 @@ export class ComposioTriggerProvider {
 
   private async refresh(scope: PlatformKeyScope): Promise<ComposioProjectedCatalogEntry[] | null> {
     try {
-      const [types, managed, slackMessages] = await Promise.all([
+      const [types, managed, slackApp] = await Promise.all([
         this.composio.listTriggerTypes(scope),
         this.managedToolkitSlugs(scope),
-        this.slackMessagesArrive(scope),
+        this.slackAppOf(() => this.composio.managedAppInUse(scope, 'slack')),
       ]);
-      const offered = slackMessages ? types : types.filter((t) => !firesOnSlackMessages(t.slug));
+      const offered = isSentMessages(slackApp) ? types : types.filter((t) => !firesOnSlackMessages(t.slug));
       const projected = this.project(offered, managed);
       if (projected.entries.length > 0) {
         this.cache.set(this.platformKeys.composioPartition(scope), projected); // a good catalog — full TTL
@@ -139,19 +144,32 @@ export class ComposioTriggerProvider {
     return type.slice(dot + 1).toUpperCase();
   }
 
-  /** Whether the trigger `slug` starts no runs for this scope though Composio would set it up; false while that can't be known. */
-  async neverFires(scope: PlatformKeyScope, slug: string): Promise<boolean> {
-    return firesOnSlackMessages(slug) && !(await this.slackMessagesArrive(scope));
+  /**
+   * Why the trigger `slug` starts no runs on `connectedAccountId` though Composio would set it up there; null where it does, or while that can't be known.
+   * `version`: only another trigger helps; `account`: a newly connected account does too.
+   */
+  async neverFires(
+    scope: PlatformKeyScope,
+    slug: string,
+    connectedAccountId: string,
+  ): Promise<{ reason: string; fix: 'version' | 'account' } | null> {
+    if (!firesOnSlackMessages(slug)) return null;
+    // A project can have setups on both apps, so only the account's own tells.
+    const app = await this.slackAppOf(() => this.composio.managedAppOfAccount(scope, connectedAccountId));
+    if (isSentMessages(app)) return null;
+    const forNewOnes = await this.slackAppOf(() => this.composio.managedAppInUse(scope, 'slack'));
+    return forNewOnes === SLACK_APP_WITH_MESSAGES
+      ? { reason: `${OLD_SLACK_ACCOUNT}.`, fix: 'account' }
+      : { reason: `${NO_SLACK_MESSAGES}.`, fix: 'version' };
   }
 
-  // FAIL-OPEN: an app that can't be read, or that Composio doesn't name, counts as sent messages.
-  private async slackMessagesArrive(scope: PlatformKeyScope): Promise<boolean> {
+  // FAIL-OPEN: null, which counts as sent messages, for an app that can't be read or that Composio doesn't name.
+  private async slackAppOf(read: () => Promise<string | null>): Promise<string | null> {
     try {
-      const app = await this.composio.managedAppInUse(scope, 'slack');
-      return app === null || app === SLACK_APP_WITH_MESSAGES;
+      return await read();
     } catch (err) {
       this.logger.warn(`Which Slack app of Composio's is in use could not be read: ${errorMessage(err)}`);
-      return true;
+      return null;
     }
   }
 
@@ -297,6 +315,9 @@ function fieldType(jsonSchemaType: unknown): string {
       return 'SHORT_TEXT'; // string / array / object / unknown → a text field
   }
 }
+
+const isSentMessages = (slackApp: string | null): boolean =>
+  slackApp === null || slackApp === SLACK_APP_WITH_MESSAGES;
 
 function knownOrNull(entries: ComposioProjectedCatalogEntry[]): ComposioProjectedCatalogEntry[] | null {
   return entries.length > 0 ? entries : null;

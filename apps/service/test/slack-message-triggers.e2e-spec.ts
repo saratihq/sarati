@@ -7,13 +7,17 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { NO_SLACK_MESSAGES, SLACK_APP_WITH_MESSAGES } from '../src/connections/composio-slack-app';
+import {
+  NO_SLACK_MESSAGES,
+  OLD_SLACK_ACCOUNT,
+  SLACK_APP_WITH_MESSAGES,
+} from '../src/connections/composio-slack-app';
 import type { ActivationHealth } from '../src/triggers/activation-health';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { insertApiKey } from './support/api-keys';
 import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
 import { ir, irNode } from './support/golden-docs';
-import { edgeOn } from './support/limits-fixture';
+import { edgeOn, until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
 import { callWithKey } from './support/mcp-key';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -89,6 +93,12 @@ describe('triggers for Slack messages and the Slack app in use (e2e, isolated DB
       who,
       http().put(`/api/environments/${rows[0]!.id}/slots/slack`).send({ connection_id: id }),
     ).expect(200);
+  };
+  /** Gives them another key of the same Composio project, which has `setups` of Slack by then. */
+  const anotherKey = async (who: Person, setups: Array<{ id: string; app: string }>): Promise<void> => {
+    who.project = `${who.project}_next`;
+    composio.slackSetupsBefore.set(who.project, setups);
+    await setPlatformKey(app, { kind: 'user', userId: who.userId }, 'composio_api_key', who.project);
   };
   const askedOf = (who: Person, call: string): Record<string, unknown>[] =>
     composio.arrivals.filter((x) => x.key === who.project && x.call === call).map((x) => x.body);
@@ -260,8 +270,53 @@ describe('triggers for Slack messages and the Slack app in use (e2e, isolated DB
     expect(askedOf(who, 'POST /api/v3/connected_accounts/link')).toMatchObject([{ auth_config_id: taken }]);
   });
 
-  it('while Composio only turns the question away for now, Slack isn’t put on another app for good', async () => {
-    const who = await person(429);
+  it('after a new key of the same project, a trigger on an account from before still says why it starts no runs', async () => {
+    const who = await person(400);
+    await connect(who);
+    await anotherKey(who, []);
+    const wf = await liveSince(who, NEW_MESSAGE);
+    expect(setUps(who)).toEqual([]);
+    expect(await health(who, wf)).toMatchObject({
+      last_error: `${NO_SLACK_MESSAGES}.`,
+      trouble: { kind: 'not_listening', fix: 'version' },
+    });
+  });
+
+  it('with a setup on each app in one project, a trigger is judged by the one its own account is on', async () => {
+    const approved = { id: 'ac_two_approved', app: 'ma_default' };
+    const older = { id: 'ac_two_older', app: SLACK_APP_WITH_MESSAGES };
+    const who = await person();
+    composio.slackSetupsBefore.set(who.project, [approved]);
+    await connect(who);
+    const wf = await liveSince(who, NEW_MESSAGE);
+    expect(await health(who, wf)).toMatchObject({ last_error: `${NO_SLACK_MESSAGES}.` });
+
+    await anotherKey(who, [approved, older]);
+    await link(who).expect(201);
+    await app.get(TriggerReconcilerService).reconcile(wf, { selfHeal: true });
+    expect(setUps(who)).toEqual([]);
+    expect(await health(who, wf)).toMatchObject({
+      last_error: `${OLD_SLACK_ACCOUNT}.`,
+      trouble: { kind: 'not_listening', fix: 'trigger' },
+    });
+    await connect(who);
+    await until(async () => (await health(who, wf)).listening, 'the trigger set up on the new account');
+    expect(setUps(who)).toEqual(['SLACK_RECEIVE_MESSAGE']);
+    expect(await health(who, wf)).toMatchObject({ listening: true, last_error: null, trouble: null });
+
+    // New accounts would be on the approved app again; this one isn't.
+    await anotherKey(who, [approved]);
+    await link(who).expect(201);
+    await app.get(TriggerReconcilerService).reconcile(wf, { selfHeal: true });
+    expect(setUps(who)).toEqual(['SLACK_RECEIVE_MESSAGE']);
+    expect(await health(who, wf)).toMatchObject({ listening: true, last_error: null, trouble: null });
+  });
+
+  it.each([
+    ['Composio only turns the question away for now', 429],
+    ['the key may not make setups', 403],
+  ])('while %s, Slack isn’t put on another app for good', async (_, status) => {
+    const who = await person(status);
     await link(who).expect(400);
     expect(askedOf(who, 'POST /api/v3/auth_configs')).toHaveLength(1);
     composio.refusesNamedApp.delete(who.project);

@@ -13,6 +13,10 @@ const MESSAGE_TRIGGERS: ReadonlySet<string> = new Set([
 export const NO_SLACK_MESSAGES =
   "The one-click Slack app in use here isn't sent messages, so this trigger starts no runs. Pick another trigger";
 
+/** Why one starts no runs on an account of such an app where a new account would be on the app that is sent messages, without its full stop. */
+export const OLD_SLACK_ACCOUNT =
+  "This Slack account was connected through an app that isn't sent messages, so this trigger starts no runs. Connect Slack once more and use that account";
+
 /** Whether `trigger`, a Composio slug or the public type made of it, fires on Slack messages. */
 export function firesOnSlackMessages(trigger: string): boolean {
   return MESSAGE_TRIGGERS.has(trigger.replace(/^slack\./, '').toUpperCase());

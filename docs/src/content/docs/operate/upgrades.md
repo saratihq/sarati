@@ -445,6 +445,7 @@ This is about you if your Composio project has Slack set up on the app that Slac
 messages, so the four triggers for Slack messages never started a run there, while their workflow read *Live*. They are
 no longer in the trigger picker, and a workflow that has one says why it starts no runs. Pick another trigger there: until
 you do, saving that workflow is refused with the same reason. Reactions and Slack's other triggers work as before.
+Sarati looks at the app each trigger's own account was connected through, so accounts on either app can stand side by side.
 
 When Slack is connected for the first time, Sarati now asks Composio for the older app by name, which is sent messages.
 [Which Slack app you connect](/build/connections/#which-slack-app-you-connect).
@@ -452,7 +453,7 @@ When Slack is connected for the first time, Sarati now asks Composio for the old
 #### A refused Slack post says what to do
 
 This is about you if a workflow posts to Slack through a one-click account. When Slack refuses a post because the person
-who connected isn't in the channel, the run now says so, and to join it. Until now it showed Slack's code,
+who connected isn't in the channel, the run now says so, and to join it with that account. Until now it showed Slack's code,
 `not_in_channel`. A script that starts a run and waits for it finds the code in the answer's `app_code`.
 
 ### v0.2.45

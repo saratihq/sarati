@@ -35,7 +35,9 @@ export interface ComposioFixture {
   refusesSetUp: boolean;
   /** The app of Composio's each setup is on, by the setup's id: the one it named, else `ma_default`. */
   setups: Map<string, string>;
-  /** By API key: the Slack setups its project has had since before Sarati, by id and app, as `setups` holds them. */
+  /** The setup each account was connected through, by the account's id. */
+  setupOf: Map<string, string>;
+  /** By API key: the Slack setups its project has already, by id and app; `setups` holds them too once they are asked for. */
   slackSetupsBefore: Map<string, Array<{ id: string; app: string }>>;
   /** By API key: the status that answers a setup naming its app. */
   refusesNamedApp: Map<string, number>;
@@ -147,6 +149,7 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     unreadablePages,
     refusesSetUp: false,
     setups: new Map(),
+    setupOf: new Map(),
     slackSetupsBefore: new Map(),
     refusesNamedApp: new Map(),
     triggerTypes: [...TRIGGER_TYPES],
@@ -175,9 +178,10 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
         next_cursor: null,
       });
     } else if (method === 'GET' && path === '/api/v3/auth_configs') {
-      const before = call.includes('toolkit_slug=slack&') ? fixture.slackSetupsBefore.get(key ?? '') : [];
+      const before = (call.includes('toolkit_slug=slack&') && fixture.slackSetupsBefore.get(key ?? '')) || [];
+      for (const { id, app } of before) fixture.setups.set(id, app);
       json(200, {
-        items: (before ?? []).map(({ id, app }) => ({ id, is_composio_managed: true, managed_app_id: app })),
+        items: before.map(({ id, app }) => ({ id, is_composio_managed: true, managed_app_id: app })),
       });
     } else if (method === 'POST' && path === '/api/v3/auth_configs') {
       const named = (body.auth_config as { managed_app_id?: string } | undefined)?.managed_app_id;
@@ -197,6 +201,7 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
       else json(404, { error: `no setup ${id}` });
     } else if (method === 'POST' && path === '/api/v3/connected_accounts/link') {
       linked += 1;
+      fixture.setupOf.set(`ca_${linked}`, String(body.auth_config_id));
       json(201, {
         redirect_url: `https://connect.composio.test/${linked}`,
         connected_account_id: `ca_${linked}`,
@@ -205,7 +210,11 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
       const id = path.split('/').pop()!;
       const status = accounts.get(id) ?? 'ACTIVE';
       if (status === 'unreadable') json(503, { error: 'try later' });
-      else json(200, { id, status, state: { val: { token_type: 'Bearer' } } });
+      else {
+        const setup = fixture.setupOf.get(id);
+        const auth_config = setup && { id: setup, is_composio_managed: true };
+        json(200, { id, status, auth_config, state: { val: { token_type: 'Bearer' } } });
+      }
     } else if (method === 'DELETE' && path.startsWith('/api/v3/connected_accounts/')) {
       json(200, {});
     } else if (method === 'POST' && path === '/api/v3/tools/execute/proxy') {

@@ -34,8 +34,8 @@ const TOOL_PAGE_LIMIT = 100;
 const TRIGGER_TYPE_PAGE_LIMIT = 100;
 /** Composio allows at most 50 active trigger instances a page. */
 const TRIGGER_INSTANCE_PAGE_LIMIT = 50;
-/** A no to what was asked for, not to the key (401) or for now (408, 429). */
-const REFUSED: ReadonlySet<number> = new Set([400, 403, 404, 410, 422]);
+/** A no to what was asked for, not to the key (401, 403) or for now (408, 429). */
+const REFUSED: ReadonlySet<number> = new Set([400, 404, 410, 422]);
 
 /**
  * The `ti_…` id of a `GET /trigger_instances/active` item, read from whichever key exposes it.
@@ -209,6 +209,8 @@ export class ComposioProvider {
   private readonly toolsCache = new Map<string, { at: number; items: ComposioToolDef[] }>();
   // By auth config, whose app never changes.
   private readonly managedApps = new Map<string, string>();
+  // By connected account, which never moves to another auth config.
+  private readonly setupsOfAccounts = new Map<string, string>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -300,22 +302,36 @@ export class ComposioProvider {
     return winner?.authConfigId ?? authConfigId;
   }
 
-  /** The id of the Composio-managed app `toolkitSlug`'s accounts are connected through; null before the first is, or where Composio names none. */
+  /** The id of the Composio-managed app a new account of `toolkitSlug` is connected through; null before the first is, or where Composio names none. */
   async managedAppInUse(scope: PlatformKeyScope, toolkitSlug: string): Promise<string | null> {
     const projectKey = projectKeyOf(await this.requireApiKey(scope));
     const setup = await this.dataSource.manager.findOne(ComposioAuthConfigEntity, {
       where: { projectKey, toolkitSlug },
     });
-    if (!setup) return null;
-    const known = this.managedApps.get(setup.authConfigId);
-    if (known) return known;
+    return setup ? this.managedAppOfSetup(scope, setup.authConfigId) : null;
+  }
+
+  /** The id of the Composio-managed app `connectedAccountId` was connected through, whichever setup of the project made it; null where Composio names none. */
+  async managedAppOfAccount(scope: PlatformKeyScope, connectedAccountId: string): Promise<string | null> {
+    const known = this.setupsOfAccounts.get(connectedAccountId);
+    if (known) return this.managedAppOfSetup(scope, known);
     const body = await this.request(
       scope,
       'GET',
-      `/api/v3/auth_configs/${encodeURIComponent(setup.authConfigId)}`,
+      `/api/v3/connected_accounts/${encodeURIComponent(connectedAccountId)}`,
     );
+    const setup = isRecord(body) && isRecord(body.auth_config) ? body.auth_config.id : null;
+    if (typeof setup !== 'string') return null;
+    this.setupsOfAccounts.set(connectedAccountId, setup);
+    return this.managedAppOfSetup(scope, setup);
+  }
+
+  private async managedAppOfSetup(scope: PlatformKeyScope, authConfigId: string): Promise<string | null> {
+    const known = this.managedApps.get(authConfigId);
+    if (known) return known;
+    const body = await this.request(scope, 'GET', `/api/v3/auth_configs/${encodeURIComponent(authConfigId)}`);
     const app = isRecord(body) && typeof body.managed_app_id === 'string' ? body.managed_app_id : null;
-    if (app) this.managedApps.set(setup.authConfigId, app);
+    if (app) this.managedApps.set(authConfigId, app);
     return app;
   }
 

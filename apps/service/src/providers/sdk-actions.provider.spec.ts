@@ -143,7 +143,7 @@ describe('SdkActionsProvider', () => {
     expect(await failure(managedRef)).toMatchObject({
       status: 422,
       message:
-        "slack.send_channel_message failed: You aren't in that Slack channel, so nothing was posted. Join it in Slack, then run this again.",
+        "slack.send_channel_message failed: The Slack account this step uses isn't in that channel, so nothing was posted. Join the channel with that account, then run this again.",
       details: { code: 'refused_by_app', app_code: 'not_in_channel' },
     });
     const own = await failure(

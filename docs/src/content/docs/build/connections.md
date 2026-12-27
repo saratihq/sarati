@@ -46,12 +46,21 @@ exactly as before.
 ### Which Slack app you connect
 
 Composio has two Slack apps. Sarati asks for the older one, the only one that Slack's messages reach, so every Slack
-trigger works with it. Slack hasn't approved that app: it shows a warning when you connect, and a workspace that allows
-approved apps only doesn't let it in.
+trigger works with it. Slack hasn't approved that app, which has three effects:
+
+- Slack shows a warning when you connect.
+- A workspace that allows approved apps only doesn't let it in.
+- Reading old messages is slow: 15 messages a call and about one call a minute, for a channel's history and for the
+  replies in a thread. Beyond that Slack refuses the step with `ratelimited`. Posting isn't affected.
 
 If your Composio project already has Slack set up on the approved app, or Composio no longer gives out the older one,
 Slack connects through the approved app. Searching messages doesn't work there, and the four triggers for messages
 aren't offered, because they would never start a run. A workflow that has one already says so on its trigger.
+
+An account stays on the app it was connected through, and Composio can't move a setup from one app to the other. To get
+to the older app, whoever looks after the Composio key makes a new project at Composio and adds its key in Sarati, under
+**Provider keys** in Settings. Accounts connected with the old key don't work with the new one, so everybody connects
+their one-click apps again, not only Slack.
 
 ### On an instance that provides its own Composio account
 

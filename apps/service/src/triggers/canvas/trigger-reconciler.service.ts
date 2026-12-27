@@ -14,7 +14,6 @@ import { errorMessage } from '../../common/error-message';
 import { whole } from '../../common/whole-json';
 import { ConnectionsService } from '../../connections/connections.service';
 import { appName } from '../../connections/app-name';
-import { NO_SLACK_MESSAGES } from '../../connections/composio-slack-app';
 import { heldTriggerText, type WhileHeld } from '../../connections/environment-account-texts';
 import type { EnvironmentPlace } from '../../connections/environment-place';
 import type { RunAsRefusal } from '../../connections/run-as-account';
@@ -931,8 +930,11 @@ export class TriggerReconcilerService {
     }
     const slug = this.composioTriggers.slugForPublicType(desired.triggerType);
     if (!slug) throw new DomainError(`Malformed Composio trigger type "${desired.triggerType}"`);
-    if (await this.composioTriggers.neverFires(scope, slug))
-      throw new VersionCannotRun(new DomainError(`${NO_SLACK_MESSAGES}.`));
+    const never = await this.composioTriggers.neverFires(scope, slug, connectedAccountId);
+    if (never) {
+      const refusal = new DomainError(never.reason);
+      throw never.fix === 'version' ? new VersionCannotRun(refusal) : refusal;
+    }
 
     const { instanceId, affected } = await whileNoneIsDeleted(connection, connectedAccountId, async () => {
       const instanceId = await this.composioTriggers.createTriggerInstance(scope, {
