@@ -957,14 +957,7 @@ export abstract class BasePlanInterpreter {
           ctx.failures(node),
         );
       const again = this.routed(ctx, decision, () => (holds() ? 0 : 1)) === 0;
-      await this.recordUndecidableRouting(
-        ctx,
-        decision,
-        node.id,
-        'if',
-        again ? 0 : 1,
-        unresolved,
-      );
+      await this.recordUndecidableRouting(ctx, decision, node.id, 'if', again ? 0 : 1, unresolved);
       if (!again) break;
     }
     scope[node.id] = perRound;
@@ -1113,7 +1106,9 @@ export abstract class BasePlanInterpreter {
           auth: node.auth,
           stepName: node.name ?? node.id,
           runId: ctx.runId,
-          idempotencyKey: this.requestKey(ctx, stepKey, () => fieldsOf(node.actionId, filled.props, node.auth)),
+          idempotencyKey: this.requestKey(ctx, stepKey, () =>
+            fieldsOf(node.actionId, filled.props, node.auth),
+          ),
           dryRun: ctx.dryRun,
           environment: ctx.environment,
           environmentId: ctx.environmentId,
