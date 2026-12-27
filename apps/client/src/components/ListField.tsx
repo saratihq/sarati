@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import * as api from "@/api/client";
 import type { DropdownOption } from "@/api/client";
 import { FieldNote, FieldSelect } from "./StepField";
@@ -80,6 +80,54 @@ export function SelectField({
   );
 }
 
+type ListAnswer =
+  | { state: "ready"; options: DropdownOption[]; placeholder?: string }
+  /** The app gave a list with nothing in it. */
+  | { state: "empty" }
+  /** `reason` is the service's, where it says why it gives none. */
+  | { state: "failed"; reason: string | null };
+
+/** What a step's field offers to pick from. */
+export type ListOptions = (ListAnswer | { state: "loading" }) & {
+  /** An answer is on its way; until then the last one stands. */
+  asking: boolean;
+  /** Ask again; a list that is there stays when that fails. */
+  reload: () => void;
+};
+
+function answerOf(res: api.NodeTypeOptions): ListAnswer {
+  if (res.disabled || !Array.isArray(res.options)) return { state: "failed", reason: (res.disabled && res.placeholder) || null };
+  return res.options.length > 0 ? { state: "ready", options: res.options, placeholder: res.placeholder } : { state: "empty" };
+}
+
+/** Loads what a step's field offers the account it runs as, again whenever that account changes. */
+export function useListOptions(nodeType: string, prop: string, connectionId: string | undefined): ListOptions {
+  const [answer, setAnswer] = useState<{ of: string; is: ListAnswer } | null>(null);
+  const [asking, setAsking] = useState(true);
+  const [turn, setTurn] = useState(0);
+  useEffect(() => {
+    // Deliberately no synchronous reset: an answer that was overtaken is dropped instead.
+    let overtaken = false;
+    const of = JSON.stringify([nodeType, prop, connectionId]);
+    api
+      .loadNodeTypeOptions(nodeType, { prop, ...(connectionId ? { connection_id: connectionId } : {}) })
+      .then(answerOf, (): ListAnswer => ({ state: "failed", reason: null }))
+      .then((is) => {
+        if (overtaken) return;
+        setAnswer((before) => (is.state === "failed" && before?.is.state === "ready" && before.of === of ? before : { of, is }));
+        setAsking(false);
+      });
+    return () => {
+      overtaken = true;
+    };
+  }, [nodeType, prop, connectionId, turn]);
+  const reload = useCallback(() => {
+    setAsking(true);
+    setTurn((n) => n + 1);
+  }, []);
+  return { ...(answer?.is ?? { state: "loading" }), asking, reload };
+}
+
 /**
  * Dropdown whose options load from `POST /node-types/:type/options`, refetching when the step's
  * connection changes. Any failure degrades to the plain text field so authoring is never blocked,
@@ -105,35 +153,9 @@ export function DynamicOptionsField({
   /** Hint for the no-connection degrade only; worded by the caller, since each surface differs. */
   connectionHint?: string;
 }) {
-  const [ready, setReady] = useState<{ options: DropdownOption[]; placeholder?: string } | null>(null);
-  const [disabledReason, setDisabledReason] = useState<string | null>(null);
-  useEffect(() => {
-    // Deliberately no synchronous reset: the `cancelled` guard drops stale responses instead.
-    let cancelled = false;
-    api
-      .loadNodeTypeOptions(nodeType, { prop, ...(connectionId ? { connection_id: connectionId } : {}) })
-      .then((res) => {
-        if (cancelled) return;
-        if (!res.disabled && Array.isArray(res.options) && res.options.length > 0) {
-          setReady({ options: res.options, placeholder: res.placeholder });
-          setDisabledReason(null);
-        } else {
-          setReady(null); // disabled/empty → keep the text fallback
-          setDisabledReason(res.disabled && res.placeholder ? res.placeholder : null);
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setReady(null); // 404 / transient → text fallback
-        setDisabledReason(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [nodeType, prop, connectionId]);
-
-  if (!ready) {
-    const hint = connectionHint ?? (connectionId ? disabledReason : null);
+  const list = useListOptions(nodeType, prop, connectionId);
+  if (list.state !== "ready") {
+    const hint = connectionHint ?? (connectionId && list.state === "failed" ? list.reason : null);
     return (
       <>
         {fallback}
@@ -151,10 +173,10 @@ export function DynamicOptionsField({
   }
   return (
     <SelectField
-      options={ready.options}
+      options={list.options}
       value={value}
       multiple={multiple}
-      placeholder={ready.placeholder}
+      placeholder={list.placeholder}
       onChange={onChange}
     />
   );

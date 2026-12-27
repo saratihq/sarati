@@ -1,9 +1,11 @@
-import { ApiError, listRuns } from "@/api/client";
-import { getTemplate, type TemplateDetail, type TemplateFirstRun } from "@/api/templates";
+import { ApiError, listRuns, type StepAccount } from "@/api/client";
+import { getTemplate, type TemplateDetail, type TemplateFirstRun, type TemplateSetupNote } from "@/api/templates";
 import { formatTimeOfDay } from "@/lib/format";
 import { loopsAround } from "@/lib/irGraph";
 import { dayTimeOf, scheduleInWords, scheduleOf } from "@/lib/schedule";
+import { own } from "@/lib/own";
 import { findTriggerNode } from "@/lib/triggerKind";
+import { isEmpty } from "@/lib/workflow-validation";
 
 type StepNode = Record<string, unknown>;
 
@@ -15,6 +17,8 @@ export interface FirstRun {
   /** The template's lines whose steps are still there, in our words where the canvas has a step do something else. */
   does: TemplateFirstRun["does"];
   later?: string;
+  /** The fields the template leaves blank for whoever uses it, each with what to put there, whose steps are still there. */
+  blanks: TemplateSetupNote[];
   /** There are steps the template didn't bring, which it can say nothing of. */
   addedSteps: boolean;
 }
@@ -48,6 +52,14 @@ function saidBySchedule({ node_type, parameters }: StepNode): Pick<FirstRun, "be
   };
 }
 
+const same = (a: StepNode, b: StepNode) => a.id === b.id && a.node_type === b.node_type;
+
+/** What the template says of `step`'s fields, by field, as long as it is the template's step. */
+export function notesOn(template: TemplateDetail | null | undefined, step: StepNode): Map<string, string> {
+  const brought = template && stepsOf(template.workflow).some((n) => same(n, step));
+  return new Map(brought ? template.setup.filter((note) => note.node_id === step.id).map(({ field, note }) => [field, note]) : []);
+}
+
 const quoted = ({ name, id }: StepNode): string => `“${String(name || id)}”`;
 
 /** What a step does as the canvas has it, where that isn't what the template says of it; null where it is. */
@@ -71,7 +83,6 @@ export function firstRunOf(
   const said = template?.first_run;
   if (!said) return null;
   const [brought, now] = [stepsOf(template.workflow), stepsOf(doc)];
-  const same = (a: StepNode, b: StepNode) => a.id === b.id && a.node_type === b.node_type;
   const isThere = (step: StepNode | null | undefined) => !!step && now.some((n) => same(n, step));
   const trigger = findTriggerNode(now);
   const own = trigger ? saidBySchedule(trigger) : {};
@@ -86,8 +97,24 @@ export function firstRunOf(
     ...(isThere(findTriggerNode(brought)) ? { start: said.start, begins: said.begins ?? own.begins, later: said.later ?? own.later } : {}),
     // Two lines of the template can have become the same one.
     does: does.filter(({ says, where }, i) => where || does.findIndex((line) => line.says === says) === i),
+    blanks: template.setup.filter((note) => note.blocks_save && isThere(brought.find((n) => n.id === note.node_id))),
     addedSteps: now.some((n) => n !== trigger && !brought.some((b) => same(n, b))),
   };
+}
+
+/** What a first run still needs from the person: an app connected, an account picked in its step, or one of the template's blanks filled. */
+export type Ask = { is: "connect"; app: string } | { is: "account"; step: StepAccount } | { is: "blank"; blank: TemplateSetupNote };
+
+/** The first thing `doc` still needs, going through its steps in order and at each its account first; null once nothing is missing. */
+export function nextAsk(doc: Record<string, unknown> | null, accounts: Record<string, StepAccount | null>, blanks: TemplateSetupNote[]): Ask | null {
+  for (const { id, node_type, parameters } of stepsOf(doc)) {
+    const account = String(node_type).includes(".") ? own(accounts, String(id)) : null;
+    if (account?.state === "none") return { is: "connect", app: account.app };
+    if (account?.message) return { is: "account", step: account };
+    const blank = blanks.find((b) => b.node_id === id && isEmpty((parameters as StepNode | undefined)?.[b.field]));
+    if (blank) return { is: "blank", blank };
+  }
+  return null;
 }
 
 /** Whether a real run of this saved workflow ever completed, started by hand or by its trigger; false when that can't be learned, so it is asked about once more. */
@@ -106,6 +133,7 @@ export function typedIn(value: unknown): string | null {
 
 /** What to call the place a field names while its name isn't known: `words`, the template's, unless an expression decides it. */
 export function unnamedPlace(value: unknown, words: string): string {
+  if (value === undefined || value === null || value === "") return words.replace(/ you picked$/, " you pick");
   if (typeof value !== "string" || !value.includes("{{")) return words;
   const by = /\{\{(?!\s*\$vars\b)/.test(value) ? "an earlier step" : "a variable";
   return `${/^(.+) you pick(?:ed)?$/.exec(words)?.[1] ?? "the place"} ${by} names`;

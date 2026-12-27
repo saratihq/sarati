@@ -1,0 +1,272 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "@/api/client";
+import * as templatesApi from "@/api/templates";
+import EditorRunButton from "@/components/EditorRunButton";
+import { connectAppWithFeedback } from "@/lib/managedConnect";
+import { useStepSamples } from "@/store/useStepSamples";
+import { useWorkflow } from "@/store/useWorkflow";
+
+vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof api>()),
+  runWorkflowIr: vi.fn(),
+  listNodeTypes: vi.fn(),
+  loadNodeTypeOptions: vi.fn(),
+  runAsAccounts: vi.fn(),
+}));
+vi.mock("@/api/templates", async (importOriginal) => ({ ...(await importOriginal<typeof templatesApi>()), getTemplate: vi.fn() }));
+vi.mock("@/lib/managedConnect", async (importOriginal) => ({ ...(await importOriginal<object>()), connectAppWithFeedback: vi.fn() }));
+
+const runWorkflowIr = vi.mocked(api.runWorkflowIr);
+const loadOptions = vi.mocked(api.loadNodeTypeOptions);
+const getTemplate = vi.mocked(templatesApi.getTemplate);
+
+const SHEET_NOTE = "The sheet your leads go to. Name its first four columns Name, Email, Message and Page.";
+const CHANNEL_NOTE = "The channel where your team should hear of a new lead. Invite the Slack app to it first.";
+const START = { name: "Sara Khan" };
+const LATER = "Real leads come in once you publish.";
+const BLANK = {
+  name: "Never miss a website lead",
+  nodes: [
+    { id: "form", name: "Website form", node_type: "orchestr:webhook", parameters: {} },
+    { id: "row", name: "Add to the lead sheet", node_type: "sheets.insert_row", parameters: { spreadsheetId: "", range: "A:D" } },
+    { id: "post", name: "Tell the team", node_type: "slack.send_channel_message", parameters: { channel: "", text: "New lead" } },
+  ],
+  edges: [],
+};
+const POSTS = { node_id: "post", says: "Sends a message to {where}", where: { field: "channel", unnamed: "the channel you picked" } };
+const TEMPLATE = {
+  workflow: BLANK,
+  first_run: {
+    start: START,
+    begins: { says: "Starts with an example lead." },
+    does: [{ node_id: "row", says: "Adds a row to {where} in your Google Sheet", where: { field: "range", unnamed: "the first tab" } }, POSTS],
+    later: LATER,
+  },
+  setup: [
+    { node_id: "row", field: "spreadsheetId", note: SHEET_NOTE, blocks_save: true },
+    { node_id: "post", field: "channel", note: CHANNEL_NOTE, blocks_save: true },
+  ],
+};
+const LISTS: Record<string, api.DropdownOption[]> = {
+  spreadsheetId: [{ label: "Website leads", value: "s-1" }, { label: "Budget", value: "s-2" }],
+  channel: [{ label: "#sales", value: "C012" }],
+};
+const SEVERAL = '"Tell the team" can run as 2 accounts.';
+
+const paramsOf = (id: string) => (useWorkflow.getState().workflowJson!.nodes as typeof BLANK.nodes).find((n) => n.id === id)!.parameters as Record<string, unknown>;
+const accounts = (states: Record<string, api.StepAccountState>) =>
+  vi.mocked(api.runAsAccounts).mockResolvedValue({
+    steps: [["row", "google-sheets", "Add to the lead sheet"], ["post", "slack", "Tell the team"]].map(([node_id, app, node_name]) => {
+      const state = states[app!] ?? "only";
+      return { node_id, node_name, app, state, connection_id: state === "only" ? `conn-${app}` : null, message: state === "only" ? null : SEVERAL } as api.StepAccount;
+    }),
+  });
+
+// Each template is asked for once, so every test brings one of its own.
+let nth = 0;
+const come = (template: object = TEMPLATE) => {
+  getTemplate.mockResolvedValue(template as templatesApi.TemplateDetail);
+  useWorkflow.setState({ templateSlug: `blank-${++nth}` });
+};
+const button = (name: string) => screen.getByRole("button", { name });
+const opened = async (over: object = {}) => {
+  come();
+  useWorkflow.setState({ ranForReal: false, ...over });
+  const onOpenStep = vi.fn();
+  render(<EditorRunButton onOpenStep={onOpenStep} />);
+  await waitFor(() => expect(button("Dry run")).toBeDisabled());
+  await act(async () => {});
+  expect(button("Run")).toBeEnabled();
+  return onOpenStep;
+};
+const press = async () => {
+  await userEvent.click(button("Run"));
+  return screen.findByRole("dialog", { name: "Run once, for real" });
+};
+const blue = () => within(screen.getByRole("dialog")).getAllByRole("button").at(-1)!;
+/** The list, once it is there to pick from. */
+const list = (name: string) =>
+  waitFor(() => {
+    const found = screen.getByRole("combobox", { name });
+    expect(found).toBeEnabled();
+    return found;
+  });
+const lines = () => within(screen.getByRole("dialog")).getAllByRole("listitem").map((li) => li.textContent);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useStepSamples.getState().clear();
+  useWorkflow.getState().reset();
+  useWorkflow.getState().resumeDraftIr(BLANK);
+  vi.mocked(connectAppWithFeedback).mockResolvedValue("conn-new");
+  runWorkflowIr.mockResolvedValue({ run_id: "r-1", outputs: {} } as api.RunIrResult);
+  vi.mocked(api.listNodeTypes).mockResolvedValue({
+    node_types: [
+      {
+        type: "sheets.insert_row",
+        parameters: { spreadsheetId: { type: "DROPDOWN", label: "Spreadsheet", required: true }, range: { type: "SHORT_TEXT", label: "Range", required: true } },
+      },
+      {
+        type: "slack.send_channel_message",
+        parameters: { channel: { type: "DROPDOWN", label: "Channel", required: true }, text: { type: "LONG_TEXT", label: "Message", required: true } },
+      },
+    ] as unknown as api.NodeTypeEntry[],
+  });
+  loadOptions.mockImplementation(async (_, { prop }) => ({ options: LISTS[prop]!, disabled: false }));
+  accounts({});
+});
+
+describe("the first real Run of a template that leaves blanks", () => {
+  it("asks a stranger for one thing after the other, in the order of the steps, and runs only once told to", async () => {
+    accounts({ "google-sheets": "none", slack: "none" });
+    await opened();
+    const dialog = await press();
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Google Sheets"));
+    expect(within(dialog).queryByRole("combobox")).toBeNull();
+    expect(within(dialog).queryByText(SHEET_NOTE)).toBeNull();
+
+    accounts({ slack: "none" });
+    await userEvent.click(blue());
+    const sheets = await list("Spreadsheet");
+    expect(loadOptions).toHaveBeenLastCalledWith("sheets.insert_row", { prop: "spreadsheetId", connection_id: "conn-google-sheets" });
+    expect(sheets).toHaveAccessibleDescription(SHEET_NOTE);
+    expect(dialog).toHaveFocus();
+    expect(blue()).toHaveTextContent("Run now");
+    expect(blue()).toBeDisabled();
+    expect(screen.queryByRole("combobox", { name: "Channel" })).toBeNull();
+
+    await userEvent.selectOptions(sheets, "Website leads");
+    expect(paramsOf("row")).toEqual({ spreadsheetId: "s-1", range: "A:D" });
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Slack"));
+    expect(within(dialog).getByText("Slack isn't connected yet.")).toBeInTheDocument();
+    expect(await list("Spreadsheet")).toHaveDisplayValue("Website leads");
+
+    accounts({});
+    await userEvent.click(blue());
+    expect(await list("Channel")).toHaveAccessibleDescription(CHANNEL_NOTE);
+    expect(lines()[1]).toContain("Sends a message to the channel you pick");
+    expect(blue()).toBeDisabled();
+    await userEvent.selectOptions(await list("Channel"), "#sales");
+    await waitFor(() => expect(blue()).toBeEnabled());
+    expect(await within(dialog).findByText("#sales", { selector: "strong" })).toBeInTheDocument();
+    expect(within(dialog).getByText(LATER)).toBeInTheDocument();
+    expect(runWorkflowIr).not.toHaveBeenCalled();
+
+    await userEvent.click(blue());
+    expect(runWorkflowIr).toHaveBeenCalledTimes(1);
+    expect(runWorkflowIr.mock.calls[0]!.slice(0, 2)).toEqual([useWorkflow.getState().workflowJson, START]);
+  });
+
+  it("keeps what was picked when it is closed, runs nothing, and goes on from there", async () => {
+    await opened();
+    await press();
+    await userEvent.selectOptions(await list("Spreadsheet"), "Budget");
+    await list("Channel");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(paramsOf("row").spreadsheetId).toBe("s-2");
+    expect(useWorkflow.getState().dirty).toBe(true);
+
+    await press();
+    expect(await list("Spreadsheet")).toHaveDisplayValue("Budget");
+    await userEvent.selectOptions(await list("Spreadsheet"), "Website leads");
+    expect(paramsOf("row").spreadsheetId).toBe("s-1");
+    expect(await list("Channel")).toHaveDisplayValue("Select…");
+    expect(runWorkflowIr).not.toHaveBeenCalled();
+  });
+
+  it("asks for a blank that was emptied, though the workflow ran for real before", async () => {
+    await opened({ ranForReal: true });
+    await press();
+    expect(await list("Spreadsheet")).toBeInTheDocument();
+    expect(runWorkflowIr).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a field that is typed", "post", { parameters: { channel: "C012", text: "" } }],
+    ["a field the template says nothing of", "row", { parameters: { spreadsheetId: "s-1", range: "" } }],
+    ["a step that took the place of the template's", "row", { node_type: "slack.send_channel_message", parameters: { channel: "", text: "Hi" } }],
+  ])("leaves Run grey for %s", async (_, id, patch) => {
+    await opened();
+    act(() => useWorkflow.getState().updateIrNode(id, patch));
+    await waitFor(() => expect(button("Run")).toBeDisabled());
+    expect(button("Run").title).toMatch(/^Fill \d required fields? before running$/);
+  });
+
+  it("says that a list is empty, and looks again once you come back", async () => {
+    loadOptions.mockResolvedValue({ options: [], disabled: false });
+    await opened();
+    const dialog = await press();
+    expect(await within(dialog).findByText(/No spreadsheet found\. Add one in Google Sheets, then come back here\./)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).getByText(SHEET_NOTE)).toBeInTheDocument();
+
+    loadOptions.mockResolvedValue({ options: LISTS.spreadsheetId!, disabled: false });
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByRole("option", { name: "Budget" })).toBeInTheDocument();
+
+    // One made meanwhile joins the list; the list stays while it can't be asked for.
+    loadOptions.mockResolvedValue({ options: [...LISTS.spreadsheetId!, { label: "Leads 2", value: "s-3" }], disabled: false });
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByRole("option", { name: "Leads 2" })).toBeInTheDocument();
+    loadOptions.mockRejectedValue(new Error("down"));
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await act(async () => {});
+    expect(screen.getByRole("option", { name: "Leads 2" })).toBeInTheDocument();
+  });
+
+  it("offers another try and the step itself where the list can't be loaded", async () => {
+    loadOptions.mockResolvedValue({ options: [], disabled: true, placeholder: "Type a value" });
+    const onOpenStep = await opened();
+    await press();
+    expect(await screen.findByText(/Couldn't load the list\./)).toBeInTheDocument();
+    loadOptions.mockResolvedValue({ options: LISTS.spreadsheetId!, disabled: false });
+    await userEvent.click(button("Try again"));
+    expect(await list("Spreadsheet")).toHaveFocus();
+
+    loadOptions.mockResolvedValue({ options: [], disabled: true });
+    await userEvent.selectOptions(await list("Spreadsheet"), "Budget");
+    await screen.findByText(/Couldn't load the list\./);
+    await userEvent.click(button("open the step"));
+    expect(onOpenStep).toHaveBeenCalledWith("post");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens the step where you have several accounts, and says so", async () => {
+    accounts({ slack: "several" });
+    const onOpenStep = await opened();
+    const dialog = await press();
+    await userEvent.selectOptions(await list("Spreadsheet"), "Budget");
+    expect(await within(dialog).findByText(SEVERAL)).toBeInTheDocument();
+    await userEvent.click(button("Open the step"));
+    expect(onOpenStep).toHaveBeenCalledWith("post");
+    expect(runWorkflowIr).not.toHaveBeenCalled();
+  });
+
+  it("asks for a blank in a step the template says nothing else of, by that step's name", async () => {
+    await opened();
+    act(() => come({ ...TEMPLATE, first_run: { does: [POSTS] } }));
+    await press();
+    await list("Spreadsheet");
+    expect(lines()[0]).toContain("Add to the lead sheet");
+    expect(lines()[1]).toContain("Sends a message to the channel you pick");
+  });
+
+  it("lets Run look up a template that couldn't be reached, and is grey once that asks for nothing", async () => {
+    come();
+    getTemplate.mockRejectedValue(new Error("down"));
+    render(<EditorRunButton />);
+    await waitFor(() => expect(button("Dry run")).toBeDisabled());
+    await userEvent.click(button("Run"));
+    expect(await screen.findByText(/Couldn't look up what this workflow starts with/)).toBeInTheDocument();
+
+    getTemplate.mockResolvedValue({ ...TEMPLATE, first_run: null } as unknown as templatesApi.TemplateDetail);
+    await userEvent.click(button("Run"));
+    await waitFor(() => expect(button("Run")).toBeDisabled());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(runWorkflowIr).not.toHaveBeenCalled();
+  });
+});

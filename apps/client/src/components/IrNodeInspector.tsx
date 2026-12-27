@@ -19,6 +19,7 @@ import { triggerKindLabel } from "@/lib/triggerKind";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
+import { notesOn } from "@/lib/firstRun";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { fieldName } from "@/lib/format";
 import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepField } from "./StepField";
@@ -38,6 +39,7 @@ import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
 import { givenByDefault, variablesNamedIn, VARS_ROOT } from "@/lib/variableRefs";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
+import { useTemplate } from "@/store/useTemplate";
 import { withoutAddresses, withoutLinks } from "@/lib/withoutAddresses";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
@@ -4537,12 +4539,14 @@ export default function IrNodeInspector({
     | { phase: "done"; input: Record<string, unknown>; output: unknown; missing: string[]; warnings: string[] }
     | { phase: "error"; message: string; input: Record<string, unknown>; missing: string[] }
   >({ phase: "idle" });
+  const { template } = useTemplate();
   // Which side of the data panel is showing (Input | Output).
   const [dataTab, setDataTab] = useState<"input" | "output">("output");
 
   if (!node) return null;
   const params = node.parameters ?? {};
   const nameProblem = stepNameProblem(node.name);
+  const templateNotes = notesOn(template, node as Record<string, unknown>);
   // Each of these node types owns its own params through a dedicated editor below, so the generic
   // field form must exclude them (see the filter under `keys`).
   const isSwitch = node.node_type === "orchestr:switch";
@@ -4981,9 +4985,9 @@ export default function IrNodeInspector({
             Required
           </FieldNote>
         )}
-        {saysMore(spec, key) && (
+        {(templateNotes.has(key) || saysMore(spec, key)) && (
           <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {withoutLinks(spec?.description ?? "")}
+            {templateNotes.get(key) ?? withoutLinks(spec?.description ?? "")}
           </FieldNote>
         )}
       </StepField>

@@ -1,22 +1,27 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import * as api from "@/api/client";
-import type { TemplateSentence } from "@/api/templates";
+import type { TemplateSentence, TemplateSetupNote } from "@/api/templates";
 import ConnectAppButton from "@/components/ConnectAppButton";
+import { FIELD_CLASS, FIELD_STYLE, SelectField, useListOptions } from "@/components/ListField";
 import NodeIcon from "@/components/NodeIcon";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
+import { FieldNote, FieldSelect, StepField } from "@/components/StepField";
 import { Button } from "@/components/ui/button";
 import { appDisplayName } from "@/lib/connections";
 import { LIST_FIELD_KINDS } from "@/lib/constants";
-import { placeIn, typedIn, unnamedPlace, type FirstRun } from "@/lib/firstRun";
+import { nextAsk, placeIn, typedIn, unnamedPlace, type Ask, type FirstRun } from "@/lib/firstRun";
+import { fieldName } from "@/lib/format";
 import type { RunStart } from "@/lib/runStart";
 import { usePlaceHeld } from "@/lib/usePlaceHeld";
-import { useStepAccounts, useUnconnectedApps } from "@/store/useStepAccounts";
+import { isEmpty, isLiveList } from "@/lib/workflow-validation";
+import { refusalFor, useStepAccounts, useUnconnectedApps } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
 
 interface StepNode {
   id: string;
+  name?: string;
   node_type?: string;
   parameters?: Record<string, unknown>;
 }
@@ -70,20 +75,137 @@ function Sentence({ sentence, nodeId }: { sentence: TemplateSentence; nodeId?: s
   );
 }
 
-function Effect({ icon, children }: { icon?: string; children: ReactNode }) {
+/** Calls `back` whenever the person returns to this tab or this browser window. */
+function useOnReturn(back: () => void): void {
+  useEffect(() => {
+    const seen = () => {
+      if (document.visibilityState === "visible") back();
+    };
+    window.addEventListener("focus", seen);
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      window.removeEventListener("focus", seen);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [back]);
+}
+
+function TextButton(props: ComponentProps<"button">) {
+  return <button type="button" className="bg-transparent border-none p-0 cursor-pointer underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }} {...props} />;
+}
+
+/** The list one of the template's blanks is picked from, written into its step as its own settings would, with what the template says to put there. */
+function BlankList({ step, blank, label, app, connectionId, onOpenStep }: { step: StepNode; blank: TemplateSetupNote; label: string; app: string; connectionId: string | undefined; onOpenStep: (nodeId: string) => void }) {
+  const updateIrNode = useWorkflow((s) => s.updateIrNode);
+  const { reload: reloadAccounts } = useStepAccounts();
+  const list = useListOptions(step.node_type ?? "", blank.field, connectionId);
+  const { asking, reload } = list;
+  const box = useRef<HTMLDivElement>(null);
+  const pressed = useRef(false);
+  // What it is picked from is often made only now, in the app's own tab.
+  useOnReturn(useCallback(() => !asking && reload(), [asking, reload]));
+  useEffect(() => {
+    // The button that asked again is gone, and the focus with it.
+    if (list.state === "ready" && pressed.current) box.current?.querySelector("select")?.focus();
+    pressed.current = false;
+  }, [list.state]);
+  const again = () => {
+    if (asking) return;
+    pressed.current = true;
+    if (list.state === "failed") void reloadAccounts();
+    reload();
+  };
+
+  return (
+    <div ref={box}>
+      <StepField name={label} required className="mt-2">
+        {list.state === "loading" && (
+          <FieldSelect disabled className={FIELD_CLASS} style={FIELD_STYLE}>
+            <option>Loading…</option>
+          </FieldSelect>
+        )}
+        {list.state === "ready" && (
+          <SelectField
+            options={list.options}
+            value={step.parameters?.[blank.field]}
+            multiple={false}
+            placeholder={list.placeholder}
+            onChange={(value) => updateIrNode(step.id, { parameters: { ...step.parameters, [blank.field]: value } })}
+          />
+        )}
+        {(list.state === "empty" || list.state === "failed") && (
+          <p role="status" className="text-[11px] leading-snug m-0 px-2 py-1.5 rounded-lg" style={{ ...FIELD_STYLE, color: "var(--orchestr-ink-muted)" }}>
+            {list.state === "empty" ? `No ${label.toLowerCase()} found. Add one in ${app}, then come back here.` : "Couldn't load the list."}{" "}
+            <TextButton onClick={again} aria-disabled={asking || undefined}>
+              {list.state === "empty" ? "Look again" : "Try again"}
+            </TextButton>
+            {list.state === "failed" && (
+              <>
+                {" or "}
+                <TextButton onClick={() => onOpenStep(step.id)}>open the step</TextButton>
+              </>
+            )}
+          </p>
+        )}
+        <FieldNote className="text-[11px] leading-snug m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          {blank.note}
+        </FieldNote>
+      </StepField>
+    </div>
+  );
+}
+
+/** One of the template's blanks, once it is its turn; filled, it stays, so another can be picked. Nothing for one an earlier step fills, or that isn't picked from a list. */
+function Blank({ blank, asked, onOpenStep }: { blank: TemplateSetupNote; asked: boolean; onOpenStep: (nodeId: string) => void }) {
+  const step = useStep(blank.node_id);
+  const nodeType = step?.node_type;
+  const { steps } = useStepAccounts();
+  const [spec, setSpec] = useState<api.NodeParamSchema>();
+  useEffect(() => {
+    if (!nodeType) return;
+    let left = false;
+    void catalogEntryFor(nodeType).then((entry) => {
+      if (!left) setSpec(entry?.parameters?.[blank.field]);
+    });
+    return () => {
+      left = true;
+    };
+  }, [nodeType, blank.field]);
+  if (!step || !isLiveList(spec)) return null;
+  const value = step.parameters?.[blank.field];
+  const account = steps[step.id];
+  const picked = !isEmpty(value) && !String(value).includes("{{") && !!account?.connection_id;
+  if (!asked && !picked) return null;
+  return (
+    <BlankList
+      step={step}
+      blank={blank}
+      label={fieldName(blank.field, spec)}
+      app={appDisplayName(account?.app ?? nodeType!.split(".")[0]!)}
+      connectionId={account?.connection_id ?? undefined}
+      onOpenStep={onOpenStep}
+    />
+  );
+}
+
+function Effect({ icon, children, blanks }: { icon?: string; children: ReactNode; blanks?: ReactNode }) {
   return (
     <li className="flex items-start gap-2.5 text-[12px] leading-[18px]" style={{ color: "var(--orchestr-ink)" }}>
       <span className="shrink-0 w-[18px] h-[18px] flex items-center justify-center">{icon && <NodeIcon nodeType={icon} size={15} />}</span>
-      <span className="min-w-0 break-words">{children}</span>
+      <div className="min-w-0 flex-1 break-words">
+        {children}
+        {blanks}
+      </div>
     </li>
   );
 }
 
-function StepEffect({ line }: { line: FirstRun["does"][number] }) {
-  const step = useStep(line.node_id);
+/** One line of the list: what the template says of a step, or its name where it says nothing, over the blanks it has. */
+function StepEffect({ nodeId, line, blanks }: { nodeId: string; line?: FirstRun["does"][number]; blanks: ReactNode }) {
+  const step = useStep(nodeId);
   return (
-    <Effect icon={step?.node_type}>
-      <Sentence sentence={line} nodeId={line.node_id} />
+    <Effect icon={step?.node_type} blanks={blanks}>
+      {line ? <Sentence sentence={line} nodeId={nodeId} /> : step?.name || nodeId}
     </Effect>
   );
 }
@@ -99,33 +221,51 @@ const notConnected = (apps: string[]) =>
 
 const RULE = { borderTop: "1px solid var(--orchestr-line)" };
 
-/** What the first real Run of a workflow from a template will do, before it does it; its button connects the apps still missing, one by one, before it runs. It takes the focus itself, so no key held down on Run starts it. */
+/** What stands above the buttons while something is asked for. */
+function said(ask: Ask, unconnected: string[], nameOf: (nodeId: string) => string): string | null {
+  if (ask.is === "connect") return notConnected(unconnected);
+  return ask.is === "account" ? refusalFor(ask.step, nameOf(ask.step.node_id)) : null;
+}
+
+/** What the first real Run of a workflow from a template will do, before it does it. What that still needs it asks for one thing at a time, in the order of the steps: an app to connect, or a blank of the template to fill. Only "Run now" runs. It takes the focus itself, so no key held down on Run starts it. */
 export default function FirstRunWindow({
   firstRun,
   startsWith,
   blocked,
   onRun,
   onCancel,
+  onOpenStep,
 }: {
   firstRun: FirstRun;
   startsWith: RunStart["is"] | undefined;
   blocked: boolean;
   onRun: () => void;
   onCancel: () => void;
+  onOpenStep: (nodeId: string) => void;
 }) {
   const title = useId();
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => dialog.current?.focus({ preventScroll: true }), []);
   usePlaceHeld(dialog);
-  const { does, later, addedSteps } = firstRun;
+  const { does, later, blanks, addedSteps } = firstRun;
   const begins = beginning(firstRun, startsWith);
   const { apps, pending } = useUnconnectedApps();
-  const toConnect = apps[0];
-  // The button that connected the last app goes, and the focus with it.
+  const { steps } = useStepAccounts();
+  const doc = useWorkflow((s) => s.workflowJson);
+  const ask = pending ? null : nextAsk(doc, steps, blanks);
+  const toConnect = ask?.is === "connect" ? ask.app : undefined;
+  // The button that connected an app goes, and the focus with it.
   useEffect(() => {
     if (document.activeElement === document.body) dialog.current?.focus({ preventScroll: true });
   }, [toConnect]);
-  const last = apps.length > 0 ? notConnected(apps) : later;
+  const nameOf = (nodeId: string) => (doc?.nodes as StepNode[]).find((n) => n.id === nodeId)?.name || nodeId;
+  const last = ask ? said(ask, apps, nameOf) : later;
+  const blanksOf = (nodeId: string) =>
+    blanks
+      .filter((blank) => blank.node_id === nodeId)
+      .map((blank) => <Blank key={blank.field} blank={blank} asked={ask?.is === "blank" && ask.blank === blank} onOpenStep={onOpenStep} />);
+  // Steps the template leaves a blank in and says nothing else of.
+  const unsaid = [...new Set(blanks.map((blank) => blank.node_id))].filter((id) => !does.some((line) => line.node_id === id));
 
   return (
     <div
@@ -149,8 +289,16 @@ export default function FirstRunWindow({
         </p>
       )}
       <ul className="list-none m-0 mt-3 py-3 px-0 flex flex-col gap-2" style={RULE}>
-        {does.map((line) => (
-          <StepEffect key={`${line.node_id}:${line.says}`} line={line} />
+        {unsaid.map((id) => (
+          <StepEffect key={id} nodeId={id} blanks={blanksOf(id)} />
+        ))}
+        {does.map((line, i) => (
+          <StepEffect
+            key={`${line.node_id}:${line.says}`}
+            nodeId={line.node_id}
+            line={line}
+            blanks={does.findIndex((other) => other.node_id === line.node_id) === i && blanksOf(line.node_id)}
+          />
         ))}
         {addedSteps && <Effect>Also runs the steps you added</Effect>}
       </ul>
@@ -165,8 +313,12 @@ export default function FirstRunWindow({
         </Button>
         {toConnect ? (
           <ConnectAppButton app={toConnect} appName={appDisplayName(toConnect)} variant="ai" size="sm" />
+        ) : ask?.is === "account" ? (
+          <Button variant="ai" size="sm" onClick={() => onOpenStep(ask.step.node_id)}>
+            Open the step
+          </Button>
         ) : (
-          <Button variant="ai" size="sm" onClick={onRun} disabled={blocked || pending} focusableWhenDisabled={pending}>
+          <Button variant="ai" size="sm" onClick={onRun} disabled={blocked || pending || ask !== null} focusableWhenDisabled={pending}>
             Run now
           </Button>
         )}

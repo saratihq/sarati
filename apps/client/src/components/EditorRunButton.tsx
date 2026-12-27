@@ -16,9 +16,9 @@ import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { roundsThatFailed } from "@/lib/runRounds";
 import { runStartOf, type RunStart } from "@/lib/runStart";
 import { findTriggerNode } from "@/lib/triggerKind";
-import { useMissingRequired } from "@/lib/workflow-validation";
-import { firstRunOf, hasRunForReal, templateOf } from "@/lib/firstRun";
-import type { TemplateDetail } from "@/api/templates";
+import { useMissingRequired, type MissingField } from "@/lib/workflow-validation";
+import { firstRunOf, hasRunForReal, type FirstRun } from "@/lib/firstRun";
+import { useTemplate } from "@/store/useTemplate";
 import FirstRunWindow from "@/components/FirstRunWindow";
 
 const RUN_POLL_MS = 3000;
@@ -152,27 +152,16 @@ export default function EditorRunButton({
   const [asking, setAsking] = useState<string | null>(null);
   const [looking, setLooking] = useState<"dry" | "real" | null>(null);
   const isEmpty = getIrNodes(workflowJson ?? {}).length === 0;
-  const blocked = active !== null || looking !== null || isEmpty || missing.length > 0;
   const runButton = useRef<HTMLButtonElement>(null);
-  const [found, setFound] = useState<{ slug: string; template: TemplateDetail | null }>();
-  const template = found && found.slug === templateSlug ? found.template : null;
+  const { template, look } = useTemplate();
   const pinned = useStepSamples((s) => (s.scopeKey === sampleScope ? s.pinned : undefined));
-  const plan = useMemo(() => firstRunOf(template, workflowJson, pinned), [template, workflowJson, pinned]);
+  const plan = useMemo(() => firstRunOf(template ?? null, workflowJson, pinned), [template, workflowJson, pinned]);
+  const busy = active !== null || looking !== null || isEmpty;
+  const incomplete = missing.length > 0;
+  // Its window asks for what the template leaves blank. While the template isn't known, pressing Run looks it up.
+  const runBlocked = busy || (template !== undefined && notAskedFor(missing, plan).length > 0);
   const start = runStartOf(workflowJson, given, plan?.start);
   const firstRun = asking === sampleScope ? plan : null;
-  useEffect(() => {
-    if (!templateSlug) return;
-    let left = false;
-    templateOf(templateSlug)
-      .then((template) => {
-        if (!left) setFound({ slug: templateSlug, template });
-      })
-      // Pressing Run looks again, and says when it can't.
-      .catch(() => undefined);
-    return () => {
-      left = true;
-    };
-  }, [templateSlug]);
 
   const onPage = useRef(false);
   useEffect(() => {
@@ -183,20 +172,19 @@ export default function EditorRunButton({
   }, []);
 
   const press = async (dry: boolean) => {
-    if (blocked) return;
+    if (dry ? busy || incomplete : runBlocked) return;
     setAsking(null);
     // Pressed again, Run closes its window.
     if (firstRun && !dry) return;
     if (!templateSlug) return run(dry);
     setLooking(dry ? "dry" : "real");
     try {
-      const template = await templateOf(templateSlug);
-      const plan = firstRunOf(template, useWorkflow.getState().workflowJson);
+      const plan = firstRunOf(await look(), useWorkflow.getState().workflowJson);
       const tells = !dry && plan !== null && (plan.does.length > 0 || plan.addedSteps);
-      const asks = tells && !useWorkflow.getState().ranForReal && !(workflowId && (await hasRunForReal(workflowId)));
+      const isFirst = async () => !useWorkflow.getState().ranForReal && !(workflowId && (await hasRunForReal(workflowId)));
+      const asks = tells && notAskedFor(missing, plan).length === 0 && (incomplete || (await isFirst()));
       if (!onPage.current || sampleScopeOf(useWorkflow.getState()) !== sampleScope) return;
       if (!asks) return void run(dry, plan?.start);
-      setFound({ slug: templateSlug, template });
       setOpen(false);
       setAsking(sampleScope);
     } catch {
@@ -265,7 +253,7 @@ export default function EditorRunButton({
         variant="secondary"
         size="sm"
         onClick={() => void press(true)}
-        disabled={blocked}
+        disabled={busy || incomplete}
         focusableWhenDisabled={active !== null || looking !== null}
         pending={active?.dry === true || looking === "dry"}
         title={missingTitle ?? DRY_RUN_EXPLAINED}
@@ -280,10 +268,10 @@ export default function EditorRunButton({
         className={firstRun ? "bg-[var(--orchestr-accent-tint-strong)]" : undefined}
         aria-expanded={firstRun ? true : undefined}
         onClick={() => void press(false)}
-        disabled={blocked}
+        disabled={runBlocked}
         focusableWhenDisabled={active !== null || looking !== null}
         pending={active?.dry === false || looking === "real"}
-        title={missingTitle ?? (start ? STARTS_WITH[start.is] : undefined)}
+        title={(runBlocked ? missingTitle : undefined) ?? (start ? STARTS_WITH[start.is] : undefined)}
       >
         <Play size={12} />
         {active && !active.dry ? "Running…" : "Run"}
@@ -294,8 +282,12 @@ export default function EditorRunButton({
           <FirstRunWindow
             firstRun={firstRun}
             startsWith={start?.is}
-            blocked={blocked}
+            blocked={busy || incomplete}
             onCancel={cancel}
+            onOpenStep={(nodeId) => {
+              setAsking(null);
+              onOpenStep?.(nodeId);
+            }}
             onRun={() => {
               cancel();
               void run(false, firstRun.start);
@@ -407,6 +399,11 @@ export default function EditorRunButton({
       )}
     </div>
   );
+}
+
+/** The empty fields a run waits for that the window of `plan` doesn't ask for. */
+function notAskedFor(missing: MissingField[], plan: FirstRun | null): MissingField[] {
+  return missing.filter(({ nodeId, field, listed }) => !listed || !plan?.blanks.some((blank) => blank.node_id === nodeId && blank.field === field));
 }
 
 /** What hangs from the run buttons, beside the panel at the canvas's edge where there is one. */

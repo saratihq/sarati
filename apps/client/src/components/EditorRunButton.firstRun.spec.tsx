@@ -19,7 +19,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
 }));
 vi.mock("@/api/templates", async (importOriginal) => ({ ...(await importOriginal<typeof templatesApi>()), getTemplate: vi.fn() }));
 vi.mock("@/lib/managedConnect", async (importOriginal) => ({ ...(await importOriginal<object>()), connectAppWithFeedback: vi.fn() }));
-vi.mock("@/lib/workflow-validation", () => ({ useMissingRequired: () => [] }));
+vi.mock("@/lib/workflow-validation", async (importOriginal) => ({ ...(await importOriginal<object>()), useMissingRequired: () => [] }));
 
 const runWorkflowIr = vi.mocked(api.runWorkflowIr);
 const listRuns = vi.mocked(api.listRuns);
@@ -51,7 +51,7 @@ const FIRST: templatesApi.TemplateFirstRun = {
 // Each template is asked for once, so every test brings one of its own.
 let nth = 0;
 const fromTemplate = (over: object = {}, first_run: templatesApi.TemplateFirstRun | null = FIRST) => {
-  getTemplate.mockResolvedValue({ workflow: DOC, first_run } as unknown as templatesApi.TemplateDetail);
+  getTemplate.mockResolvedValue({ workflow: DOC, first_run, setup: [] } as unknown as templatesApi.TemplateDetail);
   useWorkflow.setState({ workflowJson: DOC, workflowId: null, templateSlug: `lead-${++nth}`, ranForReal: false, ...over });
 };
 const button = (name: string) => screen.getByRole("button", { name });
@@ -277,7 +277,7 @@ describe("Run where no template says anything", () => {
     expect(await screen.findByText(/Couldn't look up what this workflow starts with/)).toBeInTheDocument();
     expect(runWorkflowIr).not.toHaveBeenCalled();
 
-    getTemplate.mockResolvedValue({ workflow: DOC, first_run: FIRST } as unknown as templatesApi.TemplateDetail);
+    getTemplate.mockResolvedValue({ workflow: DOC, first_run: FIRST, setup: [] } as unknown as templatesApi.TemplateDetail);
     await userEvent.click(button("Run"));
     expect(await asked()).toBeInTheDocument();
   });

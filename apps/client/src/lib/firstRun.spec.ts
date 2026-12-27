@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { TemplateDetail, TemplateFirstRun } from "@/api/templates";
-import { firstRunOf, placeIn, typedIn, unnamedPlace } from "@/lib/firstRun";
+import type { StepAccount } from "@/api/client";
+import type { TemplateDetail, TemplateFirstRun, TemplateSetupNote } from "@/api/templates";
+import { firstRunOf, nextAsk, notesOn, placeIn, typedIn, unnamedPlace } from "@/lib/firstRun";
 
 const node = (id: string, node_type: string) => ({ id, node_type, parameters: {} });
 const form = node("form", "orchestr:webhook");
@@ -17,12 +18,16 @@ const said: TemplateFirstRun = {
   ],
   later: "Real forms come in once you publish.",
 };
-const template = (first_run: TemplateFirstRun | null = said) => ({ workflow: doc(form, row, post), first_run }) as unknown as TemplateDetail;
+const blank = (node_id: string, field: string, blocks_save = true): TemplateSetupNote => ({ node_id, field, note: `What goes in ${field}.`, blocks_save });
+const sheet = blank("row", "spreadsheetId");
+const channel = blank("post", "channel");
+const template = (first_run: TemplateFirstRun | null = said, setup = [sheet, channel]) =>
+  ({ workflow: doc(form, row, post), first_run, setup }) as unknown as TemplateDetail;
 const lines = (workflow: Record<string, unknown>) => firstRunOf(template(), workflow)?.does.map((d) => d.node_id);
 
 describe("firstRunOf", () => {
   it("is what the template says while its workflow is as it brought it", () => {
-    expect(firstRunOf(template(), doc(form, row, post))).toEqual({ ...said, addedSteps: false });
+    expect(firstRunOf(template(), doc(form, row, post))).toEqual({ ...said, blanks: [sheet, channel], addedSteps: false });
   });
 
   it("is nothing without a template that says anything", () => {
@@ -36,7 +41,13 @@ describe("firstRunOf", () => {
   });
 
   it("starts with nothing, and says nothing of the start, once the template's trigger is replaced", () => {
-    expect(firstRunOf(template(), doc(node("form", "orchestr:schedule"), row, post))).toEqual({ does: said.does, addedSteps: false });
+    expect(firstRunOf(template(), doc(node("form", "orchestr:schedule"), row, post))).toEqual({ does: said.does, blanks: [sheet, channel], addedSteps: false });
+  });
+
+  it("has the blanks that must be filled, of the steps still there", () => {
+    const some = template(said, [sheet, channel, blank("post", "text", false)]);
+    expect(firstRunOf(some, doc(form, row, post))?.blanks).toEqual([sheet, channel]);
+    expect(firstRunOf(some, doc(form, { ...row, node_type: "http.send_request" }, post))?.blanks).toEqual([channel]);
   });
 
   it("knows a step the template didn't bring, and takes no trigger for one", () => {
@@ -53,6 +64,7 @@ describe("firstRunOf a canvas that does something else than the template says", 
   const asks = { node_id: "ask", says: "Asks Claude once per lead" };
   const leads = {
     workflow: { ...doc(form, each, ask), edges: [inBody("each", "ask")] },
+    setup: [],
     first_run: { does: [asks, { node_id: "ask", says: "Spends a little on your key" }] },
   } as unknown as TemplateDetail;
   const says = (edges: unknown[], pinned = {}, ...more: unknown[]) =>
@@ -78,7 +90,8 @@ describe("firstRunOf a canvas that does something else than the template says", 
 describe("unnamedPlace", () => {
   it.each([
     ["C012", "the channel you picked"],
-    [undefined, "the channel you picked"],
+    [undefined, "the channel you pick"],
+    ["", "the channel you pick"],
     ["{{row.channel}}", "the channel an earlier step names"],
     ["#{{ $vars.team }}-{{row.id}}", "the channel an earlier step names"],
     ["{{ $vars.team }}", "the channel a variable names"],
@@ -94,7 +107,7 @@ describe("unnamedPlace", () => {
 describe("firstRunOf a template on a schedule", () => {
   const every = (parameters: Record<string, unknown>) => ({ id: "morning", node_type: "orchestr:schedule", parameters });
   const daily = (over: Partial<TemplateFirstRun> = {}) =>
-    ({ workflow: doc(every({ cron: "0 8 * * 1-5" }), post), first_run: { does: [], ...over } }) as unknown as TemplateDetail;
+    ({ workflow: doc(every({ cron: "0 8 * * 1-5" }), post), first_run: { does: [], ...over }, setup: [] }) as unknown as TemplateDetail;
   const says = (parameters: Record<string, unknown>, over?: Partial<TemplateFirstRun>) => {
     const { begins, later } = firstRunOf(daily(over), doc(every(parameters), post))!;
     return [begins?.says, later];
@@ -117,11 +130,11 @@ describe("firstRunOf a template on a schedule", () => {
   });
 
   it("is the only trigger that says something by itself", () => {
-    expect(firstRunOf(template({ does: [] }), doc(form, row, post))).toEqual({ does: [], addedSteps: false });
+    expect(firstRunOf(template({ does: [] }), doc(form, row, post))).toEqual({ does: [], blanks: [sheet, channel], addedSteps: false });
   });
 
   it("says nothing of a schedule somebody put in the place of the template's trigger", () => {
-    expect(firstRunOf(template(), doc(every({ cron: "0 8 * * *" }), row, post))).toEqual({ does: said.does, addedSteps: false });
+    expect(firstRunOf(template(), doc(every({ cron: "0 8 * * *" }), row, post))).toEqual({ does: said.does, blanks: [sheet, channel], addedSteps: false });
   });
 });
 
@@ -147,4 +160,48 @@ describe("placeIn", () => {
     ["B7", null],
     ["2:9", null],
   ])("%j is %j", (typed, place) => expect(placeIn(typed)).toBe(place));
+});
+
+describe("notesOn a step", () => {
+  it("are the template's by field, filled in or not, on its own steps alone", () => {
+    const some = template(said, [sheet, channel, blank("post", "text", false)]);
+    expect([...notesOn(some, post)]).toEqual([["channel", channel.note], ["text", "What goes in text."]]);
+    expect(notesOn(some, { ...post, node_type: "discord.send" }).size).toBe(0);
+    expect(notesOn(null, post).size).toBe(0);
+    expect(notesOn(undefined, post).size).toBe(0);
+  });
+});
+
+describe("nextAsk", () => {
+  const account = (node_id: string, app: string, state: StepAccount["state"], message: string | null = null) =>
+    ({ node_id, app, state, message, connection_id: state === "only" ? "c-1" : null }) as StepAccount;
+  const noSheets = account("row", "google-sheets", "none", "Connect it");
+  const noSlack = account("post", "slack", "none", "Connect it");
+  const sheets = account("row", "google-sheets", "only");
+  const slack = account("post", "slack", "only");
+  const filled = (spreadsheetId: unknown, to: unknown) => doc(form, { ...row, parameters: { spreadsheetId } }, { ...post, parameters: { channel: to } });
+  const asks = (workflow: Record<string, unknown>, ...accounts: StepAccount[]) =>
+    nextAsk(workflow, Object.fromEntries(accounts.map((a) => [a.node_id, a])), [sheet, channel]);
+
+  it("goes through the steps in order, at each its account first, then what it leaves blank", () => {
+    expect(asks(filled("", ""), noSheets, noSlack)).toEqual({ is: "connect", app: "google-sheets" });
+    expect(asks(filled("", ""), sheets, noSlack)).toEqual({ is: "blank", blank: sheet });
+    expect(asks(filled("s-1", ""), sheets, noSlack)).toEqual({ is: "connect", app: "slack" });
+    expect(asks(filled("s-1", ""), sheets, slack)).toEqual({ is: "blank", blank: channel });
+    expect(asks(filled("s-1", "C1"), sheets, slack)).toBeNull();
+  });
+
+  it("asks for an account to be picked where there are several", () => {
+    const several = account("post", "slack", "several", "You have 2 active accounts");
+    expect(asks(filled("s-1", ""), sheets, several)).toEqual({ is: "account", step: several });
+  });
+
+  it("asks for the blanks while no account is known, and takes what an earlier step fills for filled", () => {
+    expect(asks(filled(undefined, "C1"))).toEqual({ is: "blank", blank: sheet });
+    expect(asks(filled("{{form.sheet}}", "C1"))).toBeNull();
+  });
+
+  it("leaves the account of an AI Agent to the agent", () => {
+    expect(nextAsk(doc(node("agent", "orchestr:agent")), { agent: account("agent", "claude", "none", "Pick one") }, [])).toBeNull();
+  });
 });
