@@ -662,7 +662,7 @@ async function fillSlot(em: EntityManager, envId: string, change: SlotChange): P
   const { app, connectionId, replaces } = change;
   const written =
     replaces === null
-      ? await rawMutateReturning(
+      ? await rawQuery(
           em,
           `INSERT INTO environment_connections (environment_id, app, connection_id)
            VALUES ($1, $2, $3)

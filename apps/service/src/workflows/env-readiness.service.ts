@@ -145,7 +145,7 @@ export class EnvReadinessService {
     });
   }
 
-  // The person's own active accounts of `apps`, each with those of them it could be set for: the promote's own check, asked as if it were.
+  // The person's own accounts for `apps`, each with those of them it could be set for: the promote's own check, asked as if it were.
   private async servingAccounts(
     em: EntityManager,
     userId: string,
@@ -155,9 +155,7 @@ export class EnvReadinessService {
   ): Promise<Array<{ account: ConnectionSummary; serves: ReadonlySet<string> }>> {
     if (apps.length === 0) return [];
     const providers = new Set(apps.flatMap(providersServing));
-    const own = (await this.connections.list(userId)).filter(
-      ({ status, provider }) => status === 'active' && providers.has(provider),
-    );
+    const own = (await this.connections.list(userId)).filter(({ provider }) => providers.has(provider));
     return Promise.all(
       own.map(async (account) => {
         const { id, provider, status, auth_type } = account;
