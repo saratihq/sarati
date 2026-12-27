@@ -30,7 +30,7 @@ const READY: envApi.EnvironmentReadiness = {
 };
 type Published = Awaited<ReturnType<typeof api.publishWorkflow>>;
 
-function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {
+function Checklist({ liveVersion = 2, off = false }: { liveVersion?: number | null; off?: boolean }) {
   const [open, setOpen] = useState(false);
   const [live, setLive] = useState(false);
   return (
@@ -47,6 +47,7 @@ function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {
           liveVersionId={liveVersion === null ? null : "v-live"}
           latestVersion={3}
           latestVersionId="v-3"
+          off={off}
           onClose={() => setOpen(false)}
           onPublished={() => {
             setOpen(false);
@@ -58,9 +59,9 @@ function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {
   );
 }
 
-async function openByKeyboard(liveVersion?: number | null) {
+async function openByKeyboard(liveVersion?: number | null, off = false) {
   const user = userEvent.setup();
-  render(<Checklist liveVersion={liveVersion} />);
+  render(<Checklist liveVersion={liveVersion} off={off} />);
   await user.tab();
   await user.keyboard("{Enter}");
   const dialog = screen.getByRole("dialog", { name: "Publish v3" });
@@ -174,6 +175,15 @@ describe("PublishDialog", () => {
     await user.keyboard("{Enter}");
     expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3 — now live", expect.any(String));
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([2, null])("says before and after that a switched-off workflow stays off, with v%s live", async (liveVersion) => {
+    vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, switched_off: true, triggers: [] } as unknown as Published);
+    const { user, dialog } = await openByKeyboard(liveVersion, true);
+    expect(dialog).toHaveTextContent("Nothing starts it until it is switched on.");
+    expect(dialog).not.toHaveTextContent("immediately");
+    await user.keyboard("{Enter}");
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3, still off", "Nothing starts it until it is switched on.");
   });
 
   describe("the trigger of the version", () => {

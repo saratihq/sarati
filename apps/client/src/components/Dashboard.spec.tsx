@@ -84,6 +84,23 @@ const templateNames = () => screen.queryAllByRole("link", { name: /^The / }).map
 const draftNames = () => within(screen.getByRole("list", { name: "Drafts" })).getAllByRole("link").map((a) => a.textContent);
 const LEADS = "0f0f0f0f-0000-4000-8000-000000000001";
 
+it("shows only what runs as Active, a switched-off workflow under Off, and one never published under Not live yet", async () => {
+  const listed = page(["Runs", "Switched off", "Draft"]);
+  Object.assign(listed.workflows[1]!, { off_since: "2026-12-25T11:52:00.000Z" });
+  Object.assign(listed.workflows[2]!, { active: false });
+  listWorkflows.mockResolvedValue(listed);
+  render(<Dashboard />);
+  await screen.findByText("Runs");
+  const shown = () => ["Runs", "Switched off", "Draft"].filter((name) => screen.queryByRole("heading", { name }));
+
+  for (const [filter, name] of [["Active", "Runs"], ["Off", "Switched off"], ["Not live yet", "Draft"]]) {
+    await userEvent.click(screen.getByRole("button", { name: filter }));
+    await waitFor(() => expect(shown()).toEqual([name]));
+  }
+  await userEvent.click(screen.getByRole("button", { name: "All" }));
+  await waitFor(() => expect(shown()).toHaveLength(3));
+});
+
 describe("Dashboard of an empty workspace", () => {
   it("leads with New workflow alone, and offers no example", async () => {
     render(<Dashboard />);
@@ -481,7 +498,7 @@ describe("Searching the dashboard with more workflows than are loaded", () => {
   it("says that nothing matches once all of them are there, for a filter as well", async () => {
     render(<Dashboard />);
     await screen.findByText("Order sync");
-    await userEvent.click(screen.getByRole("button", { name: "Paused" }));
+    await userEvent.click(screen.getByRole("button", { name: "Off" }));
     await act(async () => answers[0]!());
     expect(screen.queryByText(/No workflows match/)).toBeNull();
     await act(async () => answers[1]!());

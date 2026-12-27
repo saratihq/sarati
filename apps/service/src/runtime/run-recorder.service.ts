@@ -25,6 +25,7 @@ import { planRefusal } from './plan-size';
 import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
+import { assertSwitchedOn } from './workflow-switch';
 import type { Maker } from '../database/entities/made-by';
 import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
@@ -337,7 +338,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.called_vars ?? null;
   }
 
-  /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room or `assertRoom`, told which it recorded, throws. */
+  /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when a workflow of theirs is switched off, it has no room or `assertRoom`, told which it recorded, throws. */
   async runsAdmitted(
     runs: readonly RunAdmission[],
     assertRoom?: (recorded: readonly boolean[]) => void,
@@ -366,6 +367,11 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           ),
         );
       }
+      // An id already holding a run was admitted before, so its resend is acknowledged whatever the switch says now.
+      await assertSwitchedOn(
+        tx,
+        runs.filter((_, i) => recorded[i]).map((run) => run.meta),
+      );
       const caps = first.limits?.workspace;
       // Counted after the inserts, so an id already holding a run is never counted, and under the lock, so every admission counted before has committed.
       if (recorded.includes(true) && hasCaps(caps)) {

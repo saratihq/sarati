@@ -23,6 +23,7 @@ import { WorkflowLifecycleService } from './workflow-lifecycle.service';
 import { WorkflowsController } from './workflows.controller';
 import { WorkflowAccessService } from './workflow-access.service';
 import { CallableWorkflowsService } from './callable-workflows.service';
+import { WorkflowSwitchService } from './workflow-switch.service';
 import { WorkflowToolContractService } from './workflow-tool-contract.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { WorkflowsWriteController } from './workflows-write.controller';
@@ -61,6 +62,7 @@ import { WorkflowsWriteController } from './workflows-write.controller';
     EnvReadinessService,
     WorkflowInvokeService,
     WorkflowLifecycleService,
+    WorkflowSwitchService,
     MergeOrchestrationService,
   ],
   exports: [

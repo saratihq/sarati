@@ -56,7 +56,9 @@ scope. A member is refused, naming the environment:
 
 > Only owners and admins can move the 'staging' pointer in an organization
 
-[Testing a branch](/version-control/reviews/#review-it) under an environment takes the same right,
+[Switching a workflow on or off](/version-control/save-version-publish/#switching-a-workflow-off) takes the same right.
+
+[Testing a branch](/version-control/reviews/#review-it) under an environment takes it too,
 because it runs the branch on that environment's accounts before any review has passed it. On
 Default, it runs as your own accounts, and anyone who can run the branch can test it there.
 

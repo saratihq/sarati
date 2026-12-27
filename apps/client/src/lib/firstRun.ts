@@ -1,5 +1,7 @@
 import { ApiError, listRuns } from "@/api/client";
 import { getTemplate, type TemplateDetail, type TemplateFirstRun } from "@/api/templates";
+import { formatTimeOfDay } from "@/lib/format";
+import { dayTimeOf, scheduleInWords } from "@/lib/schedule";
 import { findTriggerNode } from "@/lib/triggerKind";
 
 type StepNode = Record<string, unknown>;
@@ -33,6 +35,19 @@ export function templateOf(slug: string): Promise<TemplateDetail | null> {
 
 const stepsOf = (doc: Record<string, unknown> | null): StepNode[] => (Array.isArray(doc?.nodes) ? (doc.nodes as StepNode[]) : []);
 
+/** What a schedule says for itself, by the time that is set now; nothing for any other trigger. */
+function saidBySchedule({ node_type, parameters }: StepNode): Pick<FirstRun, "begins" | "later"> {
+  if (node_type !== "orchestr:schedule") return {};
+  const { cron, interval_minutes, timezone } = (parameters ?? {}) as StepNode;
+  const schedule = { cron: typedIn(cron), interval_minutes: Number(interval_minutes ?? 15), timezone: typedIn(timezone) ?? "UTC" };
+  const at = schedule.cron && dayTimeOf(schedule.cron);
+  const words = scheduleInWords(schedule);
+  return {
+    begins: { says: `Runs now, without waiting for ${at ? formatTimeOfDay(at.time) : "its schedule"}.` },
+    later: `Once you publish, it runs ${words[0]!.toLowerCase()}${words.slice(1)}.`,
+  };
+}
+
 /** What a Run of `doc` says and starts with, given its template; null when that says nothing of it. */
 export function firstRunOf(template: TemplateDetail | null, doc: Record<string, unknown> | null): FirstRun | null {
   const said = template?.first_run;
@@ -41,8 +56,9 @@ export function firstRunOf(template: TemplateDetail | null, doc: Record<string, 
   const same = (a: StepNode, b: StepNode) => a.id === b.id && a.node_type === b.node_type;
   const isThere = (step: StepNode | null | undefined) => !!step && now.some((n) => same(n, step));
   const trigger = findTriggerNode(now);
+  const own = trigger ? saidBySchedule(trigger) : {};
   return {
-    ...(isThere(findTriggerNode(brought)) ? { start: said.start, begins: said.begins, later: said.later } : {}),
+    ...(isThere(findTriggerNode(brought)) ? { start: said.start, begins: said.begins ?? own.begins, later: said.later ?? own.later } : {}),
     does: said.does.filter((line) => isThere(brought.find((n) => n.id === line.node_id))),
     addedSteps: now.some((n) => n !== trigger && !brought.some((b) => same(n, b))),
   };

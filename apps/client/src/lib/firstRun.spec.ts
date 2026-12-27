@@ -45,6 +45,36 @@ describe("firstRunOf", () => {
   });
 });
 
+describe("firstRunOf a template on a schedule", () => {
+  const every = (parameters: Record<string, unknown>) => ({ id: "morning", node_type: "orchestr:schedule", parameters });
+  const daily = (over: Partial<TemplateFirstRun> = {}) =>
+    ({ workflow: doc(every({ cron: "0 8 * * 1-5" }), post), first_run: { does: [], ...over } }) as unknown as TemplateDetail;
+  const says = (parameters: Record<string, unknown>, over?: Partial<TemplateFirstRun>) => {
+    const { begins, later } = firstRunOf(daily(over), doc(every(parameters), post))!;
+    return [begins?.says, later];
+  };
+
+  it.each([
+    [{ cron: "30 9 * * 1-5", timezone: "Asia/Dubai" }, "9:30 AM", "every Monday to Friday at 9:30 AM, Asia/Dubai"],
+    [{ cron: "0 8 1 * *" }, "its schedule", "on the cron schedule 0 8 1 * *, UTC"],
+    [{ interval_minutes: 60 }, "its schedule", "every hour"],
+    [{}, "its schedule", "every 15 minutes"],
+  ])("says by the time that is set now that it doesn't wait, and when it runs later: %j", (parameters, waits, later) => {
+    expect(says(parameters)).toEqual([`Runs now, without waiting for ${waits}.`, `Once you publish, it runs ${later}.`]);
+  });
+
+  it("leaves the word to a template that has its own", () => {
+    expect(says({ cron: "0 8 * * 1-5" }, { begins: { says: "Reads today's stories." }, later: "Then each morning." })).toEqual([
+      "Reads today's stories.",
+      "Then each morning.",
+    ]);
+  });
+
+  it("says nothing of a schedule somebody put in the place of the template's trigger", () => {
+    expect(firstRunOf(template(), doc(every({ cron: "0 8 * * *" }), row, post))).toEqual({ does: said.does, addedSteps: false });
+  });
+});
+
 describe("typedIn", () => {
   it.each([
     ["  #sales ", "#sales"],
