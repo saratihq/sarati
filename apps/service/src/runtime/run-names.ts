@@ -152,7 +152,8 @@ export function neverFinishes(plan: DagPlan): boolean {
   return false;
 }
 
-const hasErrorLane = (plan: DagPlan): boolean =>
+/** Whether a step of the plan, or of one inside it, has an error lane, which ends the run once it ran. */
+export const hasErrorLane = (plan: DagPlan): boolean =>
   plan.nodes.some(
     (node) => ('onErrorBranch' in node && node.onErrorBranch) || childPlans(node).some(hasErrorLane),
   );

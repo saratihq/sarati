@@ -370,6 +370,31 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
       await run('broken', [...ten.slice(0, 3), broken], inside);
       expect(await read('broken')).toMatchObject({ status: 'error', loops_ended: [] });
     }, 60_000);
+
+    it('is not claimed to be through where an error lane ended the run, which then completed', async () => {
+      const step = (id: string, js: string, more = {}) => ({
+        kind: 'code',
+        id,
+        language: 'js',
+        code: js,
+        ...more,
+      });
+      const send = step('send', 'if (steps.item === 3) throw new Error("no"); return 1;', {
+        onErrorBranch: [step('tell', 'return 1;')],
+      });
+      const each = { kind: 'forEach', id: 'each', items: [1, 2, 3, 4, 5], itemVar: 'item', body: [send] };
+      await http()
+        .post('/api/runs')
+        .send({ plan: { id: 'plan-lane', nodes: [each] }, run_id: 'lane' })
+        .expect(201);
+      const { status, steps, loops_ended } = await read('lane');
+      expect([status, steps.map((s) => s.step_key), loops_ended]).toEqual([
+        'completed',
+        ['each#0/send', 'each#1/send', 'each#2/send', 'each#2/send#error/tell'],
+        [],
+      ]);
+      expect(await told('lane', { loop: 'each' })).toEqual({ rounds: 5, words: {} });
+    }, 60_000);
   });
 
   it('answers 404 for a loop or a run that is not there, and refuses what it can not read', async () => {

@@ -146,11 +146,11 @@ export const endedTheRun = ({ failed }: Held): boolean => failed.some((step) => 
 /** How the loop stands; `total` is null where nobody knows how many rounds it has. A round in which no step ran leaves nothing to tell it by. */
 export function standingOf(loop: RunLoop, total: number | null, { live, busy, ended }: RunNow): Standing {
   if (ended.has(loop.key)) return "through";
-  if (endedTheRun(loop)) return "cut";
+  if (endedTheRun(loop) || !live) return "cut";
+  if (loop.unfinished) return "going";
+  if (total !== null && loop.begun >= total) return "through";
   // With nothing at work in it, a run that goes on is between two steps.
-  if (live && (loop.unfinished || !busy)) return "going";
-  if (total !== null && loop.begun >= total && !loop.unfinished) return "through";
-  return live ? "unsure" : "cut";
+  return busy ? "unsure" : "going";
 }
 
 /** How many rounds the loop's list shows: those that began, and once it is through, also the ones no step ran in. */
@@ -161,8 +161,9 @@ export const roundsListed = (loop: RunLoop, total: number | null, standing: Stan
 export function roundsSaid(loop: RunLoop, total: number | null, standing: Standing): string {
   const at = `round ${formatCount(loop.begun)}${total === null ? "" : ` of ${formatCount(total)}`}`;
   if (standing === "going") return at;
-  // With no number to compare with, only a step that failed or never ended tells that rounds were missed.
-  if (standing === "cut" && (total !== null || loop.unfinished || endedTheRun(loop))) return `stopped at ${at}`;
+  // Only a step that failed or never ended proves that it stopped there; else no step may have been due in the rounds left.
+  if (standing === "cut" && (loop.unfinished || endedTheRun(loop))) return `stopped at ${at}`;
+  if (standing === "cut" && total !== null) return `${formatCount(loop.begun)} of ${formatCount(total)} rounds ran`;
   const count = roundsListed(loop, total, standing);
   return `${count === 1 ? "1 round" : `${formatCount(count)} rounds`}${standing === "unsure" ? " so far" : ""}`;
 }

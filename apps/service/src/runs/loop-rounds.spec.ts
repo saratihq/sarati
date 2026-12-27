@@ -90,6 +90,16 @@ describe('the loops of a run known to be through', () => {
     expect(loopsEnded(keys, null, true).sort()).toEqual(['each', 'each#1/line', 'poll', 'send#error/lane']);
   });
 
+  it('are only those shown to be where an error lane can have ended the run, which then completed', () => {
+    const send = { ...step('send'), onErrorBranch: list(step('tell')) } as DagNode;
+    const keys = ['each#0/send', 'each#1/line#0/send', 'each#2/line#0/send', 'each#2/line#0/send#error/tell'];
+    const inside = list(each('each', list(each('line', list(send)))), step('sum', 'each'));
+    expect(loopsEnded(keys, inside, true)).toEqual(['each#1/line']);
+    expect(loopsEnded([...keys, 'sum'], inside, true).sort()).toEqual(['each', 'each#1/line', 'each#2/line']);
+    const beside = list(each('each', list(step('look'))), send);
+    expect(loopsEnded(['each#0/look', 'send', 'send#error/tell'], beside, true)).toEqual([]);
+  });
+
   it('are none while nothing tells, or where the plan is not at hand', () => {
     const plan = list(step('get'), each('each', send, 'get'), step('beside', 'get'), step('ask', 'each'));
     expect(during(plan, 'get', 'each#0/send', 'each#6/send')).toEqual([]);

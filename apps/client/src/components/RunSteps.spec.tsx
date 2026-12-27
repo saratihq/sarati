@@ -217,7 +217,7 @@ describe("a loop while its run goes on", () => {
     await waitFor(() => expect(loopRow().textContent).toBe("Each order7 rounds so far"));
     expect(pulses()).toBe(false);
     again(detail([...orders(7), failed("ask", "Ask Ana", "No", { continued: false })], { status: "error", loops_ended: [] }));
-    expect(loopRow().textContent).toBe("Each orderstopped at round 7 of 101.0s");
+    expect(loopRow().textContent).toBe("Each order7 of 10 rounds ran1.0s");
   });
 
   it("puts what its condition could not read in the round it was asked after", async () => {

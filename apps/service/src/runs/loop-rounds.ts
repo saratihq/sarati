@@ -11,7 +11,7 @@ import { childPlans, planAncestors } from '../runtime/event-wait';
 import { failureReader } from '../runtime/failed-reads';
 import { readingInPlan } from '../runtime/reference-grammar';
 import { resolveReference } from '../runtime/reference-resolver';
-import { itemRound, TRIGGER_NAME, VARS_NAME, whileRound } from '../runtime/run-names';
+import { hasErrorLane, itemRound, TRIGGER_NAME, VARS_NAME, whileRound } from '../runtime/run-names';
 import { stepNameIn, type TruncatedValue, truncatedValueOf } from '../runtime/run-recorder.service';
 
 /** What is told of a loop's rounds. */
@@ -79,7 +79,7 @@ interface Holder {
   round: number;
 }
 
-/** The loops of a run known to be through, by key: all of a run that `completed`, else each that a later step or round of its plan shows to be. */
+/** The loops of a run known to be through, by key: all of one that `completed`, unless an error lane can have ended it, else each that a later step or round of its plan shows to be. */
 export function loopsEnded(stepKeys: Iterable<string>, plan: DagPlan | null, completed: boolean): string[] {
   const leftARow = new Set<string>();
   const holders = new Map<string, Holder>();
@@ -96,8 +96,8 @@ export function loopsEnded(stepKeys: Iterable<string>, plan: DagPlan | null, com
       [path, within, round] = [key.slice(0, mark.index + mark[0].length + 1), holder, at];
     }
   }
-  const behind =
-    completed || !plan ? null : stepsBehind(plan, new Set([...holders.values()].map(({ id }) => id)));
+  const all = completed && !(plan && hasErrorLane(plan));
+  const behind = all || !plan ? null : stepsBehind(plan, new Set([...holders.values()].map(({ id }) => id)));
   const known = new Map<string, boolean>();
   const isOver = (key: string): boolean => {
     let over = known.get(key);
@@ -110,7 +110,7 @@ export function loopsEnded(stepKeys: Iterable<string>, plan: DagPlan | null, com
     }
     return over;
   };
-  return [...holders].flatMap(([key, { isLoop }]) => (isLoop && (completed || isOver(key)) ? [key] : []));
+  return [...holders].flatMap(([key, { isLoop }]) => (isLoop && (all || isOver(key)) ? [key] : []));
 }
 
 /** For each of `ids`, the steps of its own list that start only once it is over, as the engine orders them. */

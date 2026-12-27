@@ -70,7 +70,8 @@ a step's `step_key`, counted from 0: `each#811/send` ran in round 812 of the loo
 isn't known. Add `"rounds": [811]`, 100 at most, for the `words` of those rounds, and `"text": "ana@"` for all the
 rounds `found` whose word holds it. For a loop inside another, `loop` is the whole path: `each#811/line`. A round in
 which no step ran leaves no step behind, so `loops_ended` lists the loops known to have gone through all their rounds,
-by that same path. One that isn't listed is still at it, was cut off, or can't be told apart from either yet.
+by that same path. For one that isn't listed the steps don't show it: it may still go on, or was cut off, or its last
+rounds had nothing to run.
 
 ## Dry runs
 

@@ -138,17 +138,17 @@ describe("what is said of a loop's rounds", () => {
     expect(said(two, 10, now({ busy: true }))).toBe("2 rounds so far");
     expect(said(two, null, now({ busy: true }))).toBe("2 rounds so far");
     expect(said(loopOf(step("each#0/a")), 10, now({ busy: true }))).toBe("1 round so far");
-    expect(said(two, 2, now({ busy: true }))).toBe("2 rounds");
+    expect([now({ busy: true }), now()].map((run) => said(two, 2, run))).toEqual(["2 rounds", "2 rounds"]);
   });
 
-  it("is where it stopped, by a failure in it, at once, or as the run ended", () => {
+  it("is where it stopped only where a step in it failed or never ended, else how many rounds ran", () => {
     const broke = loopOf(step("each#0/a"), failed("each#1/a"));
     expect([STOPPED, now({ busy: true })].map((run) => said(broke, 10, run))).toEqual(["stopped at round 2 of 10", "stopped at round 2 of 10"]);
-    expect(said(two, 10, STOPPED)).toBe("stopped at round 2 of 10");
+    expect(said(two, 10_000, STOPPED)).toBe("2 of 10,000 rounds ran");
     const midway = loopOf(step("each#0/a", { finished_at: null }));
     expect([said(midway, null, STOPPED), said(midway, 1, STOPPED)]).toEqual(["stopped at round 1", "stopped at round 1 of 1"]);
     expect(said(two, null, STOPPED)).toBe("2 rounds");
-    expect([standingOf(two, null, STOPPED), standingOf(two, 2, STOPPED)]).toEqual(["cut", "through"]);
+    expect([standingOf(two, null, STOPPED), standingOf(two, 2, STOPPED), said(two, 2, STOPPED)]).toEqual(["cut", "cut", "2 of 2 rounds ran"]);
   });
 
   it("goes on past a failure the run went on from", () => {
