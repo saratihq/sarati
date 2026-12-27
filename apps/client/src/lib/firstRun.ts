@@ -1,5 +1,5 @@
 import { ApiError, listRuns, type StepAccount } from "@/api/client";
-import { getTemplate, type TemplateDetail, type TemplateFirstRun, type TemplateSetupNote } from "@/api/templates";
+import { getTemplate, type TemplateDetail, type TemplateFirstRun, type TemplateSentence, type TemplateSetupNote } from "@/api/templates";
 import { formatTimeOfDay } from "@/lib/format";
 import { loopsAround } from "@/lib/irGraph";
 import { dayTimeOf, scheduleInWords, scheduleOf } from "@/lib/schedule";
@@ -17,6 +17,9 @@ export interface FirstRun {
   /** The template's lines whose steps are still there, in our words where the canvas has a step do something else. */
   does: TemplateFirstRun["does"];
   later?: string;
+  result?: TemplateFirstRun["result"];
+  /** What the template says comes next, as far as that is still to do. */
+  next?: TemplateFirstRun["next"];
   /** The fields the template leaves blank for whoever uses it, each with what to put there, whose steps are still there. */
   blanks: TemplateSetupNote[];
   /** There are steps the template didn't bring, which it can say nothing of. */
@@ -62,16 +65,28 @@ export function notesOn(template: TemplateDetail | null | undefined, step: StepN
 
 const quoted = ({ name, id }: StepNode): string => `“${String(name || id)}”`;
 
-/** What a step does as the canvas has it, where that isn't what the template says of it; null where it is. */
-function saidByCanvas(template: TemplateDetail, doc: Record<string, unknown>, step: StepNode, pinned: Record<string, unknown>): string | null {
+/** What a step does, and once it is done did, as the canvas has it, where that isn't what the template says of it; null where it is. */
+function saidByCanvas(template: TemplateDetail, doc: Record<string, unknown>, step: StepNode, pinned: Record<string, unknown>): { says: string; did: TemplateSentence } | null {
   const id = String(step.id);
   const loops = loopsAround(doc, id);
   const replayed = [...loops, step].find((s) => Object.hasOwn(pinned, String(s.id)));
-  if (replayed) return `${quoted(replayed as StepNode)} uses its pinned answer`;
+  if (replayed) {
+    const name = quoted(replayed as StepNode);
+    return { says: `${name} uses its pinned answer`, did: { says: `${name} used its pinned answer` } };
+  }
   const namesOf = (around: { id: string }[]) => around.map((loop) => loop.id).join("\n");
   if (namesOf(loops) === namesOf(loopsAround(template.workflow, id))) return null;
   const inner = loops.at(-1);
-  return `${quoted(step)} runs once${inner ? ` per round of ${quoted(inner as unknown as StepNode)}` : ""}`;
+  const once = `once${inner ? ` per round of ${quoted(inner as unknown as StepNode)}` : ""}`;
+  return { says: `${quoted(step)} runs ${once}`, did: { says: `${quoted(step)} ran ${once}` } };
+}
+
+/** What the template says comes next in `now`: its button goes with its step, and once the field it is about was changed. */
+function stillNext({ says, opens }: NonNullable<TemplateFirstRun["next"]>, brought: StepNode[], now: StepNode[]): FirstRun["next"] {
+  const step = opens && brought.find((n) => n.id === opens.node_id);
+  const here = step && now.find((n) => same(n, step));
+  const [was, is] = [step, here].map((n) => (opens?.field ? (n?.parameters as StepNode | undefined)?.[opens.field] : undefined));
+  return { says, opens: here && was === is ? opens : undefined };
 }
 
 /** What a Run of `doc` says and starts with, given its template and the steps that are pinned; null when the template says nothing of it. */
@@ -91,12 +106,15 @@ export function firstRunOf(
     const here = step && now.find((n) => same(n, step));
     if (!here) return [];
     const says = saidByCanvas(template, doc!, here, pinned);
-    return says ? [{ node_id: line.node_id, says }] : [line];
+    return says ? [{ node_id: line.node_id, ...says }] : [line];
   });
+  const { result, next } = said;
   return {
     ...(isThere(findTriggerNode(brought)) ? { start: said.start, begins: said.begins ?? own.begins, later: said.later ?? own.later } : {}),
     // Two lines of the template can have become the same one.
     does: does.filter(({ says, where }, i) => where || does.findIndex((line) => line.says === says) === i),
+    result: result?.from && !isThere(brought.find((n) => n.id === result.from!.node_id)) ? { says: result.says } : result,
+    next: next && stillNext(next, brought, now),
     blanks: template.setup.filter((note) => note.blocks_save && isThere(brought.find((n) => n.id === note.node_id))),
     addedSteps: now.some((n) => n !== trigger && !brought.some((b) => same(n, b))),
   };

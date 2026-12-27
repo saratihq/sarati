@@ -1,79 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import * as api from "@/api/client";
+import type { NodeParamSchema } from "@/api/client";
 import type { TemplateSentence, TemplateSetupNote } from "@/api/templates";
 import ConnectAppButton from "@/components/ConnectAppButton";
 import { FIELD_CLASS, FIELD_STYLE, SelectField, useListOptions } from "@/components/ListField";
+import MakeSheet, { SheetMade } from "@/components/MakeSheet";
 import NodeIcon from "@/components/NodeIcon";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { FieldNote, FieldSelect, StepField } from "@/components/StepField";
+import { Sentence, stepIn, useStep, type StepNode } from "@/components/TemplateSentence";
 import { Button } from "@/components/ui/button";
 import { appDisplayName } from "@/lib/connections";
-import { LIST_FIELD_KINDS } from "@/lib/constants";
-import { nextAsk, placeIn, sameList, typedIn, unnamedPlace, type Ask, type FirstRun } from "@/lib/firstRun";
+import { nextAsk, sameList, type Ask, type FirstRun } from "@/lib/firstRun";
 import { fieldName } from "@/lib/format";
 import type { RunStart } from "@/lib/runStart";
 import { usePlaceHeld } from "@/lib/usePlaceHeld";
 import { isEmpty, isLiveList } from "@/lib/workflow-validation";
 import { refusalFor, useStepAccounts, useUnconnectedApps } from "@/store/useStepAccounts";
-import { useWorkflow } from "@/store/useWorkflow";
-
-interface StepNode {
-  id: string;
-  name?: string;
-  node_type?: string;
-  parameters?: Record<string, unknown>;
-}
-
-function useStep(nodeId: string | undefined): StepNode | undefined {
-  return useWorkflow((s) => (s.workflowJson?.nodes as StepNode[] | undefined)?.find((n) => n.id === nodeId));
-}
-
-/** What `value` in a step's field is called: by the list that field offers its account, else as it was typed. */
-async function nameIn(nodeType: string, field: string, value: unknown, connectionId: string | null): Promise<string | null> {
-  const typed = typedIn(value);
-  if (typed === null) return null;
-  const kind = (await catalogEntryFor(nodeType))?.parameters?.[field]?.type ?? "";
-  if (!LIST_FIELD_KINDS.has(kind.toUpperCase())) return placeIn(typed);
-  const { options } = await api.loadNodeTypeOptions(nodeType, { prop: field, ...(connectionId ? { connection_id: connectionId } : {}) });
-  return options.find((option) => option.value === value)?.label ?? null;
-}
-
-/** A template's sentence, with where it writes in place of `{where}`: by name once that is known, in the template's words until then. */
-function Sentence({ sentence, nodeId }: { sentence: TemplateSentence; nodeId?: string }) {
-  const { says, where } = sentence;
-  const step = useStep(where?.node_id ?? nodeId);
-  const { steps } = useStepAccounts(where !== undefined);
-  const connectionId = step ? (steps[step.id]?.connection_id ?? null) : null;
-  const nodeType = step?.node_type;
-  const value = where ? step?.parameters?.[where.field] : undefined;
-  const field = where?.field;
-  const [found, setFound] = useState<{ value: unknown; name: string | null }>();
-  useEffect(() => {
-    if (!nodeType || !field) return;
-    let left = false;
-    nameIn(nodeType, field, value, connectionId)
-      .catch(() => null)
-      .then((name) => {
-        if (!left) setFound({ value, name });
-      });
-    return () => {
-      left = true;
-    };
-  }, [nodeType, field, value, connectionId]);
-
-  if (!where) return says;
-  const name = found?.value === value ? found?.name : null;
-  const [before, after] = says.split("{where}");
-  return (
-    <>
-      {before}
-      {name ? <strong className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>{name}</strong> : unnamedPlace(value, where.unnamed)}
-      {after}
-    </>
-  );
-}
+import { makeSheet, sheetKey, useMadeSheets } from "@/store/useMadeSheets";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 /** Calls `back` whenever the person returns to this tab or this browser window. */
 function useOnReturn(back: () => void): void {
@@ -134,7 +80,14 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
     [updateIrNode, field],
   );
   const sharing = sameList(blank, nodes, steps, blanks);
-  const offered = list.state === "ready" && isEmpty(value) ? list.options.map((option) => option.value) : [];
+  const scope = useWorkflow(sampleScopeOf);
+  const sheets = useMadeSheets();
+  const madeFor = (nodeId: string) => sheets[sheetKey(scope, nodeId, field)];
+  const made = sharing.map(({ id }) => madeFor(id)).filter((sheet) => sheet?.is === "made");
+  // One made a moment ago may not be in the app's own list yet.
+  const listed = list.state === "ready" ? list.options : [];
+  const options = [...made.filter(({ id }) => !listed.some((option) => option.value === id)).map(({ id, title }) => ({ label: title, value: id })), ...listed];
+  const offered = isEmpty(value) ? options.map((option) => option.value) : [];
   const start = sharing.map((other) => other.parameters?.[field]).find((v) => !isEmpty(v) && offered.some((option) => option === v));
   useEffect(() => {
     if (start !== undefined) write(step, start);
@@ -144,6 +97,15 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
     const below = sharing.slice(sharing.findIndex((other) => other.id === step.id) + 1);
     for (const each of [step, ...below.filter((other) => !isEmpty(value) && other.parameters?.[field] === value)]) write(each, picked);
   };
+  const make = async () => {
+    const id = blank.make && (await makeSheet(sheetKey(scope, step.id, field), blank.make, connectionId));
+    const now = useWorkflow.getState();
+    if (!id || sampleScopeOf(now) !== scope) return;
+    // The window may be closed by now, and the step changed.
+    const at = stepIn(now.workflowJson, step.id);
+    if (at && isEmpty(at.parameters?.[field])) write(at, id);
+  };
+  const chosen = made.find(({ id }) => id === value);
   const again = () => {
     if (asking) return;
     pressed.current = true;
@@ -154,21 +116,21 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
   return (
     <div ref={box}>
       <StepField name={label} required className="mt-2">
-        {list.state === "loading" && (
+        {list.state === "loading" && options.length === 0 && (
           <FieldSelect disabled className={FIELD_CLASS} style={FIELD_STYLE}>
             <option>Loading…</option>
           </FieldSelect>
         )}
-        {list.state === "ready" && (
+        {options.length > 0 && (
           <SelectField
-            options={list.options}
+            options={options}
             value={value}
             multiple={false}
-            placeholder={list.placeholder}
+            placeholder={list.state === "ready" ? list.placeholder : undefined}
             onChange={pick}
           />
         )}
-        {(list.state === "empty" || list.state === "failed") && (
+        {options.length === 0 && (list.state === "empty" || list.state === "failed") && (
           <p role="status" className="text-[11px] leading-snug m-0 px-2 py-1.5 rounded-lg" style={{ ...FIELD_STYLE, color: "var(--orchestr-ink-muted)" }}>
             {list.state === "empty" ? (
               <>
@@ -190,10 +152,17 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
             )}
           </p>
         )}
-        <FieldNote className="text-[11px] leading-snug m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          {blank.note}
-        </FieldNote>
+        {chosen && blank.make ? (
+          <SheetMade sheet={chosen} columns={blank.make.columns} />
+        ) : (
+          <FieldNote className="text-[11px] leading-snug m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            {blank.note}
+          </FieldNote>
+        )}
       </StepField>
+      {blank.make && isEmpty(value) && list.state !== "loading" && (
+        <MakeSheet make={blank.make} sheet={madeFor(step.id)} sheetKey={sheetKey(scope, step.id, field)} onMake={() => void make()} />
+      )}
     </div>
   );
 }
@@ -203,7 +172,7 @@ function Blank({ blank, blanks, asked, onOpenStep }: { blank: TemplateSetupNote;
   const step = useStep(blank.node_id);
   const nodeType = step?.node_type;
   const { steps } = useStepAccounts();
-  const [spec, setSpec] = useState<api.NodeParamSchema>();
+  const [spec, setSpec] = useState<NodeParamSchema>();
   useEffect(() => {
     if (!nodeType) return;
     let left = false;
@@ -319,7 +288,8 @@ export default function FirstRunWindow({
       tabIndex={-1}
       className="outline-none"
       onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
+        // A dialog opened from here stands elsewhere in the page, and keeps its own Escape.
+        if (e.key !== "Escape" || !dialog.current?.contains(e.target as Node)) return;
         e.stopPropagation();
         onCancel();
       }}

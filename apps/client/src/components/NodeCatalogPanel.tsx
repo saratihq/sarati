@@ -15,8 +15,8 @@ let catalogCache: NodeTypeEntry[] | null = null;
 // full-catalog request.
 let catalogInFlight: Promise<NodeTypeEntry[]> | null = null;
 
-/** Cached lookup for the inspector (schema by node_type). */
-export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry | null> {
+/** The whole catalog, asked for once; null where that failed, so the next call asks again. */
+export async function catalogEntries(): Promise<NodeTypeEntry[] | null> {
   if (!catalogCache) {
     catalogInFlight ??= api.listNodeTypes("orchestr").then((res) => res.node_types);
     try {
@@ -28,7 +28,12 @@ export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry |
       catalogInFlight = null;
     }
   }
-  return catalogCache.find((e) => e.type === nodeType) ?? null;
+  return catalogCache;
+}
+
+/** Cached lookup for the inspector (schema by node_type). */
+export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry | null> {
+  return (await catalogEntries())?.find((e) => e.type === nodeType) ?? null;
 }
 
 interface FoundStep {

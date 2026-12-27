@@ -1,7 +1,7 @@
 "use client";
 
 import * as api from "@/api/client";
-import type { AuthScheme } from "@/api/client";
+import type { AuthScheme, NodeTypeEntry } from "@/api/client";
 import { appDisplayName } from "@/lib/connections";
 import { openSignInWindow, type SignInWindow } from "@/lib/signInWindow";
 
@@ -37,9 +37,21 @@ export function personalTokenOf({ slug, scheme }: ByoApp): PersonalToken | null 
   return scheme.type === "oauth2" ? (PERSONAL_TOKENS[slug] ?? null) : null;
 }
 
-/** Every SDK app with a non-`none` auth scheme; rows are per-action, so the first scheme per slug wins. */
 export async function loadByoApps(): Promise<ByoApp[]> {
-  const { node_types } = await api.listNodeTypes("orchestr");
+  return byoAppsIn((await api.listNodeTypes("orchestr")).node_types);
+}
+
+/** The app in `catalog` that connects with a key here: it takes one, and there is no one-click sign-in for it. Null for any other. */
+export async function keyAppIn(catalog: NodeTypeEntry[], slug: string): Promise<ByoApp | null> {
+  const app = byoAppsIn(catalog).find((one) => one.slug === slug);
+  if (!app || (app.scheme.type === "oauth2" && !personalTokenOf(app))) return null;
+  const { managed_available: managed } = await api.getConnectionCapabilities();
+  if (managed && (await api.listManagedApps()).apps.some((one) => one.slug === slug)) return null;
+  return app;
+}
+
+/** Every SDK app with a non-`none` auth scheme; rows are per-action, so the first scheme per slug wins. */
+function byoAppsIn(node_types: NodeTypeEntry[]): ByoApp[] {
   const bySlug = new Map<string, AuthScheme>();
   for (const nt of node_types) {
     const scheme = nt.authScheme;

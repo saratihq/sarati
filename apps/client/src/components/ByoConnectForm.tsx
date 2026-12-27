@@ -196,7 +196,7 @@ function wayOf({ auth_type, oauth_client }: Connection): OAuthWay {
 }
 
 /** How a try went, said in the form itself. */
-interface Outcome {
+export interface Outcome {
   kind: ToastKind;
   title: string;
   text?: string;
@@ -214,7 +214,7 @@ interface Saved {
 }
 
 /** The per-app credential form, rendered from the app's auth scheme. */
-function AppCredentialForm({
+export function AppCredentialForm({
   app,
   hasEnvProvider,
   replaces,
@@ -223,16 +223,20 @@ function AppCredentialForm({
   onBack,
   onConnected,
   onReplaced,
+  onDone,
 }: {
   app: ByoApp;
   hasEnvProvider: boolean;
   replaces?: Connection;
   connections: Connection[];
   settled: ReadonlySet<string>;
-  onBack: () => void;
+  /** Back to the list of apps, where there is one. */
+  onBack?: () => void;
   onConnected: () => void;
   /** A new connection was saved for `replaces`: what is saved next stands for itself. */
-  onReplaced: () => void;
+  onReplaced?: () => void;
+  /** A connection was saved that works, or that nobody can ask about: for a form that has served its purpose then. */
+  onDone?: (connection: Connection, outcome: Outcome) => void;
 }) {
   const { scheme } = app;
   const personalToken = personalTokenOf(app);
@@ -334,7 +338,8 @@ function AppCredentialForm({
       : { kind: unchecked ? "info" : "success", title, text };
     remember({ connection, entered, settled: true, outcome });
     clear();
-    onReplaced();
+    onReplaced?.();
+    if (shown.current) onDone?.(connection, outcome);
   };
 
   // Says a pasted key works only once its app was asked. It is saved whatever the answer, except that one the app refuses never takes another's place.
@@ -356,7 +361,7 @@ function AppCredentialForm({
     const stays = replaces || (before && (await retireReplaced(before, connection.id)));
     const text = stays ? `${why} The old connection stays until you remove it.` : why;
     remember({ ...saved, outcome: { kind: "warning", title: `${app.name} is saved`, text } });
-    onReplaced();
+    onReplaced?.();
   };
 
   const saveNew = async (name: string, before?: Connection) => {
@@ -447,13 +452,15 @@ function AppCredentialForm({
 
   return (
     <div className="flex flex-col gap-3">
-      <button
-        onClick={onBack}
-        className="self-start inline-flex items-center gap-1 text-[12px] bg-transparent border-none cursor-pointer px-0"
-        style={{ color: "var(--orchestr-ink-muted)" }}
-      >
-        <ChevronLeft size={13} /> All apps
-      </button>
+      {onBack && (
+        <button
+          onClick={onBack}
+          className="self-start inline-flex items-center gap-1 text-[12px] bg-transparent border-none cursor-pointer px-0"
+          style={{ color: "var(--orchestr-ink-muted)" }}
+        >
+          <ChevronLeft size={13} /> All apps
+        </button>
+      )}
 
       <div className="flex items-center gap-2">
         <NodeIcon nodeType={`${app.slug}.connection`} size={22} />

@@ -799,7 +799,7 @@ function AssignPicker({
       className="mt-1 mb-1.5 rounded-lg p-2"
       style={{ background: "var(--orchestr-surface)", border: "1px solid var(--orchestr-line)" }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
+        if (e.key === "Escape" && e.currentTarget.contains(e.target as Node)) onClose();
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1.5 px-1">

@@ -4434,12 +4434,21 @@ export default function IrNodeInspector({
   nodeId,
   onClose,
   onOpenStep,
+  landOn,
 }: {
   nodeId: string;
   onClose: () => void;
   /** Opens another step's settings in place of these. */
   onOpenStep?: (nodeId: string) => void;
+  /** The field that takes the focus, once it is there. */
+  landOn?: string;
 }) {
+  const landed = useRef(false);
+  const land = useCallback((field: HTMLDivElement | null) => {
+    if (!field || landed.current) return;
+    landed.current = true;
+    field.querySelector<HTMLElement>("input, select, textarea, [contenteditable='true']")?.focus();
+  }, []);
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const updateIrNode = useWorkflow((s) => s.updateIrNode);
   const addSwitchCase = useWorkflow((s) => s.addSwitchCase);
@@ -4978,7 +4987,7 @@ export default function IrNodeInspector({
       </button>
     );
     return (
-      <StepField key={key} name={name} required={spec?.required} action={hatch}>
+      <StepField key={key} ref={key === landOn ? land : undefined} name={name} required={spec?.required} action={hatch}>
         {fieldFor(key)}
         {spec?.required && isFieldEmpty(params[key]) && (
           <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>

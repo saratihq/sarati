@@ -65,7 +65,7 @@ function FloatingPanel({ panel, label, children }: { panel: RefObject<HTMLDivEle
   );
 }
 
-type Slot = { kind: "inspector"; nodeId: string; byKey?: boolean } | { kind: "catalog" } | null;
+type Slot = { kind: "inspector"; nodeId: string; byKey?: boolean; field?: string } | { kind: "catalog" } | null;
 
 // A click on a modal's text also drops focus to the body, so the body counts only with no modal open.
 function escapeIsForSurface(
@@ -83,7 +83,7 @@ function escapeIsForSurface(
 /** What the page around the canvas can ask of it. */
 export interface CanvasHandle {
   /** Selects the step and opens its settings, with focus in them. */
-  openStep: (nodeId: string) => void;
+  openStep: (nodeId: string, field?: string) => void;
 }
 
 /** The canvas editor: drag, wire ports, add steps, configure in the inspector. Fills the box it is given. */
@@ -160,11 +160,11 @@ export default function PreviewPanel({
     setSlot({ kind: "inspector", nodeId: id, byKey: true });
   }, []);
   const openStep = useCallback(
-    (id: string) => {
-      selectOnCanvas([id]);
-      handleNodeKeyOpen(id);
+    (nodeId: string, field?: string) => {
+      selectOnCanvas([nodeId]);
+      setSlot({ kind: "inspector", nodeId, byKey: true, field });
     },
-    [selectOnCanvas, handleNodeKeyOpen],
+    [selectOnCanvas],
   );
   useImperativeHandle(ref, () => ({ openStep }), [openStep]);
   const closeSlot = useCallback(() => setSlot(null), []);
@@ -202,7 +202,10 @@ export default function PreviewPanel({
   );
 
   useEffect(() => {
-    if (slot?.kind === "inspector" && slot.byKey && panelRef.current) focusContainer(panelRef.current);
+    if (slot?.kind !== "inspector" || !slot.byKey || !panelRef.current) return;
+    // The field it was opened at has the focus already, where its settings were known at once.
+    if (slot.field && panelRef.current.contains(document.activeElement)) return;
+    focusContainer(panelRef.current);
   }, [slot]);
 
   // Inner layers (the field menu, CodeMirror) claim their Escape first via preventDefault.
@@ -297,6 +300,7 @@ export default function PreviewPanel({
               <IrNodeInspector
                 key={irActiveSelection}
                 nodeId={irActiveSelection}
+                landOn={slot?.kind === "inspector" ? slot.field : undefined}
                 onClose={() => closeInspector(irActiveSelection)}
                 onOpenStep={openStep}
               />
