@@ -20,6 +20,7 @@ vi.mock("@/store/useStepAccounts", () => ({
   useStepAccounts: () => ({ ...accounts, connecting: {}, reload }),
 }));
 const NEXT = "To get real leads: save, publish, then put the address on your website.";
+const LIVE = "Put the address from “Website form” on your website.";
 vi.mock("@/components/PublishDialog", () => ({
   default: ({ latestVersion, onPublished }: { latestVersion: number; onPublished: (v: number) => void }) => (
     <button onClick={() => onPublished(latestVersion)}>Confirm publish v{latestVersion}</button>
@@ -114,7 +115,7 @@ describe("SetupChecklist — Publish", () => {
       title: "Website lead",
       workflow: { nodes: [] },
       setup: [],
-      first_run: { does: [], next: { says: NEXT } },
+      first_run: { does: [], next: { says: NEXT, live: LIVE } },
     } as unknown as templatesApi.TemplateDetail);
     checklist();
     expect(await screen.findByText(NEXT)).toBeInTheDocument();
@@ -122,8 +123,23 @@ describe("SetupChecklist — Publish", () => {
     fireEvent.click(await opens());
     expect(await screen.findByText("It's live")).toBeInTheDocument();
     expect(useWorkflow.getState().editLiveVersion).toBe(1);
-    // Its last part comes only now.
-    expect(screen.getByText(NEXT)).toBeInTheDocument();
+    expect(screen.queryByText(NEXT)).toBeNull();
+    expect(screen.getByText(LIVE)).toBeInTheDocument();
+  });
+
+  it("says nothing more once it is live where the template has nothing left to do then", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue({
+      title: "Website lead",
+      workflow: { nodes: [] },
+      setup: [],
+      first_run: { does: [], next: { says: NEXT } },
+    } as unknown as templatesApi.TemplateDetail);
+    checklist();
+    expect(await screen.findByText(NEXT)).toBeInTheDocument();
+    act(() => useWorkflow.setState({ editLiveVersion: 1 }));
+    expect(await screen.findByText("It's live")).toBeInTheDocument();
+    expect(screen.queryByText(NEXT)).toBeNull();
   });
 
   it("publishes the version the editor just saved, once it knows it", async () => {

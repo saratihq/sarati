@@ -87,6 +87,31 @@ describe("firstRunOf a canvas that does something else than the template says", 
   });
 });
 
+describe("a line that takes its place from another step", () => {
+  const read = (spreadsheetId: string) => ({ id: "read", node_type: "sheets.read_range", parameters: { spreadsheetId } });
+  const write = (spreadsheetId: string) => ({ id: "write", node_type: "sheets.update_row", parameters: { spreadsheetId } });
+  const where = { node_id: "read", field: "spreadsheetId", unnamed: "your list" };
+  const line = { node_id: "write", says: "Writes in {where}", where, did: { says: "Wrote in {where}", where } };
+  const copies = { workflow: doc(form, read(""), write("{{read.spreadsheetId}}")), setup: [], first_run: { does: [line] } } as unknown as TemplateDetail;
+  const looksIn = (step: unknown, template = copies) => {
+    const [told] = firstRunOf(template, doc(form, read("s-1"), step))!.does;
+    return [told!.where?.node_id, told!.did?.where?.node_id];
+  };
+
+  it("follows that step while its own field is as the template has it", () => {
+    expect(looksIn(write("{{read.spreadsheetId}}"))).toEqual(["read", "read"]);
+  });
+
+  it.each(["s-2", "", "{{other.spreadsheetId}}"])("names its own once that field is %j", (value) => {
+    expect(looksIn(write(value))).toEqual([undefined, undefined]);
+  });
+
+  it("follows it where the step has no such field itself", () => {
+    const tells = { ...copies, workflow: doc(form, read(""), post), first_run: { does: [{ ...line, node_id: "post" }] } } as unknown as TemplateDetail;
+    expect(looksIn({ ...post, parameters: { channel: "C012" } }, tells)).toEqual(["read", "read"]);
+  });
+});
+
 describe("unnamedPlace", () => {
   it.each([
     ["C012", "the channel you picked"],
@@ -161,6 +186,11 @@ describe("what firstRunOf keeps of after the run", () => {
     ["its step is gone", form],
   ])("drops the button once %s, and keeps the words", (_, step) => {
     expect(firstRunOf(after(), doc(form, row, step))!.next).toEqual({ says: next.says, opens: undefined });
+  });
+
+  it("keeps what is left to do once it is live", () => {
+    const live = "Put the address on your website.";
+    expect(firstRunOf(after({ next: { ...next, live } }), doc(form, row, customer))!.next).toEqual({ ...next, live });
   });
 
   it("keeps a button that names no field for as long as its step is there", () => {

@@ -130,6 +130,7 @@ describe('readTemplates — template directories as templates', () => {
         result: { says: 'It is there.', from: { node_id: 'fields', field: 'result' } },
         next: {
           says: 'Save it.',
+          live: 'Put its address on your website.',
           opens: { node_id: 'post', field: 'channel', label: 'Pick another channel' },
         },
       };

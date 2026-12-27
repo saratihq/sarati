@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunStepInfo } from "@/api/client";
 import type { FirstRun } from "@/lib/firstRun";
-import { linesOf, resultOf, tellsAfterwards } from "@/lib/runInWords";
+import { linesOf, resultOf, tellsAfterwards, type ToldLine } from "@/lib/runInWords";
 
 const step = (node_id: string, status = "completed", more: Partial<RunStepInfo> = {}): RunStepInfo => ({ step_key: node_id, node_id, status, ...more });
 const round = (node_id: string, n: number, status = "completed", more: Partial<RunStepInfo> = {}) => step(node_id, status, { step_key: `each#${n}/${node_id}`, ...more });
@@ -64,8 +64,18 @@ describe("what a run did, line by line", () => {
 describe("what a run came to", () => {
   const from = { ...plan, result: { says: "It is in your sheet.", from: { node_id: "tally", field: "next" } } };
 
-  it("is the text its step returned", () => {
-    expect(resultOf(from, { tally: { next: " 50 judged, 10 left: run again. " } })).toBe("50 judged, 10 left: run again.");
+  const line = (mark: ToldLine["mark"]): ToldLine => ({ mark, nodeId: "row", sentence: { says: "Added a row" } });
+  const done = [line("done"), line("done")];
+
+  it("is the text its step returned, whatever became of the lines above it", () => {
+    const outputs = { tally: { next: " 50 judged, 10 left: run again. " } };
+    expect(resultOf(from, outputs, done)).toBe("50 judged, 10 left: run again.");
+    expect(resultOf(from, outputs, [line("partly")])).toBe("50 judged, 10 left: run again.");
+  });
+
+  it.each<ToldLine["mark"]>(["partly", "not"])("is nothing instead of the template's own words once a line above is %s", (mark) => {
+    expect(resultOf(from, {}, [line("done"), line(mark)])).toBeUndefined();
+    expect(resultOf({ ...plan, result: { says: "Your list has its answers." } }, {}, [line(mark)])).toBeUndefined();
   });
 
   it.each<[string, Record<string, unknown> | undefined]>([
@@ -78,11 +88,11 @@ describe("what a run came to", () => {
     ["an empty text", { tally: { next: " " } }],
     ["a text far too long", { tally: { next: "x".repeat(301) } }],
   ])("is the template's own words for %s", (_, outputs) => {
-    expect(resultOf(from, outputs)).toBe("It is in your sheet.");
+    expect(resultOf(from, outputs, done)).toBe("It is in your sheet.");
   });
 
   it("is nothing where the template says nothing of it", () => {
-    expect(resultOf(plan, {})).toBeUndefined();
+    expect(resultOf(plan, {}, done)).toBeUndefined();
   });
 });
 

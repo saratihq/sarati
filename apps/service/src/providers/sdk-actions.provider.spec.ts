@@ -166,6 +166,22 @@ describe('SdkActionsProvider', () => {
 
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).status).toBe(422);
+    expect((err as DomainError).details).toEqual({ app_status: 401 });
+  });
+
+  it('names no status of the app where none answered', async () => {
+    const lost = () => Promise.reject(new TypeError('fetch failed', { cause: new Error('socket hang up') }));
+    const provider = new SdkActionsProvider(connections({ ref: managedRef }), lost, ...managed());
+    const err = await provider
+      .runAction({
+        externalUserId: 'user-1',
+        actionId: 'gmail.get_profile',
+        props: {},
+        auth: { connectionId: 'conn-1' },
+      })
+      .catch((e: unknown) => e);
+    expect((err as DomainError).status).toBe(422);
+    expect((err as DomainError).details).toBeUndefined();
   });
 
   it('errors 404 when the referenced connection does not exist', async () => {

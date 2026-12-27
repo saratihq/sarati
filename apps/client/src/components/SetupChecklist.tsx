@@ -92,7 +92,6 @@ export default function SetupChecklist({
   onDismiss: () => void;
 }) {
   const [template, setTemplate] = useState<TemplateDetail | null>(null);
-  const next = useWorkflow((s) => firstRunOf(template, s.workflowJson)?.next?.says);
   // The version Publish releases is the one Production was judged on, captured when the person clicked.
   const [publishing, setPublishing] = useState<EnvironmentReadiness | null>(null);
   const dirty = useWorkflow((s) => s.dirty);
@@ -119,6 +118,7 @@ export default function SetupChecklist({
   const answer = readiness.answer;
   const current = answer !== null && answer.version_id === head;
   const isLive = current && liveVersion === answer.version_number;
+  const next = useWorkflow((s) => firstRunOf(template, s.workflowJson)?.next?.[isLive ? "live" : "says"]);
   const waits = dirty ? "Save your changes first." : !current && "Checking…";
   const hint = mayPublish ? waits : ENV_POINTER_GATE.publish;
 

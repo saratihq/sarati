@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  ActionError,
   type AuthHandle,
   type AuthScheme,
   type DropdownResult,
@@ -133,9 +134,14 @@ export class SdkActionsProvider {
     const message = errorMessage(err);
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
     const limit = monthlyLimitOf(err);
-    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? undefined;
+    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? answeredWith(err);
     return causedBy(new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details), err);
   }
+}
+
+// The HTTP status the app failed it with, which tells its refusal from no answer.
+function answeredWith(err: unknown): Record<string, unknown> | undefined {
+  return err instanceof ActionError && err.status >= 400 ? { app_status: err.status } : undefined;
 }
 
 function placeholderAfter(err: unknown): string {

@@ -38,10 +38,11 @@ export function linesOf({ does }: FirstRun, steps: readonly RunStepInfo[], compl
   });
 }
 
-/** What a completed run came to: the text its step returned, else the template's own words. */
-export function resultOf({ result }: FirstRun, outputs: Record<string, unknown> | undefined): string | undefined {
-  if (!result?.from) return result?.says;
+/** What a completed run came to: the text its step returned, else the template's own words, which hold only where each of its `lines` was done. */
+export function resultOf({ result }: FirstRun, outputs: Record<string, unknown> | undefined, lines: readonly ToldLine[]): string | undefined {
+  const says = lines.every((line) => line.mark === "done") ? result?.says : undefined;
+  if (!result?.from) return says;
   const returned = own(outputs ?? {}, result.from.node_id) as Record<string, unknown> | null | undefined;
   const text = returned && typeof returned === "object" ? own(returned, result.from.field) : undefined;
-  return typeof text === "string" && text.trim() !== "" && text.length <= MAX_SAID ? text.trim() : result.says;
+  return typeof text === "string" && text.trim() !== "" && text.length <= MAX_SAID ? text.trim() : says;
 }

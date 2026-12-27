@@ -24,6 +24,20 @@ export default function ConnectKeyDialog({ app, onClose, onConnected }: { app: B
   // In the first render: by an effect of this one the form has taken the focus.
   const [giveBack] = useState(rememberOpener);
   useEffect(() => () => giveBack(), [giveBack]);
+  // What asked for the key goes once its step has an account, and this window with it: so that is asked only as it closes, or when a key's answer comes later.
+  const open = useRef(false);
+  const saved = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+      if (saved.current) void reloadStepAccounts();
+    };
+  }, []);
+  const keySaved = () => {
+    saved.current = true;
+    if (!open.current) void reloadStepAccounts();
+  };
 
   return createPortal(
     <div
@@ -52,7 +66,7 @@ export default function ConnectKeyDialog({ app, onClose, onConnected }: { app: B
           hasEnvProvider={false}
           connections={NONE}
           settled={NONE_SETTLED}
-          onConnected={() => void reloadStepAccounts()}
+          onConnected={keySaved}
           onDone={(connection, { kind, title, text }) => {
             toast[kind](title, text);
             onClose();

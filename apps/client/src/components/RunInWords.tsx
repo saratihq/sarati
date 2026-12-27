@@ -35,7 +35,7 @@ export default function RunInWords({
 }) {
   const completed = ended === "completed";
   const lines = linesOf(plan, steps, completed, (id) => stepIn(ran, id)?.name || id);
-  const result = completed ? resultOf(plan, outputs) : undefined;
+  const result = completed ? resultOf(plan, outputs, lines) : undefined;
   const next = completed && !live ? plan.next : undefined;
   const opens = next?.opens;
   // Steps the template didn't bring may have done something it can't tell of.

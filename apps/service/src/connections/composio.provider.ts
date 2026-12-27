@@ -591,7 +591,7 @@ export class ComposioProvider {
     return authConfig.id;
   }
 
-  /** One request seam: auth, timeouts, JSON decode, and error mapping (4xx → DomainError 400, 5xx/network → 502). */
+  /** One request seam: auth, timeouts, JSON decode, and error mapping (4xx → DomainError 400, 408/5xx/network → 502). */
   private async request(
     scope: PlatformKeyScope,
     method: 'GET' | 'POST' | 'DELETE',
@@ -630,7 +630,8 @@ export class ComposioProvider {
       this.logger.warn(`Composio ${method} ${path} failed: ${message}`);
       throw new ComposioUpstreamError(`Composio request failed: ${message}`);
     }
-    if (statusCode >= 500) {
+    // A 408 is no refusal: the call may have gone through.
+    if (statusCode >= 500 || statusCode === 408) {
       this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${cutText(text, 500)}`);
       throw new ComposioUpstreamError(`Composio returned ${statusCode}`);
     }

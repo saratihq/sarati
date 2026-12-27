@@ -73,6 +73,8 @@ const firstRun = z.object({
   next: z
     .object({
       says: z.string().min(1).max(160).optional(),
+      /** What is left to do once it is published, told instead of `says` from then on. */
+      live: z.string().min(1).max(160).optional(),
       opens: z
         .object({
           node_id: z.string().min(1),
