@@ -14,7 +14,7 @@ import {
 } from '../mail/templates/backup';
 import { parseRecipient } from '../mail/recipient';
 import { BackupStorage } from './backup-storage';
-import { type Counts, countsOf, openDatabase, schemaIsStill } from './database';
+import { type Counts, countsOf, lossOf, openDatabase, schemaIsStill } from './database';
 import { sendDue, senderOf } from './emails';
 import { makeNight, type NightKeys } from './night';
 import { bytesOf, type Night, nightsIn } from './nights';
@@ -123,6 +123,7 @@ async function tryTonight(
   try {
     const databaseUrl = env.DATABASE_URL ?? '';
     db = await openDatabase(databaseUrl);
+    const lost = lossOf(db);
     if (!(await schemaIsStill(db))) throw new Error('Sarati is starting and goes first');
     if ((await countsOf(db)).accounts === 0) {
       if (state.lastGood) throw new Error('the database holds no account any more');
@@ -130,7 +131,8 @@ async function tryTonight(
       return;
     }
     const work = { state, settings, db, databaseUrl, keys: keysOf(env, state), log };
-    const made = await within('the try', TRY_LIMIT_MS, (limit) => {
+    const made = await within('the try', TRY_LIMIT_MS, (timeUp) => {
+      const limit = AbortSignal.any([timeUp, lost]);
       const storage = new BackupStorage(settings.to, settings.keyId, settings.key, limit);
       return makeNight({ ...work, storage, limit }, now);
     });

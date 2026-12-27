@@ -30,6 +30,19 @@ export async function openDatabase(url: string): Promise<Client> {
   return db;
 }
 
+/** Aborts once the database ends `db` by itself; restic alone can go on for hours without noticing that its dump has ended. */
+export function lossOf(db: Client): AbortSignal {
+  const lost = new AbortController();
+  db.once('error', () =>
+    lost.abort(
+      new Error(
+        'the database connection was ended: Sarati started, which goes first, or the database stopped',
+      ),
+    ),
+  );
+  return lost.signal;
+}
+
 /** `url` for a program that connects by itself, under the same name. */
 export function namedUrl(url: string): string {
   const named = new URL(url);

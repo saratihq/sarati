@@ -278,7 +278,14 @@ move_clock '+1 day'
 turn
 said 'try 1 .* restic could not check: Fatal: repository contains errors' 'a check that fails'
 move_clock '+1 hour'
+docker exec -i backup-one sh -c 'cd "$(dirname "$(command -v pg_dump)")" && mv pg_dump pg_dump.real && cat > pg_dump && chmod +x pg_dump' <<'WRAPPER'
+#!/bin/sh
+echo 'pg_dump: error: made up' >&2
+exit 1
+WRAPPER
 turn
+docker exec backup-one sh -c 'cd "$(dirname "$(command -v pg_dump)")" && mv pg_dump.real pg_dump'
+said 'try 2 .* failed: restic could not save sarati.dump: pg_dump: error: made up' 'a dump that fails'
 untold . 'an email went out after two tries'
 silent 'was not emailed' 'an email was due after two tries'
 move_clock '+1 hour'
@@ -373,10 +380,11 @@ if [ "$back" -gt "$((alone + 10))" ]; then
   fail "beside a backup the service comes back after $back s, without one after $alone s"
 fi
 wait_for_rest "$was"
+[ "$i" -le 30 ] || fail "the try a start ended took $i s more"
 said 'A backup was under way and was ended' 'a start beside a backup'
-said 'try 1 .* failed: restic could not save sarati.dump: pg_dump: error: ' 'a backup ended by a start'
+said 'try 1 .* failed: the database connection was ended: Sarati started' 'a backup ended by a start'
 nothing_runs 'after a start beside a backup'
-echo "ok: a crashed service is back after $back s beside a backup whose upload is held ($alone s without one), and that try ends"
+echo "ok: a crashed service is back after $back s beside a backup whose upload is held ($alone s without one), and that try ends within $i s more"
 storage_mode ''
 move_clock '+1 hour'
 turn

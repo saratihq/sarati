@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 
 import { Client } from 'pg';
 
@@ -113,6 +113,31 @@ describe('a turn of the nightly backup (e2e)', () => {
       await db.query('SELECT pg_advisory_unlock($1)', [SCHEMA_LOCK]);
     }
     expect(logged).toEqual(['try 1 for the night of 2027-01-10 failed: Sarati is starting and goes first.']);
+  });
+
+  it('ends its try once a start has ended its connection, even when restic does not notice', async () => {
+    const path = process.env.PATH;
+    const stuck = '#!/bin/sh\ncase " $* " in *" --stdin-from-command "*) exec sleep 600 ;; esac\n';
+    await writeFile(join(dir, 'restic'), stuck, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    try {
+      const ending = turn(at(10));
+      const ended = async (): Promise<boolean> => {
+        const { rowCount } = await db.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+            WHERE application_name = 'sarati-backup' AND datname = current_database()
+              AND state = 'idle in transaction' AND query LIKE '%server_encoding%'`,
+        );
+        return rowCount === 1;
+      };
+      while (!(await ended())) await new Promise((resolve) => setTimeout(resolve, 20));
+      await ending;
+    } finally {
+      process.env.PATH = path;
+    }
+    expect(logged).toEqual([
+      expect.stringMatching(/^try 1 .* failed: the database connection was ended: Sarati started/),
+    ]);
   });
 
   it('calls a copy bad only once it knows, or after three tries an hour apart', async () => {
