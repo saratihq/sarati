@@ -91,10 +91,13 @@ export interface CanvasHandle {
 export default function PreviewPanel({
   scratch = false,
   bare = false,
+  belowTrigger,
   ref,
 }: {
   scratch?: boolean;
   bare?: boolean;
+  /** What stands below the trigger of an otherwise empty canvas; memoize it. */
+  belowTrigger?: ReactNode;
   ref?: Ref<CanvasHandle>;
 }) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
@@ -357,6 +360,7 @@ export default function PreviewPanel({
           onNodeKeyOpen={canEditIr ? handleNodeKeyOpen : undefined}
           coveredWidth={coveredWidth}
           onCanvasClick={closeSlot}
+          belowTrigger={belowTrigger}
           onNodesMoved={updateNodePositions}
           onConnectNodes={addWorkflowConnection}
           onDeleteNodes={handleDeleteNodes}

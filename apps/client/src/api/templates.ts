@@ -32,6 +32,8 @@ export interface TemplateSummary {
   available: boolean;
   blocked_by: TemplateBlocker[];
   node_types: string[];
+  /** Its line on an empty dashboard and canvas: where it stands among them, and the step type whose icon it has; null for one without a line. */
+  line: { place: number; icon: string } | null;
 }
 
 /** A blank field the person fills in. */
@@ -42,10 +44,25 @@ export interface TemplateSetupNote {
   blocks_save: boolean;
 }
 
+/** A line said of a template's first real Run; `{where}` in it stands for what `where` finds. */
+export interface TemplateSentence {
+  says: string;
+  where?: { node_id?: string; field: string; unnamed: string };
+}
+
+/** What a template's first real Run says before it starts, and what every Run of it starts with. */
+export interface TemplateFirstRun {
+  start?: Record<string, unknown>;
+  begins?: TemplateSentence;
+  does: Array<TemplateSentence & { node_id: string }>;
+  later?: string;
+}
+
 /** A template's page: its summary, its document, and how to set it up. */
 export interface TemplateDetail extends TemplateSummary {
   workflow: Record<string, unknown>;
   setup: TemplateSetupNote[];
+  first_run: TemplateFirstRun | null;
   how_to_change: string[];
   checks: Array<{ check: string; observed: string }>;
   verified_commit: string;

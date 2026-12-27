@@ -16,6 +16,8 @@ interface AutosaveParams {
   name: string;
   /** Whether there is unsaved work to keep; the editor's own draft goes as soon as there is none. */
   enabled: boolean;
+  /** What a new workflow's draft goes by, kept with it. */
+  id?: string;
   /** The template a new workflow started from, kept with its draft. */
   template?: string | null;
   /** What the edits were made on; memoize it, or every render writes the draft again. */
@@ -66,11 +68,12 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
     flush: () => {
       if (!key || !latest?.enabled || !latest.ir) return false;
       if (signedOut()) return false;
-      const { ir, name, template, base } = latest;
+      const { ir, name, id, template, base } = latest;
       refused = !saveDraft(userId, key, {
         ir,
         name,
         savedAt: new Date().toISOString(),
+        ...(id ? { id } : {}),
         ...(template ? { template } : {}),
         ...(base ? { base } : {}),
       });
@@ -78,7 +81,7 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       return !refused;
     },
     adopt: ({ key: from, ...draft }) => {
-      if (key && saveDraft(userId, key, draft)) dropDraft(userId, from);
+      if (key && saveDraft(userId, key, draft) && from !== key) dropDraft(userId, from);
     },
     drop: (saved) => {
       if (!key) return;

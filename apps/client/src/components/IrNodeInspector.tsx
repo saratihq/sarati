@@ -14,7 +14,7 @@ import type { Variable } from "@/api/variables";
 import { catalogEntryFor } from "./NodeCatalogPanel";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
-import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
+import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel, LIST_FIELD_KINDS } from "@/lib/constants";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
@@ -112,13 +112,6 @@ const EMPTY_SAMPLES: Record<string, unknown> = {};
 const runSamplesFetchedAt = new Map<string, number>();
 
 // Catalog kinds carrying an enum; static ones inline their options, dynamic ones load live.
-const DROPDOWN_KINDS = new Set([
-  "DROPDOWN",
-  "STATIC_DROPDOWN",
-  "MULTI_SELECT_DROPDOWN",
-  "STATIC_MULTI_SELECT_DROPDOWN",
-  "DYNAMIC",
-]);
 const MULTI_KINDS = new Set(["MULTI_SELECT_DROPDOWN", "STATIC_MULTI_SELECT_DROPDOWN"]);
 // Multi-line prop kinds, in both catalog dialects: the SDK's LONG_TEXT and the control nodes' longText.
 const LONG_TEXT_KINDS = new Set(["LONG_TEXT", "LONGTEXT"]);
@@ -3049,7 +3042,7 @@ function AppTriggerConfig({
                 multiple={isMulti}
                 onChange={(v) => setParam(key, v)}
               />
-            ) : DROPDOWN_KINDS.has(t) ? (
+            ) : LIST_FIELD_KINDS.has(t) ? (
               <DynamicOptionsField
                 nodeType={entry.type}
                 prop={key}
@@ -4801,7 +4794,7 @@ export default function IrNodeInspector({
     const kind = (spec?.type ?? "").toUpperCase();
     const value = params[key];
     if (Array.isArray(spec?.options) && spec.options.length > 0) return "select";
-    if (DROPDOWN_KINDS.has(kind) && node.node_type) return "dropdown";
+    if (LIST_FIELD_KINDS.has(kind) && node.node_type) return "dropdown";
     // Before the value's own type: a JSON field holding `4` or `true` is still a JSON field.
     const structured = kind === "ARRAY" || kind === "JSON" || kind === "OBJECT";
     if (structured || touchedKeys.get(key) === "json") return "json";

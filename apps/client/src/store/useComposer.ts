@@ -72,7 +72,7 @@ interface ComposerStore {
   /** An accept-chip tap: drive the EXISTING save/publish flows, tell the session the outcome. */
   acceptOffer: (choice: OfferChoice, workflowId?: string) => Promise<void>;
   /** Reattach to a stored session after a refresh — replays the thread, rejoins a live turn. */
-  attach: (workflowId?: string) => Promise<void>;
+  attach: (workflowId?: string, draftId?: string) => Promise<void>;
   /** Clear this conversation: durable thread + live session + local state. */
   clearThread: (workflowId?: string) => Promise<void>;
   answer: (questionId: string, answer: string) => Promise<void>;
@@ -87,6 +87,8 @@ let nextEntryId = 1;
 let controller: AbortController | null = null;
 /** The workflow the conversation is scoped to — lets canvas surfaces send without a prop chain. */
 let activeWorkflowId: string | undefined;
+/** The chat of the unsaved workflow on screen, by its draft; undefined for one from an earlier release, and once there is a workflow. */
+let activeDraftId: string | undefined;
 /** Re-key the live session onto a just-created workflow id, so the conversation follows it to the editor. */
 export function adoptSessionForWorkflow(workflowId: string): void {
   const sid = useComposer.getState().sessionId;
@@ -201,7 +203,7 @@ async function bindWaitingTriggers(waiting: Array<[string, ConnectionNeed]>, pro
 }
 
 function storageKey(workflowId?: string): string {
-  return `composer.session.${workflowId ?? "new"}`;
+  return `composer.session.${workflowId ?? activeDraftId ?? "new"}`;
 }
 
 function storedSession(workflowId?: string): string | null {
@@ -226,6 +228,11 @@ function forgetSession(workflowId?: string): void {
   } catch {
     // ignore
   }
+}
+
+/** Deletes the conversation about an unsaved workflow, as its draft was; best effort, since the draft is gone either way. */
+export async function deleteDraftChat(draftId: string | undefined): Promise<void> {
+  await agent.composerClear({ scratch: true, draftId }).catch(() => undefined);
 }
 
 const clone = (doc: Record<string, unknown>): Record<string, unknown> =>
@@ -494,7 +501,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
 
     await networkSettled(mine.signal);
     if (mine.signal.aborted) return false;
-    const where = { sessionId: get().sessionId, workflowId, scratch: !workflowId, lastEventSeq: turn.lastSeq };
+    const where = { sessionId: get().sessionId, workflowId, scratch: !workflowId, draftId: activeDraftId, lastEventSeq: turn.lastSeq };
     const again = await readThrough(agent.composerAttach(where, mine.signal), turn);
     if (again === "ended") return false;
     if (again === "stopped" || again === "dead") return fail(STOPPED_EARLY);
@@ -541,6 +548,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
                 message: trimmed,
                 sessionId: get().sessionId,
                 workflowId,
+                draftId: workflowId ? undefined : activeDraftId,
                 ir: canvas,
                 branch: useWorkflow.getState().editBranch,
               },
@@ -605,8 +613,9 @@ export const useComposer = create<ComposerStore>((set, get) => {
       }
     },
 
-    attach: async (workflowId?: string) => {
-      activeWorkflowId = workflowId ?? activeWorkflowId;
+    attach: async (workflowId?: string, draftId?: string) => {
+      activeWorkflowId = workflowId;
+      activeDraftId = workflowId ? undefined : draftId;
       if (get().streaming) return;
       // The stored id is only a fast path — without one the server resolves the thread by identity.
       const sessionId = storedSession(workflowId) ?? undefined;
@@ -617,7 +626,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
       if (sessionId) startTokenRefresh(sessionId);
       try {
         await follow(
-          agent.composerAttach({ sessionId, workflowId, scratch: !workflowId, lastEventSeq: 0 }, mine.signal),
+          agent.composerAttach({ sessionId, workflowId, scratch: !workflowId, draftId: activeDraftId, lastEventSeq: 0 }, mine.signal),
           { mine, workflowId, replaying: true, open: false, running: false },
         );
       } finally {
@@ -677,7 +686,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
 
     clearThread: async (workflowId?: string) => {
       try {
-        await agent.composerClear(workflowId ? { workflowId } : { scratch: true });
+        await agent.composerClear(workflowId ? { workflowId } : { scratch: true, draftId: activeDraftId });
       } catch {
         // Best effort — the local reset below always happens.
       }
@@ -779,6 +788,6 @@ export function pendingQuestionFor(
 function createdNote(createdLive: boolean | null, templateSlug: string | null): string {
   if (createdLive !== false && !templateSlug) return "Created it.";
   return templateSlug || actsAsOwner(useOrgs.getState()) !== false
-    ? "Saved it as a draft. It runs on its own once it's published."
+    ? "Saved it. It runs on its own once it's published."
     : "Saved it. It isn't on yet — an owner or admin of this organization turns it on.";
 }

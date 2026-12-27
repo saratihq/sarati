@@ -1,10 +1,10 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Rocket } from "lucide-react";
 import { useComposer } from "@/store/useComposer";
-import { UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
+import { blankWorkflow, UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
 import { adoptSessionForWorkflow } from "@/store/useComposer";
 import { Button } from "@/components/ui/button";
 import ComposerCanvas from "@/components/ComposerCanvas";
@@ -12,14 +12,14 @@ import InlineRename from "@/components/InlineRename";
 import MissingFields from "@/components/MissingFields";
 import { WarningsInHeader } from "@/components/StepWarnings";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
-import { ResumeDraftModal } from "@/components/ResumeDraftModal";
+import TemplateLines, { useTemplateLines } from "@/components/TemplateLines";
 import { leaveFocusTo } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
-import { timeAgo } from "@/lib/format";
+import { chatOfDraft, draftIdOf, loadDrafts } from "@/lib/drafts";
+import { newId } from "@/lib/newId";
 import { toast } from "@/lib/toast";
 import { useEditedVariables } from "@/lib/useEditedVariables";
 import { useWarningCheck } from "@/lib/useWarningCheck";
@@ -35,8 +35,7 @@ import { SaratiLoader } from "@/components/SaratiLogo";
 import { InlineError } from "@/components/ui/inline-error";
 
 /**
- * Composer-first new workflow: the conversation IS the builder. Shares the seeded scratch document and
- * scratch draft slot with /workflows/build; the composer's own save creates the workflow.
+ * Composer-first new workflow: the conversation IS the builder, and the composer's own save creates the workflow.
  *
  * This is also the ONLY route that creates a workflow, so an instance without the composer must still
  * land here — it drops the panel and leaves the canvas, which is already a full manual editor.
@@ -44,10 +43,26 @@ import { InlineError } from "@/components/ui/inline-error";
 export default function ComposeNewWorkflowPage() {
   return (
     <Suspense fallback={null}>
-      <ComposeNewWorkflow />
+      <NewWorkflowOfAddress />
     </Suspense>
   );
 }
+
+/** Every new workflow has an id, which its address keeps: Back and a reload find its draft and its chat again, and an address without one opens another workflow. */
+function NewWorkflowOfAddress() {
+  const params = useSearchParams();
+  const named = params.get("draft");
+  const [made, setMade] = useState(newId);
+  // The address took the one made here, so the next without one gets another.
+  if (named === made) setMade(newId());
+  const id = named ?? made;
+  return <ComposeNewWorkflow key={id} draftId={id} templateInAddress={params.get("template")} />;
+}
+
+const addressOf = (draftId: string, template: string | null) =>
+  `/workflows/compose?${new URLSearchParams({ ...(template ? { template } : {}), draft: draftId })}`;
+
+const BLANK = irContentKey(blankWorkflow());
 
 /** `mayPublish` is null until it is known. */
 function whatFirstSaveDoes(mayPublish: boolean | null): string {
@@ -61,7 +76,7 @@ function whatFirstSaveDoes(mayPublish: boolean | null): string {
 function headline(fromTemplate: string | null, untouchedExample: boolean, mayPublish: boolean | null): string {
   if (untouchedExample) return "Example · not saved";
   return fromTemplate
-    ? "From a template · Save keeps it as a draft until you publish it"
+    ? "From a template · not saved. Saving doesn't put it live."
     : `New workflow · ${whatFirstSaveDoes(mayPublish)}`;
 }
 
@@ -72,11 +87,13 @@ type TemplateLoad =
   | { state: "theirs"; workflowId: string }
   | { state: "ready"; ir: Record<string, unknown> };
 
-function ComposeNewWorkflow() {
+function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; templateInAddress: string | null }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  // Read once: dropping the parameter after the person picks their draft must not reload the template.
-  const [templateSlug, setTemplateSlug] = useState<string | null>(() => searchParams.get("template"));
+  const userId = useSessionUserId();
+  // The draft this address names, as it was when it opened.
+  const [kept] = useState(() => loadDrafts(userId, null).find((d) => draftIdOf(d) === draftId) ?? null);
+  // The template to open; its draft, once there is one, is opened in its place.
+  const [templateSlug, setTemplateSlug] = useState(kept ? null : templateInAddress);
   const isExample = templateSlug === EXAMPLE_SLUG;
   const [template, setTemplate] = useState<TemplateLoad>({ state: "loading" });
   const [savingExample, setSavingExample] = useState(false);
@@ -84,10 +101,8 @@ function ComposeNewWorkflow() {
   const templateHandBack = useRetryHandBack(template.state !== "failed" || template.missing, () => canvasArea.current);
   const startScratch = useWorkflow((s) => s.startScratch);
   const startFromTemplate = useWorkflow((s) => s.startFromTemplate);
-  const setStoreTemplate = useWorkflow((s) => s.setTemplateSlug);
   // What the canvas holds now: a template's draft saves as one, whatever the address says.
   const fromTemplate = useWorkflow((s) => s.templateSlug);
-  const resumeDraftIr = useWorkflow((s) => s.resumeDraftIr);
   const setWorkflowDocName = useWorkflow((s) => s.setWorkflowDocName);
   const reset = useWorkflow((s) => s.reset);
   const workflowJson = useWorkflow((s) => s.workflowJson);
@@ -97,26 +112,34 @@ function ComposeNewWorkflow() {
   const isLoading = useWorkflow((s) => s.isLoading);
   const error = useWorkflow((s) => s.error);
   const streaming = useComposer((s) => s.streaming);
-  const clearThread = useComposer((s) => s.clearThread);
+  const hasChat = useComposer((s) => s.thread.length > 0);
   const suggestedName = useComposer((s) => s.suggestedName);
-  const userId = useSessionUserId();
   useDocumentTitle("New workflow");
 
-  const [name, setName] = useState("");
+  const [name, setName] = useState(kept?.name ?? "");
   // A person's own rename is final: the composer may re-plan, but it never renames over them.
   const renamedByHand = useRef(false);
-  // Over the canvas it would hide the template that was picked.
-  const [panelOpen, setPanelOpen] = useState(() => templateSlug === null || !composerCovers());
+  // Over the canvas it would hide the template that was picked, or the steps you come back to.
+  const [panelOpen, setPanelOpen] = useState(() => (!templateSlug && !hasStepBeyondTrigger(kept?.ir ?? null)) || !composerCovers());
   // Assume present while the probe is out: this page opens with the panel expanded, and flashing it
   // shut on every normal install is worse than the brief opener on one that has no composer.
   const composer = useComposerAvailable();
   const composerHere = composer?.available !== false;
-  // A template, when there is one, seeds the canvas once its draft question is answered.
-  const openedWithTemplate = useRef(templateSlug !== null);
+  const openCanvas = useEffectEvent(() => {
+    if (kept) startFromTemplate(kept.ir, kept.template ?? null);
+    else if (!templateSlug) startScratch();
+  });
   useEffect(() => {
-    if (!openedWithTemplate.current) startScratch();
+    openCanvas();
     return () => reset();
-  }, [startScratch, reset]);
+  }, [reset]);
+  const address = addressOf(draftId, templateInAddress);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("draft") === draftId) return;
+    // On a page load, Next follows the address only once its own effects ran, after this one.
+    const settled = setTimeout(() => window.history.replaceState(null, "", address));
+    return () => clearTimeout(settled);
+  }, [draftId, address]);
   const seeded = workflowJson !== null;
 
   const loadTemplate = useCallback(async () => {
@@ -142,7 +165,7 @@ function ComposeNewWorkflow() {
 
   // The composer names the plan it just described, so a save never files it as "Untitled workflow"; a template has its own name.
   const takePlanName = useEffectEvent((planName: string) => {
-    if (!renamedByHand.current && !createdId && !templateSlug) setName(planName.trim());
+    if (!renamedByHand.current && !createdId && !templateSlug && !fromTemplate) setName(planName.trim());
   });
   useEffect(() => {
     if (suggestedName) takePlanName(suggestedName);
@@ -170,54 +193,38 @@ function ComposeNewWorkflow() {
   // Once the agent's save created the workflow, Save MUST disarm — clicking again would duplicate it.
   const canCreate = !isLoading && !streaming && hasSteps && missing.length === 0 && !createdId;
 
-  // `undefined` until looked up; /workflows/build shares this per-user scratch slot, so autosave must never clobber it.
-  const [resumeDraft, setResumeDraft] = useState<StoredDraft | null | undefined>(undefined);
-  const [olderDrafts, setOlderDrafts] = useState(0);
   const templateIr = templateSlug && template.state === "ready" ? template.ir : null;
-  // A template seeds the canvas once nothing stored is left to ask about.
   useEffect(() => {
-    const canvas = useWorkflow.getState();
-    if (!templateSlug || !templateIr || resumeDraft !== null || canvas.templateSlug || canvas.workflowJson) return;
+    if (!templateIr || useWorkflow.getState().workflowJson) return;
     // Unlike a template's draft, the example saves as any new workflow does.
     startFromTemplate(templateIr, templateSlug === EXAMPLE_SLUG ? null : templateSlug);
-  }, [templateSlug, templateIr, resumeDraft, startFromTemplate]);
+  }, [templateSlug, templateIr, startFromTemplate]);
 
-  // A stored draft is never written over before the person answers "Resume your draft?"; an untouched template is not a draft.
-  const edited = templateIr ? irContentKey(workflowJson) !== irContentKey(templateIr) : hasSteps;
-  const untouchedExample = isExample && templateIr !== null && !edited && docName === templateIr.name;
+  // An untouched template is no draft, nor is an empty canvas nobody has talked about.
+  const edited = seeded && irContentKey(workflowJson) !== (templateIr ? irContentKey(templateIr) : BLANK);
+  const untouchedExample = isExample && templateIr !== null && !edited;
   // Once the workflow exists, what was edited since it was sent is a draft of that workflow.
-  const keepsDraft = (createdId ? dirty : edited) && resumeDraft === null;
+  const keepsDraft = createdId ? dirty : kept !== null || edited || hasChat;
   const draft = useDraftAutosave({
     userId,
     workflowId: createdId,
     ir: workflowJson,
     name,
     enabled: keepsDraft,
+    id: createdId ? undefined : draftId,
     template: fromTemplate,
   });
+  const goOnFrom = useEffectEvent(() => {
+    if (kept) draft.adopt(kept);
+  });
+  useEffect(() => goOnFrom(), []);
 
-  const decided = useRef(false);
-  const templateSlugAtOpen = useRef(templateSlug);
-  useEffect(() => {
-    if (decided.current || !userId) return;
-    decided.current = true;
-    Promise.resolve().then(() => {
-      // Looking at the example replaces nothing: a stored draft stays where it is.
-      if (templateSlugAtOpen.current === EXAMPLE_SLUG) return setResumeDraft(null);
-      const drafts = loadDrafts(userId, null);
-      // The person's own draft of this very template is theirs to continue, not a question.
-      const ofTemplate = drafts.find((d) => d.template && d.template === templateSlugAtOpen.current);
-      if (ofTemplate?.template) {
-        startFromTemplate(ofTemplate.ir, ofTemplate.template);
-        setName(ofTemplate.name);
-        draft.adopt(ofTemplate);
-        setResumeDraft(null);
-        return;
-      }
-      setResumeDraft(drafts[0] ?? null);
-      setOlderDrafts(drafts.length - 1);
-    });
-  }, [userId, startFromTemplate, draft]);
+  const untouched = seeded && !templateSlug && !keepsDraft && !createdId;
+  const templates = useTemplateLines(untouched);
+  const instead = useMemo(
+    () => (untouched && templates.length > 0 ? <TemplateLines templates={templates} /> : undefined),
+    [untouched, templates],
+  );
 
   // Follow a composer-driven save to the editor, where it reattaches. A manual Save navigates itself,
   // so the ref keeps this effect from racing it.
@@ -242,8 +249,7 @@ function ComposeNewWorkflow() {
   }, []);
 
   const handleBack = () => {
-    // One being saved, or saved since, is found among the workflows, not under New workflow.
-    if (keepsDraft && draft.flush()) toast.success("Draft saved", createdId || isLoading ? undefined : "New workflow brings it back.");
+    if (keepsDraft && draft.flush()) toast.success("Draft saved");
     router.push("/");
   };
 
@@ -286,7 +292,7 @@ function ComposeNewWorkflow() {
 
   const canvasBody = (
     <>
-      {seeded && <PreviewPanel ref={canvas} scratch bare />}
+      {seeded && <PreviewPanel ref={canvas} scratch bare belowTrigger={instead} />}
       {!seeded && templateSlug && (template.state === "loading" || theirExample) && (
         <div className="flex-1 flex flex-col items-center justify-center gap-3">
           <SaratiLoader size={44} />
@@ -307,9 +313,8 @@ function ComposeNewWorkflow() {
             className="self-start"
             onClick={() => {
               setTemplateSlug(null);
-              window.history.replaceState(null, "", "/workflows/compose");
+              window.history.replaceState(null, "", addressOf(draftId, null));
               startScratch();
-              if (isExample) setResumeDraft(loadDrafts(userId, null)[0] ?? null);
             }}
           >
             Start blank instead
@@ -376,91 +381,36 @@ function ComposeNewWorkflow() {
             pending={isLoading || savingExample}
           >
             <Rocket size={13} />
-            {saveLabel(isLoading || savingExample, fromTemplate)}
+            {isLoading || savingExample ? "Saving…" : "Save"}
           </Button>
         </div>
       </header>
       {isExample ? (
-        // No composer beside the example: its one chat for a new workflow is about the person's own.
+        // No composer beside the example, which is there to be looked at and saved as it is.
         <main ref={canvasArea} className="flex-1 min-h-0 min-w-0 px-2 pt-4 pb-2 flex flex-col">
           {canvasBody}
         </main>
       ) : (
-        <ComposerCanvas here={composerHere} open={panelOpen} onOpenChange={setPanelOpen} canvasRef={canvasArea}>
+        <ComposerCanvas
+          here={composerHere}
+          open={panelOpen}
+          onOpenChange={setPanelOpen}
+          draftId={chatOfDraft(draftId)}
+          aboveField={instead}
+          canvasRef={canvasArea}
+        >
           {canvasBody}
         </ComposerCanvas>
-      )}
-
-      {resumeDraft && !templateSlug && (
-        <ResumeDraftModal
-          title="Resume your draft?"
-          message={[unsavedWorkflow(resumeDraft), "Start fresh deletes it.", olderDraftsWait(olderDrafts)].join(" ").trim()}
-          onContinue={() => {
-            resumeDraftIr(resumeDraft.ir);
-            draft.adopt(resumeDraft);
-            setStoreTemplate(resumeDraft.template ?? null);
-            setName(resumeDraft.name);
-            setResumeDraft(null);
-          }}
-          onStartFresh={() => {
-            // A fresh start clears both layers of unsaved work: the canvas draft and the durable composer conversation.
-            dropDraft(userId, resumeDraft.key);
-            void clearThread(undefined);
-            startScratch();
-            setName("");
-            setResumeDraft(null);
-          }}
-        />
-      )}
-      {resumeDraft && templateSlug && template.state === "ready" && (
-        <ResumeDraftModal
-          title="Keep your draft?"
-          message={`${unsavedWorkflow(resumeDraft)} Using the template deletes it.`}
-          continueLabel="Keep your draft"
-          startFreshLabel="Use the template"
-          onContinue={() => {
-            setTemplateSlug(null);
-            window.history.replaceState(null, "", "/workflows/compose");
-            startScratch();
-            resumeDraftIr(resumeDraft.ir);
-            draft.adopt(resumeDraft);
-            setStoreTemplate(resumeDraft.template ?? null);
-            setName(resumeDraft.name);
-            setResumeDraft(null);
-          }}
-          onStartFresh={() => {
-            dropDraft(userId, resumeDraft.key);
-            void clearThread(undefined);
-            setResumeDraft(null);
-          }}
-        />
       )}
     </div>
   );
 }
 
 // A workflow saved from a template opens its editor with the setup steps still to do.
-function unsavedWorkflow(draft: StoredDraft): string {
-  const name = draft.name || (typeof draft.ir.name === "string" && draft.ir.name) || UNTITLED_WORKFLOW;
-  return `You have an unsaved workflow: “${name}”, last changed ${timeAgo(draft.savedAt)}.`;
-}
-
-function olderDraftsWait(count: number): string {
-  if (count < 1) return "";
-  return count === 1
-    ? "Another, older one is offered once this one is saved or deleted."
-    : `${count} older ones are offered once this one is saved or deleted.`;
-}
-
 function editorUrl(workflowId: string, templateSlug: string | null): string {
   return templateSlug
     ? `/workflows/${workflowId}/edit?setup=${encodeURIComponent(templateSlug)}`
     : `/workflows/${workflowId}/edit`;
-}
-
-function saveLabel(saving: boolean, fromTemplate: string | null): string {
-  if (saving) return "Saving…";
-  return fromTemplate ? "Save draft" : "Save";
 }
 
 function templateLoadFailure(e: unknown): TemplateLoad {

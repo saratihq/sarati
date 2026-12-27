@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import {
   ReactFlow,
@@ -21,7 +21,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import WorkflowNodeComponent from "./WorkflowNode";
-import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordances";
+import { AddStepEdge, AppendGhostNode, BelowTriggerNode, EmptyStateNode } from "./AddStepAffordances";
 import { failureSettingsOf, getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
 import { addedStepView, FRAME, isNarrowScreen, openingView, type Placed } from "@/lib/addedStepView";
 import { NODE_WIDTH, type ErrorOutput } from "./WorkflowNode";
@@ -33,10 +33,11 @@ const nodeTypes = {
   workflowNode: WorkflowNodeComponent,
   addStepGhost: AppendGhostNode,
   addStepEmpty: EmptyStateNode,
+  belowTrigger: BelowTriggerNode,
 };
 
-// The "+" cards are drawn as nodes but are no part of the workflow.
-const isAffordance = (node: Node) => node.type === "addStepGhost" || node.type === "addStepEmpty";
+// Drawn as nodes, but no part of the workflow.
+const isAffordance = (node: Node) => ["addStepGhost", "addStepEmpty", "belowTrigger"].includes(node.type ?? "");
 
 // What a screen reader says a focused step's keys do, in place of React Flow's "select a node".
 const STEP_KEYS = {
@@ -52,6 +53,9 @@ const CHANGED_STEP_KEYS = {
 function isToolEligibleTarget(nodeType: string): boolean {
   return nodeType !== "orchestr:agent" && getNodeCategory(nodeType) === "action";
 }
+
+// From the top of the trigger's card, which is 56 px high.
+const BELOW_TRIGGER = 84;
 
 const edgeTypes = {
   addStep: AddStepEdge,
@@ -88,6 +92,8 @@ interface FlowCanvasProps {
   onInsertBetween?: (source: string, target: string) => void;
   /** Trailing "+" off a leaf, or the empty-state card when the name is null. */
   onAppendAfter?: (nodeName: string | null) => void;
+  /** What stands below the only step of the canvas; memoize it. */
+  belowTrigger?: ReactNode;
   /** Clicking empty canvas — used to close the inspector. */
   onCanvasClick?: () => void;
   /** Pre-parsed diff mode — unified nodes/edges with ghosts. */
@@ -382,6 +388,7 @@ function FlowCanvasInner({
   selectNonce,
   onInsertBetween,
   onAppendAfter,
+  belowTrigger,
   onCanvasClick,
   preparsedNodes,
   preparsedEdges,
@@ -530,6 +537,19 @@ function FlowCanvasInner({
   const handleAddFirst = useCallback(() => onAppendAfter?.(null), [onAppendAfter]);
 
   const withAffordances = useMemo(() => {
+    if (belowTrigger && parsed.nodes.length === 1) {
+      const { x, y } = parsed.nodes[0]!.position;
+      const lines: Node = {
+        id: "__below_trigger__",
+        type: "belowTrigger",
+        position: { x, y: y + BELOW_TRIGGER },
+        draggable: false,
+        selectable: false,
+        focusable: false,
+        data: { content: belowTrigger },
+      };
+      return { nodes: [...parsed.nodes, lines], edges: parsed.edges };
+    }
     if (!showAddAffordances) return parsed;
 
     // Empty graph: a single centered "add the first step" card, no edges.
@@ -575,7 +595,7 @@ function FlowCanvasInner({
     }
 
     return { nodes: [...parsed.nodes, ...ghosts], edges };
-  }, [parsed, showAddAffordances, handleInsert, handleAppend, handleAddFirst]);
+  }, [parsed, belowTrigger, showAddAffordances, handleInsert, handleAppend, handleAddFirst]);
 
   const allEdges = withAffordances.edges;
 
@@ -906,7 +926,7 @@ function FlowCanvasInner({
       // Skip synthetic canvas nodes — the "+" affordances aren't part of the
       // workflow graph.
       const names = deleted
-        .filter((n) => n.type !== "addStepGhost" && n.type !== "addStepEmpty")
+        .filter((n) => !isAffordance(n))
         .map((n) => n.id);
       if (names.length > 0) onDeleteNodes?.(names);
     },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { CircleDashed, Play, X } from "lucide-react";
 import * as api from "@/api/client";
@@ -9,9 +9,13 @@ import { useWorkflow } from "@/store/useWorkflow";
 import { runPinsFor, useStepSamples } from "@/store/useStepSamples";
 import { Button } from "@/components/ui/button";
 import RunWaitingNote, { waitingLabel } from "@/components/RunWaitingNote";
+import { newId } from "@/lib/newId";
 import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { useMissingRequired } from "@/lib/workflow-validation";
+import { firstRunOf, hasRunForReal, templateOf } from "@/lib/firstRun";
+import type { TemplateDetail } from "@/api/templates";
+import FirstRunWindow from "@/components/FirstRunWindow";
 
 const RUN_POLL_MS = 3000;
 const RUN_POLL_CAP_MS = 5 * 60_000;
@@ -63,6 +67,7 @@ export default function EditorRunButton({
 }) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowId = useWorkflow((s) => s.workflowId);
+  const noteRealRun = useWorkflow((s) => s.noteRealRun);
   const workspace = useWorkspace();
 
   // Same per-node gate as Save: a draft missing a required field would run for real and fail obscurely.
@@ -114,9 +119,58 @@ export default function EditorRunButton({
     return () => clearInterval(interval);
   }, [active, settle]);
 
-  const run = async (dry: boolean) => {
+  const templateSlug = useWorkflow((s) => s.templateSlug);
+  // The first real Run of a template's workflow says what it does before it does it.
+  const [asking, setAsking] = useState<TemplateDetail | null>(null);
+  const [looking, setLooking] = useState<"dry" | "real" | null>(null);
+  const blocked = active !== null || looking !== null || !workflowJson || missing.length > 0;
+  const runButton = useRef<HTMLButtonElement>(null);
+  const firstRun = useMemo(() => firstRunOf(asking, workflowJson), [asking, workflowJson]);
+  useEffect(() => {
+    if (templateSlug) void templateOf(templateSlug).catch(() => undefined);
+  }, [templateSlug]);
+
+  const onPage = useRef(false);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+
+  const press = async (dry: boolean) => {
+    if (blocked) return;
+    setAsking(null);
+    // Pressed again, Run closes its window.
+    if (asking && !dry) return;
+    if (!templateSlug) return run(dry);
+    setLooking(dry ? "dry" : "real");
+    try {
+      const template = await templateOf(templateSlug);
+      const plan = firstRunOf(template, useWorkflow.getState().workflowJson);
+      const tells = !dry && plan !== null && (plan.does.length > 0 || plan.addedSteps);
+      const asks = tells && !useWorkflow.getState().ranForReal && !(workflowId && (await hasRunForReal(workflowId)));
+      if (!onPage.current || useWorkflow.getState().workflowId !== workflowId) return;
+      if (!asks) return void run(dry, plan?.start);
+      setOpen(false);
+      setAsking(template);
+    } catch {
+      setOpen(true);
+      setView({ status: "refused", dry, error: "Couldn't look up what this workflow starts with. Check your connection, then try again." });
+    } finally {
+      setLooking(null);
+    }
+  };
+  const cancel = () => {
+    setAsking(null);
+    runButton.current?.focus();
+  };
+
+  const run = async (dry: boolean, start?: Record<string, unknown>) => {
+    const { workflowJson } = useWorkflow.getState();
     if (!workflowJson || activeRun.current || missing.length > 0) return;
-    const runId = crypto.randomUUID();
+    if (!dry) noteRealRun();
+    const runId = newId();
     activeRun.current = runId;
     setActive({ id: runId, dry });
     setOpen(true);
@@ -128,7 +182,7 @@ export default function EditorRunButton({
     const pinMap = samples.scopeKey === scopeKey ? runPinsFor(samples) : {};
     const pins = Object.keys(pinMap).length > 0 ? pinMap : undefined;
     try {
-      const res = await api.runWorkflowIr(workflowJson, undefined, {
+      const res = await api.runWorkflowIr(workflowJson, start, {
         workflowId: workflowId ?? undefined,
         runId,
         pins,
@@ -140,7 +194,6 @@ export default function EditorRunButton({
     }
   };
 
-  const blocked = active !== null || !workflowJson || missing.length > 0;
   const missingTitle =
     missing.length > 0
       ? `Fill ${missing.length} required field${missing.length !== 1 ? "s" : ""} before running`
@@ -162,38 +215,46 @@ export default function EditorRunButton({
       <Button
         variant="secondary"
         size="sm"
-        onClick={() => run(true)}
+        onClick={() => void press(true)}
         disabled={blocked}
-        focusableWhenDisabled={active !== null}
-        pending={active?.dry === true}
+        focusableWhenDisabled={active !== null || looking !== null}
+        pending={active?.dry === true || looking === "dry"}
         title={missingTitle ?? DRY_RUN_EXPLAINED}
       >
         <CircleDashed size={12} />
         {active?.dry ? "Dry run…" : "Dry run"}
       </Button>
       <Button
+        ref={runButton}
         variant="secondary"
         size="sm"
-        onClick={() => run(false)}
+        className={firstRun ? "bg-[var(--orchestr-accent-tint-strong)]" : undefined}
+        aria-expanded={firstRun ? true : undefined}
+        onClick={() => void press(false)}
         disabled={blocked}
-        focusableWhenDisabled={active !== null}
-        pending={active?.dry === false}
+        focusableWhenDisabled={active !== null || looking !== null}
+        pending={active?.dry === false || looking === "real"}
         title={missingTitle}
       >
         <Play size={12} />
         {active && !active.dry ? "Running…" : "Run"}
       </Button>
 
+      {firstRun && (
+        <Popover besidePanel={besidePanel}>
+          <FirstRunWindow
+            firstRun={firstRun}
+            blocked={blocked}
+            onCancel={cancel}
+            onRun={() => {
+              cancel();
+              void run(false, firstRun.start);
+            }}
+          />
+        </Popover>
+      )}
       {open && view && meta && (
-        <div
-          className={`absolute right-0 top-full mt-2 w-[340px] max-w-[80vw] rounded-xl p-3 z-30 shadow-xl ${
-            besidePanel ? "lg:right-[308px] lg:max-w-[calc(100%-308px)]" : ""
-          }`}
-          style={{
-            background: "var(--orchestr-surface-card)",
-            border: "1px solid var(--orchestr-line)",
-          }}
-        >
+        <Popover besidePanel={besidePanel}>
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: meta.color }}>
               <span
@@ -286,8 +347,22 @@ export default function EditorRunButton({
               </Link>
             </p>
           )}
-        </div>
+        </Popover>
       )}
+    </div>
+  );
+}
+
+/** What hangs from the run buttons, beside the panel at the canvas's edge where there is one. */
+function Popover({ besidePanel, children }: { besidePanel: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={`absolute right-0 top-full mt-2 w-[340px] max-w-[80vw] rounded-xl p-3 z-30 shadow-xl ${
+        besidePanel ? "lg:right-[308px] lg:max-w-[calc(100%-308px)]" : ""
+      }`}
+      style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
+    >
+      {children}
     </div>
   );
 }

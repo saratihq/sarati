@@ -27,6 +27,30 @@ import type {
 /** The unnamed workflow's name — the ONE place it is spelled, so "was it renamed?" has one answer. */
 export const UNTITLED_WORKFLOW = "Untitled workflow";
 
+/** The workflows a real Run of was started in this tab, one before its first save included. */
+const ranHere = new Set<string>();
+
+/** The document a new workflow starts from: a trigger, and nothing after it. */
+export const blankWorkflow = (): Record<string, unknown> => ({
+  version: "1",
+  name: UNTITLED_WORKFLOW,
+  description: "",
+  nodes: [
+    {
+      id: "trigger",
+      name: "Trigger",
+      node_type: "orchestr:trigger",
+      type_version: 1,
+      parameters: {},
+      position: { x: 60, y: 300 },
+      metadata: {},
+    },
+  ],
+  edges: [],
+  settings: { timezone: null, error_workflow: null, execution_timeout: null },
+  metadata: { engine: "orchestr" },
+});
+
 export type View = "dashboard" | "pipeline";
 
 export type Step =
@@ -113,6 +137,9 @@ interface WorkflowState {
   lastGeneratedJson: Record<string, unknown> | null;
   /** The template the new workflow started from; its Save makes a draft, whoever saves it. */
   templateSlug: string | null;
+  /** Whether a real Run of the workflow on the canvas is known to have started. */
+  ranForReal: boolean;
+  noteRealRun: () => void;
 
   // Dashboard state
   workflows: WorkflowSummary[];
@@ -154,8 +181,6 @@ interface WorkflowState {
   startScratch: () => void;
   /** Start a new workflow from a template's document, which is the undo floor. */
   startFromTemplate: (ir: Record<string, unknown>, slug: string | null) => void;
-  /** Mark the new workflow on the canvas as started from a template (a resumed draft of one), or as not. */
-  setTemplateSlug: (slug: string | null) => void;
   /** Add a catalog action / control node to the IR document, wired from the current leaf. */
   addIrNodeFromCatalog: (entry: import("@/api/client").NodeTypeEntry) => void;
   /** Patch an IR node's display name, parameters, and/or node_type (inspector). */
@@ -634,6 +659,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   workflowId: null,
   workflowUrl: null,
   workflowName: null,
+  ranForReal: false,
+  noteRealRun: () => {
+    const { workflowId } = get();
+    if (workflowId) ranHere.add(workflowId);
+    set({ ranForReal: true });
+  },
   createdLive: null,
   isLoading: false,
   error: null,
@@ -674,8 +705,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
 
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
-      const deployResult = await api.deployWorkflow(workflowJson, templateSlug ? { live: false } : {});
+      const deployResult = await api.deployWorkflow(workflowJson, templateSlug ? { live: false, template: templateSlug } : {});
       set({ highlightedWorkflowId: deployResult.workflow_id });
+      if (!left() && get().ranForReal) ranHere.add(deployResult.workflow_id);
       if (left()) {
         // The draft that leaving kept is this workflow now, unless it was edited since.
         own?.drop(workflowJson);
@@ -695,9 +727,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       sayFlagged(workflowJson, deployResult, saidOfSaving(deployResult.workflow_id, "main"), !left());
       if (deployResult.is_live === false) {
         toast.success(
-          templateSlug ? "Saved as a draft" : "Saved on Sarati",
+          templateSlug ? "Saved, not live yet" : "Saved on Sarati",
           templateSlug
-            ? `"${deployResult.name}" is saved and off — set it up, then publish it`
+            ? `Set "${deployResult.name}" up, then publish it`
             : `"${deployResult.name}" v1 is saved on main — ${whoTurnsItOn(owner)}`,
         );
         return { left: left() };
@@ -757,6 +789,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       dirty: false,
       lastGeneratedJson: null,
       templateSlug: null,
+      ranForReal: false,
       history: emptyHistory(),
     });
   },
@@ -789,28 +822,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
 
   startScratch: () => {
     get().reset();
-    const trigger = {
-      id: "trigger",
-      name: "Trigger",
-      node_type: "orchestr:trigger",
-      type_version: 1,
-      parameters: {},
-      position: { x: 60, y: 300 },
-      metadata: {},
-    };
-    const doc: Record<string, unknown> = {
-      version: "1",
-      name: UNTITLED_WORKFLOW,
-      description: "",
-      nodes: [trigger],
-      edges: [],
-      settings: {
-        timezone: null,
-        error_workflow: null,
-        execution_timeout: null,
-      },
-      metadata: { engine: "orchestr" },
-    };
+    const doc = blankWorkflow();
     set({
       workflowJson: doc,
       workflowIr: doc,
@@ -824,8 +836,6 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     // The seeded doc is the undo floor — the first authored edit reverts to it.
     primeHistoryBaseline(doc);
   },
-
-  setTemplateSlug: (slug) => set({ templateSlug: slug }),
 
   startFromTemplate: (ir, slug) => {
     get().reset();
@@ -1365,6 +1375,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
         editIsExample: detail.source === "example",
+        templateSlug: detail.template_slug ?? null,
+        ranForReal: ranHere.has(workflowId),
         editOrgId: detail.org_id ?? null,
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
         baseVersionId: newest?.id ?? null,

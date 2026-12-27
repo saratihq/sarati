@@ -16,6 +16,8 @@ export interface WorkflowDraft {
   ir: Record<string, unknown>;
   name: string;
   savedAt: string;
+  /** What names a new workflow's draft in its address, and its chat with the composer. */
+  id?: string;
   /** The template a new workflow's draft started from, so resuming it still saves a draft. */
   template?: string;
   /** Resuming on it makes a version saved since a merge, instead of something the draft undoes. */
@@ -26,6 +28,12 @@ export interface WorkflowDraft {
 export interface StoredDraft extends WorkflowDraft {
   key: string;
 }
+
+/** The name a new workflow's draft goes by; one from an earlier release has only its key's. */
+export const draftIdOf = (draft: StoredDraft): string => draft.id ?? (/:~([^:]+):/.exec(draft.key)?.[1] || "scratch");
+
+/** The chat of the new workflow that draft names; undefined for a draft from an earlier release, which had one chat for all. */
+export const chatOfDraft = (draftId: string): string | undefined => (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(draftId) ? draftId : undefined);
 
 const isDocument = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
@@ -90,6 +98,7 @@ function parseDraft(key: string, raw: string | null): StoredDraft | null {
       ir: d.ir,
       name: typeof d.name === "string" ? d.name : "",
       savedAt: d.savedAt,
+      ...(typeof d.id === "string" && d.id ? { id: d.id } : {}),
       ...(typeof d.template === "string" && d.template ? { template: d.template } : {}),
       ...(isDocument(d.base) && typeof d.base.versionId === "string" && isDocument(d.base.ir) ? { base: d.base } : {}),
     };

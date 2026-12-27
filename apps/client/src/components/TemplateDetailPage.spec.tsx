@@ -41,6 +41,8 @@ const detail = (over: Partial<TemplateDetail> = {}): TemplateDetail => ({
   available: true,
   blocked_by: [],
   node_types: ["orchestr:schedule", "claude.generate_text", "slack.send_channel_message"],
+  line: null,
+  first_run: null,
   workflow: { nodes: [{ id: "post", name: "Post to Slack", node_type: "slack.send_channel_message" }] },
   setup: [{ node_id: "post", field: "channel", note: "The channel to post in.", blocks_save: true }],
   how_to_change: ["Edit the prompt."],

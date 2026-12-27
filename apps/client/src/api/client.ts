@@ -1353,6 +1353,8 @@ export interface WorkflowDetailResponse {
   org_id?: string | null;
   /** How it came to be; `example` for the one saving the example makes. */
   source?: string;
+  /** The template it was first saved from; null for any other. */
+  template_slug?: string | null;
   active: boolean;
   nodes: Record<string, unknown>[];
   edges: Record<string, unknown>[];
@@ -1398,11 +1400,15 @@ export interface ConfigurationResponse {
 /** Create a workflow; `live: false` saves v1 as a draft whoever saves it. */
 export async function deployWorkflow(
   workflow_json: Record<string, unknown>,
-  opts: { live?: boolean } = {},
+  opts: { live?: boolean; template?: string } = {},
 ): Promise<DeployResult> {
   return request("/deploy", {
     method: "POST",
-    body: JSON.stringify({ workflow_json, ...(opts.live === false ? { live: false } : {}) }),
+    body: JSON.stringify({
+      workflow_json,
+      ...(opts.live === false ? { live: false } : {}),
+      ...(opts.template ? { template_slug: opts.template } : {}),
+    }),
   });
 }
 

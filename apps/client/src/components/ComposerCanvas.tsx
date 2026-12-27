@@ -13,7 +13,9 @@ export default function ComposerCanvas({
   open,
   onOpenChange,
   workflowId,
+  draftId,
   saveBlocked,
+  aboveField,
   canvasRef,
   children,
 }: {
@@ -22,7 +24,11 @@ export default function ComposerCanvas({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workflowId?: string;
+  /** Without a `workflowId`: the unsaved workflow's chat. */
+  draftId?: string;
   saveBlocked?: string | null;
+  /** What the canvas offers while the composer is over it, above its field. */
+  aboveField?: ReactNode;
   canvasRef?: Ref<HTMLElement>;
   children: ReactNode;
 }) {
@@ -65,7 +71,13 @@ export default function ComposerCanvas({
           >
             <ComposerPanelHeader onClose={close} />
             <div className="flex-1 min-h-0 flex flex-col">
-              <ComposerBar panel workflowId={workflowId} saveBlocked={saveBlocked} />
+              <ComposerBar
+                panel
+                workflowId={workflowId}
+                draftId={draftId}
+                saveBlocked={saveBlocked}
+                aboveField={covers ? aboveField : undefined}
+              />
             </div>
           </div>
         </div>
