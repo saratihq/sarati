@@ -798,10 +798,11 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
         ),
         refused_key: nina(id, { note: said }),
       });
-      const theirs = await read(other, run);
+      const listed = await read(other, `/api/runs?workflow_id=${wf}`);
+      const theirs = await read(other, `/api/runs/${encodeURIComponent(listed.runs[0].run_id as string)}`);
       expect(theirs.steps.at(-1)).toMatchObject({ error: mine.steps.at(-1).error, refused_key: null });
-      const lists = [await read(other, `/api/runs?workflow_id=${wf}`), await read(owner, '/api/runs')];
-      for (const told of [theirs, ...lists]) expect(JSON.stringify(told)).not.toMatch(NOBODY_ELSE);
+      for (const told of [theirs, listed, await read(owner, '/api/runs')])
+        expect(JSON.stringify(told)).not.toMatch(NOBODY_ELSE);
 
       await replace(id, newKey(person(1, 'nina'))).expect(200);
       expect((await read(owner, run)).steps.at(-1).refused_key).toEqual(

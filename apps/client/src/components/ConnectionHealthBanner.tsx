@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { AlertTriangle } from "lucide-react";
 import * as api from "@/api/client";
-import type { Connection } from "@/api/client";
+import type { Connection, RefusedKey, StepAccount } from "@/api/client";
 import { isAppTriggerNode } from "@/lib/constants";
 import { appDisplayName } from "@/lib/connections";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 
 type Nodes = Record<string, unknown>[];
 
@@ -27,8 +28,7 @@ async function chosenBroken(nodes: Nodes): Promise<Connection[]> {
 }
 
 // A step the run-as rule finds no active account for runs as your only one once that works again; `?app=` matches as the rule does.
-async function onlyAccountBroken(nodes: Nodes): Promise<Connection[]> {
-  const { steps } = await api.runAsAccounts({ nodes });
+async function onlyAccountBroken(steps: StepAccount[]): Promise<Connection[]> {
   const unserved = steps.filter((s) => s.state === "none");
   const apps = [...new Set(unserved.map((s) => s.app))];
   const broken = await Promise.all(
@@ -42,26 +42,41 @@ async function onlyAccountBroken(nodes: Nodes): Promise<Connection[]> {
 }
 
 /** Warns when a step would run as a connection that isn't active — one it chose, or its only one, as the run-as rule answers. */
-export default function ConnectionHealthBanner({ nodes }: { nodes: Nodes | null }) {
-  const [found, setFound] = useState<{ nodes: Nodes; broken: Connection[] } | null>(null);
+export default function ConnectionHealthBanner({ nodes, onKeyReplaced }: { nodes: Nodes | null; onKeyReplaced?: () => void }) {
+  const [found, setFound] = useState<{ nodes: Nodes; broken: Connection[]; refused: RefusedKey[] } | null>(null);
   useEffect(() => {
     if (!nodes) return;
     let cancelled = false;
-    const quiet = (): Connection[] => [];
-    void Promise.all([chosenBroken(nodes).catch(quiet), onlyAccountBroken(nodes).catch(quiet)]).then((halves) => {
+    const quiet = (): never[] => [];
+    const load = async () => {
+      const steps = await api.runAsAccounts({ nodes }).then((answer) => answer.steps, quiet);
+      const halves = await Promise.all([chosenBroken(nodes).catch(quiet), onlyAccountBroken(steps).catch(quiet)]);
       if (cancelled) return;
-      const byId = new Map(halves.flat().map((c) => [c.id, c]));
-      setFound({ nodes, broken: [...byId.values()] });
-    });
+      const refused = new Map(steps.flatMap((s) => s.refused_key ?? []).map((key) => [key.connection_id, key]));
+      const broken = new Map(halves.flat().map((c) => [c.id, c]));
+      setFound({ nodes, broken: [...broken.values()].filter((c) => !refused.has(c.id)), refused: [...refused.values()] });
+    };
+    void load();
     return () => {
       cancelled = true;
     };
   }, [nodes]);
 
   // An answer for another document never shows over this one.
-  const broken = found && found.nodes === nodes ? found.broken : [];
-  if (broken.length === 0) return null;
+  if (!found || found.nodes !== nodes) return null;
+  return (
+    <>
+      {found.refused.map((key) => (
+        <Warning key={key.connection_id}>
+          <RefusedKeyNotice refused={key} onReplaced={onKeyReplaced} />
+        </Warning>
+      ))}
+      {found.broken.length > 0 && <Broken connections={found.broken} />}
+    </>
+  );
+}
 
+function Broken({ connections: broken }: { connections: Connection[] }) {
   const names = [...new Set(broken.map((c) => c.display_name || appDisplayName(c.provider)))];
   const text =
     names.length === 1
@@ -72,6 +87,18 @@ export default function ConnectionHealthBanner({ nodes }: { nodes: Nodes | null 
     .filter((r): r is string => typeof r === "string" && r.length > 0);
 
   return (
+    <Warning title={reasons.join("\n")}>
+      {text} —{" "}
+      <Link href="/integrations" className="underline" style={{ color: "var(--orchestr-ink)" }}>
+        fix {names.length === 1 ? "it" : "them"} in Integrations
+      </Link>
+      .
+    </Warning>
+  );
+}
+
+function Warning({ title, children }: { title?: string; children: ReactNode }) {
+  return (
     <div
       role="status"
       data-testid="connection-health-banner"
@@ -79,13 +106,9 @@ export default function ConnectionHealthBanner({ nodes }: { nodes: Nodes | null 
       style={{ background: "var(--orchestr-warning-tint)", border: "1px solid var(--orchestr-warning)" }}
     >
       <AlertTriangle size={13} className="shrink-0" style={{ color: "var(--orchestr-warning)" }} />
-      <span className="text-xs" style={{ color: "var(--orchestr-ink)" }} title={reasons.join("\n")}>
-        {text} —{" "}
-        <Link href="/integrations" className="underline" style={{ color: "var(--orchestr-ink)" }}>
-          fix {names.length === 1 ? "it" : "them"} in Integrations
-        </Link>
-        .
-      </span>
+      <div className="min-w-0 text-xs" style={{ color: "var(--orchestr-ink)" }} title={title}>
+        {children}
+      </div>
     </div>
   );
 }

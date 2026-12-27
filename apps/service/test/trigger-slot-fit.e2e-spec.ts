@@ -237,7 +237,8 @@ const PUT_RIGHT = (act: string): string =>
   `An owner or admin of the workspace ${act} under Integrations → Environments.`;
 // What an account that stopped working reads as: one signed in to is connected again; a pasted key was refused or can't be read, and its owner replaces it.
 type Stopped = 'ended' | 'refused' | 'unreadable';
-const stoppedAs = (appSlug: string): Stopped => (appSlug === TRIGGERS.composio.app ? 'ended' : 'refused');
+const ONE_CLICK: string[] = [TRIGGERS.composio.app, 'gmail'];
+const stoppedAs = (appSlug: string): Stopped => (ONE_CLICK.includes(appSlug) ? 'ended' : 'refused');
 const STOPPED = (env: string, appSlug: string, how = stoppedAs(appSlug)): string =>
   ({
     ended: `The ${appNamed(appSlug)} account for ${env} no longer works`,
@@ -3250,7 +3251,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         await eventually(async () =>
           expect(await activation(wf, production)).toMatchObject({
             held: true,
-            last_error: HELD('production', 'webhook'),
+            last_error: HELD('production', 'webhook', false, 'ended'),
           }),
         );
         const calledUp = standUps();

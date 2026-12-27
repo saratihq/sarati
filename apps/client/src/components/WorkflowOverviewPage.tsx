@@ -221,7 +221,7 @@ export default function WorkflowOverviewPage() {
       </div>
 
       {/* Heads-up when a step references a broken/expired connection, before a run fails on it. */}
-      <ConnectionHealthBanner nodes={docNodes} />
+      <ConnectionHealthBanner nodes={docNodes} onKeyReplaced={() => setRetries((n) => n + 1)} />
 
       {/* Two columns: activity feed | environments rail — min widths keep the rail from crushing. */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(340px,62fr)_minmax(240px,38fr)] gap-6 items-start">

@@ -77,7 +77,7 @@ describe("RefusedKeyNotice", () => {
     expect(screen.getByTestId("refused-key")).toHaveTextContent("staging: GitHub refused the key of ana@example.com. Replace keyHTTP 401: Bad credentials");
     await user.type(await screen.findByTestId("byo-token"), "made-up-key{Enter}");
     expect(api.replaceKey).toHaveBeenCalledExactlyOnceWith("c1", { credential: { value: "made-up-key" }, confirmed: undefined });
-    expect(await screen.findByTestId("byo-outcome")).toHaveTextContent("Key of ana@example.com replaced");
+    expect(await screen.findByTestId("byo-outcome")).toHaveTextContent("Key of “ana@example.com” replaced");
     expect(onReplaced).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Done" }));
