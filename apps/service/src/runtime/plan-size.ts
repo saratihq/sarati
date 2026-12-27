@@ -2,7 +2,15 @@ import { DomainError } from '../common/domain-error';
 import { type DagNode, type DagPlan, isScopeStart } from './dag-plan';
 import { childPlans } from './event-wait';
 import { sizeText } from './size-text';
-import { dataRefusal, jsonBytesExceed, PLAN_TOO_LARGE, storesWithin } from './stored-data';
+import {
+  DATA_TOO_DEEP,
+  dataRefusal,
+  jsonBytesExceed,
+  MAX_DATA_DEPTH,
+  NESTED_TOO_DEEPLY,
+  PLAN_TOO_LARGE,
+  storesWithin,
+} from './stored-data';
 
 /** The most steps a compiled plan may hold, an error path counted for each step that shares it. */
 export const MAX_PLAN_STEPS = 10_000;
@@ -10,17 +18,28 @@ export const MAX_PLAN_STEPS = 10_000;
 /** The most a compiled plan may take as a run stores it, counted alike. */
 export const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 
+// What each scope adds to how deep a stored plan goes, at the least: the plan, its list of steps and a step.
+const LEVELS_OF_A_SCOPE = 3;
+
 /** What a compiled plan may come to, an error path counted for each step that shares it. */
 export interface PlanMost {
   steps: number;
   /** As a run stores it. */
   bytes: number;
+  /** How many scopes stand inside one another, the workflow being the first and each loop's body one: absent for any number. */
+  scopes?: number;
 }
 
-const OF_A_RUN: PlanMost = { steps: MAX_PLAN_STEPS, bytes: MAX_PLAN_BYTES };
+const OF_A_RUN: PlanMost = {
+  steps: MAX_PLAN_STEPS,
+  bytes: MAX_PLAN_BYTES,
+  scopes: Math.floor(MAX_DATA_DEPTH / LEVELS_OF_A_SCOPE),
+};
 
 /** What the plan of a workflow another one calls may come to: it is stored nowhere whole, and one saved before there was a maximum still runs. */
 export const OF_A_CALLED_RUN: PlanMost = { steps: 50_000, bytes: 20 * 1024 * 1024 };
+
+const LEVELS = `${MAX_DATA_DEPTH} levels`;
 
 const stepsText = (most: PlanMost): string => `${most.steps.toLocaleString('en-US')} steps`;
 
@@ -28,9 +47,11 @@ const stepsText = (most: PlanMost): string => `${most.steps.toLocaleString('en-U
 export class PlanTooLarge extends DomainError {
   constructor(readonly most: string) {
     super(
-      `This workflow is too large to run: its steps and the error paths they share come to more than ${most}. Let fewer steps share a long error path, or split the workflow.`,
+      most === LEVELS
+        ? NESTED_TOO_DEEPLY
+        : `This workflow is too large to run: its steps and the error paths they share come to more than ${most}. Let fewer steps share a long error path, or split the workflow.`,
       400,
-      { code: PLAN_TOO_LARGE },
+      { code: most === LEVELS ? DATA_TOO_DEEP : PLAN_TOO_LARGE },
     );
   }
 }
@@ -42,6 +63,7 @@ const WIRE_BYTES = 14;
 export class PlanRoom {
   private steps = 0;
   private wires = 0;
+  private scopes = 1;
 
   constructor(private readonly most: PlanMost = OF_A_RUN) {}
 
@@ -52,7 +74,16 @@ export class PlanRoom {
       throw new PlanTooLarge(sizeText(this.most.bytes));
   }
 
+  /** Builds a scope that stands inside the one being built. */
+  inside<T>(build: () => T): T {
+    this.scopes++;
+    const built = build();
+    this.scopes--;
+    return built;
+  }
+
   take(steps: number, wires: number): void {
+    if (steps > 0 && this.scopes > (this.most.scopes ?? Infinity)) throw new PlanTooLarge(LEVELS);
     this.assertHolds(steps, wires);
     this.steps += steps;
     this.wires += wires;
