@@ -61,8 +61,8 @@ docker compose exec sarati sarati-check-backup --ask
 ```
 
 Paste the passphrase from your password manager. Sarati restores the newest copy into a database of its own
-with it, and says what it found. Nothing in your Sarati changes. With `docker run`, it is
-`docker exec -it sarati sarati-check-backup --ask`.
+with it, and says what it found. Nothing in your Sarati changes. The question waits five minutes. With
+`docker run`, it is `docker exec -it sarati sarati-check-backup --ask`.
 
 ## What is copied, and for how long
 
@@ -83,7 +83,8 @@ You get one when the first copy is done, when three tries in one night have fail
 again. You also get one when a setting is missing, a copy can't be restored, a night is unusually small, old
 copies can't be deleted, the maximum is passed, or another Sarati's copies are in the bucket. Those that
 report a problem come again every week until it is over. If the disk is full, so that the backup can't note
-down what it did, no copy is made and the email comes every night.
+down what it did, no copy is made and the email comes every night. If a check hangs for more than three
+hours, no copy can be made either, and the email comes every day until you restart Sarati.
 
 An email can't tell you that the whole server is gone. For that, have a monitoring service ask
 `https://<your-sarati>/api/health/backup` once a day:

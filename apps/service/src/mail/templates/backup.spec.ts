@@ -1,4 +1,12 @@
-import { backupMail, failingReport, firstResultReport, settingsReport, sizeOf, smallReport } from './backup';
+import {
+  backupMail,
+  failingReport,
+  firstResultReport,
+  lockedOutReport,
+  settingsReport,
+  sizeOf,
+  smallReport,
+} from './backup';
 
 const NIGHT = new Date('2027-01-10T03:00:00Z');
 const text = (...args: Parameters<typeof backupMail>): string => backupMail(...args).text;
@@ -21,6 +29,12 @@ describe('emails about the backups', () => {
       'SARATI_BACKUP_KEY is missing.',
       'No backup is made until that is fixed. There is no copy yet.',
     ]);
+  });
+
+  it('say what to do about a check that never ended', () => {
+    expect(lockedOutReport(NIGHT).paragraphs[1]).toBe(
+      'Restart Sarati, which ends it. The newest copy is from Sunday 10 January, 03:00 UTC. Anything newer is lost if the server is.',
+    );
   });
 
   it('name the date from which small copies count as normal', () => {

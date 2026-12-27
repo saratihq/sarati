@@ -2,9 +2,12 @@
  * Read one line. On a terminal the input is not echoed, so the password never lands in scrollback;
  * piped input (`docker compose exec -T`) is read plainly, because there is nothing to hide from.
  */
-export function promptHidden(prompt: string): Promise<string> {
+export function promptHidden(
+  prompt: string,
+  output: NodeJS.WritableStream = process.stdout,
+): Promise<string> {
   const input = process.stdin;
-  process.stdout.write(prompt);
+  output.write(prompt);
   if (!input.isTTY) return readLine(input);
 
   input.setRawMode(true);
@@ -18,7 +21,7 @@ export function promptHidden(prompt: string): Promise<string> {
           input.setRawMode(false);
           input.pause();
           input.removeListener('data', onData);
-          process.stdout.write('\n');
+          output.write('\n');
           resolve(value);
           return;
         }

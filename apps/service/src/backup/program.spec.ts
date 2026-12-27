@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { endPrograms, firstError, lastWords, runProgram } from './program';
+import { endPrograms, firstError, lastWords, runProgram, startProgram } from './program';
 
 const env = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
 const sh = (script: string, ...args: string[]): [string, string[]] => ['sh', ['-c', script, 'sh', ...args]];
@@ -59,6 +59,20 @@ describe('runProgram', () => {
     endPrograms();
     expect(await run).toMatchObject({ code: null });
     await until(() => !alive(pid));
+  });
+
+  it('notes down the numbers of what is running, for whoever has to end it once this one is gone', async () => {
+    const file = join(dir, 'programs');
+    process.env.BACKUP_PROGRAMS = file;
+    try {
+      const { child, ended } = startProgram('sleep', ['600'], env);
+      expect(await readFile(file, 'utf8')).toBe(`${child.pid}\n`);
+      endPrograms();
+      await ended;
+      expect(await readFile(file, 'utf8')).toBe('');
+    } finally {
+      delete process.env.BACKUP_PROGRAMS;
+    }
   });
 
   it('ends what a program left behind when it was killed', async () => {

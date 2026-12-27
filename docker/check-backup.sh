@@ -188,6 +188,13 @@ grep -q 'This passphrase does not open the backup' /tmp/checked.txt || fail "a w
 [ -z "$(docker exec backup-one sh -c 'ls -d /tmp/sarati-trial-* 2>/dev/null')" ] || fail 'a trial restore left its database behind'
 echo 'ok: sarati-check-backup opens it, with the right passphrase only'
 
+# A prompt nobody answers, as when the window it is in was closed. It stays open through the nights that follow.
+mkfifo /tmp/nobody
+exec 8<> /tmp/nobody
+asked=$(cut -d. -f1 /proc/uptime)
+{ docker exec -i backup-one sarati-check-backup --ask < /tmp/nobody > /tmp/unanswered.txt 2>&1 || true; cut -d. -f1 /proc/uptime > /tmp/gave-up; } &
+unanswered=$!
+
 # ---------------------------------------------------------------- a row that can't be loaded
 
 # In front of restic: the account's row loses the tab before its address, so loading it fails with the address in Postgres' own words.
@@ -315,6 +322,15 @@ told 'Your Sarati backups work again' 'the first good night after the failure'
 healthy 200 'after the first good night'
 echo 'ok: a failing check makes no night, three tries are all, and the emails go out, come again and end'
 
+# ---------------------------------------------------------------- the prompt nobody answered
+
+wait "$unanswered"
+exec 8>&-
+grep -q 'No passphrase came within 5 minutes, so nothing was checked' /tmp/unanswered.txt || fail "an open prompt: $(cat /tmp/unanswered.txt)"
+lasted=$(($(cat /tmp/gave-up) - asked))
+if [ "$lasted" -lt 295 ] || [ "$lasted" -gt 330 ]; then fail "an open prompt ended after $lasted s"; fi
+echo "ok: nights were made beside an open prompt, which ended by itself after $lasted s"
+
 # ---------------------------------------------------------------- an upload cut off in the middle, with 300 MB of data
 
 sql "CREATE TABLE ballast AS SELECT md5(random()::text) || md5(random()::text) AS stuff FROM generate_series(1, 3100000)"
@@ -385,6 +401,14 @@ said 'A backup was under way and was ended' 'a start beside a backup'
 said 'try 1 .* failed: the database connection was ended: Sarati started' 'a backup ended by a start'
 nothing_runs 'after a start beside a backup'
 echo "ok: a crashed service is back after $back s beside a backup whose upload is held ($alone s without one), and that try ends within $i s more"
+held=$(docker logs backup-doubles 2>&1 | grep -c holding)
+move_clock '+1 hour'
+begin_turn
+wait_until_held "$held"
+docker exec backup-one pkill -KILL -f backup.cli.js
+wait_for_rest "$was"
+nothing_runs "after the backup's own program was killed"
+echo "ok: what the backup's own program had running ends with it, even when it is killed"
 storage_mode ''
 move_clock '+1 hour'
 turn

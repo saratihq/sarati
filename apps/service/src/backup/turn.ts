@@ -8,6 +8,7 @@ import {
   allClearReport,
   failingReport,
   firstResultReport,
+  lockedOutReport,
   settingsReport,
   stateReport,
   trialReport,
@@ -74,6 +75,15 @@ export async function takeTurn(env: Env, log: Log, now = new Date()): Promise<nu
       await senderOf({ ...newState(), email }, env, log)(stateReport(`${err.message}.`), null);
     return HOUR_S;
   }
+}
+
+/** Say that a check or another backup has kept this one from starting for hours. Whoever holds the lock may be writing the state, so it is only read. */
+export async function tellLockedOut(env: Env, log: Log): Promise<void> {
+  const state = await loadState().catch(newState);
+  const report = lockedOutReport(lastGoodOf(state));
+  log(report.paragraphs[0]!);
+  const email = parseRecipient(env.SARATI_BACKUP_EMAIL ?? '') ?? state.email;
+  await senderOf({ ...newState(), email }, env, log)(report, null);
 }
 
 async function turnOf(env: Env, log: Log, now: Date): Promise<number> {

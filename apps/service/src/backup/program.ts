@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 
 import { cutText } from '../common/whole-json';
@@ -9,6 +10,12 @@ const KEPT_STDERR = 4_000;
 const MAX_REASON = 300;
 
 const running = new Set<number>();
+
+// docker/all-in-one/backup.sh ends what this file still names once node is gone, however it went.
+function noteRunning(): void {
+  const file = process.env.BACKUP_PROGRAMS;
+  if (file) writeFileSync(file, [...running].map((pid) => `${pid}\n`).join(''));
+}
 
 /** How a program ended: its exit code, null after a signal, and what it wrote to stderr, without the middle of much; before that, what came in on descriptor 3. */
 export interface Ended {
@@ -66,7 +73,10 @@ export function startProgram(
     signalGroup(pid, 'SIGTERM');
     kill = setTimeout(() => signalGroup(pid, 'SIGKILL'), KILL_AFTER_MS);
   };
-  if (pid !== undefined) running.add(pid);
+  if (pid !== undefined) {
+    running.add(pid);
+    noteRunning();
+  }
   if (limit?.aborted) stop();
   limit?.addEventListener('abort', stop, { once: true });
 
@@ -80,6 +90,7 @@ export function startProgram(
     clearTimeout(kill);
     limit?.removeEventListener('abort', stop);
     if (pid !== undefined) running.delete(pid);
+    noteRunning();
   });
   return { child, ended };
 }
