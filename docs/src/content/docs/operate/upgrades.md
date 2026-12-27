@@ -437,6 +437,13 @@ Right after it:
 
 ### v0.2.46
 
+#### A website can read that its form was taken
+
+This is about you if a page on a website sends to a webhook. From v0.2.45 on, a script on any page can read that Sarati
+took the call, and the ids of the runs it started, so your form can say thank you only when that is true. Until now the
+browser kept every answer from it. It still keeps refusals from it, and a page could always send. There is nothing to
+do. [A whole form to copy](/build/triggers/#a-form-on-your-website).
+
 #### Variables have a screen
 
 Under **Integrations**, below the environments, owners and admins now add, change and delete the workspace's
