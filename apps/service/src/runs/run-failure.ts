@@ -17,10 +17,10 @@ export interface RunFailureDetails {
 /** What a step reads that was under way when its run was ended for being unsafe to resume: it did not fail itself. */
 export const NOT_RESUMED_STEP_ERROR = "Stopped when the service did — the run can't be resumed safely";
 
-/** What a step reads that its run's end stopped: it did not fail itself. */
+/** What a step reads that a cancel or an unsafe restart stopped: it did not fail itself. A step its run's limit cut off is not among them. */
 export const STOPPED_WITH_ITS_RUN: readonly unknown[] = [NOT_RESUMED_STEP_ERROR, CANCELLED_STEP_ERROR];
 
-/** The node whose failure ended the run — a tolerated (continue-on-fail) error is not it, nor a step its run's end stopped. */
+/** The node whose failure ended the run — a tolerated (continue-on-fail) error is not it, nor a step in {@link STOPPED_WITH_ITS_RUN}; at a limit it is where the run stood. */
 export function failedNodeIdOf(steps: ReadonlyArray<Record<string, unknown>>): string | null {
   const failed = steps.find(
     (s) => s.status === 'error' && s.continued !== true && !STOPPED_WITH_ITS_RUN.includes(s.error),
