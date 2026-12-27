@@ -72,7 +72,7 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.43 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
+- **To v0.2.44 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
   environment: on the version that is live, **Promote**, then **Remove from production**. The dashboard's **Off** filter
   lists them. An earlier version doesn't know the switch and starts them again. Once you come back they are off as
   before.
