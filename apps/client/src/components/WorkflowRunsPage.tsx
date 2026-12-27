@@ -18,6 +18,7 @@ import * as api from "@/api/client";
 import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
 import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
+import { isActive } from "@/lib/runSoFar";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { mayEditWorkflows, useOrgs, useWorkspace } from "@/store/useOrgs";
@@ -54,10 +55,6 @@ function statusMeta(status: string, dry = false) {
   if (status === "completed") return { label: "Dry run", color: "var(--orchestr-ink-muted)" };
   if (status === "error") return { label: "Dry run failed", color: meta.color };
   return meta;
-}
-
-function isActive(status: string): boolean {
-  return status === "running" || status === "waiting";
 }
 
 function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {

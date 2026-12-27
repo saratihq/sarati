@@ -2339,6 +2339,8 @@ export interface RunStepInfo {
   /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
+  /** Whether a test run replayed its pinned output instead of carrying it out. */
+  pinned?: boolean;
   /** Whether the run went on after its error. */
   continued?: boolean;
   started_at?: string | null;

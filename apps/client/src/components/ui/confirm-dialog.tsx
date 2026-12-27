@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { rememberOpener, RING } from "@/lib/focusReturn";
 import { useDialogKeys } from "@/lib/useDialogKeys";
@@ -32,6 +32,8 @@ interface ConfirmDialogProps {
   children?: ReactNode;
   /** Names what it shows at length, like a diff: the dialog widens, and `children` scroll between its heading and buttons as a region of that name the keyboard reaches. */
   wide?: string;
+  /** Its contents change while it is open: it grows upwards once it can be confirmed, so its buttons stay where they are. */
+  growsUp?: boolean;
   /** Where focus goes on close, when the control that opened it is gone. Defaults to the element focused at open, else the section it is in. */
   returnFocusTo?: () => HTMLElement | null | undefined;
   /** Require the user to type this exact string to enable the confirm CTA (destructive ops). */
@@ -79,6 +81,7 @@ function ConfirmDialogBody({
   consequence,
   children,
   wide,
+  growsUp = false,
   returnFocusTo,
   nameEcho,
   echoMatches = (typed) => typed === nameEcho,
@@ -130,6 +133,12 @@ function ConfirmDialogBody({
     if (confirmBlocked && (focused === confirmRef.current || focused === document.body)) dialogRef.current?.focus();
     if (!confirmBlocked && !keepsOffConfirm && focused === dialogRef.current) confirmRef.current?.focus(RING);
   }, [confirmBlocked, keepsOffConfirm]);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (growsUp && !confirmBlocked && dialog) dialog.style.translate = `0 calc((${dialog.offsetHeight}px - 100%) / 2)`;
+  }, [growsUp, confirmBlocked]);
+
   const confirm = () => {
     if (!confirmBlocked && !busy) onConfirm(echo);
   };

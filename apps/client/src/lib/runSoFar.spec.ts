@@ -31,13 +31,33 @@ describe("what a run has done so far", () => {
       step("Ask Tom", "running", { waiting: { kind: "decided", until: null } }),
       step("Wait 3 days", "waiting", { waiting: { kind: "timer", until: null } }),
     ];
-    expect(runSoFar({ steps })).toEqual({ done: [], underWay: [], closing: ["Ask Maya", "Ask Tom"], calling: [] });
+    expect(runSoFar({ steps })).toMatchObject({ done: [], underWay: [], closing: ["Ask Maya", "Ask Tom"], calling: [] });
   });
 
-  it("names the workflows it is calling, and none that has ended", () => {
-    const call = (workflow_name: string | null, status: string) => ({ run_id: "r", step_key: "s", workflow_id: "w", workflow_name, status });
-    const calls = [call("Clean up", "running"), call(null, "waiting"), call("Look up", "completed")];
-    expect(runSoFar({ steps: [], calls }).calling).toEqual(["Clean up", "another workflow"]);
+  it("counts no step a test run replayed as done, and tells one that failed without ending the run from one that ended it", () => {
+    const steps = [step("Get guests", "completed", { pinned: true }), step("Tell Slack", "error", { continued: true }), step("Add row", "error")];
+    expect(runSoFar({ steps })).toMatchObject({ done: [], failed: ["Tell Slack"], replayed: true });
+    expect(runSoFar({ steps: [step("Get guests", "completed", { pinned: false })] })).toMatchObject({ done: ["Get guests"], failed: [], replayed: false });
+  });
+
+  it("names the workflows it is calling and none that has ended, each in place of the step that calls it, though not of an agent", () => {
+    const call = (step_key: string, workflow_name: string | null, status: string) => ({ run_id: "r", step_key, workflow_id: "w", workflow_name, status });
+    const steps = [
+      step("Call clean up", "running", { step_key: "each#0/clean" }),
+      step("Call clean up", "running", { step_key: "each#1/clean" }),
+      step("Write emails", "running", { step_key: "agent" }),
+      step("Call look up", "running", { step_key: "look" }),
+    ];
+    const calls = [
+      call("each#0/clean", "Clean up", "running"),
+      call("each#1/clean", null, "waiting"),
+      call("agent#2:tool:c1", "Find address", "running"),
+      call("look", "Look up", "completed"),
+    ];
+    expect(runSoFar({ steps, calls })).toMatchObject({
+      underWay: ["Write emails", "Call look up"],
+      calling: ["Clean up", "another workflow", "Find address"],
+    });
   });
 
   it("cuts a long list, but never to say that one more is left", () => {

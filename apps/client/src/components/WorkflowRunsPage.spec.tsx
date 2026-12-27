@@ -290,6 +290,118 @@ describe("WorkflowRunsPage", () => {
       expect(screen.getByRole("button", { name: /^Cancel the run started/ })).toHaveFocus();
     });
 
+    const asked = async (detail: Partial<api.RunDetail>) => {
+      getRun.mockResolvedValue({ ...run({ status: "running" }), steps: [], ...detail });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      const dialog = screen.getByRole("dialog", { name: "Cancel this run?" });
+      await waitFor(() => expect(dialog).not.toHaveTextContent("Looking up"));
+      return { user, dialog };
+    };
+    const underWay = (step_key: string, name: string): api.RunStepInfo => ({ step_key, node_id: step_key, name, status: "running" });
+
+    it.each<[string, Partial<api.RunDetail>, string]>([
+      [
+        "what a step under way has already done stays done",
+        { steps: [underWay("agent", "Write emails")] },
+        "No step has finished yet.Under way: “Write emails”. What it has already done stays done.",
+      ],
+      [
+        "the same of several",
+        { steps: [underWay("a", "Write emails"), underWay("b", "Add row")] },
+        "No step has finished yet.Under way: “Write emails”, “Add row”. What they have already done stays done.",
+      ],
+      [
+        "what a workflow it calls has done stays done, and the step that calls it isn't under way beside it",
+        {
+          steps: [steps[0]!, underWay("call", "Run the clean up")],
+          calls: [{ run_id: "c", step_key: "call", workflow_id: "w", workflow_name: "Clean up", status: "running" }],
+        },
+        "Done, and stays doneSend inviteCancelled with it: the workflow “Clean up”. What it has already done stays done.",
+      ],
+      [
+        "that its only step so far failed",
+        { steps: [{ step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: true }] },
+        "Failed, and the run went on: “Tell Slack”.",
+      ],
+      [
+        "that a test run has only replayed",
+        { steps: [{ ...steps[0]!, pinned: true }] },
+        "It has only replayed pinned data so far.",
+      ],
+      [
+        "that a dry run has sent nothing, and no more",
+        { dry_run: true, steps: [steps[0]!, underWay("agent", "Write emails")] },
+        "It is a dry run, so it has sent nothing.",
+      ],
+    ])("says %s", async (_, detail, says) => {
+      const { dialog } = await asked(detail);
+      expect(dialog).toHaveTextContent(`and can't be carried on from there.${says}Keep it runningCancel run`, { normalizeWhitespace: true });
+    });
+
+    describe("while the question stands open", () => {
+      const LATER = 3000;
+      const answer = (detail: Partial<api.RunDetail>) => getRun.mockResolvedValue({ ...run({ status: "running" }), steps: [], ...detail });
+      const later = () => act(() => vi.advanceTimersByTimeAsync(LATER));
+      const openQuestion = async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+        render(<WorkflowRunsPage />);
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+        return { user, dialog: screen.getByRole("dialog", { name: "Cancel this run?" }) };
+      };
+      afterEach(() => vi.useRealTimers());
+
+      it("reads again what is done as the run goes on, leaves the focus alone, and keeps what it knew when a read fails", async () => {
+        answer({ steps: [underWay("a", "Send invite")] });
+        const { dialog } = await openQuestion();
+        await within(dialog).findByText("No step has finished yet.");
+        expect(within(dialog).getByRole("button", { name: "Keep it running" })).toHaveFocus();
+
+        answer({ steps: [steps[0]!, underWay("b", "Add row")] });
+        await later();
+        expect(within(dialog).getByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
+        expect(dialog).toHaveTextContent("Under way: “Add row”.");
+        expect(within(dialog).getByRole("button", { name: "Keep it running" })).toHaveFocus();
+
+        getRun.mockRejectedValue(new Error("down"));
+        await later();
+        expect(dialog).toHaveTextContent("Under way: “Add row”.");
+        answer({ steps: [steps[0]!, { ...steps[0]!, step_key: "b", name: "Add row" }] });
+        await later();
+        expect(within(dialog).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Send invite", "Add row"]);
+      });
+
+      it("says that the run has ended by itself, and asks no more, nor once it is closed", async () => {
+        answer({ steps: [underWay("a", "Send invite")] });
+        const { user, dialog } = await openQuestion();
+        await within(dialog).findByText("No step has finished yet.");
+        answer({ status: "completed", steps });
+        await later();
+        expect(dialog).toHaveTextContent("It has ended in the meantime.");
+        const reads = getRun.mock.calls.length;
+        await later();
+        expect(getRun).toHaveBeenCalledTimes(reads);
+
+        await user.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+        answer({ steps: [underWay("a", "Send invite")] });
+        await user.click(screen.getByRole("button", { name: /^Cancel the run started/ }));
+        await screen.findByText("No step has finished yet.");
+        await user.click(screen.getByRole("button", { name: "Keep it running" }));
+        const untilClosed = getRun.mock.calls.length;
+        await later();
+        expect(getRun).toHaveBeenCalledTimes(untilClosed);
+      });
+    });
+
+    it("cancels once when pressed twice", async () => {
+      cancelRun.mockReturnValue(new Promise(() => {}));
+      const { user, dialog } = await asked({ steps });
+      await user.dblClick(within(dialog).getByRole("button", { name: "Cancel run" }));
+      expect(cancelRun).toHaveBeenCalledTimes(1);
+    });
+
     it("cancels it by the id that finds a teammate's too, shows it so at once, and leaves focus on its line", async () => {
       const theirs = run({ run_id: "theirs", id: "u-ada:theirs", status: "running", triggered_by: { id: "u-ada", email: null, name: "Ada" } });
       listRuns.mockResolvedValue({ runs: [theirs] });

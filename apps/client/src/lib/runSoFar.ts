@@ -1,10 +1,19 @@
 import type { RunDetail, RunStepInfo } from "@/api/client";
 
+/** Whether a run or a step of one goes on or waits. */
+export function isActive(status: string): boolean {
+  return status === "running" || status === "waiting";
+}
+
 /** What a run that is still going has done, in the words the question before a cancel uses. */
 export interface RunSoFar {
-  /** Each step that finished, once by name, with how often. */
+  /** Each step that finished, once by name, with how often; none a test run replayed. */
   done: string[];
-  /** Steps that had begun and may still finish. */
+  /** Steps that failed without ending the run. */
+  failed: string[];
+  /** Whether a step was replayed from its pinned output. */
+  replayed: boolean;
+  /** Steps that have begun, but for those that only wait for a workflow in `calling`. */
   underWay: string[];
   /** Waits for a decision, which close without one. */
   closing: string[];
@@ -21,14 +30,18 @@ function named(steps: RunStepInfo[]): string[] {
   return [...times].map(([name, n]) => (n > 1 ? `${name} (${n} times)` : name));
 }
 
-export function runSoFar({ steps, calls }: Pick<RunDetail, "steps" | "calls">): RunSoFar {
+export function runSoFar({ steps, calls = [] }: Pick<RunDetail, "steps" | "calls">): RunSoFar {
+  const open = calls.filter((call) => isActive(call.status));
+  // An AI Agent's call carries a longer key than its step, which has done things of its own.
+  const callers = new Set(open.map((call) => call.step_key));
+  const finished = steps.filter((s) => !s.withheld && (s.status === "completed" || s.status === "success"));
   return {
-    done: named(steps.filter((s) => !s.withheld && (s.status === "completed" || s.status === "success"))),
-    underWay: named(steps.filter((s) => s.status === "running" && !s.waiting)),
+    done: named(finished.filter((s) => !s.pinned)),
+    failed: named(steps.filter((s) => s.status === "error" && s.continued)),
+    replayed: finished.some((s) => s.pinned),
+    underWay: named(steps.filter((s) => s.status === "running" && !s.waiting && !callers.has(s.step_key))),
     closing: named(steps.filter((s) => s.waiting && s.waiting.kind !== "timer")),
-    calling: (calls ?? [])
-      .filter(({ status }) => status === "running" || status === "waiting")
-      .map((call) => call.workflow_name ?? "another workflow"),
+    calling: open.map((call) => call.workflow_name ?? "another workflow"),
   };
 }
 
