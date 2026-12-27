@@ -91,6 +91,18 @@ describe('an account a restore brought back is deleted again as the guide says (
     process.env.DATABASE_URL = ADMIN_URL;
   }, 60_000);
 
+  // First, while `member` is the only account there is.
+  it('the only account: refused until somebody else has one', async () => {
+    const refused = await tool(member);
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain('This is the only account on this instance');
+
+    await insertAccount(db, 'first-back', SECRET_KEY);
+    const asked = await tool(member, '');
+    expect(asked.out).toContain(`Type ${member.email} to delete this account`);
+    expect(asked.out).not.toContain('only account');
+  }, 60_000);
+
   it('a workspace somebody who joined later has today: the list names it, Enter deletes nothing, and with the new owner put in it stays', async () => {
     const owner = await insertAccount(db, 'alone', SECRET_KEY);
     const workspace = (await app.get(OrgManagementService).createOrg(owner.id, 'Passed on')).id;
