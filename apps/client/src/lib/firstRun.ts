@@ -57,15 +57,14 @@ export async function hasRunForReal(workflowId: string): Promise<boolean> {
   }
 }
 
-/** The tab a sheet's range names, "Leads" in "Leads!A2:C"; null for cells alone. */
-function tabOf(range: string): string | null {
-  const named = /^(?:'((?:[^']|'')+)'|([^'!]+))!/.exec(range);
-  if (named) return named[1]?.replaceAll("''", "'") ?? named[2]!;
-  return /^\$?[A-Z]{0,3}\$?\d*:|^\$?[A-Z]{1,3}\$?\d+$/i.test(range) ? null : range;
+/** What somebody put in a field themselves; null while it is empty or filled by an earlier step. */
+export function typedIn(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" && !value.includes("{{") ? value.trim() : null;
 }
 
-/** The name in a field somebody typed, a sheet's tab for a range; null while it is empty or filled by an earlier step. */
-export function typedName(value: unknown): string | null {
-  if (typeof value !== "string" || value.trim() === "" || value.includes("{{")) return null;
-  return tabOf(value.trim());
+/** The place a typed field names: the tab for a sheet's range, "Leads" in "Leads!A2:C"; null for cells alone. */
+export function placeIn(typed: string): string | null {
+  const named = /^(?:'((?:[^']|'')+)'|([^'!]+))!/.exec(typed);
+  if (named) return named[1]?.replaceAll("''", "'") ?? named[2]!;
+  return /^\$?[A-Z]{0,3}\$?\d*:|^\$?[A-Z]{1,3}\$?\d+$/i.test(typed) ? null : typed;
 }

@@ -20,6 +20,7 @@ vi.mock("@/api/templates", async (importOriginal) => ({
   ...(await importOriginal<typeof templatesApi>()),
   listTemplates: vi.fn(),
 }));
+vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listWorkflows: vi.fn(),

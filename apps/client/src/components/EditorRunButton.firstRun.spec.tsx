@@ -6,6 +6,7 @@ import * as templatesApi from "@/api/templates";
 import EditorRunButton from "@/components/EditorRunButton";
 import { useWorkflow } from "@/store/useWorkflow";
 
+vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   runWorkflowIr: vi.fn(),

@@ -7,7 +7,7 @@ import NodeIcon from "@/components/NodeIcon";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { Button } from "@/components/ui/button";
 import { LIST_FIELD_KINDS } from "@/lib/constants";
-import { typedName, type FirstRun } from "@/lib/firstRun";
+import { placeIn, typedIn, type FirstRun } from "@/lib/firstRun";
 import { useStepAccounts } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -23,10 +23,10 @@ function useStep(nodeId: string | undefined): StepNode | undefined {
 
 /** What `value` in a step's field is called: by the list that field offers its account, else as it was typed. */
 async function nameIn(nodeType: string, field: string, value: unknown, connectionId: string | null): Promise<string | null> {
-  const typed = typedName(value);
+  const typed = typedIn(value);
   if (typed === null) return null;
   const kind = (await catalogEntryFor(nodeType))?.parameters?.[field]?.type ?? "";
-  if (!LIST_FIELD_KINDS.has(kind.toUpperCase())) return typed;
+  if (!LIST_FIELD_KINDS.has(kind.toUpperCase())) return placeIn(typed);
   const { options } = await api.loadNodeTypeOptions(nodeType, { prop: field, ...(connectionId ? { connection_id: connectionId } : {}) });
   return options.find((option) => option.value === value)?.label ?? null;
 }

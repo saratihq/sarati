@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TemplateDetail, TemplateFirstRun } from "@/api/templates";
-import { firstRunOf, typedName } from "@/lib/firstRun";
+import { firstRunOf, placeIn, typedIn } from "@/lib/firstRun";
 
 const node = (id: string, node_type: string) => ({ id, node_type, parameters: {} });
 const form = node("form", "orchestr:webhook");
@@ -45,20 +45,26 @@ describe("firstRunOf", () => {
   });
 });
 
-describe("typedName", () => {
+describe("typedIn", () => {
+  it.each([
+    ["  #sales ", "#sales"],
+    ["C012", "C012"],
+    ["", null],
+    ["{{trigger.tab}}!A:C", null],
+    [undefined, null],
+    [["C012"], null],
+  ])("%j is %j", (value, typed) => expect(typedIn(value)).toBe(typed));
+});
+
+describe("placeIn", () => {
   it.each([
     ["Leads!A2:C", "Leads"],
     ["'Q1 leads'!A:C", "Q1 leads"],
     ["'Sara''s list'!A1", "Sara's list"],
     ["Leads", "Leads"],
-    ["  #sales ", "#sales"],
     ["A2:C", null],
     ["$A$2:$C", null],
     ["B7", null],
     ["2:9", null],
-    ["", null],
-    ["{{trigger.tab}}!A:C", null],
-    [undefined, null],
-    [["C012"], null],
-  ])("%j is %j", (value, name) => expect(typedName(value)).toBe(name));
+  ])("%j is %j", (typed, place) => expect(placeIn(typed)).toBe(place));
 });

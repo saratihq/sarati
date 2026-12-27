@@ -49,6 +49,7 @@ vi.mock("@/api/agent", async (importOriginal) => ({
   composerStream: vi.fn(),
   refreshSessionToken: vi.fn(),
 }));
+vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   deployWorkflow: vi.fn(),
