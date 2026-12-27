@@ -307,6 +307,20 @@ export class SessionStore implements OnApplicationShutdown {
     return undefined;
   }
 
+  /** The user's live session about `subject` while nobody has written in it. */
+  findUnwritten(
+    ownerSub: string,
+    subject: { workflowId: string | null; draftId: string | null },
+  ): ComposerSession | undefined {
+    for (const session of this.sessions.values()) {
+      if (session.threadId || session.busy || session.seq > 0 || !ownedBy(session, ownerSub)) continue;
+      if (session.workflowId !== subject.workflowId || session.draftId !== subject.draftId) continue;
+      session.lastUsedAt = Date.now();
+      return session;
+    }
+    return undefined;
+  }
+
   /** The SDK session ids live sessions may still resume. */
   liveSdkSessionIds(): Set<string> {
     const ids = new Set<string>();

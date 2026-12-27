@@ -354,7 +354,7 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
               }}
             />
           </div>
-          <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          <p className="text-[11px] m-0 leading-tight sm:truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {headline(fromTemplate, untouchedExample, mayPublish)}
           </p>
         </div>

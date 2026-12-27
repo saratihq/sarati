@@ -358,7 +358,7 @@ export default function EditorRunButton({
 function Popover({ besidePanel, children }: { besidePanel: boolean; children: ReactNode }) {
   return (
     <div
-      className={`absolute right-0 top-full mt-2 w-[340px] max-w-[80vw] rounded-xl p-3 z-30 shadow-xl ${
+      className={`absolute right-0 top-full mt-2 w-[340px] max-w-[calc(100vw-1rem)] rounded-xl p-3 z-30 shadow-xl ${
         besidePanel ? "lg:right-[308px] lg:max-w-[calc(100%-308px)]" : ""
       }`}
       style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}

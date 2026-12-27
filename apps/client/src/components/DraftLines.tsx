@@ -26,6 +26,7 @@ export default function DraftLines({
   const [all, setAll] = useState(false);
   const [asked, setAsked] = useState<StoredDraft | null>(null);
   const list = useRef<HTMLUListElement>(null);
+  const bin = useRef<HTMLButtonElement>(null);
   const shown = all ? drafts : drafts.slice(0, SHOWN);
   const more = drafts.length - shown.length;
 
@@ -49,7 +50,10 @@ export default function DraftLines({
               size="icon-sm"
               aria-label={`Delete the draft “${nameOf(draft)}”`}
               title="Delete this draft"
-              onClick={() => setAsked(draft)}
+              onClick={(e) => {
+                bin.current = e.currentTarget;
+                setAsked(draft);
+              }}
             >
               <Trash2 size={14} />
             </Button>
@@ -69,7 +73,7 @@ export default function DraftLines({
         message="It's only in this browser and can't be brought back."
         destructive
         confirmLabel="Delete"
-        returnFocusTo={() => list.current?.querySelector("a") ?? returnFocusTo()}
+        returnFocusTo={() => (bin.current?.isConnected ? bin.current : (list.current?.querySelector("a") ?? returnFocusTo()))}
         onConfirm={() => {
           if (asked) onRemove(asked);
           setAsked(null);

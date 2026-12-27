@@ -116,6 +116,7 @@ async function makeService(
 
 /** A scripted ThreadStore double — enabled, with every DB call observable. */
 function fakeThreads(thread: Partial<ThreadRecord> = {}): ThreadStore & {
+  find: jest.Mock;
   resolve: jest.Mock;
   append: jest.Mock;
   recordSdkSession: jest.Mock;
@@ -131,15 +132,22 @@ function fakeThreads(thread: Partial<ThreadRecord> = {}): ThreadStore & {
     lastSeq: 0,
     ...thread,
   };
+  // As the database has it: a row is there once somebody wrote.
+  let made = record.lastSeq > 0 || record.sdkSessionId !== null;
   return {
     enabled: true,
-    resolve: jest.fn().mockResolvedValue(record),
+    find: jest.fn(() => Promise.resolve(made ? record : null)),
+    resolve: jest.fn(() => {
+      made = true;
+      return Promise.resolve(record);
+    }),
     append: jest.fn(),
     recordSdkSession: jest.fn(),
     rekey: jest.fn().mockResolvedValue(true),
     loadEvents: jest.fn().mockResolvedValue([]),
     transcriptExists: jest.fn().mockReturnValue(false),
   } as unknown as ThreadStore & {
+    find: jest.Mock;
     resolve: jest.Mock;
     append: jest.Mock;
     recordSdkSession: jest.Mock;
@@ -149,6 +157,7 @@ function fakeThreads(thread: Partial<ThreadRecord> = {}): ThreadStore & {
   };
 }
 
+const sessionIdOf = (events: AttachEvent[]): string => (events[0]!.data as { session_id: string }).session_id;
 const never = new AbortController().signal;
 const NO_CALLER = { token: null };
 /** The caller `makeCtx`'s session runs its tool calls as. */
@@ -479,8 +488,6 @@ describe('ComposerService on any canvas', () => {
 
 describe('the canvas note: steps of the last draft that are not on the canvas now', () => {
   const promptOf = (query: jest.Mock): string => (query.mock.calls.at(-1)![0] as { prompt: string }).prompt;
-  const sessionIdOf = (events: AttachEvent[]): string =>
-    (events[0]!.data as { session_id: string }).session_id;
   const node = (id: string, name: string, nodeType: string): Record<string, unknown> => ({
     id,
     name,
@@ -2376,6 +2383,28 @@ describe('durable threads (write-through + rehydrate)', () => {
     expect(appended[0]).toMatchObject({ event: 'user_message', seq: 8 });
   });
 
+  it('opening an unsaved workflow stores no chat until its first message, and two tabs on it share one', async () => {
+    const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
+    const { service, sessions } = await makeService(scriptedQuery(turn), {}, threads);
+    const open = async (draftId: string, user = 'user_1'): Promise<string> =>
+      sessionIdOf(await collect(service.attach({ scratch: true, draftId, lastSeq: 0 }, never, user)));
+
+    const id = await open('draft-1');
+    expect(await open('draft-1')).toBe(id);
+    expect(await open('draft-2')).not.toBe(id);
+    expect(await open('draft-1', 'user_2')).not.toBe(id);
+    await collect(
+      service.attach({ sessionId: id, scratch: true, draftId: 'draft-1', lastSeq: 0 }, never, 'user_1'),
+    );
+    expect(threads.resolve).not.toHaveBeenCalled();
+
+    await collect(service.stream({ message: 'build it', session_id: id }, never, NO_CALLER, 'user_1'));
+    expect(threads.resolve.mock.calls).toHaveLength(1);
+    expect(threads.resolve.mock.calls[0]).toMatchObject(['user_1', { workflowId: null, draftId: 'draft-1' }]);
+    expect(sessions.findByThread('thread-scratch')?.id).toBe(id);
+    expect(await open('draft-1')).toBe(id);
+  });
+
   it('an editor rejoining the chat of the draft it saved takes the thread along, with no message sent', async () => {
     const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
     const { service } = await makeService(
@@ -2520,6 +2549,7 @@ describe('durable threads (write-through + rehydrate)', () => {
 
   it('a failing thread database is fail-soft: the stream still runs, memory-only', async () => {
     const threads = fakeThreads();
+    threads.find.mockRejectedValue(new Error('connection refused'));
     threads.resolve.mockRejectedValue(new Error('connection refused'));
     const { service, sessions } = await makeService(scriptedQuery(turn), {}, threads);
     const events = await collect(service.stream({ message: 'x' }, never, NO_CALLER, 'user_1'));

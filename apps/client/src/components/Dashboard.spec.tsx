@@ -113,7 +113,7 @@ describe("Dashboard of an empty workspace", () => {
     await waitFor(() => expect(templateNames()).toEqual(["The lead", "The list", "The news"]));
     expect(screen.getByText("or start from a template")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "The lead" })).toHaveAttribute("href", "/workflows/compose?template=lead");
-    expect(screen.queryByText("What the lead does.")).toBeNull();
+    expect(screen.getByText("What the lead does.")).toHaveAttribute("role", "tooltip");
   });
 
   it("shows three at most: one this instance can't run gives up its place, one that only lacks a public address keeps it", async () => {
@@ -193,6 +193,7 @@ describe("Dashboard's drafts", () => {
     await userEvent.click(within(question).getByRole("button", { name: "Cancel" }));
     expect(loadDrafts("u1", null)).toHaveLength(1);
     expect(composerClear).not.toHaveBeenCalled();
+    expect(bin("Lead list")).toHaveFocus();
 
     await userEvent.click(bin("Lead list"));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));

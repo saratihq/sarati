@@ -87,6 +87,11 @@ export class ThreadStore implements OnApplicationShutdown {
     return this.pool !== null;
   }
 
+  /** The user's thread about `subject`; null while nobody has written in it. */
+  async find(userKey: string, subject: ThreadSubject): Promise<ThreadRecord | null> {
+    return this.select(this.mustPool(), userKey, subject);
+  }
+
   /** Find-or-create the user's thread about `subject`. */
   async resolve(userKey: string, subject: ThreadSubject): Promise<ThreadRecord> {
     const pool = this.mustPool();

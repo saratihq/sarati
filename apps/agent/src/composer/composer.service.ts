@@ -277,7 +277,6 @@ export class ComposerService implements BeforeApplicationShutdown {
     const byId = request.sessionId ? this.sessions.get(request.sessionId) : undefined;
     if (byId) {
       if (!ownedBy(byId, userKey)) return null;
-      await this.bindThread(byId, userKey); // no-op when already bound (or persistence is off)
       await this.bindWorkflow(byId, request.workflowId);
       return byId;
     }
@@ -289,18 +288,28 @@ export class ComposerService implements BeforeApplicationShutdown {
     });
   }
 
+  /** The session of the user's thread about `subject`, and of one nobody has written in: its row comes with the first message. */
   private async threadSession(
     userKey: string | null,
     subject: ThreadSubject,
   ): Promise<ComposerSession | null> {
     if (!this.threads.enabled || !userKey) return null;
     try {
-      const thread = await this.threads.resolve(userKey, subject);
+      const thread = await this.threads.find(userKey, subject);
+      if (!thread) return this.unwrittenSession(userKey, subject);
       return this.sessions.findByThread(thread.id) ?? (await this.rehydrate(thread, userKey, subject));
     } catch (err) {
       this.logger.warn(`thread lookup failed (${subject.workflowId ?? 'scratch'}): ${messageOf(err)}`);
       return null;
     }
+  }
+
+  private unwrittenSession(userKey: string, subject: ThreadSubject): ComposerSession {
+    const found = this.sessions.findUnwritten(userKey, subject);
+    if (found) return found;
+    const session = this.sessions.create(subject.workflowId, null, subject.draftId);
+    session.ownerSub = userKey;
+    return session;
   }
 
   /**
