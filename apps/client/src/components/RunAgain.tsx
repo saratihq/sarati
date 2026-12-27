@@ -80,7 +80,7 @@ function Words({ words: { message, intro, done, notes, twice } }: { words: Again
   );
 }
 
-function VersionChoice({ versions, value, onChange }: { versions: AgainVersion[]; value: AgainVersion; onChange: (version: AgainVersion) => void }) {
+function VersionChoice({ versions, value, onChange }: { versions: AgainVersion[]; value: AgainVersion; onChange: (versionId: string | null) => void }) {
   const idOf = (version: AgainVersion): string => version.version_id ?? "";
   return (
     <div className="mt-4 flex items-center gap-2.5 text-[12px]" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -90,7 +90,7 @@ function VersionChoice({ versions, value, onChange }: { versions: AgainVersion[]
         label="Version"
         chips={versions.map((version) => ({ value: idOf(version), label: versionLabel(version) }))}
         value={idOf(value)}
-        onChange={(id) => onChange(versions.find((version) => idOf(version) === id)!)}
+        onChange={(id) => onChange(versions.find((version) => idOf(version) === id)!.version_id)}
       />
     </div>
   );
@@ -115,9 +115,13 @@ function RunAgainDialog({
 }) {
   const { versions } = offer;
   const going = goesOnWith(offer);
+  const [isOver, setIsOver] = useState(false);
+  // By its id: what the offer says of it may be another thing once it was asked anew.
+  const [chosen, setChosen] = useState<string | null>();
   // With nothing done there is nothing to repeat, so it is asked once.
-  const [startsOver, setStartsOver] = useState(going === null && isAnythingOver(offer));
-  const [version, setVersion] = useState(going ?? versions[0]);
+  const startsOver = isOver || (going === null && isAnythingOver(offer));
+  const able = startsOver || !going ? versions : versions.filter(({ goes_on }) => goes_on);
+  const version = able.find(({ version_id }) => version_id === chosen) ?? able[0];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,7 +129,7 @@ function RunAgainDialog({
     setBusy(true);
     setError(null);
     try {
-      onStarted((await api.runAgain(runId, { version_id: version.version_id, from })).run_id);
+      onStarted((await api.runAgain(runId, { version_id: version.version_id, from, variables: version.variables })).run_id);
     } catch (e) {
       const newer = e instanceof api.ApiError && e.code === "run_again_already" ? (e.body as { run_id?: string | null }).run_id : null;
       if (newer) return onStarted(newer);
@@ -158,8 +162,8 @@ function RunAgainDialog({
               onClick: () => {
                 setError(null);
                 // What the live version can't go on with it can start with.
-                if (!isChoice) setVersion(versions[0]);
-                setStartsOver(true);
+                if (!isChoice) setChosen(undefined);
+                setIsOver(true);
               },
             }
           : undefined
@@ -168,11 +172,11 @@ function RunAgainDialog({
       onCancel={() => {
         if (!back) return onClose();
         setError(null);
-        setVersion(going);
-        setStartsOver(false);
+        setChosen(undefined);
+        setIsOver(false);
       }}
     >
-      {isChoice && <VersionChoice versions={versions} value={version} onChange={setVersion} />}
+      {isChoice && <VersionChoice versions={versions} value={version} onChange={setChosen} />}
     </ConfirmDialog>
   );
 }
@@ -197,11 +201,7 @@ export function RunAgainButton({
         Run again
       </Button>
       {asking && (
-        <RunAgainDialog
-          key={offer.versions.map(({ version_id }) => version_id).join()}
-          {...{ runId, offer, opener, onStarted, onStale }}
-          onClose={() => setAsking(false)}
-        />
+        <RunAgainDialog {...{ runId, offer, opener, onStarted, onStale }} onClose={() => setAsking(false)} />
       )}
     </div>
   );

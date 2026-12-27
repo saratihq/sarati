@@ -2568,7 +2568,7 @@ export async function getRunAgainOffer(runId: string): Promise<AgainOffer> {
 }
 
 /** Runs a failed run again as a new run: from where it stopped, or from the beginning. */
-export async function runAgain(runId: string, choice: { version_id: string | null; from: "failure" | "beginning" }): Promise<{ run_id: string }> {
+export async function runAgain(runId: string, choice: { version_id: string | null; from: "failure" | "beginning"; variables: string[] }): Promise<{ run_id: string }> {
   return request(`/runs/${encodeURIComponent(runId)}/again`, { method: "POST", body: JSON.stringify(choice) });
 }
 

@@ -55,7 +55,7 @@ describe("running a failed run again", () => {
     const { press } = await ask();
     expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/^This step is done and won't run again:\s*Charge$/);
     await press("Run again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "failure" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "failure", variables: [] });
     await waitFor(() => expect(onStarted).toHaveBeenCalledExactlyOnceWith("new"));
   });
 
@@ -71,14 +71,14 @@ describe("running a failed run again", () => {
     expect(screen.getByRole("dialog", { name: 'Run again from "Post to Slack"?' })).toBeInTheDocument();
     await press("From the beginning");
     await press("Run all again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning", variables: [] });
   });
 
   it("asks once where nothing is done", async () => {
     const { press } = await ask({ done: [], from: null, versions: [version(3, { goes_on: null })] });
     expect(screen.queryByRole("button", { name: "From the beginning" })).not.toBeInTheDocument();
     await press("Run again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning", variables: [] });
   });
 
   it("asks which way where a step failed and led on, though none is done", async () => {
@@ -89,7 +89,7 @@ describe("running a failed run again", () => {
     await press("From the beginning");
     expect(screen.getByTestId("run-again-twice")).toHaveTextContent(/^"Charge" got no answer, but it may have worked\. Check that first\.$/);
     await press("Run all again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning", variables: [] });
   });
 
   it("only starts over where a step's result was too large to keep, and says that it worked", async () => {
@@ -98,7 +98,7 @@ describe("running a failed run again", () => {
     expect(dialog).toHaveTextContent('"Charge" worked, but its result was too large to keep. Unless it returns less now, the run stops there again.');
     expect(screen.getByTestId("run-again-twice")).toHaveTextContent("This one happens twice: Charge");
     await press("Run all again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning", variables: [] });
   });
 
   it("warns of what may have worked alone; what was changed stands apart", async () => {
@@ -114,7 +114,7 @@ describe("running a failed run again", () => {
     const { user, press } = await ask({ versions: [version(3), version(2, { live: false })] });
     await user.click(screen.getByText("As before, v2"));
     await press("Run again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v2", from: "failure" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v2", from: "failure", variables: [] });
   });
 
   it("goes on with the earlier version where the live one can't, and starts over with the live one", async () => {
@@ -123,7 +123,7 @@ describe("running a failed run again", () => {
     expect(screen.queryByText("As before, v2")).not.toBeInTheDocument();
     await press("From the beginning");
     await press("Run all again");
-    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning", variables: [] });
   });
 
   it("names five steps, and the rest once asked", async () => {
@@ -148,6 +148,51 @@ describe("running a failed run again", () => {
     await press("Run again");
     await waitFor(() => expect(onStarted).toHaveBeenCalledExactlyOnceWith("theirs"));
     expect(onStale).not.toHaveBeenCalled();
+  });
+
+  describe("once a variable was changed while it was open", () => {
+    const changedSince = new api.ApiError("A variable has another value now. Look again before you run it.", 409, "run_again_variables_changed");
+    const old = [version(3), version(2, { live: false })];
+    /** Presses in vain, and is then offered `versions`. */
+    async function pressAt(versions: api.AgainVersion[], choose?: string) {
+      const user = userEvent.setup();
+      const drawn = (now: api.AgainVersion[]) => <RunAgainButton runId="u-ada:old" offer={offer({ versions: now })} onStarted={onStarted} onStale={() => rerender(drawn(versions))} />;
+      const { rerender } = render(drawn(old));
+      const press = (name: string) => user.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
+      await user.click(screen.getByRole("button", { name: "Run again" }));
+      if (choose) await user.click(screen.getByText(choose));
+      runAgain.mockRejectedValueOnce(changedSince);
+      await press("Run again");
+      expect(await screen.findByText(changedSince.message)).toBeInTheDocument();
+      return { press };
+    }
+
+    it("says what is new of the version that was chosen, and starts it with what it says now", async () => {
+      const now = { variables: ["amount"], goes_on: { ...PLAIN, asked_again: ["Ask Nina"] } };
+      const { press } = await pressAt([version(3), version(2, { live: false, ...now })], "As before, v2");
+      expect(runAgain).toHaveBeenLastCalledWith("u-ada:old", { version_id: "v2", from: "failure", variables: [] });
+      expect(screen.getByTestId("run-again-notes")).toHaveTextContent('"Ask Nina" will ask again, because something after it was changed.Variable "amount" was changed since: the remaining steps use the new value.');
+      await press("Run again");
+      expect(runAgain).toHaveBeenLastCalledWith("u-ada:old", { version_id: "v2", from: "failure", variables: ["amount"] });
+    });
+
+    const stuck = { goes_on: null, in_the_way: { why: "new_value" as const, step: "Support agent", rounds: null }, variables: ["amount"] };
+
+    it("goes on with the other version where the chosen one can't any more, and never starts over unasked", async () => {
+      const { press } = await pressAt([version(3), version(2, { live: false, ...stuck })], "As before, v2");
+      await press("Run again");
+      expect(runAgain).toHaveBeenLastCalledWith("u-ada:old", { version_id: "v3", from: "failure", variables: [] });
+    });
+
+    it("asks before it starts over where no version can go on any more", async () => {
+      const { press } = await pressAt([version(3, stuck), version(2, { live: false, ...stuck })]);
+      expect(screen.getByRole("dialog", { name: "Run again from the beginning?" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+      expect(screen.getByTestId("run-again-twice")).toHaveTextContent("This one happens twice: Charge");
+      expect(runAgain).toHaveBeenCalledOnce();
+      await press("Run all again");
+      expect(runAgain).toHaveBeenLastCalledWith("u-ada:old", { version_id: "v3", from: "beginning", variables: ["amount"] });
+    });
   });
 
   it("says why it couldn't, and asks anew what can be done since", async () => {

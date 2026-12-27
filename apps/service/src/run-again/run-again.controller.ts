@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsUUID, ValidateIf } from 'class-validator';
+import { IsArray, IsIn, IsString, IsUUID, ValidateIf } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -18,6 +18,11 @@ class RunAgainDto {
   /** `failure`: from where the run stopped, with what it did taken over. `beginning`: every step runs again. */
   @IsIn(['failure', 'beginning'])
   from!: 'failure' | 'beginning';
+
+  /** The `variables` the offer named for that version: with others changed by now nothing starts. */
+  @IsArray()
+  @IsString({ each: true })
+  variables!: string[];
 }
 
 /** Running a failed run again; closed to the keys and agents of a team workspace. */
@@ -41,8 +46,8 @@ export class RunAgainController {
   start(
     @Req() req: Request,
     @Param('runId') runId: string,
-    @Body() { version_id, from }: RunAgainDto,
+    @Body() { version_id, from, variables }: RunAgainDto,
   ): Promise<{ run_id: string }> {
-    return this.again.start(runId, requirePrincipal(req), { versionId: version_id, from });
+    return this.again.start(runId, requirePrincipal(req), { versionId: version_id, from, variables });
   }
 }

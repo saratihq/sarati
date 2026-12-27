@@ -205,7 +205,7 @@ What is live now counts:
   to the environment.
 - **Variables** have the value of today in the steps still to run, and the dialog names those that were changed. A loop
   that had begun goes on over the same list. An **AI Agent** that had begun can't go on once a variable it uses was
-  changed. What a called workflow reads itself is compared once the first run had called it. Before that, it reads its
+  changed. What a called workflow reads is compared once the first run had called it. Before that, it reads its
   variables as it is called, like in any run, and nobody is asked again.
 - **The limits** count anew.
 - **An answer is given once.** A chat visitor or a caller who already had one gets no second.
@@ -221,10 +221,10 @@ the person who started it, and only they can. A run another workflow called is r
 called it. Whoever may not edit the workflow sees no button, and neither has a dry run or a review's test.
 
 Over the API, `GET /api/runs/<id>/again` says what running it again would do, and `POST` to the same address starts it,
-with `version_id` from that answer and `from`: `failure` or `beginning`. It answers `201` with the new `run_id`, or `409`
-with the code `run_again_already` and the `run_id` of the run there is, or with `run_again_variables_changed` when a
-variable got another value in the meantime: ask again what it would do. Keys and connected agents of a team workspace
-can't do either.
+with the `version_id` and the `variables` of one version in that answer, and `from`: `failure` or `beginning`. It answers
+`201` with the new `run_id`, or `409` with the code `run_again_already` and the `run_id` of the run there is, or with
+`run_again_variables_changed` when other variables than those have a new value by now: ask again what it would do. Keys
+and connected agents of a team workspace can't do either.
 
 ## Cancelling
 

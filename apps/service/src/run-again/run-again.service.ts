@@ -24,7 +24,7 @@ import { isValueMissing, type PlacedValues, valuesAt, valuesGiven } from '../env
 import { PolicyService } from '../policy/policy.service';
 import { runAccessOf } from '../runs/run-access';
 import { failedNodeIdOf } from '../runs/run-failure';
-import { RunsService } from '../runs/runs.service';
+import { RunsService, variablesChanged } from '../runs/runs.service';
 import type { DagPlan } from '../runtime/dag-plan';
 import { planRefusal } from '../runtime/plan-size';
 import {
@@ -36,7 +36,7 @@ import {
   type StartData,
   stepNameIn,
 } from '../runtime/run-recorder.service';
-import { heldVariables, withoutVariables } from '../runtime/run-names';
+import { callsAnother, heldVariables, withoutVariables } from '../runtime/run-names';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import type { TakenOver } from '../runtime/taken-over';
 import type { VariableValue } from '../runtime/variable-rules';
@@ -50,6 +50,8 @@ import { type AgainOffer, type AgainRefusal, type AgainVersion, refused, whatHap
 export interface AgainChoice {
   versionId: string | null;
   from: 'failure' | 'beginning';
+  /** The variables the offer said have other values now. */
+  variables: string[];
 }
 
 /** The code of a refusal to run a run again that was run again already; `run_id` in its details is the newer run. */
@@ -209,7 +211,7 @@ export class RunAgainService {
   private async chosen(
     runRef: string,
     principal: Principal,
-    { versionId, from }: AgainChoice,
+    { versionId, from, variables }: AgainChoice,
   ): Promise<{ read: ReadRun; candidate: Candidate; takenOver?: TakenOver }> {
     let read: ReadRun;
     try {
@@ -227,6 +229,7 @@ export class RunAgainService {
     if (candidate.cannotStart !== null) {
       throw new DomainError(candidate.cannotStart, 409, { code: 'run_again_cannot_start' });
     }
+    if (!deepEqual(candidate.variables.toSorted(), variables.toSorted())) throw variablesChanged();
     if (from === 'beginning') return { read, candidate };
     const { on } = candidate;
     if (!on || isInTheWay(on)) {
@@ -395,7 +398,7 @@ export class RunAgainService {
       before: LoadedVersion | null;
       walked: WalkedRun | null;
       vars: Record<string, VariableValue>;
-      /** Those its called workflows read themselves. */
+      /** What the workflows it called may have read. */
       calledVars: Record<string, VariableValue>;
     },
     version: LoadedVersion | null,
@@ -415,12 +418,13 @@ export class RunAgainService {
     try {
       started = asBefore && plan ? plan : this.compiler.compile(version!.ir, wf.id);
       cannotStart = planRefusal(started)?.message ?? null;
-      const uses = Boolean(started.vars) || started.allVars === true || Object.keys(calledVars).length > 0;
+      const hadByCalls = callsAnother(started) ? Object.entries(calledVars) : [];
+      const uses = Boolean(started.vars) || started.allVars === true || hadByCalls.length > 0;
       const today: PlacedValues = uses ? await valuesAt(this.dataSource.manager, place) : new Map();
       values = valuesGiven(started, place, today);
       if (walked) {
         for (const name of Object.keys(values)) if (!deepEqual(values[name], vars[name])) variables.add(name);
-        for (const [name, had] of Object.entries(calledVars)) {
+        for (const [name, had] of hadByCalls) {
           if (!deepEqual(today.get(name) ?? null, had)) variables.add(name);
         }
       }

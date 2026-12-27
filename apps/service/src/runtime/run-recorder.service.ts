@@ -360,14 +360,16 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.called_vars ?? null;
   }
 
-  /** The variables the runs that `scopedRunIds` called read themselves, with the value each had there; one in the later of two is the later's. */
+  /** The variables the runs that `scopedRunIds` called may have read, their callers' and their own, with the value each had; one in two of them is the later's. None where nothing was called. */
   async variablesOfCalls(scopedRunIds: readonly string[]): Promise<Record<string, VariableValue>> {
-    const rows = await rawQuery<{ called_vars: Record<string, VariableValue> }>(
+    const rows = await rawQuery<{ had: Record<string, VariableValue> }>(
       this.dataSource.manager,
-      `SELECT called_vars FROM runtime_runs WHERE id = ANY($1) AND called_vars IS NOT NULL ORDER BY started_at`,
+      `SELECT COALESCE(vars, '{}') || COALESCE(called_vars, '{}') AS had FROM runtime_runs
+        WHERE id = ANY($1) AND EXISTS (SELECT 1 FROM runtime_runs called WHERE called.parent_run_id = ANY($1))
+        ORDER BY started_at`,
       [scopedRunIds],
     );
-    return Object.assign({}, ...rows.map((row) => row.called_vars)) as Record<string, VariableValue>;
+    return Object.assign({}, ...rows.map((row) => row.had)) as Record<string, VariableValue>;
   }
 
   /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when a workflow of theirs is switched off, it has no room or `assertRoom`, told which it recorded, throws. */

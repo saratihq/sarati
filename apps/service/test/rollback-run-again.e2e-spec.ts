@@ -67,7 +67,8 @@ describe(`a failed run run again, across a kill and a rollback to ${BEFORE_091.t
     for (const { run_id } of failed) {
       const at = `/api/runs/${run_id}/again`;
       const { versions } = (await (await fetch(`${service.base}${at}`)).json()) as AgainOffer;
-      expect((await post(at, { version_id: versions[0]!.version_id, from: 'failure' })).status).toBe(201);
+      const { version_id, variables } = versions[0]!;
+      expect((await post(at, { version_id, from: 'failure', variables })).status).toBe(201);
     }
     await eventually(
       () => Promise.resolve(asked.get('mail')!.length),

@@ -153,12 +153,18 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
 
   const offered = async (run: Run, who = owner.session): Promise<AgainOffer> =>
     (await get(`/api/runs/${encodeURIComponent(run.id)}/again`, who).expect(200)).body as AgainOffer;
-  const press = (run: Run, version: string | null, from = 'failure', who = owner.session): request.Test =>
-    post(`/api/runs/${encodeURIComponent(run.id)}/again`, { version_id: version, from }, who);
+  const press = (
+    run: Run,
+    version_id: string | null,
+    from = 'failure',
+    who = owner.session,
+    variables: string[] = [],
+  ): request.Test =>
+    post(`/api/runs/${encodeURIComponent(run.id)}/again`, { version_id, from, variables }, who);
   /** Goes on with the version offered first, and gives the new run once it has `status`. */
   const goesOn = async (workflow: string, run: Run, status = 'completed', nth = 1): Promise<Run> => {
-    const { versions } = await offered(run);
-    await press(run, versions[0]!.version_id).expect(201);
+    const [{ version_id, variables }] = (await offered(run)).versions as [AgainOffer['versions'][number]];
+    await press(run, version_id, 'failure', owner.session, variables).expect(201);
     return reaches(workflow, status, nth);
   };
   const stepsOf = async (run: Run): Promise<Record<string, { status: string; taken_over: boolean }>> => {
@@ -820,6 +826,55 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       await approve(await goesOn(workflow, run, 'waiting'));
       await reaches(workflow, 'completed', 1);
       expect(told.bodies.get('/between/pay')).toEqual([{ sum: 'old' }, { sum: 'new' }]);
+    }, 60_000);
+
+    it('starts nothing, from the beginning neither, where it was changed while the dialog was open', async () => {
+      await make('fee');
+      const pay = send('open', 'pay', { fee: '{{$vars.fee}}' });
+      const workflow = await deploy(doc([hook, pay], chain(['trigger', 'pay'])));
+      told.says.set('/open/pay', 422);
+      const run = await failed(workflow);
+      told.says.delete('/open/pay');
+      const { version_id, variables } = (await offered(run)).versions[0]!;
+      expect(variables).toEqual([]);
+      await set('fee', 'new');
+      for (const from of ['failure', 'beginning']) {
+        const answer = await press(run, version_id, from, owner.session, variables).expect(409);
+        expect(answer.body).toMatchObject({ code: 'run_again_variables_changed' });
+      }
+      expect(await runsOf(workflow)).toHaveLength(1);
+      await goesOn(workflow, run);
+      expect(told.bodies.get('/open/pay')).toEqual([{ fee: 'old' }, { fee: 'new' }]);
+    }, 60_000);
+
+    it('asks again where the workflow it called reads what it handed on and uses no more itself', async () => {
+      await make('rate');
+      const inputs = { tool_name: 'charge', description: 'Charges', inputs: [] };
+      const tool = irNode('trigger', 'orchestr:tool_trigger', inputs);
+      const pay = send('handed', 'pay', { rate: '{{$vars.rate}}' });
+      const called = await deploy(doc([tool, pay], chain(['trigger', 'pay']), 'Charge'));
+      const call = irNode('call', 'orchestr:call_workflow', { workflow_id: called, arguments: {} });
+      const note = (rate: string) => send('handed', 'note', { rate });
+      const drawn = (rate: string, last = call) =>
+        doc([hook, note(rate), wait, last], chain(['trigger', 'note', 'ok', last.id]));
+      const workflow = await deploy(drawn('{{$vars.rate}}'));
+      told.says.set('/handed/pay', 422);
+      const run = await approved(workflow);
+      told.says.delete('/handed/pay');
+      await set('rate', 'new');
+
+      await publish(workflow, drawn('none', send('handed', 'mail')));
+      expect((await offered(run)).versions[0]).toMatchObject({ live: true, variables: [] });
+
+      await publish(workflow, drawn('none'));
+      expect((await offered(run)).versions[0]).toMatchObject({
+        ...{ live: true, variables: ['rate'], goes_on: { asked_again: ['ok'] } },
+      });
+      const next = await goesOn(workflow, run, 'waiting');
+      expect(told.count('/handed/pay')).toBe(1);
+      await approve(next);
+      await reaches(workflow, 'completed', 1);
+      expect(told.bodies.get('/handed/pay')).toEqual([{ rate: 'old' }, { rate: 'new' }]);
     }, 60_000);
 
     it('asks again where only the workflow it called had read it', async () => {
