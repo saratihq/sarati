@@ -73,9 +73,13 @@ describe("ConnectionsDialog: the search", () => {
   };
   const LINKEDIN = { slug: "linkedin", name: "LinkedIn" };
 
-  async function search(text: string, apps: api.ManagedApp[] = [{ slug: "slack", name: "Slack" }, LINKEDIN]) {
+  async function search(
+    text: string,
+    apps: api.ManagedApp[] = [{ slug: "slack", name: "Slack" }, LINKEDIN],
+    own: Promise<byo.ByoApp[]> = Promise.resolve([BUFFER, GITHUB]),
+  ) {
     vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
-    loadByoApps.mockResolvedValue([BUFFER, GITHUB]);
+    loadByoApps.mockReturnValue(own);
     listManagedApps.mockResolvedValue({ apps });
     const user = userEvent.setup();
     render(<ConnectionsDialog open onClose={vi.fn()} />);
@@ -135,6 +139,39 @@ describe("ConnectionsDialog: the search", () => {
   it("says so when nothing fits", async () => {
     await search("zzz");
     expect(screen.getByText("No apps match “zzz”.")).toBeInTheDocument();
+  });
+
+  it("says nothing about a match while the apps for own credentials still load", async () => {
+    const own = Promise.withResolvers<byo.ByoApp[]>();
+    await search("buffer", undefined, own.promise);
+    expect(screen.getByRole("status", { name: /loading/i })).toBeInTheDocument();
+    expect(screen.queryByText(/No apps match/)).not.toBeInTheDocument();
+
+    await act(async () => own.resolve([BUFFER]));
+    expect(screen.getByTestId("byo-app-buffer")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: /loading/i })).not.toBeInTheDocument();
+  });
+
+  it("offers a Retry when the apps for own credentials didn't load, and finds the app after it", async () => {
+    const user = await search("buffer", undefined, Promise.reject(new Error(DOWN)));
+    expect(screen.getByRole("alert")).toHaveTextContent(`Apps for your own credentials didn't load: ${DOWN}`);
+    expect(screen.queryByText(/No apps match/)).not.toBeInTheDocument();
+
+    loadByoApps.mockResolvedValue([BUFFER]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("byo-app-buffer")).toBeInTheDocument();
+    expect(screen.getByTestId("use-own-credentials")).toBeInTheDocument();
+  });
+
+  it("asks for both again with one Retry when nothing loaded", async () => {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    loadByoApps.mockRejectedValueOnce(new Error(DOWN)).mockResolvedValue([BUFFER]);
+    listManagedApps.mockRejectedValueOnce(new Error(DOWN)).mockResolvedValue({ apps: [{ slug: "slack", name: "Slack" }] });
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: /Slack/ })).toBeInTheDocument();
+    expect(await screen.findByTestId("use-own-credentials")).toBeInTheDocument();
   });
 });
 

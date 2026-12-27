@@ -60,7 +60,7 @@ describe("ByoConnectForm, an API key", () => {
     await openForm(key("buffer", "Buffer"));
     const field = screen.getByLabelText("API key");
     expect(field).toHaveAccessibleDescription(
-      "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures.",
+      "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures. Pick the longest time; after it the key stops working.",
     );
     expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
   });

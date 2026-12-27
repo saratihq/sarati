@@ -472,34 +472,25 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
             </RetryRegion>
           ) : (
             <>
-              <RetryRegion error={appsError} onRetry={fetchApps}>
+              <RetryRegion
+                error={appsError}
+                onRetry={() => Promise.all([fetchApps(), byoError === null ? undefined : fetchByo()])}
+              >
                 {apps === null ? (
                   <div className="flex justify-center py-10">
                     <SaratiLoader size={28} />
                   </div>
                 ) : needle ? (
                   // Searching: one flat grid over the whole catalog, connected apps included and flagged.
-                  results.length + ownResults.length === 0 ? (
-                    <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                      No apps match “{q.trim()}”.
-                    </p>
+                  results.length > 0 ? (
+                    <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
                   ) : (
-                    <div className="flex flex-col gap-4">
-                      {results.length > 0 && (
-                        <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
-                      )}
-                      {ownResults.length > 0 && (
-                        <Section label="With your own credentials">
-                          <ByoAppGrid
-                            apps={ownResults}
-                            onPick={(app) => {
-                              setFound(app);
-                              setMode("byo");
-                            }}
-                          />
-                        </Section>
-                      )}
-                    </div>
+                    byoApps !== null &&
+                    ownResults.length === 0 && (
+                      <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                        No apps match “{q.trim()}”.
+                      </p>
+                    )
                   )
                 ) : (
                   <div className="flex flex-col gap-4">
@@ -527,16 +518,38 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
               </RetryRegion>
 
               {/* The BYO escape hatch; hidden when no app exposes a scheme. */}
-              {(byoApps?.length ?? 0) > 0 && (
-                <button
-                  onClick={() => setMode("byo")}
-                  data-testid="use-own-credentials"
-                  className="block mt-4 text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1"
-                  style={{ color: "var(--orchestr-accent)" }}
-                >
-                  Use your own credentials →
-                </button>
-              )}
+              <RetryRegion
+                error={byoError === null || appsError !== null ? null : `Apps for your own credentials didn't load: ${byoError}`}
+                onRetry={fetchByo}
+                className="mt-4"
+              >
+                {needle && byoApps === null && byoError === null && (
+                  <div className="flex justify-center py-6">
+                    <SaratiLoader size={28} />
+                  </div>
+                )}
+                {ownResults.length > 0 && (
+                  <Section label="With your own credentials">
+                    <ByoAppGrid
+                      apps={ownResults}
+                      onPick={(app) => {
+                        setFound(app);
+                        setMode("byo");
+                      }}
+                    />
+                  </Section>
+                )}
+                {(byoApps?.length ?? 0) > 0 && (
+                  <button
+                    onClick={() => setMode("byo")}
+                    data-testid="use-own-credentials"
+                    className={`block ${ownResults.length > 0 ? "mt-4" : ""} text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1`}
+                    style={{ color: "var(--orchestr-accent)" }}
+                  >
+                    Use your own credentials →
+                  </button>
+                )}
+              </RetryRegion>
             </>
           )}
         </div>

@@ -138,7 +138,8 @@ besides.
 
 LinkedIn's one-click account can't post as a company page. [Buffer](https://buffer.com) can: connect the page
 there, make a key under **Settings → API** in Buffer, and paste it in Sarati. Searching the apps for *LinkedIn
-page* finds it too. The same step posts to every other network you connected in Buffer.
+page* finds it too. The same step posts to the other networks you connected in Buffer, except Pinterest and
+YouTube. Instagram and TikTok need a picture.
 
 The key needs the permissions `account:read` and `posts:write`, and for posts with a picture `assets:read` and
 `assets:write` as well. Buffer ends a key when the time you pick for it is over, and from then on the step fails.
@@ -150,7 +151,8 @@ Buffer then reminds you to post it yourself, and the channel list says *reminder
 
 Buffer can't tell a repeated post from a new one. So Sarati sends each post once: if no clear answer comes back,
 the step fails and says that Buffer may have taken the post. Look in Buffer before you run it again, and leave
-*Retry on failure* at 1 on this step: a higher number can post twice.
+*Retry on failure* at 1 on this step: a higher number can post twice. A post can also go out twice if the service
+stops while it is being sent, because the step runs again after the restart.
 
 Over the API, create the connection directly:
 
