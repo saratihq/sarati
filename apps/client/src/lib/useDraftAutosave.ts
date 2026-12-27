@@ -103,8 +103,8 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       if (saved === undefined || (kept && irContentKey(kept.ir) === irContentKey(saved))) dropDraft(userId, key);
     },
     savedAs: (created, saved, sentAt) => {
-      if (latest?.id) endDraft(userId, latest.id, sentAt, created);
       own.drop(saved);
+      if (latest?.id) endDraft(userId, latest.id, sentAt, created);
     },
     rebase: (onto, sentAt) => {
       const kept = stored();

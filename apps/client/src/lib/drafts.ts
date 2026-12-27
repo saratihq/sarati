@@ -189,6 +189,8 @@ export function endDraft(userId: string | null | undefined, draftId: string, at:
   } catch {
     /* ignore */
   }
+  // A browser tells only its other tabs, and this one can be showing the draft in a list by now.
+  window.dispatchEvent(new StorageEvent("storage", { key: prefix + draftId }));
 }
 
 /** Whether that draft was saved or deleted, in any tab, after it was last changed in this one. */

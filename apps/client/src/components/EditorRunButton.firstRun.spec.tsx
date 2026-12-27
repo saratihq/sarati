@@ -167,7 +167,7 @@ describe("the first real Run of a workflow from a template", () => {
     const accounts = (...none: string[]) =>
       vi.mocked(api.runAsAccounts).mockResolvedValue({
         steps: [["row", "google-sheets"], ["post", "slack"]].map(
-          ([node_id, app]) => ({ node_id, app, state: none.includes(app!) ? "none" : "one", connection_id: null }) as unknown as api.StepAccount,
+          ([node_id, app]) => ({ node_id, app, state: none.includes(app!) ? "none" : "only", connection_id: null }) as api.StepAccount,
         ),
       });
     fromTemplate();

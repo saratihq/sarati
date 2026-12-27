@@ -190,7 +190,7 @@ describe("the chat about a workflow never saved", () => {
     expect(composerClear).not.toHaveBeenCalled();
   });
 
-  it("goes by its draft too once that is saved, also where its page was left meanwhile", async () => {
+  it("goes by its draft too once that is saved, also where its page was left meanwhile for the dashboard", async () => {
     keep();
     const page = tab();
     vi.advanceTimersByTime(1000);
@@ -200,8 +200,11 @@ describe("the chat about a workflow never saved", () => {
     const saving = useWorkflow.getState().deploy();
     page.close();
     useWorkflow.getState().reset();
+    const { result } = dashboard();
+    expect(result.current.drafts).toHaveLength(1);
     answer.resolve({ workflow_id: "wf-9", workflow_url: "", name: "Leads", version_number: 1, activated: true });
-    expect(await saving).toEqual({ left: true });
+    await act(async () => expect(await saving).toEqual({ left: true }));
+    expect(result.current.drafts).toEqual([]);
 
     await useComposer.getState().attach("wf-9");
     await useComposer.getState().send("Add Slack", "wf-9");
