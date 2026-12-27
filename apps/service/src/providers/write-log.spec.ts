@@ -259,9 +259,22 @@ describe('what a failed step sent', () => {
     const read = (url: string) =>
       sentAfter((http, auth) => http.get(url, { auth, timeoutMs: 200 }), new WriteLog({ readsMayAct: true }));
 
-    it('may have worked though it only read, whatever the answer', async () => {
-      expect(await read(await answering(404))).toBe('may have worked');
-      expect(await read(await app(() => undefined))).toBe('may have worked');
+    it('was refused, or not answered, as a write is', async () => {
+      expect(await read(await answering(404))).toBe('refused');
+      expect(await read(await app(() => undefined))).toBe('unanswered');
+    });
+
+    it('may have worked though the last answer was a no', async () => {
+      const seen: string[] = [];
+      const clicked = await app((req, res) => {
+        seen.push(req.url!);
+        if (req.url === '/') res.writeHead(302, { location: '/gone' }).end();
+        else res.writeHead(404).end();
+      });
+      expect(await read(await answering(500, 404))).toBe('may have worked');
+      expect(await read(await answering(408, 404))).toBe('may have worked');
+      expect(await read(clicked)).toBe('may have worked');
+      expect(seen).toEqual(['/', '/gone']);
     });
 
     it('never went out where nothing listens', async () => {
