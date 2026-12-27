@@ -11,6 +11,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   deployWorkflow: vi.fn(),
   commitVersion: vi.fn(),
+  getWorkflow: vi.fn(),
   listVersions: vi.fn(),
   composeMerge: vi.fn(),
 }));
@@ -45,10 +46,15 @@ describe("whether a workflow ran for real", () => {
   };
 
   it("is kept through its first save, whether the run completes before or after that", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Leads" } as api.WorkflowDetailResponse);
+    listVersions.mockResolvedValueOnce({ workflow_id: "wf-before", versions: [{ id: "v-1", version_number: 1, workflow_json: { nodes: [], edges: [] } }] });
     useWorkflow.getState().startScratch();
     useWorkflow.getState().noteRealRun(scope());
     expect(ran()).toBe(true);
     await saveAs("wf-before");
+    expect(ran()).toBe(true);
+    // As its editor does.
+    await useWorkflow.getState().loadForEdit("wf-before");
     expect(ran()).toBe(true);
 
     useWorkflow.getState().startScratch();
@@ -60,12 +66,13 @@ describe("whether a workflow ran for real", () => {
   });
 
   it("is each draft's own, and still known when you come back to it", () => {
-    const LEADS = "0f0f0f0f-0000-4000-8000-000000000001";
-    useWorkflow.getState().startScratch({ name: "Leads", draftId: LEADS });
+    const openDraft = (nth: number) =>
+      useWorkflow.getState().startFromTemplate({ name: "Leads", nodes: [], edges: [] }, "website-lead", `0f0f0f0f-0000-4000-8000-00000000000${nth}`);
+    openDraft(1);
     useWorkflow.getState().noteRealRun(scope());
-    useWorkflow.getState().startScratch({ name: "Leads 2", draftId: "0f0f0f0f-0000-4000-8000-000000000002" });
+    openDraft(2);
     expect(ran()).toBe(false);
-    useWorkflow.getState().startScratch({ name: "Leads", draftId: LEADS });
+    openDraft(1);
     expect(ran()).toBe(true);
   });
 });

@@ -681,7 +681,7 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
         it('they are counted before, thrown away with it and never a failed run, and on again only what comes after runs', async () => {
           const live = await withWaiting(kind, 'one', 'two');
           const effects = await inOrg(live.at, http().get(`/api/workflows/${live.wf}/switch`)).expect(200);
-          expect(effects.body).toEqual({ runs_under_way: 0, waiting_events: 2 });
+          expect(effects.body).toEqual({ runs_under_way: 0, waiting_events: 2, callers: [] });
           await offWithItsRows(live);
           await empty(live.at);
           await check();
@@ -707,6 +707,30 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
           expect(await said(live, 1)).toEqual(['got one']);
           await offWithItsRows(live);
           await check();
+          expect(await said(live, 1)).toEqual(['got one']);
+        });
+
+        it('on again before its app was told, one its expired account held says that it starts none until that works', async () => {
+          const live = await deploy(await newWorkspace(), kind);
+          await db.query(`UPDATE connections SET status = 'expired' WHERE id = $1`, [live.connection]);
+          await reconcile(live.wf);
+          await offWithItsRows(live);
+          const { body } = await turn(live, true);
+          expect(body.triggers).toEqual([
+            expect.objectContaining({
+              listening: false,
+              held_back_by_slot: true,
+              trouble: expect.objectContaining({ kind: 'not_listening', fix: 'account' }) as unknown,
+              last_error: expect.stringContaining(
+                'no longer works, so this trigger starts no runs',
+              ) as string,
+            }),
+          ]);
+
+          await db.query(`UPDATE connections SET status = 'active' WHERE id = $1`, [live.connection]);
+          await reconcile(live.wf);
+          expect(await healthOf(live)).toMatchObject({ listening: true, trouble: null });
+          expect((await kind.send(live, `one-${live.activation}`, 'one')).body).toMatchObject({ fired: 1 });
           expect(await said(live, 1)).toEqual(['got one']);
         });
       });

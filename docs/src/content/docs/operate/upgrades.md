@@ -72,7 +72,7 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.43 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
+- **To v0.2.44 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
   environment: on the version that is live, **Promote**, then **Remove from production**. The dashboard's **Off** filter
   lists them. An earlier version doesn't know the switch and starts them again. Once you come back they are off as
   before.
@@ -439,7 +439,7 @@ Right after it:
 
 #### A workflow can be switched off
 
-This is about everyone. From v0.2.44 on, a workflow's page has an on/off switch, for owners and admins. While it is
+This is about everyone. From v0.2.45 on, a workflow's page has an on/off switch, for owners and admins. While it is
 off, nothing starts the workflow, and publishing leaves it off. [What it does](/version-control/save-version-publish/#switching-a-workflow-off).
 
 - **Every workflow is on after the upgrade.** There is nothing to do.
@@ -451,12 +451,16 @@ off, nothing starts the workflow, and publishing leaves it off. [What it does](/
 
 #### Schedules say when they run
 
-This is about you if a workflow runs on a schedule. From v0.2.44 on, its overview says when it runs and when its next
+This is about you if a workflow runs on a schedule. From v0.2.45 on, its overview says when it runs and when its next
 run is, instead of when it was last checked. *Every day at* and *Every week on* are new choices for a schedule, so that
 few need a cron expression. [How to set one](/build/triggers/#setting-a-schedule).
 
-- **There is nothing to do.** Every schedule runs as before. A cron that says a time each day, or on days of the week,
-  opens as one of the new choices, and stays as it is until you change it.
+- **There is nothing to do.** A cron that says a time each day, or on days of the week, opens as one of the new choices,
+  and stays as it is until you change it.
+- **Every schedule runs as before, but for the days the clocks change.** Where they go forward at midnight, as in Cairo,
+  Santiago, Beirut, Havana and the Azores, a daily or weekly time in the hour that is skipped didn't run at all. Now it
+  runs an hour later. On Lord Howe Island, where they go back by half an hour, a schedule could run every minute for a
+  while; now it runs once.
 - **Scripts:** `GET /api/triggers/activations` answers `schedule` as well, with `next_run_at`.
 
 #### Variables have a screen

@@ -49,6 +49,33 @@ export async function liveVersionsOf(em: EntityManager, orgId: string): Promise<
   }));
 }
 
+/** The versions of `live` that have `text` in their documents, each once: only those are read whole. */
+export async function documentsHolding<Doc>(
+  em: EntityManager,
+  live: LiveVersion[],
+  text: string,
+): Promise<Array<{ id: string; document: Doc }>> {
+  const ids = [...new Set(live.flatMap((row) => row.versionId ?? []))];
+  if (ids.length === 0) return [];
+  return rawQuery(
+    em,
+    `SELECT id, COALESCE(workflow_ir, workflow_json) AS document FROM workflow_versions
+      WHERE id = ANY($1) AND strpos(COALESCE(workflow_ir, workflow_json)::text, $2) > 0`,
+    [ids, text],
+  );
+}
+
+/** Which versions of `live` use `text` as `uses` finds in their documents; one that uses it has it in its text. */
+export async function versionsThatUse<Doc>(
+  em: EntityManager,
+  live: LiveVersion[],
+  text: string,
+  uses: (document: Doc) => boolean,
+): Promise<ReadonlySet<string | null>> {
+  const documents = await documentsHolding<Doc>(em, live, text);
+  return new Set(documents.filter(({ document }) => uses(document)).map(({ id }) => id));
+}
+
 /** A workflow's pointer for an environment row, over SQL expressions: the one carrying the row's id, else one that carries only its name. */
 export function envPointerSql(workflowId: string, environmentId: string, environmentName: string): string {
   return `SELECT version_id FROM workflow_env_pointers

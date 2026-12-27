@@ -307,8 +307,7 @@ export class WorkflowsWriteController {
     @Req() req: Request,
     @Param('workflowId') workflowId: string,
   ): Promise<SwitchOffEffects> {
-    await this.authorize(req, workflowId, 'read');
-    return this.switches.effectsOfOff(workflowId);
+    return this.switches.effectsOfOff(await this.authorize(req, workflowId, 'read'));
   }
 
   /** The on/off switch, one for every environment. Org workflows need an owner/admin, enforced in the service. */

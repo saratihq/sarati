@@ -220,11 +220,12 @@ Under **Repeats**, choose how a schedule comes round:
 | On a cron schedule | Whenever the [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) says, for anything else, such as the first of each month. |
 
 A time holds in the timezone you choose, and goes on holding there when the clocks change. On the day they go
-forward, a time that is skipped runs an hour later: 02:30 runs at 03:30. On the day they go back, a time that
-comes twice runs once, the first time.
+forward, a time that is skipped runs an hour later: 02:30 runs at 03:30, and where they change at midnight, as in
+Cairo, 00:30 runs at 01:30. On the day they go back, a time that comes twice runs once, the first time.
 
-Once it is live, the workflow's overview says when it runs, for example *Every day at 9:00 AM, Asia/Dubai*, and
-when its next run is, by your own clock.
+The step on the canvas says when it runs, such as *Weekdays at 9:00 AM*, with the city behind it where the clocks
+aren't yours: *Weekdays 9:00 AM London*. Once it is live, the workflow's overview says it in full, for example
+*Every day at 9:00 AM, Asia/Dubai*, and when its next run is, by your own clock.
 
 ## Schedules and polled app triggers
 

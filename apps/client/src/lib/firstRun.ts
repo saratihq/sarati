@@ -2,7 +2,7 @@ import { ApiError, listRuns } from "@/api/client";
 import { getTemplate, type TemplateDetail, type TemplateFirstRun } from "@/api/templates";
 import { formatTimeOfDay } from "@/lib/format";
 import { loopsAround } from "@/lib/irGraph";
-import { dayTimeOf, scheduleInWords } from "@/lib/schedule";
+import { dayTimeOf, scheduleInWords, scheduleOf } from "@/lib/schedule";
 import { findTriggerNode } from "@/lib/triggerKind";
 
 type StepNode = Record<string, unknown>;
@@ -39,8 +39,7 @@ const stepsOf = (doc: Record<string, unknown> | null): StepNode[] => (Array.isAr
 /** What a schedule says for itself, by the time that is set now; nothing for any other trigger. */
 function saidBySchedule({ node_type, parameters }: StepNode): Pick<FirstRun, "begins" | "later"> {
   if (node_type !== "orchestr:schedule") return {};
-  const { cron, interval_minutes, timezone } = (parameters ?? {}) as StepNode;
-  const schedule = { cron: typedIn(cron), interval_minutes: Number(interval_minutes ?? 15), timezone: typedIn(timezone) ?? "UTC" };
+  const schedule = scheduleOf((parameters ?? {}) as StepNode);
   const at = schedule.cron && dayTimeOf(schedule.cron);
   const words = scheduleInWords(schedule);
   return {
