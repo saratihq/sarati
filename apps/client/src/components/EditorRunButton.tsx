@@ -121,11 +121,12 @@ export default function EditorRunButton({
 
   const templateSlug = useWorkflow((s) => s.templateSlug);
   // The first real Run of a template's workflow says what it does before it does it.
-  const [asking, setAsking] = useState<TemplateDetail | null>(null);
+  const [asking, setAsking] = useState<{ of: string | null; template: TemplateDetail } | null>(null);
   const [looking, setLooking] = useState<"dry" | "real" | null>(null);
   const blocked = active !== null || looking !== null || !workflowJson || missing.length > 0;
   const runButton = useRef<HTMLButtonElement>(null);
-  const firstRun = useMemo(() => firstRunOf(asking, workflowJson), [asking, workflowJson]);
+  const template = asking && asking.of === workflowId ? asking.template : null;
+  const firstRun = useMemo(() => firstRunOf(template, workflowJson), [template, workflowJson]);
   useEffect(() => {
     if (templateSlug) void templateOf(templateSlug).catch(() => undefined);
   }, [templateSlug]);
@@ -142,7 +143,7 @@ export default function EditorRunButton({
     if (blocked) return;
     setAsking(null);
     // Pressed again, Run closes its window.
-    if (asking && !dry) return;
+    if (firstRun && !dry) return;
     if (!templateSlug) return run(dry);
     setLooking(dry ? "dry" : "real");
     try {
@@ -151,9 +152,9 @@ export default function EditorRunButton({
       const tells = !dry && plan !== null && (plan.does.length > 0 || plan.addedSteps);
       const asks = tells && !useWorkflow.getState().ranForReal && !(workflowId && (await hasRunForReal(workflowId)));
       if (!onPage.current || useWorkflow.getState().workflowId !== workflowId) return;
-      if (!asks) return void run(dry, plan?.start);
+      if (!asks || !template) return void run(dry, plan?.start);
       setOpen(false);
-      setAsking(template);
+      setAsking({ of: workflowId, template });
     } catch {
       setOpen(true);
       setView({ status: "refused", dry, error: "Couldn't look up what this workflow starts with. Check your connection, then try again." });

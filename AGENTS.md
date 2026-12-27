@@ -151,6 +151,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.
+- The slug of every template shipped (its directory's name under `apps/service/data/templates`) — in
+  `workflows.template_slug` of each workflow saved from it since migration 093; renaming or reusing one changes what
+  the first real Run of those workflows says and starts with.
 - The `workflows.source` value `example` and the `example: true` mark in `domain_events.payload` — the
   first is how a person's example is found again, so renaming it makes everyone a second one; the
   second keeps examples out of our counts.
