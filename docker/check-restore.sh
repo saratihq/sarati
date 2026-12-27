@@ -75,7 +75,9 @@ hourly() {
 on=$(hourly 'Every hour')
 off=$(hourly 'Switched off')
 api PUT "workflows/$off/switch" '{"on":false}' >/dev/null
-api_key=$(api POST api-keys '{"name":"script"}' | jq -r .key)
+api_key=$(api POST api-keys '{"name":"script","scopes":["workflow:read"]}' | jq -r .key)
+key_answers() { curl -s -o /dev/null -w '%{http_code}' "$base/api/workflows" -H "Authorization: Bearer $api_key"; }
+[ "$(key_answers)" = 200 ] || fail "the API key answers $(key_answers) on the old install"
 triggers() { sql "$1" "SELECT count(*) FILTER (WHERE materialized IS NOT NULL) || ' of ' || count(*) FROM runtime_trigger_activations WHERE workflow_id = '$2'"; }
 until_triggers() {
   i=0
@@ -167,8 +169,7 @@ for line in 'Stop the other Sarati first, for good' '[1-9][0-9]* sessions? ended
 done
 
 [ "$(sql restore-new 'SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL')" = 0 ] || fail 'somebody is still signed in'
-got=$(curl -s -o /dev/null -w '%{http_code}' "$base/api/workflows" -H "Authorization: Bearer $api_key")
-[ "$got" = 401 ] || fail "an API key from before answers $got, not 401"
+[ "$(key_answers)" = 401 ] || fail "an API key from before answers $(key_answers), not 401"
 until_triggers restore-new
 token=$(curl -fsS -X POST "$base/api/auth/local/login" -H "$json" -d "{\"email\":\"$OWNER\",\"password\":\"$PASSWORD\"}" | jq -r .token)
 api GET workflows | grep -q '"Every hour"' || fail 'the workflow is not there'
