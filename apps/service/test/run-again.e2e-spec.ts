@@ -278,6 +278,35 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect(newer!.body).toMatchObject({ again_of: link(run), run_again: null });
   }, 60_000);
 
+  it('goes on past a step that is done and read one beside it, which it now comes before', async () => {
+    const workflow = await deploy(
+      doc(
+        [
+          hook,
+          send('abreast', 'late'),
+          send('abreast', 'reads', { to: '{{quick.body.at}}' }),
+          send('abreast', 'first'),
+          send('abreast', 'quick'),
+          send('abreast', 'mail'),
+        ],
+        [...chain(['trigger', 'late', 'reads', 'mail']), ...chain(['trigger', 'first', 'quick'])],
+      ),
+    );
+    told.holds.set(
+      '/abreast/late',
+      until(() => Promise.resolve(told.count('/abreast/quick') > 0), 'the step beside').then(
+        () => new Promise((passed) => setTimeout(passed, 500)),
+      ),
+    );
+    told.says.set('/abreast/mail', 422);
+    const run = await failed(workflow);
+    told.says.delete('/abreast/mail');
+    await goesOn(workflow, run);
+    const sent = ['late', 'reads', 'first', 'quick', 'mail'].map((id) => told.count(`/abreast/${id}`));
+    expect(sent).toEqual([1, 1, 1, 1, 2]);
+    expect(told.bodies.get('/abreast/reads')).toEqual([{ to: '/abreast/quick' }]);
+  }, 60_000);
+
   it('runs a run again once: a second press is told of the run there is', async () => {
     const workflow = await deploy(doc([hook, send('once', 'mail')], chain(['trigger', 'mail'])));
     told.says.set('/once/mail', 422);

@@ -79,6 +79,10 @@ const own = <T>(kept: Record<string, T> | undefined, key: string): T | undefined
 export const routeTaken = (taken: TakenOver | undefined, key: string): number | undefined =>
   own(taken?.routes, key);
 
+/** Whether an earlier run has the answer of the op `key`, so that nothing is asked for it again. */
+export const hasAnswer = (taken: TakenOver | undefined, key: string): boolean =>
+  own(taken?.ops, key) !== undefined;
+
 /** What the step `key` failed with before it did anything, in an earlier run that went on from there. */
 export const failedBefore = (taken: TakenOver | undefined, key: string): string | undefined =>
   own(taken?.steps, key)?.failed?.said;

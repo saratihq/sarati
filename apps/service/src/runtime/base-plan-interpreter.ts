@@ -79,6 +79,7 @@ import { StepWarnings } from './step-warnings';
 import {
   failedBefore,
   fieldsOf,
+  hasAnswer,
   listScope,
   requestKey,
   routeHeld,
@@ -637,7 +638,7 @@ export abstract class BasePlanInterpreter {
     const runner = this.subWorkflowRunner;
     if (!runner) throw new Error('Sub-workflow steps are not available in this runtime');
     const unresolved = new Set<string>();
-    const input = this.filled(node.input, scope, unresolved, ctx.failures(node));
+    const input = this.filled(ctx, stepKey, node.input, scope, unresolved, ctx.failures(node));
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     try {
       return leafScopeValue(
@@ -773,7 +774,7 @@ export abstract class BasePlanInterpreter {
   ): Promise<void> {
     const fill = async (stepKey: string): Promise<unknown> => {
       const unresolved = new Set<string>();
-      const input = this.filled({ answer: node.answer }, scope, unresolved, ctx.failures(node));
+      const input = this.filled(ctx, stepKey, { answer: node.answer }, scope, unresolved, ctx.failures(node));
       await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
       return this.inStep(ctx, stepKey, () => Promise.resolve(input().props.answer ?? null));
     };
@@ -1062,8 +1063,10 @@ export abstract class BasePlanInterpreter {
 
   // A step's fields with their references filled in, and `given`, which is data, laid over them as it is. One too large
   // is refused as the step's body asks for them, so the refusal is the step's recorded outcome, and a step that has one
-  // already replays its own.
+  // already replays its own. So does one an earlier run did, whose fields may read a step that now comes later.
   private filled(
+    ctx: RunContext,
+    opKey: string,
     fields: Record<string, unknown>,
     scope: Record<string, unknown>,
     unresolved: Set<string>,
@@ -1085,7 +1088,7 @@ export abstract class BasePlanInterpreter {
           : { props, accountRefs: { fields: accountFields, fill: (read) => fill(undefined, read) } };
       return () => input;
     } catch (err) {
-      if (!isStepInputTooLarge(err)) throw err;
+      if (!isStepInputTooLarge(err) && !hasAnswer(ctx.taken?.over, opKey)) throw err;
       return () => {
         throw err;
       };
@@ -1105,7 +1108,7 @@ export abstract class BasePlanInterpreter {
     // Honesty: collect full-string `{{ref}}`s that resolved to nothing. Never changes
     // the resolved props or fails the step.
     const unresolved = new Set<string>();
-    const input = this.filled(node.props, scope, unresolved, ctx.failures(node));
+    const input = this.filled(ctx, stepKey, node.props, scope, unresolved, ctx.failures(node));
     this.follows(ctx, stepKey, () => fieldsOf(node.actionId, input().props, node.auth));
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
@@ -1179,19 +1182,23 @@ export abstract class BasePlanInterpreter {
     // First user message: the `input` expression resolved against scope, else the trigger
     // payload; `inputLiteral` (test runs) passes verbatim — a typed task is not an expression.
     const unresolvedInput = new Set<string>();
-    const inputValue =
-      node.input !== undefined
-        ? node.inputLiteral
-          ? node.input
-          : resolveReference(
-              node.input,
-              scope,
-              (ref) => unresolvedInput.add(ref),
-              this.inputBudget(),
-              undefined,
-              ctx.failures(node),
-            )
-        : scope.trigger;
+    let inputValue: unknown = node.input === undefined ? scope.trigger : node.input;
+    if (node.input !== undefined && !node.inputLiteral) {
+      const note = (ref: string): unknown => unresolvedInput.add(ref);
+      try {
+        inputValue = resolveReference(
+          node.input,
+          scope,
+          note,
+          this.inputBudget(),
+          undefined,
+          ctx.failures(node),
+        );
+      } catch (err) {
+        // One an earlier run did has its answers, whatever it could read now.
+        if (!ctx.taken?.steps.has(stepKey)) throw err;
+      }
+    }
     const authored = [node.input, node.systemPrompt, node.tools.map((tool) => tool.description)];
     await this.warn(ctx, stepKey, [
       ...[...unresolvedInput].map(unresolvedNote),
@@ -1393,7 +1400,7 @@ export abstract class BasePlanInterpreter {
         : {};
     const unresolved = new Set<string>();
     const reader = ctx.failures({ id: tool.name, name: tool.stepName }, node.id);
-    const input = this.filled(tool.props, scope, unresolved, reader, modelInput);
+    const input = this.filled(ctx, stepKey, tool.props, scope, unresolved, reader, modelInput);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     this.follows(ctx, stepKey, () => fieldsOf(tool.actionId, input().props, tool.auth));
     const body = async (): Promise<RunActionResult> => {

@@ -297,7 +297,7 @@ export async function goOnUntilDone(
   seed: number,
   /** Whether the first run is cancelled at a seeded moment, each later one killed at one and replayed, and the plan changed from run to run; and whether the first is from before skipped steps settled first. */
   { cancels = false, crashes = false, changes = false, byTurn = false } = {},
-): Promise<{ wrong: string[]; runs: number; takenOver: number; plans: number }> {
+): Promise<{ wrong: string[]; runs: number; takenOver: number; plans: number; completed: boolean }> {
   const wrong: string[] = [];
   const succeeded = new Set<string>();
   const outputs = new Map<string, unknown>();
@@ -349,13 +349,13 @@ export async function goOnUntilDone(
     if (run.completed || !run.settled || last) {
       // Nothing fails by itself any more; a step may still read one whose failure an earlier run went on from.
       if (last && /^failure in/.test(errorMessage(run.error ?? ''))) wrong.push('the last run failed');
-      return { wrong, runs, takenOver: taken, plans };
+      return { wrong, runs, takenOver: taken, plans, completed: run.completed };
     }
     const cancelled = run.error instanceof DbosErrors.DBOSWorkflowCancelledError;
     const walked = await walkRun(world.recorded(cancelled), DEFAULT_STEP_OUTPUT_MAX_BYTES);
     if (!walked) {
       wrong.push(`the walk after run ${runs} proves nothing`);
-      return { wrong, runs, takenOver: taken, plans };
+      return { wrong, runs, takenOver: taken, plans, completed: run.completed };
     }
     wrong.push(...misread(walked, world, isFuzzFatal(run.error)));
     const stopped = { runId: world.wf.id, walked, newValues: new Set<string>(), nameOf: (id: string) => id };
@@ -368,7 +368,7 @@ export async function goOnUntilDone(
     } else if ('why' in going) going = goOnWith(plan, plan, stopped);
     if ('why' in going) {
       wrong.push(`${going.step} is in the way of the plan the run had`);
-      return { wrong, runs, takenOver: taken, plans };
+      return { wrong, runs, takenOver: taken, plans, completed: run.completed };
     }
     unanswered.unknown(going.takenOver.begun);
     const { askedAgain } = going;

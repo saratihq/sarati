@@ -5,6 +5,8 @@ import {
   FAILURE_PATHS_MIX,
   FUZZ_ACTION,
   FUZZ_MIX,
+  FUZZ_WORKFLOW,
+  type FuzzPlan,
   type PlanMix,
   randomDagPlan,
   readingOtherWays,
@@ -62,15 +64,21 @@ describe('going on from a run that failed', () => {
     120_000,
   );
 
+  const after = (...sources: string[]): DagNode['guards'] => sources.map((source) => ({ source, port: 0 }));
+  const step = (id: string, guards: DagNode['guards'], props: object = {}): DagNode => ({
+    ...{ kind: 'action', id, actionId: FUZZ_ACTION, guards },
+    props: { latencyMs: 5, behaviour: 'ok', ...props },
+  });
+  // Each run but the last is ended by its step `stop`.
+  const drawn = (nodes: DagNode[]): FuzzPlan => ({
+    ...{ plan: { id: 'fuzz', nodes }, pins: {}, budget: 9 },
+    ...{ features: new Set<never>(), fatal: new Set(['stop']) },
+  });
+
   it.each([
     { how: 'it went on after it', onError: 'continue' as const, behind: 'reads' },
     { how: 'its error way was gone', onError: undefined, behind: 'reads#error' },
   ])('does no step now that failed on a skipped one before, where $how', async ({ onError, behind }) => {
-    const after = (...sources: string[]) => sources.map((source) => ({ source, port: 0 }));
-    const step = (id: string, guards: DagNode['guards'], props: object = {}): DagNode => ({
-      ...{ kind: 'action', id, actionId: FUZZ_ACTION, guards },
-      props: { latencyMs: 5, behaviour: 'ok', ...props },
-    });
     const nodes: DagNode[] = [
       ...Array.from({ length: 7 }, (_, i) => step(`busy${i}`, [], { latencyMs: 100 })),
       { kind: 'if', id: 'pick', condition: { left: false, op: 'truthy' }, guards: [] },
@@ -79,11 +87,39 @@ describe('going on from a run that failed', () => {
       step('behind', after(behind)),
       step('stop', after('busy0'), { behaviour: 'fatal' }),
     ];
-    const fuzz = {
-      ...{ plan: { id: 'fuzz', version: 1, nodes }, pins: {}, budget: 0 },
-      ...{ features: new Set<never>(), fatal: new Set(['stop']) },
-    };
-    const { wrong, runs, takenOver } = await goOnUntilDone(fuzz, 1, { byTurn: true });
+    const { wrong, runs, takenOver } = await goOnUntilDone(drawn(nodes), 1, { byTurn: true });
     expect({ wrong, runs, takenOver }).toEqual({ wrong: [], runs: 3, takenOver: 9 });
   });
+
+  const beside = '{{beside.v}}';
+  it.each<{ what: string; reads: DagNode }>([
+    { what: 'an action', reads: step('reads', after('late'), { reads: beside }) },
+    {
+      what: 'a called workflow',
+      reads: {
+        ...{ kind: 'callWorkflow', id: 'reads', workflowId: FUZZ_WORKFLOW },
+        ...{ input: { a: beside }, guards: after('late') },
+      },
+    },
+    {
+      what: 'an AI Agent',
+      reads: {
+        ...{ kind: 'agent', id: 'reads', systemPrompt: 'fuzz node=reads rounds=1 calls=1', maxSteps: 2 },
+        ...{ model: { provider: 'claude', model: 'fuzz' }, tools: [], input: beside, guards: after('late') },
+      },
+    },
+  ])(
+    'comes to its end where $what that is done read a step beside it, which now ends later',
+    async ({ reads }) => {
+      const nodes: DagNode[] = [
+        step('late', [], { latencyMs: 5_000 }),
+        reads,
+        step('first', []),
+        step('beside', after('first')),
+        step('stop', after('reads'), { behaviour: 'fatal' }),
+      ];
+      const { wrong, runs, completed } = await goOnUntilDone(drawn(nodes), 1);
+      expect({ wrong, runs, completed }).toEqual({ wrong: [], runs: 3, completed: true });
+    },
+  );
 });
