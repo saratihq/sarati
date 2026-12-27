@@ -123,7 +123,7 @@ a whole form to copy. Put your workflow's address in it: open its **Webhook** tr
 ```
 
 - **The visitor stays on your page** and reads there how it went. "Thank you" comes only once Sarati has
-  taken the form. This needs v0.2.45 or later: before that, the page can't read the answer.
+  taken the form. This needs v0.2.47 or later: before that, the page can't read the answer.
 - **Any page can read that Sarati took a call**, and the ids of the runs it started. It can't read anything else: a
   refusal, a workflow that is switched off and an address that doesn't exist look the same to it.
 - **The names of the fields** are what your steps use: `name="email"` is `{{trigger.email}}`.
