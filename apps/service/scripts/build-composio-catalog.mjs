@@ -223,7 +223,9 @@ async function listTools(toolkitSlug) {
 function actionNameOf(toolSlug, composioToolkitSlug) {
   const prefix = `${composioToolkitSlug.toUpperCase()}_`;
   const tail = toolSlug.toUpperCase().startsWith(prefix) ? toolSlug.slice(prefix.length) : toolSlug;
-  return tail.toLowerCase();
+  const name = tail.toLowerCase();
+  // A type that ends in "trigger" is a workflow's start (`isTriggerNode`), never a step.
+  return name.endsWith('trigger') ? `${name}_action` : name;
 }
 
 let scrubbed = 0;

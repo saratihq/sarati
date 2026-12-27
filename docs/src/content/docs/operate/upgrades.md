@@ -488,6 +488,16 @@ This is about you if you edit workflows. From v0.2.45 on, saving also warns you 
 nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
 [uses another one](/build/data/) without waiting for it. Nothing is refused, and every workflow runs as before.
 
+#### Three PagerDuty actions can be used
+
+This is about you if you use PagerDuty. A workflow with *Get a trigger*, *Update a trigger* or *Add service to incident
+workflow trigger* couldn't be saved, since each counted as a second start. From v0.2.45 on they are ordinary steps.
+
+- **On the canvas there is nothing to do.** Add them from the list as any other step.
+- **A script that writes workflows uses their new types:** `pagerduty.get_a_trigger_action`,
+  `pagerduty.update_a_trigger_action` and `pagerduty.add_service_to_incident_workflow_trigger_action`.
+- **In v0.2.44 and earlier such a step fails**, since its type isn't known there.
+
 #### Schedules say when they run
 
 This is about you if a workflow runs on a schedule. From v0.2.45 on, its overview says when it runs and when its next

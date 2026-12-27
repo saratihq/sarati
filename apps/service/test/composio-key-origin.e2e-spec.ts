@@ -77,7 +77,11 @@ function answerAsComposio(call: string, res: ServerResponse): void {
   } else if (call.startsWith('GET /api/v3/tools?toolkit_slug=github')) {
     json(200, { items: [tool('GITHUB_LIST_REPOS', 'List repos')], next_cursor: null });
   } else if (call.startsWith('GET /api/v3/tools?toolkit_slug=slack')) {
-    json(200, { items: [tool('SLACK_LIST_CHANNELS', 'List channels')], next_cursor: null });
+    const items = [
+      tool('SLACK_LIST_CHANNELS', 'List channels'),
+      tool('SLACK_GET_A_TRIGGER', 'Get a trigger'),
+    ];
+    json(200, { items, next_cursor: null });
   } else if (call.startsWith('GET /api/v3/auth_configs')) {
     json(200, { items: [] });
   } else if (call === 'POST /api/v3/auth_configs') {
@@ -590,6 +594,15 @@ describe('Composio key stays on its origin (e2e, isolated DB, loopback Composio,
       expect(existsSync(catalog())).toBe(false);
     });
 
+    it('gives an action whose name ends in "trigger", as a start\'s does, a name that ends otherwise', async () => {
+      expect((await buildCatalog()).code).toBe(0);
+      const rows = JSON.parse(readFileSync(catalog(), 'utf8')) as Array<Record<string, unknown>>;
+      expect(rows.find((row) => row.composioSlug === 'SLACK_GET_A_TRIGGER')).toMatchObject({
+        name: 'Get a trigger',
+        type: 'slack.get_a_trigger_action',
+      });
+    });
+
     it('follows redirects that stay on its own origin, sending the key only there, and writes the catalog', async () => {
       redirects = [
         { call: /^GET \/api\/v3\/toolkits/, status: 307, location: moved },
@@ -598,7 +611,11 @@ describe('Composio key stays on its origin (e2e, isolated DB, loopback Composio,
       const built = await buildCatalog();
       expect(built.code).toBe(0);
       const rows = JSON.parse(readFileSync(catalog(), 'utf8')) as Array<{ type: string }>;
-      expect(rows.map((r) => r.type)).toEqual(['github.list_repos', 'slack.list_channels']);
+      expect(rows.map((r) => r.type)).toEqual([
+        'github.list_repos',
+        'slack.get_a_trigger_action',
+        'slack.list_channels',
+      ]);
       expect(toComposio().map((a) => a.call)).toEqual(
         expect.arrayContaining([
           'GET /api/v3/toolkits?limit=1000',
