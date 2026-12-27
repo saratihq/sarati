@@ -15,7 +15,11 @@ A diff is a list of field changes, not a text comparison.
 
 | Step | Field | Before | After |
 |---|---|---|---|
-| Fetch Top Stories | `parameters.limit` | `10` | `25` |
+| Fetch Top Stories | Limit | `10` | `25` |
+
+**From v0.2.45 on**, a field goes by its name here and in the window before you publish. Point at it to see
+its path, such as `parameters.limit`, which is what the API answers. The keys inside a JSON field
+stay as they are written, as in *Data › user.name*.
 
 The header counts them — `1 MODIFIED` — and the changed steps are highlighted on both canvases.
 
@@ -29,7 +33,7 @@ Fetch Top Stories                 hackernews.fetch_top_stories
 ~1 changed   +0 added   −0 removed
 
 PARAMETERS                                             1 change
-  parameters.limit
+  Limit
     − 5
     + 45
 ```
