@@ -6,17 +6,20 @@ import Link from "next/link";
 import { Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { draftIdOf, nameOfDraft, type StoredDraft } from "@/lib/drafts";
+import { draftIdOf, nameOfDraft, type NewWorkflowDraft } from "@/lib/drafts";
 import { timeAgo } from "@/lib/format";
 import { getIrNodes } from "@/lib/irGraph";
 
 const SHOWN = 3;
 
 /** What tells it from another draft of the same name: its age and its size. */
-function whichDraft({ savedAt, ir }: StoredDraft): string {
+function whichDraft({ savedAt, ir }: NewWorkflowDraft): string {
   const steps = getIrNodes(ir).length;
   return `Draft from ${timeAgo(savedAt)}, ${steps} ${steps === 1 ? "step" : "steps"}.`;
 }
+
+const addressOf = (draft: NewWorkflowDraft): string =>
+  `/workflows/compose?${new URLSearchParams(draft.copy ? { copy: draft.copy } : { draft: draftIdOf(draft) })}`;
 
 /** A line for each workflow never saved: pressing it goes on with it, its bin deletes it once asked. Focus goes to `returnFocusTo` when none is left. */
 export default function DraftLines({
@@ -24,12 +27,12 @@ export default function DraftLines({
   onRemove,
   returnFocusTo,
 }: {
-  drafts: StoredDraft[];
-  onRemove: (draft: StoredDraft) => void;
+  drafts: NewWorkflowDraft[];
+  onRemove: (draft: NewWorkflowDraft) => void;
   returnFocusTo: () => HTMLElement | null;
 }) {
   const [all, setAll] = useState(false);
-  const [asked, setAsked] = useState<StoredDraft | null>(null);
+  const [asked, setAsked] = useState<NewWorkflowDraft | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const bin = useRef<HTMLButtonElement>(null);
   // One line for a single older draft would take the room of the draft itself.
@@ -47,7 +50,7 @@ export default function DraftLines({
         {shown.map((draft) => (
           <li key={draft.key} className="flex items-center gap-1 min-w-0 max-w-full">
             <Link
-              href={`/workflows/compose?draft=${encodeURIComponent(draftIdOf(draft))}`}
+              href={addressOf(draft)}
               className="-ml-2 px-2 h-11 sm:h-8 min-w-0 flex items-center gap-2.5 rounded-lg text-[14px] no-underline text-[var(--orchestr-ink-muted)] hover:text-[var(--orchestr-ink)] hover:bg-[var(--orchestr-accent-tint)] transition-colors"
             >
               <Pencil size={14} className="shrink-0" aria-hidden="true" />

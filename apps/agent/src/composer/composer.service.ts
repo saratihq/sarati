@@ -84,6 +84,20 @@ export const LAST_WORDS_MS = 3_000;
 const INTERRUPTED = 'The conversation was interrupted — the build stopped.';
 const RESTARTED = 'Sarati was restarted, so the composer stopped here. Send another message to go on.';
 
+/** What a request is about; a workflow's can name the draft it was saved from. */
+interface About extends ThreadSubject {
+  savedFrom: string | null;
+}
+
+const aboutOf = (workflowId?: string | null, draftId?: string | null): About =>
+  workflowId
+    ? { workflowId, draftId: null, savedFrom: draftId ?? null }
+    : { workflowId: null, draftId: draftId ?? null, savedFrom: null };
+
+/** Whether that is what the session is about: two tabs can save one draft as two workflows, and one session is only one's. */
+const isFor = (session: ComposerSession, { workflowId, draftId }: About): boolean =>
+  session.workflowId === null || session.workflowId === workflowId || (!workflowId && !draftId);
+
 @Injectable()
 export class ComposerService implements BeforeApplicationShutdown {
   private readonly logger = new Logger(ComposerService.name);
@@ -127,16 +141,18 @@ export class ComposerService implements BeforeApplicationShutdown {
     caller: CallerContext,
     userKey: string | null = null,
   ): AsyncGenerator<SequencedComposerEvent> {
-    const subject = { workflowId: request.workflow_id ?? null, draftId: request.draft_id ?? null };
+    const about = aboutOf(request.workflow_id, request.draft_id);
     const canvas = request.ir ? normalizeCanvas(request.ir) : null;
-    const session = request.session_id
-      ? this.sessions.get(request.session_id)
-      : ((await this.threadSession(userKey, subject)) ??
-        this.sessions.create(subject.workflowId, canvas, subject.draftId));
-    if (!session || (request.session_id && !ownedBy(session, userKey))) {
+    const named = request.session_id ? this.sessions.get(request.session_id) : undefined;
+    if (request.session_id && (!named || !ownedBy(named, userKey))) {
       yield { event: 'error', data: { message: 'Unknown or expired session — start a new one.' }, seq: 0 };
       return;
     }
+    const session =
+      named && isFor(named, about)
+        ? named
+        : ((await this.threadSession(userKey, about)) ??
+          this.sessions.create(about.workflowId, canvas, about.draftId));
     session.ownerSub ??= userKey;
     if (session.busy) {
       yield { event: 'error', data: { message: 'This session is already handling a message.' }, seq: 0 };
@@ -274,35 +290,48 @@ export class ComposerService implements BeforeApplicationShutdown {
     request: AttachRequest,
     userKey: string | null,
   ): Promise<ComposerSession | null> {
+    const about = aboutOf(request.workflowId, request.draftId);
     const byId = request.sessionId ? this.sessions.get(request.sessionId) : undefined;
-    if (byId) {
-      if (!ownedBy(byId, userKey)) return null;
+    if (byId && !ownedBy(byId, userKey)) return null;
+    if (byId && isFor(byId, about)) {
       await this.bindWorkflow(byId, request.workflowId);
       return byId;
     }
     const keyed = request.scratch === true || typeof request.workflowId === 'string';
     if (!keyed) return null;
-    return this.threadSession(userKey, {
-      workflowId: request.workflowId ?? null,
-      draftId: request.draftId ?? null,
-    });
+    return this.threadSession(userKey, about);
   }
 
-  /** The session of the user's thread about `subject`, and of one nobody has written in: its row comes with the first message. */
-  private async threadSession(
-    userKey: string | null,
-    subject: ThreadSubject,
-  ): Promise<ComposerSession | null> {
+  /** The session of the user's thread about that, and of one nobody has written in: its row comes with the first message. */
+  private async threadSession(userKey: string | null, about: About): Promise<ComposerSession | null> {
     if (!this.threads.enabled || !userKey) return null;
-    const { workflowId } = subject;
     try {
-      const thread = await this.threads.find(userKey, subject);
-      if (!thread) return this.unwrittenSession(userKey, subject);
-      return this.sessions.findByThread(thread.id) ?? (await this.rehydrate(thread, userKey, subject));
+      return (
+        (await this.writtenSession(userKey, about)) ??
+        (await this.sessionSavedWith(userKey, about)) ??
+        this.unwrittenSession(userKey, about)
+      );
     } catch (err) {
-      this.logger.warn(`thread lookup failed (${workflowId ?? 'scratch'}): ${messageOf(err)}`);
+      this.logger.warn(`thread lookup failed (${about.workflowId ?? 'scratch'}): ${messageOf(err)}`);
       return null;
     }
+  }
+
+  private async writtenSession(userKey: string, subject: ThreadSubject): Promise<ComposerSession | null> {
+    const thread = await this.threads.find(userKey, subject);
+    if (!thread) return null;
+    return this.sessions.findByThread(thread.id) ?? (await this.rehydrate(thread, userKey, subject));
+  }
+
+  /** The session about the draft a workflow was saved from, for a workflow without a thread: it is the workflow's from here on. */
+  private async sessionSavedWith(
+    userKey: string,
+    { workflowId, savedFrom }: About,
+  ): Promise<ComposerSession | null> {
+    if (!workflowId || !savedFrom) return null;
+    const session = await this.writtenSession(userKey, { workflowId: null, draftId: savedFrom });
+    if (session) await this.bindWorkflow(session, workflowId);
+    return session;
   }
 
   private unwrittenSession(userKey: string, subject: ThreadSubject): ComposerSession {

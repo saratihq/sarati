@@ -124,6 +124,16 @@ export class ThreadStore implements OnApplicationShutdown {
     return { threadId: found.id };
   }
 
+  /** Deletes everybody's threads about workflows never saved in which nothing was written for `days` days; how many. */
+  async deleteUnsavedUnused(days: number): Promise<number> {
+    const res = await this.mustPool().query(
+      `DELETE FROM composer_threads
+        WHERE workflow_id IS NULL AND updated_at < now() - make_interval(days => $1)`,
+      [days],
+    );
+    return res.rowCount ?? 0;
+  }
+
   /**
    * Async write-through of one emitted event. Non-blocking: failures log and
    * the stream continues; the per-thread chain keeps arrival order. The PK

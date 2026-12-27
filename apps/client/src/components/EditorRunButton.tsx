@@ -156,7 +156,8 @@ export default function EditorRunButton({
   const runButton = useRef<HTMLButtonElement>(null);
   const [found, setFound] = useState<{ slug: string; template: TemplateDetail | null }>();
   const template = found && found.slug === templateSlug ? found.template : null;
-  const plan = useMemo(() => firstRunOf(template, workflowJson), [template, workflowJson]);
+  const pinned = useStepSamples((s) => (s.scopeKey === sampleScope ? s.pinned : undefined));
+  const plan = useMemo(() => firstRunOf(template, workflowJson, pinned), [template, workflowJson, pinned]);
   const start = runStartOf(workflowJson, given, plan?.start);
   const firstRun = asking === sampleScope ? plan : null;
   useEffect(() => {

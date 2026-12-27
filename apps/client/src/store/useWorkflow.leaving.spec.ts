@@ -40,7 +40,7 @@ const moved = new api.ApiError("moved", 409, "branch_moved", {
 
 /** The draft of the editor on screen, and what became of it. */
 const itsDraft = (fate: autosave.DraftFate) => {
-  const own = { flush: vi.fn(), adopt: vi.fn(), drop: vi.fn(), rebase: vi.fn(), fate: () => fate };
+  const own = { flush: vi.fn(), adopt: vi.fn(), drop: vi.fn(), rebase: vi.fn(), savedAs: vi.fn(), fate: () => fate };
   vi.spyOn(autosave, "draftOnScreen").mockReturnValueOnce(own);
   return own;
 };

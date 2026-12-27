@@ -67,6 +67,8 @@ function FirstWorkflow({
   );
 }
 
+const SEARCH_FROM = 7;
+
 export default function Dashboard() {
   useDocumentTitle("Dashboard");
   const workflows = useWorkflow((s) => s.workflows);
@@ -108,18 +110,21 @@ export default function Dashboard() {
   }, [workflows, fetchIcons]);
 
   const sought = query.trim().toLowerCase();
+  const searching = filter !== "all" || sought !== "";
   const filtered = useMemo(() => {
     let list = workflows;
     if (filter !== "all") list = list.filter((w) => standingOf(w) === filter);
     if (sought) list = list.filter((w) => w.name.toLowerCase().includes(sought));
     return list;
   }, [workflows, filter, sought]);
+  // With a few there is nothing to look for; a search under way stays, so it can be cleared.
+  const offersSearch = dashboardTotal >= SEARCH_FROM || searching;
+
   // A draft is neither live nor switched off.
   const foundDrafts =
     filter === "active" || filter === "off" ? [] : drafts.drafts.filter((draft) => nameOfDraft(draft).toLowerCase().includes(sought));
 
   // Only the loaded pages can be searched here, so a search brings the rest before it says what there is.
-  const searching = filter !== "all" || sought !== "";
   useEffect(() => {
     if (searching && dashboardHasMore && !dashboardLoadingMore && !moreFailed) void loadMoreWorkflows();
   }, [searching, dashboardHasMore, dashboardLoadingMore, moreFailed, loadMoreWorkflows]);
@@ -215,34 +220,36 @@ export default function Dashboard() {
         {workflows.length > 0 && (
           <>
             {/* Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div className="relative w-full sm:w-[280px]">
-                <Search
-                  size={14}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                  style={{ color: "var(--orchestr-ink-subtle)" }}
-                />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search workflows…"
-                  aria-label="Search workflows"
-                  className="w-full h-9 rounded-[10px] pl-9 pr-3 text-[13px] outline-none transition-colors"
-                  style={{
-                    background: "var(--orchestr-surface-raised)",
-                    border: "1px solid var(--orchestr-line)",
-                    color: "var(--orchestr-ink)",
-                  }}
+            {offersSearch && (
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div className="relative w-full sm:w-[280px]">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    style={{ color: "var(--orchestr-ink-subtle)" }}
+                  />
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search workflows…"
+                    aria-label="Search workflows"
+                    className="w-full h-9 rounded-[10px] pl-9 pr-3 text-[13px] outline-none transition-colors"
+                    style={{
+                      background: "var(--orchestr-surface-raised)",
+                      border: "1px solid var(--orchestr-line)",
+                      color: "var(--orchestr-ink)",
+                    }}
+                  />
+                </div>
+                <ChipGroup
+                  kind="filter"
+                  label="Show workflows"
+                  chips={filterChips}
+                  value={filter}
+                  onChange={setFilter}
                 />
               </div>
-              <ChipGroup
-                kind="filter"
-                label="Show workflows"
-                chips={filterChips}
-                value={filter}
-                onChange={setFilter}
-              />
-            </div>
+            )}
 
             {draftLines}
 

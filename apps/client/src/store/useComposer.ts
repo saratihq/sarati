@@ -6,6 +6,8 @@ import { isAppTriggerNode } from "@/lib/constants";
 import { activeConnections, matchingConnections } from "@/lib/connections";
 import { irCanvasKey } from "@/lib/irCompare";
 import { collectMissingRequired, hasStepBeyondTrigger } from "@/lib/workflow-validation";
+import { draftSavedAs } from "@/lib/drafts";
+import { localSessionUserId } from "@/lib/localSession";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { mergeOntoCanvas, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
@@ -231,10 +233,9 @@ function forgetSession(workflowId?: string): void {
   }
 }
 
-/** Deletes the conversation about an unsaved workflow, as its draft was; best effort, since the draft is gone either way. */
-export async function deleteDraftChat(draftId: string | undefined): Promise<void> {
-  await agent.composerClear({ scratch: true, draftId }).catch(() => undefined);
-}
+/** The draft the server finds a chat by: the unsaved workflow's, or the one a workflow was saved from, whose chat it has until its own. */
+const draftFor = (workflowId?: string): string | undefined =>
+  workflowId ? draftSavedAs(localSessionUserId(), workflowId) : activeDraftId;
 
 const clone = (doc: Record<string, unknown>): Record<string, unknown> =>
   JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
@@ -502,7 +503,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
 
     await networkSettled(mine.signal);
     if (mine.signal.aborted) return false;
-    const where = { sessionId: get().sessionId, workflowId, scratch: !workflowId, draftId: activeDraftId, lastEventSeq: turn.lastSeq };
+    const where = { sessionId: get().sessionId, workflowId, scratch: !workflowId, draftId: draftFor(workflowId), lastEventSeq: turn.lastSeq };
     const again = await readThrough(agent.composerAttach(where, mine.signal), turn);
     if (again === "ended") return false;
     if (again === "stopped" || again === "dead") return fail(STOPPED_EARLY);
@@ -549,7 +550,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
                 message: trimmed,
                 sessionId: get().sessionId,
                 workflowId,
-                draftId: workflowId ? undefined : activeDraftId,
+                draftId: draftFor(workflowId),
                 ir: canvas,
                 branch: useWorkflow.getState().editBranch,
               },
@@ -627,7 +628,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
       if (sessionId) startTokenRefresh(sessionId);
       try {
         await follow(
-          agent.composerAttach({ sessionId, workflowId, scratch: !workflowId, draftId: activeDraftId, lastEventSeq: 0 }, mine.signal),
+          agent.composerAttach({ sessionId, workflowId, scratch: !workflowId, draftId: draftFor(workflowId), lastEventSeq: 0 }, mine.signal),
           { mine, workflowId, replaying: true, open: false, running: false },
         );
       } finally {

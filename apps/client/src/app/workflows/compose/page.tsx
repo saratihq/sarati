@@ -18,7 +18,7 @@ import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { chatOfDraft, draftIdOf, nameOfDraft, newWorkflowDrafts } from "@/lib/drafts";
+import { chatOfDraft, draftIdOf, draftToOpen, nameOfDraft, newWorkflowDrafts } from "@/lib/drafts";
 import { isUntitled, numbered, UNTITLED_WORKFLOW } from "@/lib/workflowNames";
 import { newId } from "@/lib/newId";
 import { toast } from "@/lib/toast";
@@ -56,8 +56,10 @@ function NewWorkflowOfAddress() {
   const [made, setMade] = useState(newId);
   // The address took the one made here, so the next without one gets another.
   if (named === made) setMade(newId());
-  const id = named ?? made;
-  return <ComposeNewWorkflow key={id} draftId={id} templateInAddress={params.get("template")} />;
+  // A copy of a draft goes on as a draft of its own.
+  const copy = params.get("copy");
+  const id = copy ? made : (named ?? made);
+  return <ComposeNewWorkflow key={id} draftId={id} copy={copy} templateInAddress={params.get("template")} />;
 }
 
 const addressOf = (draftId: string, template: string | null) =>
@@ -86,16 +88,14 @@ type TemplateLoad =
   | { state: "theirs"; workflowId: string }
   | { state: "ready"; ir: Record<string, unknown> };
 
-function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; templateInAddress: string | null }) {
+function ComposeNewWorkflow({ draftId, copy, templateInAddress }: { draftId: string; copy: string | null; templateInAddress: string | null }) {
   const router = useRouter();
   const userId = useSessionUserId();
   // The draft this address names, as it was when it opened, and what the others are called.
   const [{ kept, taken }] = useState(() => {
-    const drafts = newWorkflowDrafts(userId);
-    return {
-      kept: drafts.find((d) => draftIdOf(d) === draftId) ?? null,
-      taken: drafts.filter((d) => draftIdOf(d) !== draftId).map(nameOfDraft),
-    };
+    const kept = draftToOpen(userId, draftId, copy);
+    const others = newWorkflowDrafts(userId).filter((d) => d.key !== kept?.key && draftIdOf(d) !== draftId);
+    return { kept, taken: others.map(nameOfDraft) };
   });
   const [blank] = useState(() => blankWorkflow(numbered(UNTITLED_WORKFLOW, taken)));
   // The template to open; its draft, once there is one, is opened in its place.
@@ -226,7 +226,7 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
     template: fromTemplate,
   });
   const goOnFrom = useEffectEvent(() => {
-    if (kept) draft.adopt(kept);
+    if (kept) draft.adopt({ ...kept, id: draftId });
   });
   useEffect(() => goOnFrom(), []);
 

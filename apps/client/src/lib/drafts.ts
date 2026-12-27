@@ -34,8 +34,10 @@ export interface StoredDraft extends WorkflowDraft {
 export const nameOfDraft = ({ name, ir }: WorkflowDraft): string =>
   name.trim() || (typeof ir.name === "string" && ir.name.trim()) || UNTITLED_WORKFLOW;
 
+const editorOf = (draft: StoredDraft): string => /:~([^:]+):/.exec(draft.key)?.[1] || "scratch";
+
 /** The name a new workflow's draft goes by; one from an earlier release has only its key's. */
-export const draftIdOf = (draft: StoredDraft): string => draft.id ?? (/:~([^:]+):/.exec(draft.key)?.[1] || "scratch");
+export const draftIdOf = (draft: StoredDraft): string => draft.id ?? editorOf(draft);
 
 /** The chat of the new workflow that draft names; undefined for a draft from an earlier release, which had one chat for all. */
 export const chatOfDraft = (draftId: string): string | undefined => (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(draftId) ? draftId : undefined);
@@ -52,8 +54,8 @@ export function draftKeyOf(userId: string, workflowId: string | null, editor: st
 // A draft an earlier release kept has no editor in its key: that release had one slot per workflow.
 const slotIn = (rest: string) => rest.replace(/^~[^:]*:/, "");
 
-/** SSR-safe: nothing to read/write without a real user + a `window`. */
-function storage(userId: string | null | undefined): Storage | null {
+/** Where this account's things are kept; SSR-safe: nothing to read/write without a real user + a `window`. */
+export function storage(userId: string | null | undefined): Storage | null {
   if (!userId || typeof window === "undefined") return null;
   try {
     return window.localStorage;
@@ -112,11 +114,13 @@ function parseDraft(key: string, raw: string | null): StoredDraft | null {
   }
 }
 
+/** Every key `store` holds that begins with `prefix`. */
+export const keysUnder = (store: Storage, prefix: string): string[] =>
+  Array.from({ length: store.length }, (_, i) => store.key(i) ?? "").filter((key) => key.startsWith(prefix));
+
 function draftKeys(store: Storage, userId: string, isWanted: (slot: string) => boolean): string[] {
   const prefix = accountPrefix(userId);
-  return Array.from({ length: store.length }, (_, i) => store.key(i) ?? "").filter(
-    (key) => key.startsWith(prefix) && isWanted(slotIn(key.slice(prefix.length))),
-  );
+  return keysUnder(store, prefix).filter((key) => isWanted(slotIn(key.slice(prefix.length))));
 }
 
 /** Every draft this account keeps of the workflow in this browser, newest first. */
@@ -129,10 +133,78 @@ export function loadDrafts(userId: string | null | undefined, workflowId: string
     .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
 }
 
-/** This account's workflows never saved, newest first; two tabs on one keep it twice, and the newer stands for both. */
-export function newWorkflowDrafts(userId: string | null | undefined): StoredDraft[] {
+/** A workflow never saved. */
+export interface NewWorkflowDraft extends StoredDraft {
+  /** Set where another tab left a newer one of the same draft that says something else: what opens just this one, as a draft of its own. */
+  copy?: string;
+}
+
+/** Whether two tabs kept the same draft in the same state. */
+export const isSameDraft = (a: StoredDraft, b: StoredDraft): boolean =>
+  a.key === b.key || (draftIdOf(a) === draftIdOf(b) && a.name === b.name && irContentKey(a.ir) === irContentKey(b.ir));
+
+/** This account's workflows never saved, newest first; one that two tabs left in different states is there twice. */
+export function newWorkflowDrafts(userId: string | null | undefined): NewWorkflowDraft[] {
   const drafts = loadDrafts(userId, null);
-  return drafts.filter((draft, i) => drafts.findIndex((d) => draftIdOf(d) === draftIdOf(draft)) === i);
+  return drafts
+    .filter((draft, i) => drafts.findIndex((d) => isSameDraft(d, draft)) === i)
+    .map((draft) => (drafts.find((d) => draftIdOf(d) === draftIdOf(draft)) === draft ? draft : { ...draft, copy: editorOf(draft) }));
+}
+
+/** The draft an address names: the newest of that id, or the one `copy` of it. */
+export function draftToOpen(userId: string | null | undefined, draftId: string, copy: string | null): StoredDraft | null {
+  return loadDrafts(userId, null).find((d) => (copy ? editorOf(d) === copy : draftIdOf(d) === draftId)) ?? null;
+}
+
+/** How a draft ended: when, and as which workflow if it was saved. */
+interface EndedDraft {
+  at: string;
+  workflowId?: string;
+}
+
+const A_MONTH_MS = 30 * 24 * 60 * 60_000;
+/** Whether what was noted at `at` has served its time: the server keeps a chat about a workflow never saved no longer either. */
+export const isPast = (at: string): boolean => !(Date.parse(at) > Date.now() - A_MONTH_MS);
+
+const endedPrefix = (userId: string) => `orchestr:draft-ended:${userId}:`;
+
+function endedIn(store: Storage, key: string): EndedDraft | null {
+  try {
+    const ended = JSON.parse(store.getItem(key) ?? "null") as Partial<EndedDraft> | null;
+    return typeof ended?.at === "string" ? { at: ended.at, ...(typeof ended.workflowId === "string" ? { workflowId: ended.workflowId } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ends a new workflow's draft, saved as `workflowId` or deleted: every copy last changed by `at` goes, and no open tab writes its own back. */
+export function endDraft(userId: string | null | undefined, draftId: string, at: string, workflowId?: string): void {
+  const store = storage(userId);
+  if (!store) return;
+  for (const draft of loadDrafts(userId, null)) if (draftIdOf(draft) === draftId && draft.savedAt <= at) dropDraft(userId, draft.key);
+  const prefix = endedPrefix(userId!);
+  for (const key of keysUnder(store, prefix)) if (isPast(endedIn(store, key)?.at ?? "")) dropDraft(userId, key);
+  try {
+    store.setItem(prefix + draftId, JSON.stringify({ at, workflowId } satisfies EndedDraft));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Whether that draft was saved or deleted, in any tab, after it was last changed in this one. */
+export function hasEnded(userId: string | null | undefined, draftId: string, changedAt: string): boolean {
+  const store = storage(userId);
+  const ended = store && endedIn(store, endedPrefix(userId!) + draftId);
+  return !!ended && changedAt <= ended.at;
+}
+
+/** The draft that workflow was saved from in this browser, whose chat may still go by it. */
+export function draftSavedAs(userId: string | null | undefined, workflowId: string): string | undefined {
+  const store = storage(userId);
+  if (!store) return undefined;
+  const prefix = endedPrefix(userId!);
+  const key = keysUnder(store, prefix).find((k) => endedIn(store, k)?.workflowId === workflowId);
+  return key && chatOfDraft(key.slice(prefix.length));
 }
 
 /** A draft made on a branch the workflow no longer has. */

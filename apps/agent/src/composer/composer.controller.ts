@@ -35,7 +35,7 @@ class StreamDto {
   @IsString()
   workflow_id?: string;
 
-  /** The unsaved workflow's draft, while there is no `workflow_id`. */
+  /** The unsaved workflow's draft; with `workflow_id`, the one that was saved from. */
   @IsOptional()
   @IsUUID()
   draft_id?: string;
@@ -100,7 +100,7 @@ class AttachDto {
   @IsBoolean()
   scratch?: boolean;
 
-  /** With `scratch`: the draft; omitted for one from before drafts had an id. */
+  /** With `scratch`: the draft; omitted for one from before drafts had an id. With `workflow_id`: the one that was saved from. */
   @IsOptional()
   @IsUUID()
   draft_id?: string;

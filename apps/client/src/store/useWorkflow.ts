@@ -716,6 +716,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const left = () => session !== editSession;
     const own = draftOnScreen();
     const owner = actsAsOwner(useOrgs.getState());
+    const sentAt = new Date().toISOString();
 
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
@@ -723,10 +724,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       useStepSamples.getState().rescope(newWorkflowKey, deployResult.workflow_id);
       set({ highlightedWorkflowId: deployResult.workflow_id });
       if (ranHere.has(newWorkflowKey)) ranHere.add(deployResult.workflow_id);
-      if (left()) {
-        // The draft that leaving kept is this workflow now, unless it was edited since.
-        own?.drop(workflowJson);
-      } else {
+      // The draft is this workflow now, also where leaving kept it, unless it was edited since.
+      own?.savedAs(deployResult.workflow_id, workflowJson, sentAt);
+      if (!left()) {
         set({
           // What was edited since it was sent is unsaved work on the new workflow.
           lastGeneratedJson: workflowJson,

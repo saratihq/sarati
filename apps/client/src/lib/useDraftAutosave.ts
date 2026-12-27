@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
-import { draftKeyOf, dropDraft, loadDrafts, saveDraft, watchSignOut, type DraftBase, type StoredDraft } from "@/lib/drafts";
+import { draftKeyOf, dropDraft, endDraft, hasEnded, loadDrafts, saveDraft, watchSignOut, type DraftBase, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
 import { toast } from "@/lib/toast";
 
@@ -32,6 +32,8 @@ export interface OwnDraft {
   adopt: (draft: StoredDraft) => void;
   /** Forget it; given the document a save took, only while it still holds just that. */
   drop: (saved?: unknown) => void;
+  /** A new workflow was saved as `workflowId`, by a save sent at `sentAt` that took `saved`: its draft ends in every tab. */
+  savedAs: (workflowId: string, saved: unknown, sentAt: string) => void;
   /** Go on from the version a save sent at `sentAt` made; a draft kept before it may lack what it saved, so that one stays. */
   rebase: (onto: DraftBase, sentAt: string) => void;
   /** What became of the edits: in the browser now, refused by it, or neither, as when the person has dropped the draft since. */
@@ -60,7 +62,16 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
   const stored = () => loadDrafts(userId, workflowId).find((d) => d.key === key);
   let latest: AutosaveParams | null = null;
   let refused = false;
+  // What a new workflow's draft last held here, and since when: another tab can have taken over what is stored.
+  let held: Pick<StoredDraft, "ir" | "name" | "savedAt"> | null = null;
   const signedOut = watchSignOut(userId);
+  // A saved workflow's draft tells by its time what a save took, so only a new one's is the time of its last change.
+  const changedAt = (ir: Record<string, unknown>, name: string): string => {
+    const now = new Date().toISOString();
+    if (workflowId !== null) return now;
+    if (held?.name !== name || irContentKey(held.ir) !== irContentKey(ir)) held = { ir, name, savedAt: now };
+    return held.savedAt;
+  };
   const own: OwnDraft & { update: (params: AutosaveParams) => void } = {
     update: (params) => {
       latest = params;
@@ -69,13 +80,12 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       if (!key || !latest?.enabled || !latest.ir) return false;
       if (signedOut()) return false;
       const { ir, name, id, template, base } = latest;
-      const before = stored();
-      // A saved workflow's draft tells by its time what a save took, so only a new one keeps the time of its last change.
-      const isLookedAt = workflowId === null && before?.name === name && irContentKey(before.ir) === irContentKey(ir);
+      const savedAt = changedAt(ir, name);
+      if (id && hasEnded(userId, id, savedAt)) return false;
       refused = !saveDraft(userId, key, {
         ir,
         name,
-        savedAt: isLookedAt ? before.savedAt : new Date().toISOString(),
+        savedAt,
         ...(id ? { id } : {}),
         ...(template ? { template } : {}),
         ...(base ? { base } : {}),
@@ -84,12 +94,17 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       return !refused;
     },
     adopt: ({ key: from, ...draft }) => {
+      held = draft;
       if (key && saveDraft(userId, key, draft) && from !== key) dropDraft(userId, from);
     },
     drop: (saved) => {
       if (!key) return;
       const kept = saved === undefined ? undefined : stored();
       if (saved === undefined || (kept && irContentKey(kept.ir) === irContentKey(saved))) dropDraft(userId, key);
+    },
+    savedAs: (created, saved, sentAt) => {
+      if (latest?.id) endDraft(userId, latest.id, sentAt, created);
+      own.drop(saved);
     },
     rebase: (onto, sentAt) => {
       const kept = stored();

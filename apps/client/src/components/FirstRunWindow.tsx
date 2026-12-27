@@ -9,7 +9,7 @@ import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { Button } from "@/components/ui/button";
 import { appDisplayName } from "@/lib/connections";
 import { LIST_FIELD_KINDS } from "@/lib/constants";
-import { placeIn, typedIn, type FirstRun } from "@/lib/firstRun";
+import { placeIn, typedIn, unnamedPlace, type FirstRun } from "@/lib/firstRun";
 import type { RunStart } from "@/lib/runStart";
 import { usePlaceHeld } from "@/lib/usePlaceHeld";
 import { useStepAccounts, useUnconnectedApps } from "@/store/useStepAccounts";
@@ -64,7 +64,7 @@ function Sentence({ sentence, nodeId }: { sentence: TemplateSentence; nodeId?: s
   return (
     <>
       {before}
-      {name ? <strong className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>{name}</strong> : where.unnamed}
+      {name ? <strong className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>{name}</strong> : unnamedPlace(value, where.unnamed)}
       {after}
     </>
   );

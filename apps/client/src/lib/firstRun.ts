@@ -1,6 +1,7 @@
 import { ApiError, listRuns } from "@/api/client";
 import { getTemplate, type TemplateDetail, type TemplateFirstRun } from "@/api/templates";
 import { formatTimeOfDay } from "@/lib/format";
+import { loopsAround } from "@/lib/irGraph";
 import { dayTimeOf, scheduleInWords } from "@/lib/schedule";
 import { findTriggerNode } from "@/lib/triggerKind";
 
@@ -11,7 +12,7 @@ export interface FirstRun {
   /** What it starts with; undefined for a start without anything, or once the template's own trigger is gone. */
   start?: Record<string, unknown>;
   begins?: TemplateFirstRun["begins"];
-  /** The template's lines whose steps are still there. */
+  /** The template's lines whose steps are still there, in our words where the canvas has a step do something else. */
   does: TemplateFirstRun["does"];
   later?: string;
   /** There are steps the template didn't bring, which it can say nothing of. */
@@ -48,8 +49,26 @@ function saidBySchedule({ node_type, parameters }: StepNode): Pick<FirstRun, "be
   };
 }
 
-/** What a Run of `doc` says and starts with, given its template; null when that says nothing of it. */
-export function firstRunOf(template: TemplateDetail | null, doc: Record<string, unknown> | null): FirstRun | null {
+const quoted = ({ name, id }: StepNode): string => `“${String(name || id)}”`;
+
+/** What a step does as the canvas has it, where that isn't what the template says of it; null where it is. */
+function saidByCanvas(template: TemplateDetail, doc: Record<string, unknown>, step: StepNode, pinned: Record<string, unknown>): string | null {
+  const id = String(step.id);
+  const loops = loopsAround(doc, id);
+  const replayed = [...loops, step].find((s) => Object.hasOwn(pinned, String(s.id)));
+  if (replayed) return `${quoted(replayed as StepNode)} uses its pinned answer`;
+  const namesOf = (around: { id: string }[]) => around.map((loop) => loop.id).join("\n");
+  if (namesOf(loops) === namesOf(loopsAround(template.workflow, id))) return null;
+  const inner = loops.at(-1);
+  return `${quoted(step)} runs once${inner ? ` per round of ${quoted(inner as unknown as StepNode)}` : ""}`;
+}
+
+/** What a Run of `doc` says and starts with, given its template and the steps that are pinned; null when the template says nothing of it. */
+export function firstRunOf(
+  template: TemplateDetail | null,
+  doc: Record<string, unknown> | null,
+  pinned: Record<string, unknown> = {},
+): FirstRun | null {
   const said = template?.first_run;
   if (!said) return null;
   const [brought, now] = [stepsOf(template.workflow), stepsOf(doc)];
@@ -57,9 +76,17 @@ export function firstRunOf(template: TemplateDetail | null, doc: Record<string, 
   const isThere = (step: StepNode | null | undefined) => !!step && now.some((n) => same(n, step));
   const trigger = findTriggerNode(now);
   const own = trigger ? saidBySchedule(trigger) : {};
+  const does = said.does.flatMap((line) => {
+    const step = brought.find((n) => n.id === line.node_id);
+    const here = step && now.find((n) => same(n, step));
+    if (!here) return [];
+    const says = saidByCanvas(template, doc!, here, pinned);
+    return says ? [{ node_id: line.node_id, says }] : [line];
+  });
   return {
     ...(isThere(findTriggerNode(brought)) ? { start: said.start, begins: said.begins ?? own.begins, later: said.later ?? own.later } : {}),
-    does: said.does.filter((line) => isThere(brought.find((n) => n.id === line.node_id))),
+    // Two lines of the template can have become the same one.
+    does: does.filter(({ says, where }, i) => where || does.findIndex((line) => line.says === says) === i),
     addedSteps: now.some((n) => n !== trigger && !brought.some((b) => same(n, b))),
   };
 }
@@ -76,6 +103,13 @@ export async function hasRunForReal(workflowId: string): Promise<boolean> {
 /** What somebody put in a field themselves; null while it is empty or filled by an earlier step. */
 export function typedIn(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" && !value.includes("{{") ? value.trim() : null;
+}
+
+/** What to call the place a field names while its name isn't known: `words`, the template's, unless an expression decides it. */
+export function unnamedPlace(value: unknown, words: string): string {
+  if (typeof value !== "string" || !value.includes("{{")) return words;
+  const by = /\{\{(?!\s*\$vars\b)/.test(value) ? "an earlier step" : "a variable";
+  return `${/^(.+) you pick(?:ed)?$/.exec(words)?.[1] ?? "the place"} ${by} names`;
 }
 
 /** The place a typed field names: the tab for a sheet's range, "Leads" in "Leads!A2:C"; null for cells alone. */
