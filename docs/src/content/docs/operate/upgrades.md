@@ -487,6 +487,11 @@ expression. [How to set one](/build/triggers/#setting-a-schedule).
   while; now it runs once.
 - **Scripts:** `GET /api/triggers/activations` answers `schedule` as well, with `next_run_at`.
 
+#### A failed step of a one-click app says why
+
+Some of these failures read only *the managed action reported failure*. When the app's answer holds a reason, the step
+now shows it, up to 1,000 characters of it.
+
 #### Asking for the versions of a branch that is gone
 
 This is about scripts that call `GET /api/workflows/<id>/versions?branch=<name>`. For a branch the workflow doesn't have,
