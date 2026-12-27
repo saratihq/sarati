@@ -1,6 +1,7 @@
 import { DomainError } from '../common/domain-error';
 import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import * as stepKeyId from '../compiler/step-key-id';
+import * as varsRef from '../compiler/vars-ref';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagPlan } from '../runtime/dag-plan';
@@ -2716,6 +2717,18 @@ describe('how often a document is compiled', () => {
     const errorsOf = (id: string) => validateForSave(ir, FACTS, id).errors.map(({ message }) => message);
     expect(errorsOf('w2')).toEqual([]);
     expect(errorsOf('w1')).toEqual([expect.stringContaining("can't call its own workflow")]);
+  });
+
+  it('reads no further value once one is refused, under each rule', () => {
+    const many = Array.from({ length: 50 }, (_, i) => step(`s${i}`, { texts: [`{{$vars.v${i} ?? }}`] }));
+    const document = drawn(good);
+    const nodes = [...(document.nodes as unknown[]), ...many];
+    const read = jest.spyOn(varsRef, 'readFromRun');
+    const { errors } = validateForSave({ ...document, nodes }, FACTS);
+    const refused = read.mock.results.filter(({ type }) => type === 'throw').length;
+    read.mockRestore();
+    expect(errors.map(({ message }) => message)).toEqual([expect.stringContaining('$vars.v0 ??')]);
+    expect(refused).toBe(2);
   });
 
   it('leaves what is said of each step to that step, one without settings and an entry that is none included', () => {

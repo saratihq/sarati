@@ -168,6 +168,7 @@ export function compileOnce(
   const said: unknown[] = [];
   // What a step says decides nothing about the drawing, so its refusal can wait until all of it is read.
   const orLater = <T>(read: () => T, otherwise: T): T => {
+    if (said.length > 0) return otherwise;
     try {
       return read();
     } catch (err) {
