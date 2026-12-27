@@ -1,5 +1,5 @@
 import { makerOf } from '../auth/made-by';
-import { isOrgPinned, isTeamKey, principalScopes, type Principal } from '../auth/principal';
+import { isOrgPinned, isTeamKey, principalScopes, type Principal, signedIn } from '../auth/principal';
 import { scopeSatisfied, TEAM_ONLY_SCOPE } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import type { RunSource, RuntimeRunEntity } from '../database/entities/runtime-run.entity';
@@ -37,6 +37,8 @@ export interface RunAccess {
   pinned: boolean;
   /** Set for a key or agent of a team workspace, which sees none that a person or a trigger started; null for everyone else. */
   teamKey: TeamKeyReach | null;
+  /** The person signed in, who is told which of their own keys a step failed for; none for a key or an agent. */
+  signedIn?: string | null;
 }
 
 /**
@@ -51,6 +53,7 @@ export async function runAccessOf(principal: Principal, policy: PolicyService): 
     orgIds: await policy.reachableOrgIds(principal),
     pinned: isOrgPinned(principal),
     teamKey: isTeamKey(principal) ? teamReachOf(principal) : null,
+    signedIn: signedIn(principal),
   };
 }
 

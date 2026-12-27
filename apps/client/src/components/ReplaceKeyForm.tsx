@@ -2,43 +2,67 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft } from "lucide-react";
 import * as api from "@/api/client";
 import type { Connection, KeyQuestion } from "@/api/client";
 import { connectionUse, type ConnectionUse } from "@/api/environments";
 import { shapeDirectCredential, type ByoApp } from "@/lib/byoConnect";
 import { pointAt } from "@/lib/replaceConnection";
-import { keyQuestionText, keyReplacedText, whereUsed } from "@/lib/replaceKey";
+import { keyQuestionText, keyReplacedText, startsTriggers, whereUsed } from "@/lib/replaceKey";
 import { toast } from "@/lib/toast";
 import { useShown } from "@/lib/useShown";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CredentialFields, CredentialForm, Hint, NOTHING_ENTERED, OutcomeNote, type Outcome } from "./CredentialForm";
-import NodeIcon from "./NodeIcon";
 
 const QUESTIONS = new Set<string | undefined>(["KEY_UNCHECKED", "CONFIRM_ACCOUNT", "KEY_MODE", "ACCOUNT_UNKNOWN"]);
 
 const questionIn = (e: unknown): KeyQuestion | null =>
   e instanceof api.ApiError && e.status === 409 && QUESTIONS.has(e.code) ? (e.body as KeyQuestion) : null;
 
-/** Puts a new pasted key in a connection's place: it stays the same connection, so whatever uses it goes on. */
+/** All there is left to read, and the way out. */
+function Ended({ outcome, onDone }: { outcome: Outcome; onDone: () => void }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <OutcomeNote {...outcome} />
+      <div className="flex justify-end pt-1">
+        <Button autoFocus variant="ai" size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+const goneText = (app: string): Outcome => ({
+  kind: "warning",
+  title: "This connection was removed",
+  text: `So its key can’t be replaced. To go on, connect ${app} as a new one under Integrations.`,
+});
+
+/** Stands in the form's place once its connection was removed elsewhere. */
+export function KeyGone({ app, onDone }: { app: string; onDone: () => void }) {
+  return <Ended outcome={goneText(app)} onDone={onDone} />;
+}
+
+/** Puts a new pasted key in a connection's place: it stays the same connection, so whatever uses it goes on. Once it did, only what became of it is left. */
 export default function ReplaceKeyForm({
   app,
   connection,
   onReplaced,
   onChanged,
-  onBack,
+  onDone,
 }: {
   app: ByoApp;
   connection: Connection;
   onReplaced: () => void;
   /** It isn't as it was last listed. */
-  onChanged: () => void;
-  onBack: () => void;
+  onChanged?: () => void;
+  onDone: () => void;
 }) {
   const [entered, setEntered] = useState(NOTHING_ENTERED);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [ended, setEnded] = useState(false);
   const [question, setQuestion] = useState<KeyQuestion | null>(null);
   const [use, setUse] = useState<ConnectionUse | "unknown" | null>(null);
   const shown = useShown();
@@ -71,18 +95,23 @@ export default function ReplaceKeyForm({
     try {
       const replaced = await api.replaceKey(id, { credential, confirmed });
       onReplaced();
-      setEntered(NOTHING_ENTERED);
+      setEnded(true);
       say(keyReplacedText(replaced));
     } catch (e) {
       const asked = questionIn(e);
       if (asked && shown.current) return setQuestion(asked);
+      if (api.isGone(e)) {
+        setEnded(true);
+        say(goneText(app.name));
+        return onChanged?.();
+      }
       const why = e instanceof Error ? e.message.replace(/([^.!?])$/, "$1.") : "";
       say({
         kind: "error",
         title: `The key of ${pointAt(connection)} wasn’t replaced`,
         text: asked ? `${why} Replace it again to go on.` : why,
       });
-      if (api.isGone(e) || (e instanceof api.ApiError && e.code === "KEY_CHANGED")) onChanged();
+      if (e instanceof api.ApiError && e.code === "KEY_CHANGED") onChanged?.();
     } finally {
       setBusy(false);
     }
@@ -100,21 +129,10 @@ export default function ReplaceKeyForm({
     </div>
   );
 
+  if (ended && outcome) return <Ended outcome={outcome} onDone={onDone} />;
+
   return (
     <div className="flex flex-col gap-3">
-      <button
-        onClick={onBack}
-        className="self-start inline-flex items-center gap-1 text-[12px] bg-transparent border-none cursor-pointer px-0"
-        style={{ color: "var(--orchestr-ink-muted)" }}
-      >
-        <ChevronLeft size={13} /> Connect an app
-      </button>
-      <div className="flex items-center gap-2">
-        <NodeIcon nodeType={`${app.slug}.connection`} size={22} />
-        <div className="text-[14px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-          Replace {app.name} key
-        </div>
-      </div>
       <Hint>
         Paste a new key of the same account, and everything that uses {pointAt(connection)} goes on with it. For another
         account, connect it as a new one.
@@ -135,7 +153,7 @@ export default function ReplaceKeyForm({
         createPortal(
           <ConfirmDialog
             open
-            {...keyQuestionText(question, app.name)}
+            {...keyQuestionText(question, app.name, !use || use === "unknown" || startsTriggers(use))}
             confirmLabel="Replace key"
             cancelLabel="Keep the old key"
             landOnCancel

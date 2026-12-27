@@ -8,9 +8,10 @@ import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import { accountLabel, storedAccount } from '../connections/account-identity';
 import { appName } from '../connections/app-name';
-import { accountRemedy } from '../connections/environment-account-texts';
+import { type AccountProblem, accountRemedy, endedAccount } from '../connections/environment-account-texts';
 import { environmentPlace, type EnvironmentPlace } from '../connections/environment-place';
 import { checkable, neverChecked } from '../connections/key-check';
+import { pastedKeyIn } from '../connections/refused-key';
 import { providersServing, stepsRunningAsAccounts } from '../connections/run-as-account';
 import { isIdShape } from '../database/ids';
 import { isUniqueViolation } from '../database/pg-errors';
@@ -48,6 +49,8 @@ export interface SlotView {
   checkable: boolean;
   /** As the connection list's: true where a test could tell and none has been made. */
   never_checked: boolean;
+  /** Made with a pasted key, which its owner replaces where it is. */
+  pasted_key: boolean;
   connected_at: string | null;
 }
 
@@ -194,6 +197,7 @@ export class EnvironmentsService {
           status_reason: s.status_reason,
           checkable: checkable(s.provider, s.auth_type),
           never_checked: neverChecked({ ...s, authType: s.auth_type, lastCheckedAt: s.last_checked_at }),
+          pasted_key: s.auth_type === 'token',
           connected_at: s.created_at?.toISOString() ?? null,
         })),
       pointer_count: e.pointer_count,
@@ -437,10 +441,15 @@ export class EnvironmentsService {
       display_name: string | null;
       account: unknown;
       provider: string;
+      auth_type: string;
+      status: string;
+      status_reason: string | null;
+      key_revision: number;
     }>(
       em,
       `SELECT a.workflow_id, w.name AS workflow_name, a.trigger_node_id, a.trigger_type, v.workflow_ir,
-              c.id AS connection_id, c.display_name, c.account, c.provider
+              c.id AS connection_id, c.display_name, c.account, c.provider, c.auth_type, c.status,
+              c.status_reason, c.key_revision
          FROM runtime_trigger_activations a
          JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = $2
          JOIN connections c ON c.id::text = COALESCE(s.value -> 'connection' ->> 'connectionId', a.connection_id::text)
@@ -461,7 +470,8 @@ export class EnvironmentsService {
       account_label: labelOf(r),
     }));
     const place = (await environmentPlace(em, env.id)) ?? { name: env.name, personal: false };
-    throw new DomainError(heldWebhooksMessage(place, held), 409, { held_webhooks: held });
+    const why = rows.map((r, i) => endedAccount(appName(held[i]!.app), pastedKeyIn(r)));
+    throw new DomainError(heldWebhooksMessage(place, held, why), 409, { held_webhooks: held });
   }
 
   private async assertUrlChangesConfirmed(
@@ -632,10 +642,18 @@ function runsAs(document: unknown, app: string): boolean {
   return nodes.some((node) => isRecord(node) && validatedAppSlug(String(node.node_type)) === app);
 }
 
-function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[]): string {
-  return `${heldWebhooksFact(place.name, held)}. ${accountRemedy(place, [
-    { kind: 'ended', apps: [...new Set(held.map((w) => appName(w.app)))] },
-  ])} Then it can be renamed.`;
+function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[], why: AccountProblem[]): string {
+  return `${heldWebhooksFact(place.name, held)}. ${accountRemedy(place, byKind(why))} Then it can be renamed.`;
+}
+
+// One problem of each kind, of every app that has it.
+function byKind(problems: AccountProblem[]): AccountProblem[] {
+  const kinds = new Map<string, AccountProblem>();
+  for (const problem of problems) {
+    const apps = [...(kinds.get(problem.kind)?.apps ?? []), ...problem.apps];
+    kinds.set(problem.kind, { ...problem, apps: [...new Set(apps)] });
+  }
+  return [...kinds.values()];
 }
 
 function heldWebhooksFact(environment: string, held: HeldWebhook[]): string {

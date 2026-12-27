@@ -21,7 +21,7 @@ import { DryRunHttpClient } from './dry-run-http-client';
 import { withheldWrite } from './dry-run-marker';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import { causedBy } from '../tracing/load';
-import { resolveSdkAuthHandle, type SdkAuthContext } from './sdk-auth';
+import { type DecidedStep, refusedKeyError, resolveSdkAuthHandle, type UsedKey } from './sdk-auth';
 import type { RunActionInput, RunActionResult } from './managed-integration-provider';
 
 /** Test-only fetch in place of the network hop: the SDK's SSRF-guarded one for a direct credential, `composioFetch`'s for a managed one. */
@@ -57,7 +57,10 @@ export class SdkActionsProvider {
     }
     // Only a run names a step; an account check (the identity probe) runs none, so its failure names none.
     const decided = input.stepName ? { step: actionStep(input), where: input } : undefined;
-    const auth = await this.authFor(input, input.actionId, input.auth, action.auth, decided);
+    let key: UsedKey | null = null;
+    const auth = await this.authFor(input, input.actionId, input.auth, action.auth, decided, (used) => {
+      key = used;
+    });
     // A dry run refuses mutating requests; otherwise a deterministic Idempotency-Key stops a crash-replay double-firing.
     const dryRun = input.dryRun ? new DryRunHttpClient() : null;
     const http =
@@ -68,7 +71,7 @@ export class SdkActionsProvider {
       return dryRun && dryRun.skipped.length > 0 ? skippedResult(dryRun) : { output };
     } catch (err) {
       if (dryRun && dryRun.skipped.length > 0) return skippedResult(dryRun);
-      throw this.toStepError(input.actionId, err);
+      throw await this.toStepError(input.actionId, err, key, decided);
     }
   }
 
@@ -112,7 +115,8 @@ export class SdkActionsProvider {
     actionId: string,
     auth: unknown,
     scheme: AuthScheme,
-    decided?: SdkAuthContext['decided'],
+    decided?: DecidedStep,
+    signsInWith?: (key: UsedKey) => void,
   ): Promise<AuthHandle> {
     return resolveSdkAuthHandle(
       scheme,
@@ -123,18 +127,29 @@ export class SdkActionsProvider {
         managedTransport: (accountId, personId) => this.managedTransport(owner, accountId, personId),
         ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
         ...(decided ? { decided } : {}),
+        ...(signsInWith ? { signsInWith } : {}),
       },
       noAccountMessage(decided?.step ?? actionStep({ actionId })),
     );
   }
 
   /** Map an SDK failure to a structured 422 step failure carrying the normalized, secret-free message. */
-  private toStepError(actionId: string, err: unknown): DomainError {
+  private async toStepError(
+    actionId: string,
+    err: unknown,
+    key: UsedKey | null,
+    decided: DecidedStep | undefined,
+  ): Promise<DomainError> {
     const message = errorMessage(err);
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
+    const refused =
+      decided && this.connections ? await refusedKeyError(err, key, decided, this.connections) : null;
+    if (refused) return causedBy(refused, err);
     const limit = monthlyLimitOf(err);
     const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? undefined;
-    return causedBy(new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details), err);
+    const failure = new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details);
+    failure.cause = err;
+    return causedBy(failure, err);
   }
 }
 

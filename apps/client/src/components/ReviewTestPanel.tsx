@@ -149,7 +149,7 @@ function TestReadiness({
     ["several", "stale", "wrong_app", "needs_managed", "inactive"].includes(step.reason),
   ).length;
   const toConnect = blocked.some((step) =>
-    ["none", "needs_managed", "empty_slot", "wrong_app_slot", "needs_managed_slot", "inactive_slot"].includes(step.reason),
+    ["none", "needs_managed", "inactive", "empty_slot", "wrong_app_slot", "needs_managed_slot", "inactive_slot"].includes(step.reason),
   );
   return (
     <div

@@ -23,6 +23,7 @@ import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepFiel
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
+import { refusedKeyIn } from "@/lib/refusedKey";
 import { stepCallability } from "@/lib/stepCallability";
 import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
 import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
@@ -32,6 +33,7 @@ import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 import { DOCS_URL } from "./HeaderLinks";
 import { Button } from "./ui/button";
 import { useTypeahead } from "./ui/menu";
@@ -3853,7 +3855,12 @@ function ConnectionSelectField({
                 ))}
               </FieldSelect>
             )}
-            {runAs && (
+            {settled?.refused_key && (
+              <div className="text-[11px] mt-1.5 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
+                <RefusedKeyNotice refused={settled.refused_key} onReplaced={onConnected} />
+              </div>
+            )}
+            {runAs && !settled?.refused_key && (
               <FieldNote
                 className="text-[11px] m-0 mt-1.5 leading-snug"
                 style={{ color: settled?.state === "only" ? "var(--orchestr-ink-muted)" : "var(--orchestr-warning)" }}
@@ -3862,7 +3869,7 @@ function ConnectionSelectField({
                 {runAs}
               </FieldNote>
             )}
-            {settled?.state === "none" && appSlug && (
+            {settled?.state === "none" && !settled.refused_key && appSlug && (
               <ConnectAppButton
                 app={appSlug}
                 appName={appName}
@@ -4106,7 +4113,7 @@ function AgentTestPanel({
     | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; answer: string }
-    | { phase: "error"; message: string }
+    | { phase: "error"; message: string; refused: api.RefusedKey | null }
   >({ phase: "idle" });
   const streamRef = useRef<api.StepStream | null>(null);
 
@@ -4157,7 +4164,7 @@ function AgentTestPanel({
         setState({ phase: "done", answer: typeof out?.text === "string" ? out.text : "" });
       })
       .catch((e) => {
-        setState({ phase: "error", message: whyTestFailed(e) ?? "The agent test failed." });
+        setState({ phase: "error", message: whyTestFailed(e) ?? "The agent test failed.", refused: refusedKeyIn(e) });
       })
       .finally(() => {
         streamRef.current?.close();
@@ -4248,7 +4255,17 @@ function AgentTestPanel({
           </p>
         </div>
       )}
-      {state.phase === "error" && (
+      {state.phase === "error" && state.refused && (
+        <div
+          ref={showResult}
+          role="alert"
+          className="text-[10.5px] mt-2 p-2 rounded-lg leading-snug"
+          style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-danger)", color: "var(--orchestr-danger)" }}
+        >
+          <RefusedKeyNotice refused={state.refused} />
+        </div>
+      )}
+      {state.phase === "error" && !state.refused && (
         <FieldNote
           ref={showResult}
           role="alert"
@@ -4543,7 +4560,7 @@ export default function IrNodeInspector({
     | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; input: Record<string, unknown>; output: unknown; missing: string[]; warnings: string[] }
-    | { phase: "error"; message: string; input: Record<string, unknown>; missing: string[] }
+    | { phase: "error"; message: string; refused: api.RefusedKey | null; input: Record<string, unknown>; missing: string[] }
   >({ phase: "idle" });
   // Which side of the data panel is showing (Input | Output).
   const [dataTab, setDataTab] = useState<"input" | "output">("output");
@@ -4594,7 +4611,11 @@ export default function IrNodeInspector({
 
   // A single-step test runs as you on Default, so a step the service can give no account can only fail.
   const accountRefusal =
-    needsConnection && account && !settling ? refusalFor(account, node.name || node.id) : null;
+    needsConnection && account && !settling
+      ? account.refused_key
+        ? `Replace the ${account.refused_key.app} key above first.`
+        : refusalFor(account, node.name || node.id)
+      : null;
 
   // Emptied, these are not set, so their default applies; in a text or a choice "" can be meant, so there it stays.
   const unsetWhenEmptied = (key: string): boolean =>
@@ -4691,6 +4712,7 @@ export default function IrNodeInspector({
       setTest({
         phase: "error",
         message: whyTestFailed(e) ?? "The test run failed.",
+        refused: refusedKeyIn(e),
         input: scope,
         missing,
       });
@@ -5657,8 +5679,8 @@ export default function IrNodeInspector({
                       )} yet, so empty values were used — that's the usual cause of this failure. Open the data picker ({}) on any field and paste or catch a sample event, then test again.`}
                   </p>
                 )}
-                <p
-                  className="text-[10.5px] m-0 p-2 rounded-lg leading-snug break-words"
+                <div
+                  className="text-[10.5px] p-2 rounded-lg leading-snug break-words"
                   style={{
                     background: "var(--orchestr-field)",
                     border: "1px solid var(--orchestr-danger)",
@@ -5666,8 +5688,8 @@ export default function IrNodeInspector({
                   }}
                   data-testid="test-step-error"
                 >
-                  {test.message}
-                </p>
+                  {test.refused ? <RefusedKeyNotice refused={test.refused} onReplaced={handleConnected} /> : test.message}
+                </div>
                 {/* The input shows even on failure — that's where the reason usually is. */}
                 {Object.keys(test.input ?? {}).length > 0 && (
                   <>

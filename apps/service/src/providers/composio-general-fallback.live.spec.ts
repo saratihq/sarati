@@ -58,6 +58,7 @@ const ACTION_ID = 'asana.get_current_user';
     authType: 'managed',
     status: 'active',
     connectedAccountId: ASANA_ACCOUNT_ID,
+    keyRevision: 0,
   };
   const connections = {
     managedRef: () => Promise.resolve(managedRef),

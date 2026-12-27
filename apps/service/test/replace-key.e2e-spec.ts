@@ -82,7 +82,11 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   const github: FetchLike = async (input, init) => {
     await heard(input, init);
     const { pathname } = new URL(String(input));
-    if (!pathname.includes('/hooks')) return Response.json([{ number: 1, title: `seen by ${keyIn(init)}` }]);
+    if (!pathname.includes('/hooks')) {
+      return keys.get(keyIn(init))?.status === 401
+        ? Response.json({ message: 'Bad credentials' }, { status: 401 })
+        : Response.json([{ number: 1, title: `seen by ${keyIn(init)}` }]);
+    }
     if (keys.get(keyIn(init))?.seesHooks === false) {
       return Response.json({ message: 'Not Found' }, { status: 404 });
     }
@@ -155,6 +159,13 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     ) as unknown;
 
   const PUSH = { id: 'push', name: 'On a push', node_type: 'github.new_push' };
+  const SAY = { id: 'say', name: 'Say', node_type: 'text.concat', parameters: { texts: ['started'] } };
+  const LIST = {
+    id: 'list',
+    name: 'List issues',
+    node_type: 'github.list_issues',
+    parameters: { owner: 'e2e', repo: 'steps' },
+  };
   const node = (over: Record<string, unknown>): Record<string, unknown> => ({
     type_version: 1,
     parameters: {},
@@ -183,16 +194,18 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   /** Live since this test began; its end deletes them, so the next one's connection has only its own. */
   const liveNow: string[] = [];
   /** A workflow live in staging that starts at `trigger`, as that environment's account of its app, `id`. */
-  const live = async (id: string, name: string, trigger: Record<string, unknown>): Promise<string> => {
+  const live = async (
+    id: string,
+    name: string,
+    trigger: Record<string, unknown>,
+    then: Record<string, unknown> = SAY,
+  ): Promise<string> => {
     const [provider] = String(trigger.node_type).split('.');
     await as(owner, http().put(`/api/environments/${staging}/slots/${provider}`))
       .set('X-Org-Id', org)
       .send({ connection_id: id })
       .expect(200);
-    const flow = doc(name, [
-      node({ ...trigger, metadata: { trigger: true } }),
-      node({ id: 'say', name: 'Say', node_type: 'text.concat', parameters: { texts: ['started'] } }),
-    ]);
+    const flow = doc(name, [node({ ...trigger, metadata: { trigger: true } }), node(then)]);
     const deployed = await as(owner, http().post('/api/deploy'))
       .set('X-Org-Id', org)
       .send({ workflow_json: flow })
@@ -738,6 +751,157 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       },
     ]);
     expect(JSON.stringify(recorded)).not.toContain(fresh);
+  });
+
+  describe('one its app refuses, wherever a workflow stops for it', () => {
+    const NOBODY_ELSE = /nina|e2e\.local/;
+    const nina = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+      connection_id: id,
+      app: 'GitHub',
+      account: 'nina@e2e.local',
+      trouble: 'refused',
+      replaced: false,
+      note: null,
+      ...over,
+    });
+    const said = expect.stringContaining('Bad credentials') as string;
+    const read = async (who: Account | string, path: string, inOrg = org) => {
+      const asked = as(who, http().get(path));
+      const { body } = await (typeof who === 'string' ? asked : asked.set('X-Org-Id', inOrg)).expect(200);
+      return body;
+    };
+    const failedRunOf = async (wf: string): Promise<string> => {
+      for (let tries = 0; tries < 100; tries++) {
+        const { rows } = await db.query<{ run_id: string }>(
+          `SELECT run_id FROM runtime_runs WHERE workflow_id = $1 AND status = 'failed'`,
+          [wf],
+        );
+        if (rows[0]) return rows[0].run_id;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error('no run failed');
+    };
+
+    it('is told to its owner in the run, and to nobody else whose key it was', async () => {
+      const old = newKey(person(1, 'nina'));
+      const id = await connect('github', old);
+      await test(id).expect(200);
+      const wf = await live(id, 'Fails', { ...PUSH, parameters: { owner: 'e2e', repo: 'fails' } }, LIST);
+      keys.set(old, { ...person(1, 'nina'), status: 401 });
+      expect((await push(wf, 'fails')).status).toBeLessThan(300);
+      const run = `/api/runs/${await failedRunOf(wf)}`;
+
+      const mine = await read(owner, run);
+      expect(mine.steps.at(-1)).toMatchObject({
+        error: expect.stringMatching(
+          /^GitHub refused the key of the account for staging \(.*Bad credentials.*\), so "List issues" can't run there\. The owner of the GitHub key replaces it under Integrations\.$/,
+        ),
+        refused_key: nina(id, { note: said }),
+      });
+      const theirs = await read(other, run);
+      expect(theirs.steps.at(-1)).toMatchObject({ error: mine.steps.at(-1).error, refused_key: null });
+      const lists = [await read(other, `/api/runs?workflow_id=${wf}`), await read(owner, '/api/runs')];
+      for (const told of [theirs, ...lists]) expect(JSON.stringify(told)).not.toMatch(NOBODY_ELSE);
+
+      await replace(id, newKey(person(1, 'nina'))).expect(200);
+      expect((await read(owner, run)).steps.at(-1).refused_key).toEqual(
+        nina(id, { account: null, replaced: true, note: said }),
+      );
+    });
+
+    it('is told to them by the editor too, and by a test, but not to a key of theirs', async () => {
+      const old = newKey(person(1, 'nina'));
+      const id = await connect('github', old);
+      await test(id).expect(200);
+      keys.set(old, { ...person(1, 'nina'), status: 401 });
+      const key = await insertApiKey(db, owner.id, owner.personalOrg);
+      const step = { ...LIST, parameters: { ...LIST.parameters, connectionId: id } };
+      const flow = doc('Lists', [node(step)]);
+
+      const post = (who: Account | string, path: string, body: object): request.Test =>
+        as(who, http().post(path)).send(body);
+      for (const who of [owner, key]) {
+        const { body: failed } = await post(who, '/api/runs/from-ir', { workflow_ir: flow }).expect(422);
+        expect(failed).toMatchObject({
+          detail: expect.stringMatching(/whose key GitHub refused/),
+          run_id: expect.any(String),
+        });
+        expect(failed).not.toHaveProperty('refused_key');
+        const ran = await read(who, `/api/runs/${failed.run_id as string}`, owner.personalOrg);
+        const { body: tested } = await post(who, '/api/runs/test-step', { node: step }).expect(422);
+        const told = who === owner ? nina(id, { note: said }) : null;
+        expect(ran.steps[0].refused_key).toEqual(told);
+        expect(tested.refused_key).toEqual(told);
+        if (who === key) expect(JSON.stringify([failed, ran, tested])).not.toMatch(NOBODY_ELSE);
+      }
+
+      await test(id).expect(200);
+      for (const who of [owner, key]) {
+        const { body } = await post(who, '/api/connections/run-as', { workflow_json: flow }).expect(200);
+        expect(body.steps[0]).toMatchObject({
+          state: 'inactive',
+          message: expect.stringMatching(/whose key GitHub refused — replace the key under Integrations/),
+          refused_key: who === owner ? nina(id) : null,
+        });
+        if (who === key) expect(JSON.stringify(body)).not.toMatch(NOBODY_ELSE);
+      }
+    });
+
+    it('is told to them by the trigger it holds, whose environment says it is a key', async () => {
+      const old = newKey(person(1, 'nina'));
+      const id = await connect('github', old);
+      await test(id).expect(200);
+      const wf = await listening(id, 'held');
+      keys.set(old, { status: 401 });
+      await test(id).expect(200);
+      await app.get(TriggerReconcilerService).reconcile(wf);
+
+      const health = async (who: Account): Promise<Record<string, unknown>> =>
+        (await read(who, `/api/triggers/activations?workflow_id=${wf}`)).activations.find(
+          (a: { environment: string }) => a.environment === 'staging',
+        );
+      const held = {
+        held_back_by_slot: true,
+        trouble: { kind: 'held', fix: 'key' },
+        last_error:
+          "GitHub refused the key of the account for staging. New events still start runs, but Sarati can't change this trigger until that is fixed. The owner of the GitHub key replaces it under Integrations.",
+      };
+      expect(await health(owner)).toMatchObject({
+        ...held,
+        refused_key: nina(id, {
+          note: "New events still start runs, but Sarati can't change this trigger until that is fixed.",
+        }),
+      });
+      const theirs = await health(other);
+      expect(theirs).toMatchObject({ ...held, refused_key: null });
+      expect(JSON.stringify(theirs)).not.toMatch(NOBODY_ELSE);
+
+      const slotOf = async (who: Account): Promise<unknown> =>
+        (await read(who, '/api/environments')).environments
+          .find((e: { id: string }) => e.id === staging)
+          .slots.find((slot: { app: string }) => slot.app === 'github');
+      expect(await slotOf(other)).toMatchObject({ connection_id: id, pasted_key: true, status: 'failed' });
+
+      await replace(id, newKey(person(1, 'nina'))).expect(200);
+      expect(await health(owner)).toMatchObject({ trouble: null, last_error: null, refused_key: null });
+    });
+
+    it('is marked for its owner where a poll is refused, and mended by the new key', async () => {
+      const old = newKey({ says: { id: 'usrNina', email: 'nina@e2e.local' } });
+      const id = await connect('airtable', old);
+      await test(id).expect(200);
+      const wf = await checking(id, 'Refused');
+      await check();
+      keys.set(old, { status: 401 });
+      await check();
+      expect(await standing(wf)).toMatchObject({
+        trouble: { kind: 'failing', fix: 'key' },
+        refused_key: { connection_id: id, app: 'Airtable', account: 'nina@e2e.local', replaced: false },
+      });
+      await replace(id, newKey({ says: { id: 'usrNina', email: 'nina@e2e.local' } })).expect(200);
+      await check();
+      expect(await standing(wf)).toMatchObject({ trouble: null, refused_key: null });
+    });
   });
 
   describe('its events', () => {

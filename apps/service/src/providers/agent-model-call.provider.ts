@@ -21,7 +21,8 @@ import {
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import type { AgentModelAuth, AgentModelPort, ModelCallRequest, ModelTurn } from '../runtime/agent';
 import { holdsAccountsBack } from '../runtime/dry-run';
-import { resolveSdkAuthHandle } from './sdk-auth';
+import { causedBy } from '../tracing/load';
+import { refusedKeyError, resolveSdkAuthHandle, type UsedKey } from './sdk-auth';
 
 /** Test-only fetch in place of the agent model call's network hop: the SDK's SSRF-guarded one for a direct credential, `composioFetch`'s for a managed one. */
 export const AGENT_MODEL_FETCH = Symbol('AGENT_MODEL_FETCH');
@@ -60,6 +61,8 @@ export class AgentModelCallProvider implements AgentModelPort {
     }
     const step = agentModelStep(auth.stepName ?? 'AI Agent', req.provider, connectionIdOf(auth.connection));
     const resolved = await this.resolveModelConnection(step, auth);
+    const decided = { step, where: auth };
+    let key: UsedKey | null = null;
     const handle = await resolveSdkAuthHandle(
       scheme,
       {
@@ -68,7 +71,10 @@ export class AgentModelCallProvider implements AgentModelPort {
         connections: this.connections,
         managedTransport: (accountId, personId) => this.managedTransport(auth, accountId, personId),
         ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
-        decided: { step, where: auth },
+        decided,
+        signsInWith: (used) => {
+          key = used;
+        },
       },
       noAccountMessage(step),
     );
@@ -85,7 +91,10 @@ export class AgentModelCallProvider implements AgentModelPort {
       },
       handle,
       this.http,
-    );
+    ).catch(async (err: unknown) => {
+      const refused = await refusedKeyError(err, key, decided, this.connections);
+      throw refused ? causedBy(refused, err) : err;
+    });
     return {
       ...(result.text !== undefined ? { text: result.text } : {}),
       toolCalls: result.toolCalls,

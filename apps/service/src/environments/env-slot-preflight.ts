@@ -3,9 +3,11 @@ import { isRecord } from '../common/json-util';
 import { appName } from '../connections/app-name';
 import { type AccountProblem, accountProblemText, whoStops } from '../connections/environment-account-texts';
 import type { EnvironmentPlace } from '../connections/environment-place';
+import type { KeyTrouble } from '../connections/refused-key';
 import {
   planRunAs,
   type RunAsAccounts,
+  type RunAsDecision,
   type SlotRefusalReason,
   type StepRunAs,
   stepsRunningAsAccounts,
@@ -87,7 +89,11 @@ export function slotRefusalError(
 ): DomainError {
   const refused = [...triggers, ...steps];
   const present = REASONS.filter((reason) => withReason(refused, reason).length > 0);
-  const problems = present.map((reason) => problemOf(reason, withReason(refused, reason)));
+  const problems = present.flatMap((reason) =>
+    reason === 'inactive_slot'
+      ? endedProblems(withReason(refused, reason))
+      : [problemOf(reason, withReason(refused, reason))],
+  );
   const who = whoStops(problems, refused.map(quotedName));
   const message = accountProblemText(place, problems, `${who} can't run there`);
   return new DomainError(instead ? `${message} ${instead}` : message, 428, {
@@ -99,7 +105,24 @@ export function slotRefusalError(
   });
 }
 
-function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem {
+// Accounts that stopped working by themselves, then those whose pasted key is why.
+function endedProblems(steps: StepRunAs[]): AccountProblem[] {
+  return ENDED.flatMap(([kind, trouble]) => {
+    const apps = appsOf(steps.filter(({ decision }) => keyTroubleOf(decision) === trouble)).map(appName);
+    return apps.length > 0 ? [{ kind, apps }] : [];
+  });
+}
+
+const ENDED = [
+  ['ended', undefined],
+  ['key_refused', 'refused'],
+  ['key_unreadable', 'unreadable'],
+] as const;
+
+const keyTroubleOf = (decision: RunAsDecision): KeyTrouble | undefined =>
+  decision.kind === 'refused' ? decision.refusedKey?.trouble : undefined;
+
+function problemOf(reason: Exclude<SlotRefusalReason, 'inactive_slot'>, steps: StepRunAs[]): AccountProblem {
   const apps = appsOf(steps).map(appName);
   const runsOnly = steps.map(quotedName);
   switch (reason) {
@@ -111,8 +134,6 @@ function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProble
       return { kind: 'needs_one_click', apps, runsOnly };
     case 'needs_own_credentials_slot':
       return { kind: 'needs_own_credentials', apps, runsOnly };
-    case 'inactive_slot':
-      return { kind: 'ended', apps };
   }
 }
 

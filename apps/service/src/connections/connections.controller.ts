@@ -18,11 +18,12 @@ import { Allow, IsObject, IsOptional, IsString } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
-import { requirePrincipal } from '../auth/principal';
+import { requirePrincipal, signedIn } from '../auth/principal';
 import { isIdShape } from '../database/ids';
 import { type ConnectionUse, EnvironmentsService } from '../environments/environments.service';
 import { ConnectionsService, type ConnectionSummary, type ConnectionTestResult } from './connections.service';
 import { type KeyReplaced, KeyReplacementService } from './key-replacement.service';
+import type { RefusedKey } from './refused-key';
 import { planForRunner, type RunAsRefusalReason } from './run-as-account';
 import { Scope, SessionOnly } from '../auth/scope.decorator';
 import { PlatformKeysService } from '../platform/platform-keys.service';
@@ -80,6 +81,8 @@ export interface StepAccountView {
   managed_only: boolean;
   /** What a run would fail with; null when it runs. */
   message: string | null;
+  /** Your pasted key whose replacement puts it right; null for a key or an agent. */
+  refused_key: RefusedKey | null;
 }
 
 /** Managed-integration connections. Secrets are never returned. */
@@ -136,8 +139,12 @@ export class ConnectionsController {
   @HttpCode(200)
   async runAs(@Req() req: Request, @Body() body: RunAsDto): Promise<{ steps: StepAccountView[] }> {
     const plan = await planForRunner(body.workflow_json, this.userId(req), this.connections);
+    const refused = await this.connections.refusedKeysTold(
+      signedIn(requirePrincipal(req)),
+      plan.map(({ decision }) => (decision.kind === 'refused' && decision.refusedKey) || null),
+    );
     const steps = plan.map(
-      ({ node_id, node_name, app, managed_only, decision, offered }): StepAccountView => ({
+      ({ node_id, node_name, app, managed_only, decision, offered }, i): StepAccountView => ({
         node_id,
         node_name,
         app,
@@ -146,6 +153,7 @@ export class ConnectionsController {
         accounts: offered,
         managed_only,
         message: decision.kind === 'refused' ? decision.message : null,
+        refused_key: refused[i] ?? null,
       }),
     );
     return { steps };

@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import { In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import type { Principal } from '../auth/principal';
+import { type Principal, signedIn } from '../auth/principal';
 import { runBounded } from '../common/bounded';
 import { withDeadline } from '../common/deadline';
 import { DomainError } from '../common/domain-error';
@@ -29,10 +29,11 @@ import { EnvironmentsService } from '../environments/environments.service';
 import { isValueMissing } from '../environments/run-values';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
-import { failureOf, VersionCannotRun } from './activation-failure';
+import { failureOf, refusedKeyFailure, VersionCannotRun } from './activation-failure';
 import { type ActivationOutcome, failedAt, faultOf, pauseEnded, WORKED } from './activation-fault';
 import {
   type ActivationHealth,
+  type ActivationHealthTold,
   type ConnectionWebhook,
   LEFT_OUT_KEY,
   MORE_WAITING_KEY,
@@ -1140,10 +1141,12 @@ export class TriggersService implements OnModuleInit {
       // A stop leaves the activation as it was, its cursor unmoved, for the next boot to poll.
       if (err instanceof ShuttingDown) throw err;
       const at = now();
+      const failure =
+        (await refusedKeyFailure(err, 'check', row, this.connections)) ?? failureOf(err, 'check');
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: row.id },
-        { lastPolledAt: at, ...failedAt(row, failureOf(err, 'check'), at) },
+        { lastPolledAt: at, ...failedAt(row, failure, at) },
       );
       return null;
     }
@@ -1450,18 +1453,27 @@ export class TriggersService implements OnModuleInit {
    * The runtime health of a workflow's canvas-trigger activations — the read
    * counterpart of {@link pollActivation}'s writes. Authorized through the single policy point.
    */
-  async activationHealth(principal: Principal, workflowId: string): Promise<ActivationHealth[]> {
+  async activationHealth(principal: Principal, workflowId: string): Promise<ActivationHealthTold[]> {
     await this.access.require(principal, workflowId, 'read');
-    return (await this.healthOf([workflowId])).get(workflowId) ?? [];
+    const rows = await this.activationsOf([workflowId]);
+    const refused = await this.connections.refusedKeysTold(
+      signedIn(principal),
+      rows.map((row) => faultOf(row)?.refused_key ?? null),
+    );
+    const health = await this.healthByRow(rows);
+    return health.map(([, known], i) => ({ ...known, refused_key: refused[i] ?? null }));
+  }
+
+  private activationsOf(workflowIds: string[]): Promise<RuntimeTriggerActivationEntity[]> {
+    return this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
+      where: { workflowId: In(workflowIds) },
+      order: { createdAt: 'ASC' },
+    });
   }
 
   // Unauthorized: whoever asks has decided that the caller may read these workflows.
   private async healthOf(workflowIds: string[]): Promise<Map<string, ActivationHealth[]>> {
-    const em = this.dataSource.manager;
-    const rows = await em.find(RuntimeTriggerActivationEntity, {
-      where: { workflowId: In(workflowIds) },
-      order: { createdAt: 'ASC' },
-    });
+    const rows = await this.activationsOf(workflowIds);
     const health = new Map<string, ActivationHealth[]>();
     for (const [row, known] of await this.healthByRow(rows)) {
       health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);

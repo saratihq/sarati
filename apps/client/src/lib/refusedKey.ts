@@ -1,0 +1,22 @@
+import { ApiError, type RefusedKey, type RunStepInfo } from "@/api/client";
+
+/** What the owner of a refused key reads: whose it is, or that it was replaced since. */
+export function refusedKeyText({ app, account, trouble, replaced }: RefusedKey): string {
+  if (trouble === "unreadable") {
+    if (replaced) return `The ${app} key used here could no longer be read. It has been replaced since.`;
+    return account ? `The ${app} key of ${account} can no longer be read.` : `Your ${app} key can no longer be read.`;
+  }
+  if (replaced) return `${app} refused the key used here. It has been replaced since.`;
+  return account ? `${app} refused the key of ${account}.` : `${app} refused your key.`;
+}
+
+/** The key a failed test was refused for, told to its owner only. */
+export function refusedKeyIn(e: unknown): RefusedKey | null {
+  const body = e instanceof ApiError ? (e.body as { refused_key?: RefusedKey | null } | null | undefined) : null;
+  return body?.refused_key ?? null;
+}
+
+/** The key of the step that ended a run, told to its owner only. */
+export function refusedKeyOf(steps: RunStepInfo[]): RefusedKey | null {
+  return steps.find((step) => step.status === "error" && !step.continued)?.refused_key ?? null;
+}

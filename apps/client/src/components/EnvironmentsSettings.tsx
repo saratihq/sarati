@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Layers, Pencil, Plus, Trash2, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { Connection } from "@/api/client";
@@ -13,6 +13,7 @@ import { accountInWords, appDisplayName, connectionDetails, connectionHealth, co
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
+import ReplaceKeyDialog from "./ReplaceKeyDialog";
 import { SaratiLoader } from "./SaratiLogo";
 import { RetryRegion } from "./ui/retry-region";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
@@ -51,6 +52,7 @@ export default function EnvironmentsSettings() {
   const [pool, setPool] = useState<Connection[]>([]);
   const [picker, setPicker] = useState<{ envId: string; app: string } | null>(null);
   const [pendingAssign, setPendingAssign] = useState<PendingAssign | null>(null);
+  const [replacingKey, setReplacingKey] = useState<EnvironmentSlot | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState<{ env: Environment; slot: EnvironmentSlot } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Environment | null>(null);
   const [pendingRename, setPendingRename] = useState<{
@@ -212,6 +214,7 @@ export default function EnvironmentsSettings() {
                 onClosePicker={() => setPicker(null)}
                 onPick={(app, connection) => requestAssign(env, app, connection)}
                 onConnectedNew={(app, connectionId) => void assignFreshConnection(env, app, connectionId)}
+                onReplaceKey={(slot) => setReplacingKey(slot)}
                 onEmpty={(slot) => setConfirmEmpty({ env, slot })}
                 onRename={(name) => void rename(env, name)}
                 renameButtonRef={(el) => {
@@ -235,6 +238,18 @@ export default function EnvironmentsSettings() {
           </div>
         )}
       </RetryRegion>
+
+      {replacingKey && (
+        <ReplaceKeyDialog
+          connectionId={replacingKey.connection_id}
+          appName={appDisplayName(replacingKey.app)}
+          onReplaced={() => void load()}
+          onClose={() => {
+            setReplacingKey(null);
+            void load();
+          }}
+        />
+      )}
 
       {/* Assign: carries the occupied-slot replacement and shared-account warnings. */}
       <ConfirmDialog
@@ -365,12 +380,15 @@ function AccountShown({
   pool,
   unnamed,
   owner,
+  wayOut,
 }: {
   connection: Connection;
   pool: Connection[];
   /** What stands for its name when it has none. */
   unnamed?: string;
   owner?: string | null;
+  /** What puts its trouble right, under why it is in it. */
+  wayOut?: ReactNode;
 }) {
   const { trouble, dot, says } = connectionHealth(connection);
   const name = connectionName(connection) ?? unnamed;
@@ -399,6 +417,7 @@ function AccountShown({
             {connection.status_reason}
           </span>
         )}
+        {wayOut && <span className="block text-[11px]">{wayOut}</span>}
       </span>
     </>
   );
@@ -415,6 +434,7 @@ function EnvironmentRow({
   onClosePicker,
   onPick,
   onConnectedNew,
+  onReplaceKey,
   onEmpty,
   onRename,
   renameButtonRef,
@@ -432,6 +452,7 @@ function EnvironmentRow({
   onClosePicker: () => void;
   onPick: (app: string, connection: Connection) => void;
   onConnectedNew: (app: string, connectionId: string) => void;
+  onReplaceKey: (slot: EnvironmentSlot) => void;
   onEmpty: (slot: EnvironmentSlot) => void;
   onRename: (name: string) => void;
   renameButtonRef: (el: HTMLButtonElement | null) => void;
@@ -495,6 +516,7 @@ function EnvironmentRow({
                   readOnly={!canManage}
                   pickerOpen={picker === app}
                   onOpenPicker={() => onOpenPicker(app)}
+                  onReplaceKey={() => slot && onReplaceKey(slot)}
                   onEmpty={() => slot && onEmpty(slot)}
                 />
                 {canManage && picker === app && (
@@ -657,7 +679,7 @@ function EnvName({
   );
 }
 
-// One slot: the assigned account with Replace/Empty, or an empty slot with Assign.
+// One slot: the assigned account with its way out of trouble, another one or none in its place, or an empty slot with Assign.
 function SlotRow({
   env,
   app,
@@ -666,6 +688,7 @@ function SlotRow({
   readOnly,
   pickerOpen,
   onOpenPicker,
+  onReplaceKey,
   onEmpty,
 }: {
   env: Environment;
@@ -676,9 +699,25 @@ function SlotRow({
   readOnly: boolean;
   pickerOpen: boolean;
   onOpenPicker: () => void;
+  onReplaceKey: () => void;
   onEmpty: () => void;
 }) {
   const appName = appDisplayName(app);
+  const yours = pool.some((c) => c.id === slot?.connection_id);
+  const wantsNewKey = slot !== null && slot.pasted_key === true && slot.status !== "active";
+  const wayOut = !wantsNewKey ? null : yours ? (
+    <button
+      type="button"
+      onClick={onReplaceKey}
+      aria-label={`Replace key of ${appName} in ${env.name}`}
+      className="min-h-6 max-sm:min-h-8 bg-transparent border-none p-0 cursor-pointer font-medium underline underline-offset-2"
+      style={{ color: "var(--orchestr-accent)" }}
+    >
+      Replace key
+    </button>
+  ) : slot.owner_label ? (
+    `Ask ${slot.owner_label} to replace it.`
+  ) : null;
   return (
     <div
       className="flex max-sm:flex-wrap items-center gap-x-2 gap-y-1 rounded-lg py-1.5 px-2"
@@ -691,17 +730,17 @@ function SlotRow({
       </span>
       {slot ? (
         <>
-          <AccountShown connection={connectionInSlot(slot, pool)} pool={pool} owner={slot.owner_label} />
+          <AccountShown connection={connectionInSlot(slot, pool)} pool={pool} owner={slot.owner_label} wayOut={wayOut} />
           {!readOnly && (
           <span className="ml-auto inline-flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               onClick={onOpenPicker}
-              aria-label={`Replace ${appName} in ${env.name}`}
+              aria-label={`Use another ${appName} account in ${env.name}`}
               aria-expanded={pickerOpen}
               className="text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors"
             >
-              Replace
+              Use another account
             </button>
             <button
               type="button"

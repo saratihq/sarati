@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 
 import { errorMessage } from '../common/error-message';
 import { cutText } from '../common/whole-json';
+import { refusedKeyIn } from '../connections/refused-key';
 import {
   callersRefusal,
   forEachLimitReached,
@@ -907,7 +908,7 @@ export abstract class BasePlanInterpreter {
       await recorder.stepFinished(runId, stepKey, output, null);
       return output;
     } catch (err) {
-      await recorder.stepFinished(runId, stepKey, null, errorMessage(err));
+      await recorder.stepFinished(runId, stepKey, null, errorMessage(err), refusedKeyIn(err));
       throw err;
     }
   }

@@ -2,11 +2,16 @@ import { ActionError } from '@sarati/actions-sdk';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { appName } from '../connections/app-name';
 import { ComposioRequestError } from '../connections/composio.provider';
+import type { ConnectionsService } from '../connections/connections.service';
+import { accountProblemText } from '../connections/environment-account-texts';
+import { credentialRefusal } from '../connections/refused-key';
+import type { RuntimeTriggerActivationEntity } from '../database/entities/runtime-trigger-activation.entity';
 import { recordedWorkspaceRunLimit } from '../entitlements/run-limits';
 import { ConnectionGoneError } from '../providers/sdk-trigger-auth';
 import { WebhookAccountGoneError, WebhookCredentialError } from '../providers/sdk-webhook.provider';
-import { activationError } from './activation-error';
+import { activationError, storedReason } from './activation-error';
 import type { Failure, FaultCause, FaultMoment } from './activation-fault';
 
 const PASSING_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
@@ -23,6 +28,33 @@ export class VersionCannotRun extends Error {
 /** A thrown error as the failure of what was under way. */
 export function failureOf(err: unknown, during: FaultMoment): Failure {
   return { during, cause: causeOf(err), reason: activationError(err) };
+}
+
+const STOPPED_BY_KEY = {
+  check: 'this trigger starts no runs',
+  set_up: "this trigger can't be set up",
+};
+
+/** The failure of a trigger whose app refused the pasted key it listens with, marked for the key's owner; null for any other. */
+export async function refusedKeyFailure(
+  err: unknown,
+  during: keyof typeof STOPPED_BY_KEY,
+  { connectionId, environmentId }: Pick<RuntimeTriggerActivationEntity, 'connectionId' | 'environmentId'>,
+  connections: Pick<ConnectionsService, 'markRefused' | 'environmentPlaceOf'>,
+): Promise<Failure | null> {
+  const answer = credentialRefusal(err);
+  if (answer === null || !connectionId) return null;
+  const marked = await connections.markRefused(connectionId, answer);
+  const place = marked && (await connections.environmentPlaceOf(environmentId));
+  if (!marked || !place) return null;
+  const { provider, ...refusedKey } = marked;
+  const problem = { kind: 'key_refused' as const, apps: [appName(provider)], answer };
+  return {
+    during,
+    cause: 'refused',
+    reason: storedReason(accountProblemText(place, [problem], STOPPED_BY_KEY[during])),
+    refusedKey,
+  };
 }
 
 function causeOf(err: unknown): FaultCause {

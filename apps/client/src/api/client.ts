@@ -2348,6 +2348,8 @@ export interface RunStepInfo {
   /** What a dry run recorded in place of an output, for a step it did not carry out. */
   withheld?: DryRunMarker | null;
   error?: string | null;
+  /** The pasted key it failed for, told to that key's owner only. */
+  refused_key?: RefusedKey | null;
   /** Non-fatal honesty warnings: inputs the action ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[] | null;
   /** Set while this step is parked — a run can wait on several steps at once. */
@@ -2726,10 +2728,26 @@ export async function listConnections(app?: string): Promise<{
 export type StepAccountRefusal = "none" | "several" | "stale" | "inactive" | "wrong_app" | "needs_managed";
 
 /** How a step gets its account on a Default run, or why it has none. */
+/** A pasted key of yours that its app refused, or that can no longer be read. */
+export interface RefusedKey {
+  connection_id: string;
+  /** The app's name, as people read it. */
+  app: string;
+  /** What you know the account by; null when nothing names it, and once the key was replaced. */
+  account: string | null;
+  trouble: "refused" | "unreadable";
+  /** Whether the connection has had a new key since. */
+  replaced: boolean;
+  /** What the app answered, or what a trigger does meanwhile. */
+  note: string | null;
+}
+
 export type StepAccountState = "chosen" | "only" | StepAccountRefusal;
 
 /** One step's account on a Default run, as the run would decide it. */
 export interface StepAccount {
+  /** Your pasted key whose replacement puts it right; absent from a service that doesn't say. */
+  refused_key?: RefusedKey | null;
   node_id: string;
   node_name: string;
   app: string;
@@ -2962,7 +2980,7 @@ export interface TriggerTrouble {
   /** It takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
   kind: "not_listening" | "held" | "failing" | "refusing" | "waiting";
   /** What puts it right; null when nobody has to do anything, or it isn't known yet. */
-  fix: "account" | "version" | "trigger" | null;
+  fix: "account" | "key" | "version" | "trigger" | null;
   since: string | null;
   since_at_least: boolean;
   lasting: boolean;
@@ -2999,6 +3017,8 @@ export interface TriggerActivationHealth {
   updated_at: string | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;
+  /** The pasted key it is in trouble for, told to that key's owner only. */
+  refused_key?: RefusedKey | null;
 }
 
 export async function listTriggerActivations(

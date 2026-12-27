@@ -21,6 +21,7 @@ import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
@@ -148,9 +149,9 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           </p>
         )}
         {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
-            {step.error}
-          </p>
+          <div className="text-[12px] mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
+            {step.refused_key ? <RefusedKeyNotice refused={step.refused_key} /> : step.error}
+          </div>
         )}
         {withheld && (
           <p

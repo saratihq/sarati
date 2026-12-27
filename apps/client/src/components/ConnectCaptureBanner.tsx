@@ -7,6 +7,7 @@ import { appDisplayName } from "@/lib/connections";
 import { useStepAccounts } from "@/store/useStepAccounts";
 import ConnectAppButton from "./ConnectAppButton";
 import NodeIcon from "./NodeIcon";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 
 interface IrNodeShape {
   id: string;
@@ -22,7 +23,7 @@ export default function ConnectCaptureBanner() {
   // App steps only: an AI Agent's model account is your own credentials, chosen on the agent itself.
   const unconnected = useMemo(() => {
     const apps = nodes
-      .filter((n) => n.node_type?.includes(".") && steps[n.id]?.state === "none")
+      .filter((n) => n.node_type?.includes(".") && steps[n.id]?.state === "none" && !steps[n.id]!.refused_key)
       .map((n) => steps[n.id]!.app);
     return [...new Set(apps)];
   }, [steps, nodes]);
@@ -33,8 +34,30 @@ export default function ConnectCaptureBanner() {
     }
   }, [unconnected]);
 
-  if (unconnected.length === 0) return null;
+  // A new key in the old one's place, never a second account.
+  const refused = useMemo(() => {
+    const keys = Object.values(steps).flatMap((step) => step?.refused_key ?? []);
+    return [...new Map(keys.map((key) => [key.connection_id, key])).values()];
+  }, [steps]);
 
+  return (
+    <>
+      {refused.map((key) => (
+        <div
+          key={key.connection_id}
+          role="status"
+          className="rounded-xl px-3.5 py-2.5 mt-3 text-[12px]"
+          style={{ background: "var(--orchestr-warning-tint)", border: "1px solid var(--orchestr-warning)", color: "var(--orchestr-ink)" }}
+        >
+          <RefusedKeyNotice refused={key} />
+        </div>
+      ))}
+      {unconnected.length > 0 && <Unconnected apps={unconnected} />}
+    </>
+  );
+}
+
+function Unconnected({ apps: unconnected }: { apps: string[] }) {
   return (
     <div
       role="status"

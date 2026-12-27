@@ -14,7 +14,13 @@ import { errorMessage } from '../../common/error-message';
 import { whole } from '../../common/whole-json';
 import { ConnectionsService } from '../../connections/connections.service';
 import { appName } from '../../connections/app-name';
-import { heldTriggerText, type WhileHeld } from '../../connections/environment-account-texts';
+import {
+  endedAccount,
+  heldTriggerEffect,
+  heldTriggerText,
+  type WhileHeld,
+} from '../../connections/environment-account-texts';
+import { credentialRefusal, type RefusedKeyMark } from '../../connections/refused-key';
 import type { EnvironmentPlace } from '../../connections/environment-place';
 import type { RunAsRefusal } from '../../connections/run-as-account';
 import type { EnvConfig } from '../../config/env.config';
@@ -39,7 +45,7 @@ import {
   WebhookCredentialError,
 } from '../../providers/sdk-webhook.provider';
 import { storedReason } from '../activation-error';
-import { failureOf } from '../activation-failure';
+import { failureOf, refusedKeyFailure } from '../activation-failure';
 import {
   failedAt,
   type Failure,
@@ -1123,6 +1129,7 @@ export class TriggerReconcilerService {
   }
 
   private async recordFailure(activationId: string, err: unknown, during: FaultMoment): Promise<void> {
+    const refused = await this.keyRefusedIn(err, activationId, during);
     await this.dataSource.transaction(async (em) => {
       const row = await em.findOne(RuntimeTriggerActivationEntity, {
         where: { id: activationId },
@@ -1133,9 +1140,21 @@ export class TriggerReconcilerService {
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: activationId },
-        failedAt(row, failureOf(err, during)),
+        failedAt(row, refused ?? failureOf(err, during)),
       );
     });
+  }
+
+  private async keyRefusedIn(
+    err: unknown,
+    activationId: string,
+    during: FaultMoment,
+  ): Promise<Failure | null> {
+    if (during !== 'set_up' || credentialRefusal(err) === null) return null;
+    const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, {
+      where: { id: activationId },
+    });
+    return row && refusedKeyFailure(err, during, row, this.connections);
   }
 }
 
@@ -1214,19 +1233,28 @@ function isHeld(desired: DesiredActivation, slots: SlotReads): boolean {
   return desired.connection !== null && refusedBy(desired, slots) !== null;
 }
 
-// The reason a trigger its slot holds back gives: for one held as `held` is live, what it does meanwhile; else the rule's refusal.
+// Why a trigger its slot holds back starts nothing or can't change: for one held as `held` is live, what it does meanwhile; else the rule's refusal.
 function slotReason(
+  { read, decision }: { read: SlotRead; decision: RunAsRefusal },
   desired: DesiredActivation,
-  slots: SlotReads,
   held: RuntimeTriggerActivationEntity | null,
-): string {
-  const refused = refusedBy(desired, slots);
-  // resolveSlots judges every trigger heldBackBySlot names, so a held-back one always has the rule's refusal.
-  if (!refused) throw new Error(`No slot decision for trigger node ${desired.key.triggerNodeId}`);
-  const { read, decision } = refused;
-  if (held === null) return storedReason(decision.message);
-  return storedReason(heldTriggerText(read.place, appName(read.slot.app), whileHeld(held, desired)));
+): { reason: string; refusedKey?: RefusedKeyMark } {
+  const { refusedKey } = decision;
+  if (held === null) {
+    return {
+      reason: storedReason(decision.message),
+      ...(refusedKey ? { refusedKey: { ...refusedKey, note: HELD_BACK } } : {}),
+    };
+  }
+  const problem = endedAccount(appName(read.slot.app), read.account?.key);
+  const meanwhile = whileHeld(held, desired);
+  return {
+    reason: storedReason(heldTriggerText(read.place, problem, meanwhile)),
+    ...(refusedKey ? { refusedKey: { ...refusedKey, note: heldTriggerEffect(problem, meanwhile) } } : {}),
+  };
 }
+
+const HELD_BACK = 'This trigger starts no runs.';
 
 // Its slot's refusal as a failure: a trigger that had an account lost it, and one nobody ever gave an account waits for its first.
 function slotFailure(
@@ -1235,12 +1263,15 @@ function slotFailure(
   row: RuntimeTriggerActivationEntity | null,
   held: boolean,
 ): Failure {
-  const unfilled = refusedBy(desired, slots)?.decision.reason === 'empty_slot';
+  const refused = refusedBy(desired, slots);
+  // resolveSlots judges every trigger heldBackBySlot names, so a held-back one always has the rule's refusal.
+  if (!refused) throw new Error(`No slot decision for trigger node ${desired.key.triggerNodeId}`);
+  const unfilled = refused.decision.reason === 'empty_slot';
   const had = row !== null && row.triggerType === desired.triggerType && hadAccount(row);
   return {
     during: 'slot',
     cause: unfilled && !had ? 'unassigned' : 'account',
-    reason: slotReason(desired, slots, held ? row : null),
+    ...slotReason(refused, desired, held ? row : null),
   };
 }
 
@@ -1314,8 +1345,13 @@ function restatements(
     const row = rowByKey.get(keyStr);
     if (!row || planned.has(keyStr)) return [];
     const held = isHeld(d, slots);
-    const refusal = heldBackBySlot({ ...d, held }) ? slotReason(d, slots, held ? row : null) : null;
-    const restated = refusal !== null && (row.lastError !== refusal || faultOf(row) === null);
+    const refusal = heldBackBySlot({ ...d, held }) ? slotFailure(d, slots, row, held) : null;
+    const fault = faultOf(row);
+    const restated =
+      refusal !== null &&
+      (row.lastError !== refusal.reason ||
+        fault === null ||
+        fault.refused_key?.key_revision !== refusal.refusedKey?.key_revision);
     return restated || row.held !== held ? [{ desired: d, actual: actualOf(row), cursorAction: 'keep' }] : [];
   });
 }

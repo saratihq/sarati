@@ -1,11 +1,12 @@
+import type { RefusedKey } from '../connections/refused-key';
 import { type ActivationFault, type FaultCause, hasLasted, startsNothing } from './activation-fault';
 import type { ActivationKind } from './canvas/trigger-activation';
 
 /** What keeps a trigger from starting runs as it should: it takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
 export type TroubleKind = 'not_listening' | 'held' | 'failing' | 'refusing' | 'waiting';
 
-/** What puts a trouble right: an account for the environment, another version, or whatever the trigger's error names. */
-export type TroubleFix = 'account' | 'version' | 'trigger';
+/** What puts a trouble right: an account for the environment, a new key for the one it has, another version, or whatever the trigger's error names. */
+export type TroubleFix = 'account' | 'key' | 'version' | 'trigger';
 
 export interface TriggerTrouble {
   kind: TroubleKind;
@@ -52,6 +53,12 @@ export interface ActivationHealth {
   updated_at: string | null;
   /** THE answer to what is wrong with it, which the card, the lists and the emails all read; null while nothing is. */
   trouble: TriggerTrouble | null;
+}
+
+/** An activation's health as whoever asks is told it. */
+export interface ActivationHealthTold extends ActivationHealth {
+  /** Set for the owner of the pasted key it is in trouble for. */
+  refused_key: RefusedKey | null;
 }
 
 /** A webhook a trigger registers as a connection, for the person whose connection it is. */
@@ -142,7 +149,7 @@ export function troubleOf(
   const waited = kind === 'waiting' && fault?.cause !== 'no_room' ? entry.waiting_events : null;
   return {
     kind,
-    fix: waited || !fault ? null : FIXES[fault.cause],
+    fix: waited || !fault ? null : fault.refused_key ? 'key' : FIXES[fault.cause],
     since: waited?.since ?? fault?.since ?? null,
     since_at_least: !waited && fault?.first_seen_at !== undefined,
     lasting: STARTS_NOTHING.has(kind) && fault !== null && hasLasted(fault),

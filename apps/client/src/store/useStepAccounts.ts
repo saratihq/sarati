@@ -168,7 +168,7 @@ function composerConnectShows(
   if (state.appTriggers[nodeId]) return true;
   const step = current(state, nodeId);
   if (step === undefined) return state.error === null ? undefined : true;
-  return step?.state === "none";
+  return step?.state === "none" && !step.refused_key;
 }
 
 export interface StepAccounts {

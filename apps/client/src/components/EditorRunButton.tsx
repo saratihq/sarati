@@ -8,9 +8,11 @@ import { useWorkspace } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 import { runPinsFor, useStepSamples } from "@/store/useStepSamples";
 import { Button } from "@/components/ui/button";
+import RefusedKeyNotice from "@/components/RefusedKeyNotice";
 import RunWaitingNote, { waitingLabel } from "@/components/RunWaitingNote";
 import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
+import { refusedKeyOf } from "@/lib/refusedKey";
 import { useMissingRequired } from "@/lib/workflow-validation";
 
 const RUN_POLL_MS = 3000;
@@ -29,6 +31,8 @@ interface RunView {
   /** The ordered step log — a dry run's accounts for steps that have no output, such as a wait. */
   trace?: api.RunTraceEntry[];
   error?: string | null;
+  /** The person's own key it failed for. */
+  refused?: api.RefusedKey | null;
 }
 
 const VIEW_META: Record<RunView["status"], { label: string; color: string }> = {
@@ -104,6 +108,7 @@ export default function EditorRunButton({
             failedStep: d.steps.find((s) => s.status === "error" && !s.continued)?.node_id,
             outputs: d.outputs ?? undefined,
             error: d.error ?? "The run failed.",
+            refused: refusedKeyOf(d.steps),
           });
         }
       } catch {
@@ -136,7 +141,14 @@ export default function EditorRunButton({
       });
       settle(runId, { status: "completed", dry, recorded: runId, outputs: res.outputs, trace: res.trace });
     } catch (e) {
-      settle(runId, failedView(e, dry));
+      const failed = failedView(e, dry);
+      const mine = activeRun.current === runId;
+      settle(runId, failed);
+      if (!mine || failed.status !== "failed" || !failed.recorded) return;
+      // Only the run itself tells the key's owner which one was refused.
+      const ran = await api.getRun(failed.recorded, { stepOutputs: false }).catch(() => null);
+      const refused = ran && refusedKeyOf(ran.steps);
+      if (refused) setView((now) => (now === failed ? { ...failed, refused } : now));
     }
   };
 
@@ -243,7 +255,7 @@ export default function EditorRunButton({
                   </button>
                 </p>
               )}
-              {view.error}
+              {view.refused ? <RefusedKeyNotice refused={view.refused} /> : view.error}
             </div>
           )}
 

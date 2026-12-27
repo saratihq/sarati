@@ -22,6 +22,8 @@ export interface EnvironmentSlot {
   checkable?: boolean;
   /** As the pool list's: true where a test could tell and none has been made. */
   never_checked?: boolean;
+  /** Made with a pasted key, which its owner can replace where it is. */
+  pasted_key?: boolean;
   connected_at: string | null;
 }
 

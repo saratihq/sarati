@@ -8,6 +8,7 @@ import type { TriggerActivationHealth } from "@/api/client";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 
 // Live, in trouble in some or every environment, or not live yet.
 function statusOf(
@@ -86,12 +87,15 @@ export default function TriggerActivationCard({
   liveVersion,
   hasUnpublished,
   health,
+  onKeyReplaced,
 }: {
   workflowId: string;
   nodes: Array<Record<string, unknown>> | null;
   liveVersion: number | null;
   hasUnpublished: boolean;
   health?: TriggerActivationHealth[] | null;
+  /** Its health isn't as it was last read. */
+  onKeyReplaced?: () => void;
 }) {
   const trigger = findTriggerNode(nodes);
   const place = useRef<HTMLElement>(null);
@@ -176,6 +180,15 @@ export default function TriggerActivationCard({
             >
               {h.reason}
             </span>
+          ))}
+          {runtime.refusedKeys.map(({ environments, refused }) => (
+            <div
+              key={`${refused.connection_id}-${refused.note}`}
+              className="text-[11px] leading-snug"
+              style={{ color: "var(--orchestr-danger)" }}
+            >
+              <RefusedKeyNotice refused={refused} where={environments?.join(", ")} onReplaced={onKeyReplaced} />
+            </div>
           ))}
           {runtime.wantsAccount && (
             <Link

@@ -1,34 +1,39 @@
 import type { KeyQuestion, KeyReplaced } from "@/api/client";
 import type { ConnectionUse } from "@/api/environments";
 import { accountLabel, namedApart } from "@/lib/connections";
-import { environmentNames } from "@/lib/replaceConnection";
+import { environmentNames, pointAt } from "@/lib/replaceConnection";
 
-const START_ANEW = "Its triggers start from now, and events still waiting for them are dropped.";
+const START_ANEW = " Its triggers start from now, and events still waiting for them are dropped.";
 
-/** What a new key's question says: what isn't known or isn't the same, and what follows from a yes. */
-export function keyQuestionText({ code, account, was, mode }: KeyQuestion, app: string): { title: string; message: string } {
+/** What a new key's question says: what isn't known or isn't the same, and what follows from a yes, for its triggers too where it may have some. */
+export function keyQuestionText(
+  { code, account, was, mode }: KeyQuestion,
+  app: string,
+  triggers: boolean,
+): { title: string; message: string } {
+  const anew = triggers ? START_ANEW : "";
   if (code === "CONFIRM_ACCOUNT" && account) {
     const whose = was ? namedApart(account, was).join(", not to ") : `${accountLabel(account)}, and ${app} can’t say whose the old one was`;
     return {
       title: `Use another ${app} account?`,
-      message: `This key belongs to ${whose}. Everything that uses this connection acts as ${accountLabel(account)} from now on. ${START_ANEW}`,
+      message: `This key belongs to ${whose}. Everything that uses this connection acts as ${accountLabel(account)} from now on.${anew}`,
     };
   }
   if (code === "KEY_MODE" && mode) {
     return {
       title: `Go from ${mode.was} to ${mode.now} data?`,
-      message: `This is a ${mode.now} key, and the old one a ${mode.was} key. Everything that uses this connection works on your ${mode.now} data from now on. ${START_ANEW}`,
+      message: `This is a ${mode.now} key, and the old one a ${mode.was} key. Everything that uses this connection works on your ${mode.now} data from now on.${anew}`,
     };
   }
   if (code === "KEY_UNCHECKED") {
     return {
       title: "Use a key nobody could check?",
-      message: `${app} gave no clear answer about this key, so it may not work, or belong to another account. ${START_ANEW}`,
+      message: `${app} gave no clear answer about this key, so it may not work, or belong to another account.${anew}`,
     };
   }
   return {
     title: `Is this key for the same ${app} account?`,
-    message: `${app} doesn’t say which account a key belongs to. If it is another one, everything that uses this connection acts as that account from now on. Either way: its triggers start from now, and events still waiting for them are dropped.`,
+    message: `${app} doesn’t say which account a key belongs to. If it is another one, everything that uses this connection acts as that account from now on.${triggers ? " Either way: its triggers start from now, and events still waiting for them are dropped." : ""}`,
   };
 }
 
@@ -40,7 +45,7 @@ const AFTER = {
 const triggers = (count: number) => `${count} trigger${count === 1 ? "" : "s"}`;
 
 /** What to say once a key is replaced: what its check left open, what becomes of events, and which triggers it can't start. */
-export function keyReplacedText({ detail, events, webhooks }: KeyReplaced): {
+export function keyReplacedText({ connection, detail, events, webhooks }: KeyReplaced): {
   kind: "success" | "info" | "warning";
   title: string;
   text?: string;
@@ -57,10 +62,15 @@ export function keyReplacedText({ detail, events, webhooks }: KeyReplaced): {
   if (webhooks.failed_unlisted > 0) each.push(`${webhooks.failed_unlisted} in workflows you can’t open`);
   return {
     kind: failed > 0 ? "warning" : detail ? "info" : "success",
-    title: failed > 0 ? `Key replaced, but ${triggers(failed)} can’t start runs with it` : "Key replaced",
+    title: `Key of ${pointAt(connection)} replaced${failed > 0 ? `, but ${triggers(failed)} can’t start runs with it` : ""}`,
     text: text.filter(Boolean).join(" ") || undefined,
     each,
   };
+}
+
+/** Whether any trigger may listen with a connection: only an environment's workflows do. */
+export function startsTriggers({ references, unlisted }: ConnectionUse): boolean {
+  return unlisted > 0 || references.some(({ workflows }) => workflows.length > 0);
 }
 
 const NAMED = 3;

@@ -82,12 +82,14 @@ const byoRef: ManagedConnectionRef = {
   authType: 'token',
   status: 'active',
   connectedAccountId: null,
+  keyRevision: 0,
 };
 const managedRef: ManagedConnectionRef = {
   id: 'c1',
   authType: 'managed',
   status: 'active',
   connectedAccountId: 'ca__test',
+  keyRevision: 0,
 };
 
 /** A one-turn request (system + a single user message, no tools). */

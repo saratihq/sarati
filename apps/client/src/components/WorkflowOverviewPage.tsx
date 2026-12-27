@@ -249,6 +249,7 @@ export default function WorkflowOverviewPage() {
             liveVersion={release?.live ?? null}
             hasUnpublished={hasUnpublished}
             health={triggerHealth}
+            onKeyReplaced={() => setRetries((n) => n + 1)}
           />
         </div>
       </div>

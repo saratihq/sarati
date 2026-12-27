@@ -16,7 +16,7 @@ import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { makerOf } from '../auth/made-by';
-import { requirePrincipal } from '../auth/principal';
+import { requirePrincipal, signedIn } from '../auth/principal';
 import { isIdShape } from '../database/ids';
 import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
@@ -284,6 +284,7 @@ export class RunsController {
     return this.runs.testStep(body.node, body.sample_scope ?? {}, {
       externalUserId: principal.user.id,
       activeOrgId: principal.activeOrgId,
+      signedIn: signedIn(principal),
     });
   }
 
@@ -300,6 +301,7 @@ export class RunsController {
     return this.runs.testAgent(body.workflow_ir as unknown as WorkflowIR, body.node_id, {
       externalUserId: principal.user.id,
       activeOrgId: principal.activeOrgId,
+      signedIn: signedIn(principal),
       workflowId: body.workflow_id,
       input: body.input,
       sampleScope: body.sample_scope ?? {},
