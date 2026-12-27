@@ -25,7 +25,7 @@ import { ValidationIssue } from './validate.tool';
  */
 const OPS_DOC = [
   'The batch to apply, in order. Each op is an object with an "op" field:',
-  '- add_node {node:{id, node_type, name?, parameters?}} — `id` is a stable identifier YOU choose (letters, digits, _ or -) and never change; `node_type` must be an exact "type" from orchestr_search_actions.',
+  '- add_node {node:{id, node_type, name?, parameters?}} — `id` is a stable identifier YOU choose (letters, digits, _ or -) and never change; `node_type` must be an exact "type" from orchestr_search_actions, of an action or of the one trigger the workflow starts with.',
   "- update_node {node_id, name?, node_type?, parameters?, metadata?} — `parameters` shallow-MERGES, so send only the keys you are setting. Renaming keeps the node id. Only the trigger node may change node_type (which replaces its parameters). A switch's default is always its last output, so when its number of cases changes, the answer names the wires to put right.",
   '- unset_parameters {node_id, keys:[…]} — remove those parameter keys; the only way to clear a field.',
   '- connect {source_node_id, target_node_id, source_port?, port_type?} — port_type "main" (default, the flow), "tool" (from an agent only: bind the target as its tool), or "error" (runs when the source throws). source_port picks the output a "main" edge leaves by: an if 0 (then) or 1 (else), a loop 0 (body) or 1 (after), a switch 0 to cases.length (its cases in order, then the default).',
