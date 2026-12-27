@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "@/api/client";
 import type { ListedRun, RunDetail } from "@/api/client";
-import { firstFew, isActive, runSoFar } from "@/lib/runSoFar";
+import { firstFew, isActive, runSoFar, type Named } from "@/lib/runSoFar";
 import { toast } from "@/lib/toast";
 import { useApprovals } from "@/store/useApprovals";
 import { ConfirmDialog } from "./ui/confirm-dialog";
@@ -11,22 +11,28 @@ import { ConfirmDialog } from "./ui/confirm-dialog";
 const READ_AGAIN_MS = 3000;
 const LINE = "m-0 mt-3 text-[12px] leading-relaxed text-[var(--orchestr-ink-muted)]";
 
-const quoted = (names: string[]): string => firstFew(names.map((name) => `“${name}”`), 3).join(", ");
+const inWords = new Intl.ListFormat("en-GB");
 
-const staysDone = (names: string[]): string => `What ${names.length > 1 ? "they have" : "it has"} already done stays done.`;
+const timesOf = ({ times }: Named): string => (times > 1 ? `, ${times} times` : "");
+
+function quoted(all: Named[], say = timesOf): string {
+  const { shown, left } = firstFew(all, 3);
+  return inWords.format([...shown.map((one) => `“${one.name}”${say(one)}`), ...(left ? [`${left} more`] : [])]);
+}
 
 /** What the run has done, and what cancelling it does to the rest. */
 function SoFar({ run }: { run: RunDetail }) {
-  if (!isActive(run.status)) return <p className={LINE}>It has ended in the meantime.</p>;
   if (run.dry_run) return <p className={LINE}>It is a dry run, so it has sent nothing.</p>;
-  const { done, failed, replayed, underWay, closing, calling } = runSoFar(run);
+  const { done, failed, replayed, underWay, waiting, calling } = runSoFar(run);
+  const { shown, left } = firstFew(done);
   const nothingYet = replayed ? "It has only replayed pinned data so far." : "No step has finished yet.";
   const rest = [
     done.length === 0 && failed.length === 0 && nothingYet,
     failed.length > 0 && `Failed: ${quoted(failed)}.`,
-    underWay.length > 0 && `Under way: ${quoted(underWay)}. ${staysDone(underWay)}`,
-    closing.length > 0 && `Stops waiting for a decision: ${quoted(closing)}.`,
-    calling.length > 0 && `Cancelled with it: the workflow${calling.length > 1 ? "s" : ""} ${quoted(calling)}. ${staysDone(calling)}`,
+    underWay.length > 0 && `${quoted(underWay, () => "")} ${underWay.length > 1 ? "are" : "is"} under way and may still finish.`,
+    waiting.length > 0 && `Stops waiting: ${quoted(waiting)}.`,
+    calling.length > 0 &&
+      `Cancelled with it: the workflow${calling.length > 1 ? "s" : ""} ${quoted(calling)}. What ${calling.length > 1 ? "they have" : "it has"} already done stays done.`,
   ].filter((line) => line !== false);
   return (
     <div className="mt-3 flex flex-col gap-2 text-[12px] leading-relaxed text-[var(--orchestr-ink-muted)]">
@@ -36,11 +42,13 @@ function SoFar({ run }: { run: RunDetail }) {
             Done, and stays done
           </p>
           <ul className="m-0 p-0 list-none" aria-labelledby="cancel-run-done">
-            {firstFew(done).map((name) => (
-              <li key={name} className="wrap-anywhere">
-                {name}
+            {shown.map((step) => (
+              <li key={step.name} className="wrap-anywhere">
+                {step.name}
+                {timesOf(step)}
               </li>
             ))}
+            {left > 0 && <li>and {left} more</li>}
           </ul>
         </div>
       )}
@@ -75,6 +83,7 @@ export default function CancelRunDialog({
   const [soFar, setSoFar] = useState<RunDetail | "loading" | "unknown">("loading");
   const [busy, setBusy] = useState(false);
   const ended = useRef(false);
+  const endedMeanwhile = typeof soFar === "object" && !isActive(soFar.status);
 
   useEffect(() => {
     if (busy) return;
@@ -93,15 +102,19 @@ export default function CancelRunDialog({
     };
   }, [run.id, busy]);
 
+  const leaveEnded = () => {
+    ended.current = true;
+    onCancelled();
+  };
+
   const cancel = async () => {
     setBusy(true);
     try {
       const { status } = await api.cancelRun(run.id);
       if (status === "cancelled") toast.success("Run cancelled");
       else toast.info("The run had already ended", ENDED[status]);
-      ended.current = true;
       void useApprovals.getState().fetchWaiting();
-      onCancelled();
+      leaveEnded();
     } catch (e) {
       toast.error("Couldn't cancel the run", e instanceof Error ? e.message : undefined);
       setBusy(false);
@@ -112,21 +125,21 @@ export default function CancelRunDialog({
     <ConfirmDialog
       open
       title="Cancel this run?"
-      message="It stops at its next step."
-      destructive
-      confirmLabel={busy ? "Cancelling…" : "Cancel run"}
-      cancelLabel="Keep it running"
+      message={<span aria-live="polite">{endedMeanwhile ? "It has ended in the meantime." : "No further step will start."}</span>}
+      destructive={!endedMeanwhile}
+      confirmLabel={endedMeanwhile ? "Close" : busy ? "Cancelling…" : "Cancel run"}
+      cancelLabel={endedMeanwhile ? null : "Keep it running"}
       confirmDisabled={soFar === "loading"}
       busy={busy}
       growsUp
       returnFocusTo={() => (ended.current ? lineOfRun() : null)}
-      onConfirm={() => void cancel()}
-      onCancel={onClose}
+      onConfirm={() => (endedMeanwhile ? leaveEnded() : void cancel())}
+      onCancel={endedMeanwhile ? leaveEnded : onClose}
     >
       <div aria-live="polite">
         {soFar === "loading" && <p className="m-0 mt-3 text-[12px] text-[var(--orchestr-ink-subtle)]">Looking up what it has done…</p>}
         {soFar === "unknown" && <p className={LINE}>Couldn&apos;t look up what it has done. That stays done.</p>}
-        {typeof soFar === "object" && <SoFar run={soFar} />}
+        {typeof soFar === "object" && !endedMeanwhile && <SoFar run={soFar} />}
       </div>
     </ConfirmDialog>
   );

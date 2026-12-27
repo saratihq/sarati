@@ -2343,6 +2343,8 @@ export interface RunStepInfo {
   pinned?: boolean;
   /** Whether the run went on after its error. */
   continued?: boolean;
+  /** Whether a cancel stopped it, so it didn't fail though its status is `error`. */
+  cancelled?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */
@@ -2460,7 +2462,7 @@ export async function getStepOutput(runId: string, stepKey: string): Promise<Ste
   return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
 }
 
-/** Cancels a run at its next step; the answer is how it ended, which for one that had ended already is not `cancelled`. */
+/** Cancels a run, so no further step starts; the answer is how it ended, which for one that had ended already is not `cancelled`. */
 export async function cancelRun(runId: string): Promise<{ status: RunStatus }> {
   return request(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
 }

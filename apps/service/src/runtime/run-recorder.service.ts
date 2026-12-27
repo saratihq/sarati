@@ -34,7 +34,7 @@ const MAX_STORED_JSON_CHARS = 16_000;
 /** How much of an oversized value's JSON is kept as a readable head. */
 const TRUNCATED_HEAD_CHARS = 2_000;
 /** What a step reads as when a cancel interrupted it, in place of the engine's own wording. */
-const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
+export const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
 // What a step reads as when a stop for a limit interrupted it.
 const STOPPED_STEP_ERROR = 'Stopped before it finished — the run reached a limit.';
 const CUT_OFF_STEP_ERROR =

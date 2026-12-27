@@ -10,6 +10,8 @@ const step = (name: string, status: string, over: Partial<RunStepInfo> = {}): Ru
   ...over,
 });
 
+const once = (...names: string[]) => names.map((name) => ({ name, times: 1 }));
+
 describe("what a run has done so far", () => {
   it("names each finished step once, a loop's with how often it ran, and none that failed or was held back", () => {
     const steps = [
@@ -21,23 +23,23 @@ describe("what a run has done so far", () => {
       step("Add row", "completed", { withheld: { method: "POST" } as never }),
       step("Unnamed", "completed", { name: null }),
     ];
-    expect(runSoFar({ steps }).done).toEqual(["Get guests", "Send invite (2 times)", "unnamed"]);
-    expect(runSoFar({ steps }).underWay).toEqual(["Send invite"]);
+    expect(runSoFar({ steps }).done).toEqual([...once("Get guests"), { name: "Send invite", times: 2 }, ...once("unnamed")]);
+    expect(runSoFar({ steps }).underWay).toEqual(once("Send invite"));
   });
 
-  it("closes a wait for a decision, answered or not, and says nothing of a timer", () => {
+  it("names every step that waits, for a decision, answered or not, and for a time", () => {
     const steps = [
       step("Ask Maya", "waiting", { waiting: { kind: "event", until: null } }),
       step("Ask Tom", "running", { waiting: { kind: "decided", until: null } }),
       step("Wait 3 days", "waiting", { waiting: { kind: "timer", until: null } }),
     ];
-    expect(runSoFar({ steps })).toMatchObject({ done: [], underWay: [], closing: ["Ask Maya", "Ask Tom"], calling: [] });
+    expect(runSoFar({ steps })).toMatchObject({ done: [], underWay: [], waiting: once("Ask Maya", "Ask Tom", "Wait 3 days"), calling: [] });
   });
 
   it("counts no step a test run replayed as done, nor one that failed, whether or not the run goes on from it", () => {
     const steps = [step("Get guests", "completed", { pinned: true }), step("Tell Slack", "error", { continued: true }), step("Add row", "error", { continued: false })];
-    expect(runSoFar({ steps })).toMatchObject({ done: [], failed: ["Tell Slack", "Add row"], replayed: true });
-    expect(runSoFar({ steps: [step("Get guests", "completed", { pinned: false })] })).toMatchObject({ done: ["Get guests"], failed: [], replayed: false });
+    expect(runSoFar({ steps })).toMatchObject({ done: [], failed: once("Tell Slack", "Add row"), replayed: true });
+    expect(runSoFar({ steps: [step("Get guests", "completed", { pinned: false })] })).toMatchObject({ done: once("Get guests"), failed: [], replayed: false });
   });
 
   it("names the workflows it is calling and none that has ended, each in place of the step that calls it, though not of an agent", () => {
@@ -55,14 +57,14 @@ describe("what a run has done so far", () => {
       call("look", "Look up", "completed"),
     ];
     expect(runSoFar({ steps, calls })).toMatchObject({
-      underWay: ["Write emails", "Call look up"],
-      calling: ["Clean up", "another workflow", "Find address"],
+      underWay: once("Write emails", "Call look up"),
+      calling: once("Clean up", "another workflow", "Find address"),
     });
   });
 
   it("cuts a long list, but never to say that one more is left", () => {
     const names = ["a", "b", "c", "d", "e", "f", "g"];
-    expect(firstFew(names)).toEqual(["a", "b", "c", "d", "e", "and 2 more"]);
-    expect(firstFew(names.slice(0, 6))).toEqual(names.slice(0, 6));
+    expect(firstFew(names)).toEqual({ shown: ["a", "b", "c", "d", "e"], left: 2 });
+    expect(firstFew(names.slice(0, 6))).toEqual({ shown: names.slice(0, 6), left: 0 });
   });
 });

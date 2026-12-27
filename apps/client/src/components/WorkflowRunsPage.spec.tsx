@@ -282,7 +282,7 @@ describe("WorkflowRunsPage", () => {
       await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
       const dialog = screen.getByRole("dialog", { name: "Cancel this run?" });
       expect(await within(dialog).findByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
-      expect(dialog).toHaveTextContent("Stops waiting for a decision: “Ask Maya”.");
+      expect(dialog).toHaveTextContent("Stops waiting: “Ask Maya”.");
       expect(getRun).toHaveBeenCalledWith(parked.id, { stepOutputs: false });
       await user.click(within(dialog).getByRole("button", { name: "Keep it running" }));
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -303,14 +303,14 @@ describe("WorkflowRunsPage", () => {
 
     it.each<[string, Partial<api.RunDetail>, string]>([
       [
-        "what a step under way has already done stays done",
+        "that a step under way may still finish",
         { steps: [underWay("agent", "Write emails")] },
-        "No step has finished yet.Under way: “Write emails”. What it has already done stays done.",
+        "No step has finished yet.“Write emails” is under way and may still finish.",
       ],
       [
         "the same of several",
         { steps: [underWay("a", "Write emails"), underWay("b", "Add row")] },
-        "No step has finished yet.Under way: “Write emails”, “Add row”. What they have already done stays done.",
+        "No step has finished yet.“Write emails” and “Add row” are under way and may still finish.",
       ],
       [
         "what a workflow it calls has done stays done, and the step that calls it isn't under way beside it",
@@ -328,12 +328,22 @@ describe("WorkflowRunsPage", () => {
       [
         "the same of one the run doesn't go on from, while another branch still waits",
         { status: "waiting", steps: [{ step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: false }, steps[1]!] },
-        "Failed: “Tell Slack”.Stops waiting for a decision: “Ask Maya”.",
+        "Failed: “Tell Slack”.Stops waiting: “Ask Maya”.",
       ],
       [
         "the same under what is done",
         { status: "waiting", steps: [steps[0]!, { step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: false }, steps[1]!] },
-        "Done, and stays doneSend inviteFailed: “Tell Slack”.Stops waiting for a decision: “Ask Maya”.",
+        "Done, and stays doneSend inviteFailed: “Tell Slack”.Stops waiting: “Ask Maya”.",
+      ],
+      [
+        "which step waits for a time",
+        { status: "waiting", steps: [steps[0]!, { ...steps[1]!, name: "Wait three days", waiting: { kind: "timer", until: "2026-12-30T12:00:00Z" } }] },
+        "Done, and stays doneSend inviteStops waiting: “Wait three days”.",
+      ],
+      [
+        "how often a step failed, outside its name",
+        { steps: ["a", "b", "c", "d"].map((step_key) => ({ step_key, node_id: "a", name: "Send the email", status: "error", continued: true })) },
+        "Failed: “Send the email”, 4 times.",
       ],
       [
         "that a test run has only replayed",
@@ -347,7 +357,7 @@ describe("WorkflowRunsPage", () => {
       ],
     ])("says %s", async (_, detail, says) => {
       const { dialog } = await asked(detail);
-      expect(dialog).toHaveTextContent(`It stops at its next step.${says}Keep it runningCancel run`, { normalizeWhitespace: true });
+      expect(dialog).toHaveTextContent(`No further step will start.${says}Keep it runningCancel run`, { normalizeWhitespace: true });
     });
 
     describe("while the question stands open", () => {
@@ -372,29 +382,33 @@ describe("WorkflowRunsPage", () => {
         answer({ steps: [steps[0]!, underWay("b", "Add row")] });
         await later();
         expect(within(dialog).getByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
-        expect(dialog).toHaveTextContent("Under way: “Add row”.");
+        expect(dialog).toHaveTextContent("“Add row” is under way and may still finish.");
         expect(within(dialog).getByRole("button", { name: "Keep it running" })).toHaveFocus();
 
         getRun.mockRejectedValue(new Error("down"));
         await later();
-        expect(dialog).toHaveTextContent("Under way: “Add row”.");
+        expect(dialog).toHaveTextContent("“Add row” is under way and may still finish.");
         answer({ steps: [steps[0]!, { ...steps[0]!, step_key: "b", name: "Add row" }] });
         await later();
         expect(within(dialog).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Send invite", "Add row"]);
       });
 
-      it("says that the run has ended by itself, and asks no more, nor once it is closed", async () => {
+      it("says only that the run has ended by itself, with one button that leads to its line, and asks no more, nor once it is closed", async () => {
         answer({ steps: [underWay("a", "Send invite")] });
         const { user, dialog } = await openQuestion();
         await within(dialog).findByText("No step has finished yet.");
         answer({ status: "completed", steps });
         await later();
-        expect(dialog).toHaveTextContent("It has ended in the meantime.");
+        expect(dialog).toHaveTextContent(/^Cancel this run\?It has ended in the meantime\.Close$/);
+        expect(within(dialog).getByRole("button")).toHaveFocus();
         const reads = getRun.mock.calls.length;
         await later();
         expect(getRun).toHaveBeenCalledTimes(reads);
 
-        await user.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+        await user.keyboard("{Enter}");
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(cancelRun).not.toHaveBeenCalled();
+        expect(screen.getByRole("button", { expanded: false })).toHaveFocus();
         answer({ steps: [underWay("a", "Send invite")] });
         await user.click(screen.getByRole("button", { name: /^Cancel the run started/ }));
         await screen.findByText("No step has finished yet.");
@@ -447,10 +461,15 @@ describe("WorkflowRunsPage", () => {
       await user.click(screen.getByRole("button", { name: "Cancel run" }));
       const dialog = screen.getByRole("dialog");
       await within(dialog).findByText("Done, and stays done");
-      const ended = "Cancelled before it finished";
-      getRun.mockResolvedValue({ ...run({ status: "cancelled" }), steps: [{ step_key: "b", node_id: "b", name: "Ask Maya", status: "error", error: ended }] });
+      const refused = { step_key: "a", node_id: "a", name: "Tell Slack", status: "error", cancelled: false, error: "HTTP 500" };
+      const stopped = { step_key: "b", node_id: "b", name: "Ask Maya", status: "error", cancelled: true, error: "Cancelled before it finished" };
+      getRun.mockResolvedValue({ ...run({ status: "cancelled" }), steps: [refused, stopped] });
       await user.click(within(dialog).getByRole("button", { name: "Cancel run" }));
-      expect(await screen.findByText(ended)).toBeInTheDocument();
+      const line = async (name: string) => within((await screen.findByText(name)).closest("li")!);
+      expect((await line("Tell Slack")).getByText("HTTP 500")).toHaveStyle({ color: "var(--orchestr-danger)" });
+      expect((await line("Ask Maya")).getByText("Cancelled")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+      expect((await line("Ask Maya")).getByText("Ask Maya")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+      expect(screen.queryByText(stopped.error)).toBeNull();
     });
 
     it("says that a run had ended by itself before", async () => {
@@ -995,8 +1014,8 @@ describe("WorkflowRunsPage", () => {
       await act(async () => asked[0]!.answer(cancelled("a", {})));
       await later();
       expect(asked).toHaveLength(2);
-      await act(async () => asked[1]!.answer(cancelled("a", { status: "error", error: "Cancelled before it finished" })));
-      expect(screen.getByText("Cancelled before it finished")).toBeInTheDocument();
+      await act(async () => asked[1]!.answer(cancelled("a", { status: "error", cancelled: true, error: "Cancelled before it finished" })));
+      expect(screen.getByText("Cancelled", { selector: "p" })).toBeInTheDocument();
       await later();
       expect(asked).toHaveLength(2);
 

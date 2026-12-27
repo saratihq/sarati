@@ -62,6 +62,7 @@ import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
 import type { DryRun } from '../runtime/dry-run';
 import { rawQuery } from '../database/raw-query';
 import {
+  CANCELLED_STEP_ERROR,
   descendantsInFlight,
   lockRunRow,
   overActiveTime,
@@ -2164,6 +2165,8 @@ function stepLog(
     pinned: s.pinned,
     // Errored-but-tolerated (continue-on-fail): 'error' status, run went on.
     continued: s.continued,
+    // A cancel stopped it: 'error' status too, though it didn't fail.
+    cancelled: s.error === CANCELLED_STEP_ERROR,
     // How many provider calls this step took (retry-on-fail) — 1 unless retried.
     attempts: s.attempts,
     has_output: s.hasOutput,

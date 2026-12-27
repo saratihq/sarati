@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDashed,
+  CircleSlash,
   CornerDownRight,
   CornerUpLeft,
   User,
@@ -80,6 +81,7 @@ function stepDuration(step: RunStepInfo): string | null {
 
 function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
   const [open, setOpen] = useState(false);
+  const cancelled = step.cancelled === true;
   const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
   const withheld = step.withheld ?? null;
   const succeeded = !withheld && (step.status === "completed" || step.status === "success");
@@ -93,6 +95,8 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
         <CircleDashed size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
       ) : succeeded ? (
         <Check size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-success)" }} />
+      ) : cancelled ? (
+        <CircleSlash size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
       ) : failed ? (
         <X size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-danger)" }} />
       ) : (
@@ -108,7 +112,7 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           <span
             className="text-[13px] truncate"
             title={name}
-            style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+            style={{ color: cancelled ? "var(--orchestr-ink-muted)" : failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
           >
             {name}
           </span>
@@ -148,8 +152,8 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           </p>
         )}
         {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
-            {step.error}
+          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: cancelled ? "var(--orchestr-ink-muted)" : "var(--orchestr-danger)" }}>
+            {cancelled ? "Cancelled" : step.error}
           </p>
         )}
         {withheld && (
@@ -428,7 +432,8 @@ function RunRow({
         <Button
           variant="secondary"
           size="xs"
-          className="absolute right-3.5 bottom-2 md:right-12 md:bottom-auto md:top-1/2 md:-translate-y-1/2"
+          // The ::before makes the 24 px button a 44 px target on a phone.
+          className="absolute right-3.5 bottom-2 md:right-12 md:bottom-auto md:top-1/2 md:-translate-y-1/2 max-md:before:absolute max-md:before:inset-x-0 max-md:before:-top-3.5 max-md:before:-bottom-2 max-md:before:content-['']"
           aria-label={`Cancel the run started ${timeAgo(run.started_at)}`}
           onClick={onCancel}
         >

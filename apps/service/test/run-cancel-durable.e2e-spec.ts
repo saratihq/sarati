@@ -271,13 +271,20 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
     await pause(1_000);
 
     const live = await until('failed-beside-a-wait', 'waiting');
-    expect(stepsOf(live).get('refused')).toMatchObject({ status: 'error', continued: false });
+    expect(stepsOf(live).get('refused')).toMatchObject({
+      status: 'error',
+      continued: false,
+      cancelled: false,
+    });
     expect(stepsOf(live).get('approve')).toMatchObject({ waiting: { kind: 'event' } });
     expect(stepsOf(live).has('after')).toBe(false);
 
     await cancel('failed-beside-a-wait').expect(200);
     expect((await answer).body.code).toBe('run_cancelled');
     expect(hitsOn('/after-refused')).toBe(0);
+    const ended = stepsOf(await until('failed-beside-a-wait', 'cancelled'));
+    expect(ended.get('refused')).toMatchObject({ status: 'error', cancelled: false });
+    expect(ended.get('approve')).toMatchObject({ status: 'error', cancelled: true });
   }, 60_000);
 
   it('a run cancelled mid-step finishes that step, then starts no other', async () => {

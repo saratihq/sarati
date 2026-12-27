@@ -431,7 +431,7 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
-### v0.2.44
+### v0.2.45
 
 #### You can cancel a run on its page
 
@@ -446,6 +446,7 @@ it over the API. For owners, admins and members nothing changes. A person who ca
 
 - **`GET /api/workflows/<id>/versions?branch=<name>` answers `404`** for a branch the workflow doesn't have, such as one
   deleted by its merge. Until now it gave the versions of every branch. Without `branch` it still does.
+- **Each step of `GET /api/runs/<run-id>` has `cancelled`**, `true` for one a cancel stopped. Its status is still `error`.
 
 ### v0.2.43
 
