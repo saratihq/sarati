@@ -443,7 +443,13 @@ function misread(walked: WalkedRun, world: World, cutShort: boolean): string[] {
   const unseen = [...finished.keys()].filter((key) => !done.includes(key));
   // What cuts a run short may come between a step's op and its history.
   const early = cutShort ? [] : done.filter((key) => !finished.has(key));
-  return [...unseen.map((key) => `${key} is done, unseen`), ...early.map((key) => `${key} isn't done`)];
+  // What a step's own ops say of its failure, they say in full.
+  const twice = met.filter(([key, { said }]) => said !== undefined && Object.hasOwn(walked.ops, key));
+  return [
+    ...unseen.map((key) => `${key} is done, unseen`),
+    ...early.map((key) => `${key} isn't done`),
+    ...twice.map(([key]) => `${key} failed in words of its own, and in its op's`),
+  ];
 }
 
 // Every step of its last execution that finished, but for a router, which has a row only where its condition read nothing.

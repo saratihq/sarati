@@ -23,7 +23,8 @@ describe(`runs that read a skipped step, from ${BY_TURN.tag} to this build and b
     BY_TURN.sha,
     (req, res) => {
       asked.set(req.url!, (asked.get(req.url!) ?? 0) + 1);
-      res.setHeader('content-type', 'application/json').end('{"ok":true}');
+      res.setHeader('content-type', 'application/json');
+      setTimeout(() => res.end('{"ok":true}'), req.url!.startsWith('/busy') ? 2_000 : 0);
     },
     { startsOn: 'earlier' },
   );
@@ -202,6 +203,29 @@ describe(`runs that read a skipped step, from ${BY_TURN.tag} to this build and b
         ...chain(['before', 'ok', 'last']),
       ],
     );
+    const busy = Array.from({ length: 7 }, (_, i) => send(`busy${i}`, `/busy/${i}`));
+    const handled = await deploy(
+      'Handled',
+      [
+        hook,
+        ...busy,
+        when('check', '{{trigger.body.paid}}', 'truthy'),
+        send('tells', '/tells/{{skipped.status}}'),
+        send('skipped', '/never'),
+        send('instead', '/instead'),
+        send('told', '/told'),
+        irNode('stop', 'orchestr:code', { language: 'js', code: 'throw new Error("stopped");' }),
+      ],
+      [
+        ...busy.map(({ id }) => edgeOn('trigger', id)),
+        edgeOn('trigger', 'check'),
+        edgeOn('check', 'skipped', 0),
+        edgeOn('check', 'tells', 1),
+        edgeOn('tells', 'told', 0),
+        edgeOn('tells', 'instead', 0, 'error'),
+        edgeOn('busy0', 'stop'),
+      ],
+    );
     const plain = await deploy(
       'Plain',
       [hook, send('first', '/first'), wait, send('second', '/second')],
@@ -211,6 +235,9 @@ describe(`runs that read a skipped step, from ${BY_TURN.tag} to this build and b
     // Failed there, and still under way there as it is upgraded.
     await start(loop, { rows: ['a', 'b'] });
     expect((await newest(loop, 'error', 1)).error).toContain(UNKNOWN);
+    await start(handled);
+    expect((await newest(handled, 'error', 1)).error).toContain('stopped');
+    expect(times('/busy/0', '/tells/', '/told', '/instead')).toEqual([1, 0, 0, 1]);
     await start(straight, { order: 'waits' });
     await newest(straight, 'waiting', 1);
     await start(calls, { order: 'waits' });
@@ -231,6 +258,11 @@ describe(`runs that read a skipped step, from ${BY_TURN.tag} to this build and b
     }
     expect(times('/charge/waits', '/after/waits', '/receipt/waits')).toEqual([1, 1, 1]);
     expect(times('/sent/a', '/other/a', '/sent/b', '/told/b', '/told/a', '/end')).toEqual([1, 1, 1, 1, 0, 1]);
+
+    // Its error way was gone, so the step that failed there isn't done now that it could be.
+    await goOn((await runsOf(handled))[0]!);
+    expect((await newest(handled, 'error', 2)).error).toContain('stopped');
+    expect(times('/busy/0', '/tells/', '/told', '/instead')).toEqual([1, 0, 0, 1]);
 
     for (const workflow of [straight, calls]) {
       await start(workflow, { order: 'new' });

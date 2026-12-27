@@ -1,7 +1,9 @@
 import { Logger } from '@nestjs/common';
 
+import type { DagNode } from '../runtime/dag-plan';
 import {
   FAILURE_PATHS_MIX,
+  FUZZ_ACTION,
   FUZZ_MIX,
   type PlanMix,
   randomDagPlan,
@@ -59,4 +61,29 @@ describe('going on from a run that failed', () => {
     },
     120_000,
   );
+
+  it.each([
+    { how: 'it went on after it', onError: 'continue' as const, behind: 'reads' },
+    { how: 'its error way was gone', onError: undefined, behind: 'reads#error' },
+  ])('does no step now that failed on a skipped one before, where $how', async ({ onError, behind }) => {
+    const after = (...sources: string[]) => sources.map((source) => ({ source, port: 0 }));
+    const step = (id: string, guards: DagNode['guards'], props: object = {}): DagNode => ({
+      ...{ kind: 'action', id, actionId: FUZZ_ACTION, guards },
+      props: { latencyMs: 5, behaviour: 'ok', ...props },
+    });
+    const nodes: DagNode[] = [
+      ...Array.from({ length: 7 }, (_, i) => step(`busy${i}`, [], { latencyMs: 100 })),
+      { kind: 'if', id: 'pick', condition: { left: false, op: 'truthy' }, guards: [] },
+      { ...step('reads', [{ source: 'pick', port: 1 }], { reads: '{{skipped.v}}' }), onError } as DagNode,
+      step('skipped', after('pick')),
+      step('behind', after(behind)),
+      step('stop', after('busy0'), { behaviour: 'fatal' }),
+    ];
+    const fuzz = {
+      ...{ plan: { id: 'fuzz', version: 1, nodes }, pins: {}, budget: 0 },
+      ...{ features: new Set<never>(), fatal: new Set(['stop']) },
+    };
+    const { wrong, runs, takenOver } = await goOnUntilDone(fuzz, 1, { byTurn: true });
+    expect({ wrong, runs, takenOver }).toEqual({ wrong: [], runs: 3, takenOver: 9 });
+  });
 });

@@ -23,11 +23,19 @@ export interface BegunBefore {
   request?: { key: string; fields: string };
 }
 
+/** A failure an earlier run went on from. */
+export interface FailureOver {
+  /** What is known of what every run sent for the step; null where some of it may have worked. */
+  sent: Sent | null;
+  /** What it failed with, where that was before it did anything, so that none of its ops can say it. */
+  said?: string;
+}
+
 /** A step an earlier run finished. */
 export interface StepOver {
   kind: RuntimeStepKind;
-  /** Set where it failed and the run went on: what is known of what every run sent for it; null where some of it may have worked. */
-  failed?: { sent: Sent | null };
+  /** Set where it failed and the run went on. */
+  failed?: FailureOver;
 }
 
 /** What a run takes over from the run it goes on from; plain data, kept in the run's durable arguments. */
@@ -70,6 +78,10 @@ const own = <T>(kept: Record<string, T> | undefined, key: string): T | undefined
 /** What `taken` holds of the router or the While round `key`. */
 export const routeTaken = (taken: TakenOver | undefined, key: string): number | undefined =>
   own(taken?.routes, key);
+
+/** What the step `key` failed with before it did anything, in an earlier run that went on from there. */
+export const failedBefore = (taken: TakenOver | undefined, key: string): string | undefined =>
+  own(taken?.steps, key)?.failed?.said;
 
 /** The output `key` has to leave by for the steps taken over behind it, where it is decided anew. */
 export const routeHeld = (

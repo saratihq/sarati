@@ -26,6 +26,8 @@ export interface WalkedStep {
   state: 'done' | 'handled' | 'spoiled' | 'open';
   /** Of one that is `handled`: what is known of what every run sent for it; null where some of it may have worked. */
   sent?: Sent | null;
+  /** Of one that is `handled` and failed before it did anything: what it failed with. */
+  said?: string;
   /** Of one that is `open`: whether this run's record, or a run before it, holds anything it did. */
   recorded?: boolean;
 }
@@ -183,6 +185,7 @@ function failureKept({
 /** Keeps what the walk is told of each step, in place of a run's rows. */
 class StepsWalked implements Pick<RunRecorder, 'stepStarted' | 'stepFinished' | 'stepContinued'> {
   readonly steps = new Map<string, WalkedStep>();
+  readonly failures = new Map<string, string>();
 
   stepStarted(_run: string, key: string, nodeId: string, kind: RuntimeStepKind): Promise<boolean> {
     // A router has a row only where its condition read nothing, and is no step to run.
@@ -193,6 +196,7 @@ class StepsWalked implements Pick<RunRecorder, 'stepStarted' | 'stepFinished' | 
   stepFinished(_run: string, key: string, _output: unknown, error: string | null): Promise<void> {
     const step = this.steps.get(key);
     if (step && error === null) step.state = 'done';
+    if (error !== null) this.failures.set(key, error);
     return Promise.resolve();
   }
 
@@ -285,12 +289,16 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
   const { takenOver: taken } = args;
   const done = { ...taken?.ops, ...ops.done };
   const begun: Record<string, BegunBefore> = {};
+  const unsaid = (key: string): string | undefined =>
+    isRecorded(ops.recorded, args.plan.id, key) ? undefined : walked.failures.get(key);
   for (const [key, step] of walked.steps) {
     if (step.state === 'done') continue;
     const before = taken?.begun[key];
     if (step.state === 'handled') {
       const over = taken?.steps[key]?.failed;
       step.sent = over ? over.sent : sentInAll(before, sentNow(key, step, ops.sent, done));
+      const said = over ? over.said : unsaid(key);
+      if (said !== undefined) step.said = said;
     } else if (spoiled(key, step, done)) step.state = 'spoiled';
     else {
       step.recorded = before !== undefined || isRecorded(ops.recorded, args.plan.id, key);
@@ -356,9 +364,10 @@ export function takenOverFrom(
     }
   }
   const over: TakenOver['steps'] = {};
-  for (const [key, { kind, state, sent = null }] of steps) {
+  for (const [key, { kind, state, sent = null, said }] of steps) {
     if (state === 'done') over[key] = { kind };
-    else if (state === 'handled') over[key] = { kind, failed: { sent } };
+    else if (state === 'handled')
+      over[key] = { kind, failed: { sent, ...(said === undefined ? {} : { said }) } };
   }
   const lists = loops.vars.length > 0 ? { loops: loops.loops, vars: loops.vars } : {};
   const holds = Object.keys(held).length > 0 ? { held } : {};

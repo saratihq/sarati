@@ -77,6 +77,7 @@ import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { RunAnswers } from './run-answers';
 import { StepWarnings } from './step-warnings';
 import {
+  failedBefore,
   fieldsOf,
   listScope,
   requestKey,
@@ -731,15 +732,13 @@ export abstract class BasePlanInterpreter {
     // A pinned node REPLAYS its captured output — the work never runs (no side
     // effects, no API hit), but the step is still recorded so downstream refs resolve.
     const isPinned = ctx.pins?.has(node.id) ?? false;
+    const failure = failedBefore(ctx.taken?.over, stepKey);
+    const work = (): Promise<unknown> => {
+      if (failure !== undefined) return Promise.reject(new Error(failure));
+      return isPinned ? this.replayPin(ctx, node.id) : run(stepKey);
+    };
     try {
-      const output = await this.recorded(
-        ctx,
-        stepKey,
-        node.id,
-        kind,
-        () => (isPinned ? this.replayPin(ctx, node.id) : run(stepKey)),
-        isPinned,
-      );
+      const output = await this.recorded(ctx, stepKey, node.id, kind, work, isPinned);
       scope[node.id] = output;
       if (!isPinned) await completed?.(stepKey, output);
       this.traced(ctx, stepKey, node.id, output);
