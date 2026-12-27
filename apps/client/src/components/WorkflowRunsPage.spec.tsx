@@ -646,7 +646,7 @@ describe("WorkflowRunsPage", () => {
       }
       const link = screen.queryByRole("link", { name: "Open Environments" });
       if (told || !environment) expect(link).not.toBeInTheDocument();
-      else expect(link).toHaveAttribute("href", "/integrations?picker=0");
+      else expect(link).toHaveAttribute("href", "/integrations?picker=0#environments");
       unmount();
     }
   });

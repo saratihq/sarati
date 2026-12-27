@@ -290,4 +290,25 @@ describe("a run that a round ended", () => {
     );
     expect(within(screen.getByTestId("run-stopped-by")).getByText(/failed in/).tagName).toBe("STRONG");
   });
+
+  it("leads from a refused key to a new one for its owner, there and in the round, and anyone else to the environments", async () => {
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    const stopped = failed("each#1/open", "Open an issue", "GitHub refused the key.", { continued: false, fix: "key", refused_key });
+    const { rerender } = render(<StoppedByARound runId="r-1" step={stopped} inEnvironment />);
+    const above = screen.getByTestId("run-stopped-by");
+    expect(above).toHaveTextContent("GitHub refused the key of you@e2e.local. Replace key");
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+
+    const theirs = { ...stopped, refused_key: null };
+    rerender(<StoppedByARound runId="r-1" step={theirs} inEnvironment />);
+    expect(above).toHaveTextContent("GitHub refused the key.");
+    expect(within(above).getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/integrations?picker=0#environments");
+    rerender(<StoppedByARound runId="r-1" step={theirs} inEnvironment={false} />);
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+
+    const { user } = show(detail([...orders(1), stopped], { status: "error", loops_ended: [], environment: "production" }));
+    await user.click(loopRow());
+    await user.click(await screen.findByRole("button", { name: /^Round 2/ }));
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeInTheDocument();
+  });
 });

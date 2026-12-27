@@ -24,6 +24,8 @@ const step = (node_id: string, app: string, state: StepAccount["state"]): StepAc
   message: state === "only" ? null : "refused",
 });
 
+const REFUSED: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+
 function canvas(nodes: Array<{ id: string; node_type: string }>): void {
   const doc = { version: "1", name: "w", nodes: nodes.map((n) => ({ ...n, name: n.id, parameters: {} })), edges: [] };
   useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc), lastGeneratedJson: structuredClone(doc), dirty: false });
@@ -58,16 +60,20 @@ describe("ConnectCaptureBanner", () => {
   });
 
   it("leaves the asking to Run in a template's draft, until that was pressed once", async () => {
-    canvas([{ id: "mail", node_type: "gmail.send_email" }]);
+    canvas([
+      { id: "mail", node_type: "gmail.send_email" },
+      { id: "read", node_type: "github.list_issues" },
+    ]);
     useWorkflow.setState({ templateSlug: "daily-digest" });
-    runAsAccounts.mockResolvedValue({ steps: [step("mail", "gmail", "none")] });
+    runAsAccounts.mockResolvedValue({ steps: [step("mail", "gmail", "none"), { ...step("read", "github", "inactive"), refused_key: REFUSED }] });
     render(<ConnectCaptureBanner />);
     await waitFor(() => expect(runAsAccounts).toHaveBeenCalled());
     await act(async () => {});
-    expect(screen.queryByTestId("connect-capture-banner")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
 
     act(() => noteRunPressed(sampleScopeOf(useWorkflow.getState())));
     expect(screen.getByTestId("connect-capture-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("refused-key")).toBeInTheDocument();
   });
 
   it("asks for a new key once where your own was refused, never for a second account", async () => {
@@ -75,7 +81,7 @@ describe("ConnectCaptureBanner", () => {
       { id: "read", node_type: "github.list_issues" },
       { id: "open", node_type: "github.create_issue" },
     ]);
-    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    const refused_key = REFUSED;
     runAsAccounts.mockResolvedValue({
       steps: [{ ...step("read", "github", "inactive"), refused_key }, { ...step("open", "github", "none"), refused_key }],
     });

@@ -153,12 +153,21 @@ describe("a template's run that ended", () => {
     await running();
     expect(await screen.findByText("Done before that:")).toBeInTheDocument();
     await waitFor(async () => expect(await lines()).toEqual(["Added a row to Website leads"]));
-    expect(getRun).toHaveBeenCalledWith("r-9");
+    expect(getRun.mock.calls).toEqual([["r-9", { stepOutputs: false }]]);
     expect(screen.getByText("Failed")).toBeInTheDocument();
     expect(screen.getByText("channel_not_found")).toBeInTheDocument();
     expect(screen.getByText("Another run does this again.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tell the team" })).toBeInTheDocument();
     expect(screen.queryByText(NEXT)).toBeNull();
+  });
+
+  it("names your own refused key with the way to a new one, and what was done before that", async () => {
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "Slack", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    runWorkflowIr.mockRejectedValue(new api.ApiError("Slack refused the key", 422, undefined, { run_id: "r-9", failed_node_id: "post" }));
+    getRun.mockResolvedValue({ status: "error", steps: [ran("row"), { ...ran("post", "error"), refused_key }] } as api.RunDetail);
+    await running();
+    expect(await screen.findByTestId("refused-key")).toHaveTextContent("Slack refused the key of you@e2e.local. Replace key");
+    await waitFor(async () => expect(await lines()).toEqual(["Added a row to Website leads"]));
   });
 
   describe("that a code step stopped", () => {

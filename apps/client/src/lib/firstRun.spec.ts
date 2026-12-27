@@ -293,6 +293,11 @@ describe("nextAsk", () => {
     expect(asks(filled("s-1", ""), sheets, several)).toEqual({ is: "account", step: several });
   });
 
+  it("asks for no second account in the place of one whose key was refused, but leads to its step", () => {
+    const refused: StepAccount = { ...noSlack, refused_key: { connection_id: "c1", app: "Slack", account: null, trouble: "refused", replaced: false, note: null } };
+    expect(asks(filled("s-1", ""), sheets, refused)).toEqual({ is: "account", step: refused });
+  });
+
   it("asks for the blanks while no account is known, and takes what an earlier step fills for filled", () => {
     expect(asks(filled(undefined, "C1"))).toEqual({ is: "blank", blank: sheet });
     expect(asks(filled("{{form.sheet}}", "C1"))).toBeNull();

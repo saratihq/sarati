@@ -102,7 +102,7 @@ describe("TriggerActivationCard", () => {
     card([activation({ ...held, refused_key: null })]);
     expect(screen.getByText(reason)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Replace key" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/integrations?picker=0");
+    expect(screen.getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/integrations?picker=0#environments");
   });
 
   it("names the environment it is held back in while it listens in another", () => {
@@ -419,7 +419,7 @@ describe("TriggerActivationCard", () => {
   it("links to the environments only where an account there puts it right", () => {
     const link = () => screen.queryByRole("link", { name: "Open Environments" });
     const lost = card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL, trouble: trouble("not_listening", "account") })]);
-    expect(link()?.getAttribute("href")).toBe("/integrations?picker=0");
+    expect(link()?.getAttribute("href")).toBe("/integrations?picker=0#environments");
     lost.unmount();
     card([activation({ status: "error", last_error: "Slack answered 500", trouble: trouble("failing", "trigger") })]);
     expect(link()).toBeNull();

@@ -255,7 +255,7 @@ export default function EditorRunButton({
       // One told in words waits for its steps.
       if (!tells) settle(started, failed);
       // Only the run itself tells the key's owner which one was refused.
-      const ran = failed.recorded ? await recordOf(failed.recorded, { stepOutputs: tells }) : null;
+      const ran = failed.recorded ? await recordOf(failed.recorded) : null;
       const known = { ...failed, steps: ran?.steps, refused: ran && refusedKeyOf(ran.steps) };
       if (tells) settle(started, known);
       else setView((now) => (now === failed ? known : now));
@@ -489,7 +489,7 @@ function metaOf(view: RunView): { label: string; color: string } {
 }
 
 /** A run that ended, as its history has it; null where that can't be asked. */
-const recordOf = (runId: string, opts?: { stepOutputs: boolean }): Promise<api.RunDetail | null> => api.getRun(runId, opts).catch(() => null);
+const recordOf = (runId: string): Promise<api.RunDetail | null> => api.getRun(runId, { stepOutputs: false }).catch(() => null);
 
 /** What a run returned: a press away where it is told in words. */
 function Outputs({ outputs, folded }: { outputs: Record<string, unknown>; folded: boolean }) {
