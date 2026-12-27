@@ -36,9 +36,17 @@ export class ExampleService {
     private readonly reviews: ReviewsService,
   ) {}
 
-  /** The example as its unsaved canvas shows it; reading it makes nothing. */
-  document(): Record<string, unknown> {
-    return exampleDocument(EXAMPLE_LIVE);
+  /** The example as its unsaved canvas shows it, and the caller's own where they saved one; looking makes nothing. */
+  async look(
+    principal: Principal,
+  ): Promise<{ workflow: Record<string, unknown>; workflow_id: string | null }> {
+    const { manager } = this.dataSource;
+    const personal =
+      principal.kind === 'user' ? await this.orgs.personalOrgOf(manager, principal.user.id) : null;
+    return {
+      workflow: exampleDocument(EXAMPLE_LIVE),
+      workflow_id: personal ? await this.exampleOf(manager, personal.id) : null,
+    };
   }
 
   /** The id of the caller's own example as they left it, made whole on the first ask and again once it is deleted; from any workspace, always their personal one. */

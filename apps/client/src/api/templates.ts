@@ -59,8 +59,8 @@ export function getTemplate(slug: string): Promise<TemplateDetail> {
   return request(`/templates/${encodeURIComponent(slug)}`);
 }
 
-/** The example's document, for an unsaved canvas; asking for it makes nothing. */
-export function getExample(): Promise<{ workflow: Record<string, unknown> }> {
+/** The example's document, for an unsaved canvas, and the caller's own once they saved one; asking makes nothing. */
+export function getExample(): Promise<{ workflow: Record<string, unknown>; workflow_id: string | null }> {
   return request("/templates/example");
 }
 

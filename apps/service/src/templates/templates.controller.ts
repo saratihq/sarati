@@ -26,8 +26,8 @@ export class TemplatesController {
   // Before `:slug`, which would answer it as a template this build lacks.
   @Scope('workflow:read')
   @Get('example')
-  example(): Record<string, unknown> {
-    return { workflow: this.examples.document() };
+  async example(@Req() req: Request): Promise<Record<string, unknown>> {
+    return { ...(await this.examples.look(requirePrincipal(req))) };
   }
 
   @Scope('workflow:read')

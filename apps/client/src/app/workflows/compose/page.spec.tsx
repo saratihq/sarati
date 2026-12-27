@@ -476,6 +476,17 @@ describe("the compose page opened from a template", () => {
     await waitFor(() => expect(storedDraft()).toMatchObject({ ir: docOf([trigger, step("send", "Send it")]) }));
   });
 
+  it("keeps its own name, whatever plan an earlier chat gives", async () => {
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+    act(() => useComposer.setState({ suggestedName: "Weekly report" }));
+
+    expect(useWorkflow.getState().workflowJson?.name).toBe("Daily digest");
+    await pastAutosave();
+    expect(storedDraft()).toBeNull();
+  });
+
   it("saves a draft whoever saves it, and opens the editor's setup", async () => {
     vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
     vi.mocked(api.deployWorkflow).mockResolvedValue({
@@ -631,7 +642,7 @@ describe("the compose page opened on the example", () => {
 
   beforeEach(() => {
     search = "template=example";
-    vi.mocked(templatesApi.getExample).mockResolvedValue({ workflow: example });
+    vi.mocked(templatesApi.getExample).mockResolvedValue({ workflow: example, workflow_id: null });
   });
 
   it("only shows it: Back leaves no workflow and no draft behind", async () => {
@@ -657,6 +668,42 @@ describe("the compose page opened on the example", () => {
     expect(templatesApi.saveExample).toHaveBeenCalledTimes(1);
     expect(replace.mock.calls).toEqual([["/workflows/wf-example/edit"]]);
     expect(api.deployWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("leaves a draft of yours where it is, unasked, with no chat beside it", async () => {
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    await opened();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Composer" })).toBeNull();
+    expect(storedDrafts()).toMatchObject([unsaved]);
+
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("send", "Send it")])));
+    await pastAutosave();
+    await waitFor(() => expect(storedDrafts()).toHaveLength(2));
+    expect(storedDrafts()).toEqual(expect.arrayContaining([expect.objectContaining(unsaved)]));
+  });
+
+  it("asks about that draft once it can't be opened and you start blank", async () => {
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    vi.mocked(templatesApi.getExample).mockRejectedValue(new Error("Couldn't reach the server"));
+    render(<ComposeNewWorkflowPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Start blank instead" }));
+    expect(await screen.findByText("Resume your draft?")).toBeInTheDocument();
+  });
+
+  it("once saved, opens yours as you left it", async () => {
+    vi.mocked(templatesApi.getExample).mockResolvedValue({ workflow: example, workflow_id: "wf-example" });
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(replace.mock.calls).toEqual([["/workflows/wf-example/edit"]]));
+    expect(useWorkflow.getState().workflowJson).toBeNull();
+  });
+
+  it("can't be renamed while it is being saved", async () => {
+    vi.mocked(templatesApi.saveExample).mockReturnValue(Promise.withResolvers<{ workflow_id: string }>().promise);
+    await opened();
+    expect(screen.getByRole("button", { name: /rename/i })).toBeInTheDocument();
+    await userEvent.click(save());
+    expect(screen.queryByRole("button", { name: /rename/i })).toBeNull();
   });
 
   it("doesn't pull you back to it when it is saved after you left", async () => {

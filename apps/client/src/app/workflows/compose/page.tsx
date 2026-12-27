@@ -65,6 +65,8 @@ function headline(fromTemplate: string | null, untouchedExample: boolean, mayPub
 type TemplateLoad =
   | { state: "loading" }
   | { state: "failed"; message: string; missing: boolean }
+  /** The example, saved before: theirs, as they left it. */
+  | { state: "theirs"; workflowId: string }
   | { state: "ready"; ir: Record<string, unknown> };
 
 function ComposeNewWorkflow() {
@@ -117,8 +119,9 @@ function ComposeNewWorkflow() {
   const loadTemplate = useCallback(async () => {
     if (!templateSlug) return;
     try {
-      const { workflow } = templateSlug === EXAMPLE_SLUG ? await getExample() : await getTemplate(templateSlug);
-      setTemplate({ state: "ready", ir: workflow });
+      if (templateSlug !== EXAMPLE_SLUG) return setTemplate({ state: "ready", ir: (await getTemplate(templateSlug)).workflow });
+      const { workflow, workflow_id } = await getExample();
+      setTemplate(workflow_id ? { state: "theirs", workflowId: workflow_id } : { state: "ready", ir: workflow });
     } catch (e) {
       setTemplate(templateLoadFailure(e));
     }
@@ -129,11 +132,16 @@ function ComposeNewWorkflow() {
     void loadTemplate();
   }, [loadTemplate]);
 
-  // The composer names the plan it just described, so a save never files it as "Untitled workflow".
+  const theirExample = template.state === "theirs" ? template.workflowId : null;
   useEffect(() => {
-    if (!suggestedName || renamedByHand.current || createdId) return;
+    if (theirExample) router.replace(editorUrl(theirExample, null));
+  }, [theirExample, router]);
+
+  // The composer names the plan it just described, so a save never files it as "Untitled workflow"; a template has its own name.
+  useEffect(() => {
+    if (!suggestedName || renamedByHand.current || createdId || templateSlug) return;
     setName(suggestedName.trim());
-  }, [suggestedName, createdId]);
+  }, [suggestedName, createdId, templateSlug]);
 
   // Every op_applied replaces the canvas document with the agent's, which carries the seeded name —
   // so the chosen name is re-asserted onto it rather than set once.
@@ -185,6 +193,8 @@ function ComposeNewWorkflow() {
     if (decided.current || !userId) return;
     decided.current = true;
     Promise.resolve().then(() => {
+      // Looking at the example replaces nothing: a stored draft stays where it is.
+      if (templateSlugAtOpen.current === EXAMPLE_SLUG) return setResumeDraft(null);
       const drafts = loadDrafts(userId, null);
       // The person's own draft of this very template is theirs to continue, not a question.
       const ofTemplate = drafts.find((d) => d.template && d.template === templateSlugAtOpen.current);
@@ -263,6 +273,41 @@ function ComposeNewWorkflow() {
     }
   };
 
+  const canvasBody = (
+    <>
+      {seeded && <PreviewPanel ref={canvas} scratch bare />}
+      {!seeded && templateSlug && (template.state === "loading" || theirExample) && (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3">
+          <SaratiLoader size={44} />
+          <p className="text-sm m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+            {isExample ? "Opening the example…" : "Loading the template…"}
+          </p>
+        </div>
+      )}
+      {!seeded && templateSlug && template.state === "failed" && (
+        <div className="max-w-[480px] w-full mx-auto mt-16 flex flex-col gap-3">
+          <InlineError
+            message={template.message}
+            retry={template.missing ? undefined : { handBack: templateHandBack, load: loadTemplate }}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => {
+              setTemplateSlug(null);
+              window.history.replaceState(null, "", "/workflows/compose");
+              startScratch();
+              if (isExample) setResumeDraft(loadDrafts(userId, null)[0] ?? null);
+            }}
+          >
+            Start blank instead
+          </Button>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="h-dvh flex flex-col" style={{ background: "var(--orchestr-surface)" }}>
       <header
@@ -284,7 +329,7 @@ function ComposeNewWorkflow() {
             {/* Local-only until the first Save creates the workflow row; a rename while that is under way would reach neither. */}
             <InlineRename
               workflowId={createdId ?? undefined}
-              canRename={!isLoading}
+              canRename={!isLoading && !savingExample}
               name={name || docName || UNTITLED_WORKFLOW}
               onRenamed={(next) => {
                 renamedByHand.current = true;
@@ -323,37 +368,16 @@ function ComposeNewWorkflow() {
           </Button>
         </div>
       </header>
-      <ComposerCanvas here={composerHere} open={panelOpen} onOpenChange={setPanelOpen} canvasRef={canvasArea}>
-        {seeded && <PreviewPanel ref={canvas} scratch bare />}
-        {!seeded && templateSlug && template.state === "loading" && (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3">
-            <SaratiLoader size={44} />
-            <p className="text-sm m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-              {isExample ? "Opening the example…" : "Loading the template…"}
-            </p>
-          </div>
-        )}
-        {!seeded && templateSlug && template.state === "failed" && (
-          <div className="max-w-[480px] w-full mx-auto mt-16 flex flex-col gap-3">
-            <InlineError
-              message={template.message}
-              retry={template.missing ? undefined : { handBack: templateHandBack, load: loadTemplate }}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              className="self-start"
-              onClick={() => {
-                setTemplateSlug(null);
-                window.history.replaceState(null, "", "/workflows/compose");
-                startScratch();
-              }}
-            >
-              Start blank instead
-            </Button>
-          </div>
-        )}
-      </ComposerCanvas>
+      {isExample ? (
+        // No composer beside the example: its one chat for a new workflow is about the person's own.
+        <main ref={canvasArea} className="flex-1 min-h-0 min-w-0 px-2 pt-4 pb-2 flex flex-col">
+          {canvasBody}
+        </main>
+      ) : (
+        <ComposerCanvas here={composerHere} open={panelOpen} onOpenChange={setPanelOpen} canvasRef={canvasArea}>
+          {canvasBody}
+        </ComposerCanvas>
+      )}
 
       {resumeDraft && !templateSlug && (
         <ResumeDraftModal
@@ -379,9 +403,9 @@ function ComposeNewWorkflow() {
       {resumeDraft && templateSlug && template.state === "ready" && (
         <ResumeDraftModal
           title="Keep your draft?"
-          message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. ${isExample ? "Opening the example" : "Using the template"} replaces it.`}
+          message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. Using the template replaces it.`}
           continueLabel="Keep your draft"
-          startFreshLabel={isExample ? "Open the example" : "Use the template"}
+          startFreshLabel="Use the template"
           onContinue={() => {
             setTemplateSlug(null);
             window.history.replaceState(null, "", "/workflows/compose");
