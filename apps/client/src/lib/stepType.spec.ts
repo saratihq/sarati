@@ -22,8 +22,26 @@ describe("a changed step type", () => {
     expect(fieldInWords("type_version", 1, 2)).toBe("Type version");
   });
 
-  it("leaves every other field, and its value, as they are", () => {
-    expect(fieldInWords("parameters.node_type", "a", "b")).toBe("parameters.node_type");
+  it.each([
+    ["parameters.timezone", "Timezone"],
+    ["parameters.interval_minutes", "Interval Minutes"],
+    ["parameters.spreadsheetId", "Spreadsheet ID"],
+    ["settings.execution_order", "Execution Order"],
+    ["credentials", "Credentials"],
+    ["parameters", "Parameters"],
+    ["parameters.data['user.name'].first_name", "Data › user.name › first_name"],
+    ["parameters.data['never closes", "parameters.data['never closes"],
+  ])("calls the field at %s by a name, the keys inside its value as they are: %s", (path, name) => {
+    expect(fieldInWords(path)).toBe(name);
+  });
+
+  it("tells the step's own name and type from a field called the same", () => {
+    expect(fieldInWords("name", "a", "b")).toBe("Step name");
+    expect(fieldInWords("parameters.name", "a", "b")).toBe("Name");
+    expect(fieldInWords("parameters.node_type", "orchestr:trigger", "b")).toBe("Node Type");
+  });
+
+  it("leaves the value of every other field as it is", () => {
     expect(typeInWords("parameters.node_type", "orchestr:webhook")).toBe("orchestr:webhook");
     expect(typeInWords("node_type", undefined)).toBeUndefined();
   });

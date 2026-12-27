@@ -105,7 +105,7 @@ describe("ConflictResolver", () => {
       at({ source_value: undefined, target_value: "ben", ancestor_value: "ana" }),
       at({ node_id: "http", source_value: null, target_value: undefined, ancestor_value: undefined }),
     ]);
-    expect(screen.getAllByText("data › user.name")).toHaveLength(2);
+    expect(screen.getAllByText("Data › user.name")).toHaveLength(2);
     const [theirs, theirNull] = screen.getAllByRole("radio", { name: /Use theirs/ });
     expect(theirs).toHaveTextContent(/removed$/);
     expect(theirNull).toHaveTextContent(/null$/);
@@ -246,9 +246,9 @@ describe("ConflictResolver", () => {
     ];
     setup(conflicts, undefined, [next]);
     expect(screen.getAllByRole("radiogroup").map((group) => group.getAttribute("aria-label"))).toEqual([
-      "Resolve Send email (mail_1) · to",
+      "Resolve Send email (mail_1) · To",
       "Resolve Send email (mail_2)",
-      "Resolve Code · code",
+      "Resolve Code · Code",
     ]);
     expect(screen.getByText("mail_1")).toBeInTheDocument();
     expect(screen.getByText("mail_2")).toBeInTheDocument();
@@ -280,9 +280,9 @@ describe("ConflictResolver", () => {
     const sendEmail = fieldConflict({ node_id: "send_email", node_name: "Send email", field_path: "name" });
 
     it.each([
-      ["the second of two on one step", [{ ...sendEmail, field_path: "parameters.to" }, sendEmail], sendEmail, "Resolve Send email · name"],
-      ["a step whose name begins with another's", [send, sendEmail], sendEmail, "Resolve Send email · name"],
-      ["one of two steps of one name, about the same field", [{ ...sendEmail, node_id: "send", name_shared: true }, { ...sendEmail, name_shared: true }], sendEmail, "Resolve Send email (send_email) · name"],
+      ["the second of two on one step", [{ ...sendEmail, field_path: "parameters.to" }, sendEmail], sendEmail, "Resolve Send email · Step name"],
+      ["a step whose name begins with another's", [send, sendEmail], sendEmail, "Resolve Send email · Step name"],
+      ["one of two steps of one name, about the same field", [{ ...sendEmail, node_id: "send", name_shared: true }, { ...sendEmail, name_shared: true }], sendEmail, "Resolve Send email (send_email) · Step name"],
     ])("says why on the card it is about: %s", async (_, conflicts, about, card) => {
       const conflict = { node_id: about.node_id, field_path: about.field_path };
       expect(await refusedAt(conflicts, "The custom choice for 'Send email' (name) has to be a text.", { conflict })).toBe(card);
@@ -311,7 +311,7 @@ describe("ConflictResolver", () => {
       for (const theirs of screen.getAllByRole("radio", { name: /Use theirs/ })) await userEvent.click(theirs);
       await userEvent.click(completeButton());
 
-      const card = within(screen.getByRole("radiogroup", { name: "Resolve Send email · name" }));
+      const card = within(screen.getByRole("radiogroup", { name: "Resolve Send email · Step name" }));
       await userEvent.click(card.getByRole("radio", { name: /Edit/ }));
       fireEvent.change(card.getByLabelText("Custom value (JSON)"), { target: { value: '"mine"' } });
       const refusal = new ApiError("Not that one.", 422, "resolution_refused", { conflict: { node_id: "send_email", field_path: "name" } });

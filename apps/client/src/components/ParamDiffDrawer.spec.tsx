@@ -34,9 +34,10 @@ describe("ParamDiffDrawer", () => {
       <ParamDiffDrawer detail={{ key: "send", name: "Send", nameShared: false, status: "modified", changes: [...changes] }} onClose={vi.fn()} />,
     );
     const row = (path: string) => screen.getByText(path).parentElement!;
-    expect(row("parameters.data.owner")).toHaveTextContent(/removed$/);
-    expect(row("parameters.data.team")).not.toHaveTextContent("removed");
+    expect(row("Data › owner")).toHaveTextContent(/removed$/);
+    expect(row("Data › team")).not.toHaveTextContent("removed");
     expect(screen.getByText("null")).toBeInTheDocument();
+    expect(screen.getByText("Data › team")).toHaveAttribute("title", "parameters.data.team");
   });
 
   it("says a changed step type in words", () => {

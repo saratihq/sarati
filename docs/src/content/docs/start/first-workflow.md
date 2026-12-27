@@ -114,7 +114,7 @@ Go back to the workflow, click **Compare**, then click the changed step. One fie
 
 | Step | Field | Before | After |
 |---|---|---|---|
-| Fetch Top Stories | `parameters.limit` | `10` | `25` |
+| Fetch Top Stories | Limit | `10` | `25` |
 
 A field, not a wall of text. Two people editing different fields of the same step do not conflict.
 
