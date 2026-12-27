@@ -309,8 +309,8 @@ account can reach it. Then rename. See [Rename and delete](/run/environments/#re
 ## A run ends in `error`
 
 The run and the failing step both carry the reason, for example
-`http.send_request failed: HTTP 500`. There is no retry button — see
-[Runs](/run/runs/#when-a-step-fails) for the three things that do exist.
+`http.send_request failed: HTTP 500`. Mend what it names, then press **Run again** on the run: it goes on
+from the step that failed. **From v0.2.45 on**; see [Runs](/run/runs/#when-a-step-fails).
 
 ## A run is stuck `running`
 

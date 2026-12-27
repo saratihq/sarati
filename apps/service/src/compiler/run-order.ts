@@ -1,6 +1,18 @@
-import { type DagNode, type DagPlan, failureOf, type Guard, isScopeStart } from '../runtime/dag-plan';
+import {
+  type DagNode,
+  type DagPlan,
+  errorPortOf,
+  failureOf,
+  type Guard,
+  isScopeStart,
+  scopeStart,
+} from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
+import { ScopeRoutes } from '../runtime/scope-routes';
 import { isRouter } from '../runtime/terminal-output';
+
+// What looking for wires may take for one plan, counted in steps gone through; past it none is named.
+const MOST_LOOKS = 100_000;
 
 /** The steps of one level of a plan, by id. */
 interface Level {
@@ -18,13 +30,22 @@ interface Place {
   inside: Place | null;
 }
 
-/** What a run of a plan has done by the time it comes to each step. `agentOf` gives the agent of each step that is only a tool. */
+/** A wire that makes a step wait for another one: from that to `to`. */
+export interface WireNeeded {
+  to: string;
+  /** Where a failure would keep `to` from running then: one more wire to it, from the last step that handles the failure. */
+  onFailure: { of: string; from: string } | null;
+}
+
+/** What a run of a plan has done by the time it comes to each step. `agentsOf` gives the agents of each step that is only a tool. */
 export class RunOrder {
   private readonly places = new Map<string, Place[]>();
+  private readonly wires = new Map<string, WireNeeded | null>();
+  private looksLeft = MOST_LOOKS;
 
   constructor(
     plan: DagPlan,
-    private readonly agentOf: ReadonlyMap<string, string>,
+    private readonly agentsOf: ReadonlyMap<string, readonly string[]>,
   ) {
     this.place(plan, null);
   }
@@ -34,9 +55,9 @@ export class RunOrder {
     return this.places.has(id);
   }
 
-  /** Whether the step `id` runs at all, an agent's tool included. */
-  has(id: string): boolean {
-    return this.placesOf(id).length > 0;
+  /** The steps in whose turn `id` runs: itself, or each agent it is only a tool of; none where it never runs. */
+  runsAs(id: string): readonly string[] {
+    return this.isInFlow(id) ? [id] : this.agentsUsing(id);
   }
 
   /** The steps that `id`, or what it is inside of, comes after: what they returned is there for it. */
@@ -51,39 +72,103 @@ export class RunOrder {
     return over;
   }
 
-  /** The step a wire from `other` has to lead to for `id` to wait for it, and to run when it does now: `id` itself, what it is inside of, or the nearest step before that; null where no wire does it. */
-  whereToWire(id: string, other: string): string | null {
+  /** The wire from `other` after which `id` waits for it, and every run does the steps it does now. It leads to `id` itself, to what that is inside of, or to the nearest step before that; null where none does it. */
+  whereToWire(id: string, other: string): WireNeeded | null {
+    const asked = `${id}>${other}`;
+    let wire = this.wires.get(asked);
+    if (wire === undefined) this.wires.set(asked, (wire = this.wireNeeded(id, other)));
+    return wire;
+  }
+
+  private wireNeeded(id: string, other: string): WireNeeded | null {
     const place = this.placeBeside(id, other);
     if (!place) return null;
     const { level } = place;
-    const ruledOut = upTo(other, level);
-    for (const step of upTo(place.id, level)) {
+    const ruledOut = upTo([other], level);
+    for (const step of upTo([place.id], level)) {
       if (ruledOut.has(step)) continue;
       const starting = whatStarts(step, level);
-      if (starting === null) {
-        // Compiled, a step nothing but failures leads to waits for one, though the trigger is wired to it.
-        if (level.normal.has(other) || level.steps.get(step)!.guards.length > 0) return step;
+      const isStarted =
+        starting === null
+          ? // Compiled, a step nothing but failures leads to waits for one, though the trigger is wired to it.
+            level.normal.has(other) || level.steps.get(step)!.guards.length > 0
+          : everyWayPasses(other, starting, level);
+      if (!isStarted) {
+        for (const earlier of starting?.steps ?? []) ruledOut.add(earlier);
         continue;
       }
-      if (everyWayPasses(other, starting, level)) return step;
-      for (const earlier of starting.steps) ruledOut.add(earlier);
+      const wire = this.wireTo(step, other, level);
+      if (wire) return wire;
     }
     return null;
   }
 
-  /** Whether `id` can find what `other` returned though nothing makes it wait for that. */
-  mayFind(id: string, other: string): boolean {
+  /** What to wire to `to`, which runs whenever `other` does, so that a handled failure keeps none from running that runs now. */
+  private wireTo(to: string, other: string, level: Level): WireNeeded | null {
+    const canFail = [...upTo([other], level)].some((id) => isHandled(id, level));
+    const failed = canFail ? this.failuresThatChange(to, [other], level) : null;
+    if (failed === null) return { to, onFailure: null };
+    for (const of of failed) {
+      for (const from of lastHandling(of, level)) {
+        if (this.failuresThatChange(to, [other, from], level) === null)
+          return { to, onFailure: { of, from } };
+      }
+    }
+    return null;
+  }
+
+  /** The steps that failed in the first run found that does other steps with a wire from each of `sources` to `to` than without; null where none does. */
+  private failuresThatChange(to: string, sources: readonly string[], level: Level): string[] | null {
+    const after = from(to, level);
+    if (sources.some((source) => after.has(source))) return [];
+    const needed = upTo([...after, ...sources], level);
+    const steps = [...level.steps.values()].filter(({ id }) => needed.has(id));
+    const inOrder = [...steps.filter(({ id }) => !after.has(id)), ...steps.filter(({ id }) => after.has(id))];
+    const start = scopeStart().id;
+    const own = level.steps.get(to)!.guards;
+    const wired = [
+      ...(own.length > 0 ? own : [{ source: start, port: 0 }]),
+      ...sources.map((source) => ({ source, port: 0 })),
+    ];
+    const turns: Array<{ taken: number; last: number }> = [];
+    do {
+      this.looksLeft -= inOrder.length;
+      if (this.looksLeft < 0) return [];
+      const failed: string[] = [];
+      const [now, then] = [new ScopeRoutes(), new ScopeRoutes()];
+      for (const routes of [now, then]) routes.ran(start, 0);
+      let turn = 0;
+      for (const node of inOrder) {
+        const runs = now.takes(node);
+        if (then.takes(node.id === to ? { id: to, guards: wired } : node) !== runs) return failed;
+        if (!runs) continue;
+        const last = lastTurnAt(node, level);
+        if (last > 0 && turn === turns.length) turns.push({ taken: 0, last });
+        const taken = last > 0 ? turns[turn++]!.taken : 0;
+        const hasFailed = taken > 0 && !isRouter(node);
+        if (hasFailed) failed.push(node.id);
+        for (const routes of [now, then])
+          routes.ran(node.id, isRouter(node) ? taken : hasFailed ? 'error' : 'any');
+      }
+      while (turns.length > 0 && turns.at(-1)!.taken === turns.at(-1)!.last) turns.pop();
+      if (turns.length > 0) turns.at(-1)!.taken++;
+    } while (turns.length > 0);
+    return null;
+  }
+
+  /** What `id` finds of `other`, which it doesn't come after: what that returned where it happens to be done, nothing where no run does both, or never anything, which fails it. */
+  finds(id: string, other: string): 'perhaps' | 'nothing' | 'never' {
     const place = this.placeBeside(id, other);
-    if (!place || upTo(other, place.level).has(place.id)) return false;
+    if (!place || upTo([other], place.level).has(place.id)) return 'never';
     const taken = onlyWay(place.id, place.level);
-    return [...onlyWay(other, place.level)].every(([step, way]) => (taken.get(step) ?? way) === way);
+    const canBoth = [...onlyWay(other, place.level)].every(([step, way]) => (taken.get(step) ?? way) === way);
+    return canBoth ? 'perhaps' : 'nothing';
   }
 
   /** What `id` can use in place of `other`, which is inside of it: the agent whose tool it is, or a loop; null where neither helps. */
   holderToUse(id: string, other: string): string | null {
-    const agent = this.agentUsing(other);
     const around = this.loopsAround(id);
-    const holders = [...(agent === null ? [] : [agent]), ...this.loopsAround(other)];
+    const holders = [...this.agentsUsing(other), ...this.loopsAround(other)];
     const before = this.before(id);
     const usable = (holder: string): boolean =>
       holder !== id &&
@@ -92,9 +177,9 @@ export class RunOrder {
     return holders.find(usable) ?? null;
   }
 
-  /** The agent `id` is only a tool of; null where it is a step of the flow. */
-  agentUsing(id: string): string | null {
-    return this.isInFlow(id) ? null : (this.agentOf.get(id) ?? null);
+  /** The agents `id` is only a tool of; none where it is a step of the flow. */
+  agentsUsing(id: string): readonly string[] {
+    return this.isInFlow(id) ? [] : (this.agentsOf.get(id) ?? []);
   }
 
   /** The loops in whose rounds `id` runs, the innermost first. */
@@ -138,7 +223,7 @@ export class RunOrder {
   }
 
   private placesOf(id: string): readonly Place[] {
-    return this.places.get(id) ?? this.places.get(this.agentOf.get(id) ?? '') ?? [];
+    return this.runsAs(id).flatMap((step) => this.places.get(step) ?? []);
   }
 
   /** Where `id`, or what it is inside of, stands beside `other`. */
@@ -149,7 +234,7 @@ export class RunOrder {
   }
 
   private overAt({ id, level, inside }: Place, over: Set<string>): void {
-    for (const step of upTo(id, level)) if (step !== id) over.add(step);
+    for (const step of upTo([id], level)) if (step !== id) over.add(step);
     if (inside === null) return;
     // A loop over items has returned nothing yet while its rounds run.
     if (nodeAt(inside).kind !== 'forEach') over.add(inside.id);
@@ -169,6 +254,9 @@ function levelOf(nodes: readonly DagNode[]): Level {
   return { steps, forks, normal };
 }
 
+/** Whether a run goes on in `level` past a failure of the step `id`. */
+const isHandled = (id: string, { steps, forks }: Level): boolean => forks.has(id) && !isRouter(steps.get(id));
+
 const stepOf = ({ source }: Guard): string => failureOf(source) ?? source;
 
 const isAlways = (guards: readonly Guard[]): boolean =>
@@ -180,14 +268,44 @@ function outputOf({ source, port }: Guard, { steps, forks }: Level): string | nu
   return failureOf(source) !== null || forks.has(source) ? source : null;
 }
 
-/** `id` and all it waits for, the nearest first. */
-function upTo(id: string, { steps }: Level): Set<string> {
-  const found = new Set([id]);
+/** `ids` and all they wait for, the nearest first. */
+function upTo(ids: readonly string[], { steps }: Level): Set<string> {
+  const found = new Set(ids);
   // A set takes in what is added while it is gone through.
   for (const step of found) {
     for (const guard of steps.get(step)!.guards) if (!isScopeStart(guard.source)) found.add(stepOf(guard));
   }
   return found;
+}
+
+/** `id` and all that waits for it. */
+function from(id: string, { steps }: Level): Set<string> {
+  const found = new Set([id]);
+  // A plan has each step after those it waits for.
+  for (const step of steps.values())
+    if (step.guards.some((guard) => found.has(stepOf(guard)))) found.add(step.id);
+  return found;
+}
+
+/** The steps that run only after `failing` failed and that no other such step comes after. */
+function lastHandling(failing: string, { steps }: Level): string[] {
+  const handling = new Set<string>();
+  const followed = new Set<string>();
+  for (const { id, guards } of steps.values()) {
+    const isOnly = guards.every(
+      ({ source }) => source === errorPortOf(failing) || handling.has(stepOf({ source })),
+    );
+    if (guards.length === 0 || !isOnly) continue;
+    handling.add(id);
+    for (const guard of guards) followed.add(stepOf(guard));
+  }
+  return [...handling].filter((id) => !followed.has(id) && !isRouter(steps.get(id)));
+}
+
+/** The number of the last of the turns a run can take at `node`: an output of an If or a Switch, or whether a failure that is handled came. */
+function lastTurnAt(node: DagNode, { forks }: Level): number {
+  if (node.kind === 'switch') return node.cases.length;
+  return forks.has(node.id) ? 1 : 0;
 }
 
 /** The steps and outputs of which any one is enough for a step to run. */

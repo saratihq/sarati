@@ -1,6 +1,7 @@
-import { type DagPlan, errorPortOf, isScopeStart } from '../runtime/dag-plan';
+import { type DagPlan, failureOf, isScopeStart } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { seeded } from '../runtime/random-dag-plan.testkit';
+import { ScopeRoutes } from '../runtime/scope-routes';
 import { isRouter } from '../runtime/terminal-output';
 import type { WorkflowIR } from '../ir/models';
 import { compileForRun } from './compile-for-run';
@@ -55,17 +56,12 @@ function randomDrawing(rand: () => number): { ids: string[]; wires: Wire[] } {
 
 /** The steps a run of `plan` does, by where they are in it, when `took` says how each step ends. */
 function stepsRun(plan: DagPlan, took: (id: string) => number, path = ''): string[] {
-  const live = new Set<string>();
+  const routes = new ScopeRoutes();
+  const handled = new Set(plan.nodes.flatMap(({ guards }) => guards.map(({ source }) => failureOf(source))));
   return plan.nodes.flatMap((node) => {
-    const runs =
-      node.guards.length === 0 ||
-      node.guards.some(({ source, port }) => live.has(`${source}:${port}`) || live.has(source));
-    if (!runs) return [];
-    const handled = plan.nodes.some(({ guards }) =>
-      guards.some(({ source }) => source === errorPortOf(node.id)),
-    );
-    if (isRouter(node)) live.add(`${node.id}:${took(node.id)}`);
-    else live.add(handled && took(node.id) === 1 ? errorPortOf(node.id) : node.id);
+    if (!routes.takes(node)) return [];
+    if (isRouter(node)) routes.ran(node.id, isScopeStart(node.id) ? 0 : took(node.id));
+    else routes.ran(node.id, handled.has(node.id) && took(node.id) === 1 ? 'error' : 'any');
     if (isScopeStart(node.id)) return [];
     return [
       path + node.id,
@@ -87,21 +83,25 @@ function planIfAny(ids: string[], wires: Wire[]): DagPlan | null {
 
 const orderOf = (plan: DagPlan): RunOrder => new RunOrder(plan, new Map());
 
-it('names a wire after which a step waits for the other, and every run does the steps it did before', () => {
-  const seen = { itself: 0, before: 0, around: 0 };
-  for (let seed = 1; seed <= 300; seed++) {
+it('names wires after which a step waits for the other, and every run does the steps it did before', () => {
+  const seen = { itself: 0, before: 0, around: 0, 'from what handles a failure too': 0 };
+  for (let seed = 1; seed <= 600; seed++) {
     const { ids, wires } = randomDrawing(seeded(seed));
     const plan = planIfAny(ids, wires);
     if (!plan) continue;
     const order = orderOf(plan);
     const pairs = ids.flatMap((id) => ids.map((other) => [id, other] as const));
     for (const [id, other] of pairs) {
-      if (id === other || !order.has(id) || !order.has(other) || order.before(id).has(other)) continue;
-      const to = order.whereToWire(id, other);
-      if (to === null) continue;
+      if (id === other || !order.isInFlow(id) || !order.isInFlow(other)) continue;
+      const wire = order.before(id).has(other) ? null : order.whereToWire(id, other);
+      if (wire === null) continue;
+      const { to, onFailure } = wire;
       seen[to === id ? 'itself' : order.loopsAround(id).includes(to) ? 'around' : 'before'] += 1;
-      const wired = planOf(ids, [...wires, [other, to, other[0] === 'l' ? 1 : 0]]);
-      const about = `seed ${seed}: ${JSON.stringify(wires)}, ${id} uses ${other}, wired to ${to}`;
+      if (onFailure) seen['from what handles a failure too'] += 1;
+      const from = [other, ...(onFailure ? [onFailure.from] : [])];
+      const drawn = from.map((source): Wire => [source, to, source[0] === 'l' ? 1 : 0]);
+      const wired = planOf(ids, [...wires, ...drawn]);
+      const about = `seed ${seed}: ${JSON.stringify(wires)}, ${id} uses ${other}, wired from ${from.join()} to ${to}`;
       const changed = Array.from({ length: 2 ** ids.length }, (_, ways) => ways).filter((ways) => {
         const took = (step: string): number => (ways >> ids.indexOf(step)) & 1;
         return stepsRun(wired, took).sort().join() !== stepsRun(plan, took).sort().join();
@@ -110,4 +110,24 @@ it('names a wire after which a step waits for the other, and every run does the 
     }
   }
   expect(Math.min(...Object.values(seen))).toBeGreaterThan(10);
+});
+
+it('names no wire where a run can go more ways than it looks through', () => {
+  const wireWith = (ifs: number) => {
+    const before = Array.from({ length: ifs }, (_, i) => `i${i}`);
+    const wires = before.flatMap((id): Wire[] => [
+      ['s', id],
+      [id, 'user'],
+    ]);
+    const order = new RunOrder(
+      planOf(
+        ['s', ...before, 'get', 'handler', 'user'],
+        [...wires, ['s', 'get'], ['get', 'handler', 0, 'error'], ['s', 'user']],
+      ),
+      new Map(),
+    );
+    return order.whereToWire('user', 'get');
+  };
+  expect(wireWith(4)).toEqual({ to: 'user', onFailure: { of: 'get', from: 'handler' } });
+  expect(wireWith(14)).toBeNull();
 });

@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import { RunAgainButton, RunAgainLinks, WhyNotAgain } from "@/components/RunAgain";
+import { AgainUnknown, RunAgainButton, RunAgainLinks, WhyNotAgain } from "@/components/RunAgain";
 
 vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<typeof api>()), runAgain: vi.fn() }));
 const runAgain = vi.mocked(api.runAgain);
@@ -19,11 +19,12 @@ const offer = (over: Partial<api.AgainOffer> = {}): api.AgainOffer => ({
 });
 
 const onStarted = vi.fn();
-const onStale = vi.fn();
+const onStale = vi.fn(() => Promise.resolve());
 async function ask(over: Partial<api.AgainOffer> = {}) {
   const user = userEvent.setup();
   render(<RunAgainButton runId="u-ada:old" offer={offer(over)} onStarted={onStarted} onStale={onStale} />);
   await user.click(screen.getByRole("button", { name: "Run again" }));
+  await screen.findByRole("dialog");
   const press = (name: string) => user.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
   return { user, press };
 }
@@ -42,6 +43,19 @@ describe("a failed run that can't be run again", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(why({ refusal: "no_right" })).toBeEmptyDOMElement();
     expect(why({})).toBeEmptyDOMElement();
+  });
+
+  it("says so where it couldn't be checked, and checks again when asked to", async () => {
+    let answer = () => {};
+    const onRetry = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
+    render(<AgainUnknown onRetry={onRetry} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Couldn't check whether this can be run again\. Try again$/);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    await userEvent.setup().click(retry);
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    await act(async () => answer());
+    expect(retry).not.toHaveAttribute("aria-busy");
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 });
 
@@ -147,7 +161,39 @@ describe("running a failed run again", () => {
     const { press } = await ask();
     await press("Run again");
     await waitFor(() => expect(onStarted).toHaveBeenCalledExactlyOnceWith("theirs"));
-    expect(onStale).not.toHaveBeenCalled();
+    expect(onStale).toHaveBeenCalledOnce();
+  });
+
+  it("asks what it would do now before it says so, and only then opens", async () => {
+    let answer = () => {};
+    const drawn = (variables: string[]) => (
+      <RunAgainButton
+        runId="u-ada:old"
+        offer={offer({ versions: [version(3, { variables })] })}
+        onStarted={onStarted}
+        onStale={() => new Promise<void>((resolve) => (answer = resolve))}
+      />
+    );
+    const { rerender } = render(drawn([]));
+    const button = screen.getByRole("button", { name: "Run again" });
+    await userEvent.setup().click(button);
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    rerender(drawn(["channel"]));
+    await act(async () => answer());
+    expect(screen.getByRole("dialog")).toHaveTextContent('Variable "channel" was changed since');
+  });
+
+  it.each([
+    [new api.ApiError("Couldn't run it again. Nothing was started.", 500, "run_again_not_started"), "Couldn't run it again. Nothing was started."],
+    [new api.ApiError("Internal server error (ref 1a2b3c4d)", 500), "Something went wrong, but it may have started. Press again to see: it never starts twice."],
+    [new Error("Can't reach the Sarati server."), "Something went wrong, but it may have started. Press again to see: it never starts twice."],
+  ])("says that nothing was started only where that is certain", async (thrown, words) => {
+    runAgain.mockRejectedValue(thrown);
+    const { press } = await ask();
+    await press("Run again");
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(onStarted).not.toHaveBeenCalled();
   });
 
   describe("once a variable was changed while it was open", () => {
@@ -156,10 +202,13 @@ describe("running a failed run again", () => {
     /** Presses in vain, and is then offered `versions`. */
     async function pressAt(versions: api.AgainVersion[], choose?: string) {
       const user = userEvent.setup();
-      const drawn = (now: api.AgainVersion[]) => <RunAgainButton runId="u-ada:old" offer={offer({ versions: now })} onStarted={onStarted} onStale={() => rerender(drawn(versions))} />;
-      const { rerender } = render(drawn(old));
+      let now = old;
+      const drawn = () => <RunAgainButton runId="u-ada:old" offer={offer({ versions: now })} onStarted={onStarted} onStale={() => Promise.resolve(rerender(drawn()))} />;
+      const { rerender } = render(drawn());
       const press = (name: string) => user.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
       await user.click(screen.getByRole("button", { name: "Run again" }));
+      await screen.findByRole("dialog");
+      now = versions;
       if (choose) await user.click(screen.getByText(choose));
       runAgain.mockRejectedValueOnce(changedSince);
       await press("Run again");
@@ -200,7 +249,7 @@ describe("running a failed run again", () => {
     const { press } = await ask();
     await press("Run again");
     expect(await screen.findByText("Another version is live since.")).toBeInTheDocument();
-    expect(onStale).toHaveBeenCalledOnce();
+    expect(onStale).toHaveBeenCalledTimes(2);
     expect(onStarted).not.toHaveBeenCalled();
   });
 });
@@ -220,6 +269,6 @@ describe("the runs one belongs with", () => {
     expect(said([step(true), step(false)], "completed")).toMatch(/^Goes on from the run that failed/);
     expect(said([step(false)], "error")).toMatch(/^Started over after the run that failed/);
     expect(said([], "running")).toMatch(/^Started over after the run that failed/);
-    expect(said([], "error")).toMatch(/^Was to run again the run that failed/);
+    expect(said([], "error")).toMatch(/^Meant to run again the run that failed/);
   });
 });

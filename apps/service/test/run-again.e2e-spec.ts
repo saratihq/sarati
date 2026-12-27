@@ -661,10 +661,10 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       const run = await failed(workflow);
       const { versions } = await offered(run);
       const start = jest.spyOn(app.get(DbosRuntime), 'startDurably').mockRejectedValueOnce(why);
-      await press(run, versions[0]!.version_id).expect(500);
+      const { body } = await press(run, versions[0]!.version_id).expect(500);
       start.mockRestore();
       told.says.delete(`/${at}/mail`);
-      return { workflow, run, copy: (await runsOf(workflow))[1]! };
+      return { workflow, run, copy: (await runsOf(workflow))[1]!, body: body as { code?: string } };
     };
     const linksOf = async ({ run_id }: Run) => {
       const { body } = await get(`/api/runs/${run_id}`).expect(200);
@@ -673,7 +673,11 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
 
     it('leaves the button with the first run, so nothing done is done twice', async () => {
       const lost = new Error('Connection terminated unexpectedly');
-      const { workflow, run, copy } = await pressedInVain('refused', lost);
+      const { workflow, run, copy, body } = await pressedInVain('refused', lost);
+      expect(body).toEqual({
+        detail: "Couldn't run it again. Nothing was started.",
+        code: 'run_again_not_started',
+      });
       expect(copy.status).toBe('error');
       expect(await offered(copy)).toMatchObject({ refusal: 'never_began', versions: [] });
       const answer = await press(copy, null, 'beginning').expect(409);
@@ -687,8 +691,23 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       expect((await linksOf(copy)).again_of).toMatchObject({ run_id: run.run_id });
     }, 60_000);
 
+    it('says that nothing was started where the run could not even be read', async () => {
+      const workflow = await deploy(doc([hook, send('unread', 'mail')], chain(['trigger', 'mail'])));
+      told.says.set('/unread/mail', 422);
+      const run = await failed(workflow);
+      const { versions } = await offered(run);
+      const lost = new Error('Connection terminated unexpectedly');
+      const read = jest.spyOn(app.get(RunsService), 'actionable').mockRejectedValueOnce(lost);
+      const { body } = await press(run, versions[0]!.version_id).expect(500);
+      read.mockRestore();
+      expect(body).toMatchObject({ code: 'run_again_not_started' });
+      expect(await runsOf(workflow)).toHaveLength(1);
+    }, 60_000);
+
     it('gives the first run its button back where the service went down with it', async () => {
-      const { workflow, run, copy } = await pressedInVain('down', new ShuttingDown());
+      const { workflow, run, copy, body } = await pressedInVain('down', new ShuttingDown());
+      // The next start of the service may take it on, so nothing says that it didn't start.
+      expect(body.code).toBeUndefined();
       expect(copy.status).toBe('running');
       expect((await offered(run)).refusal).toBe('again');
       await db.query(`UPDATE runtime_runs SET started_at = now() - interval '1 day' WHERE id = $1`, [

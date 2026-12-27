@@ -88,7 +88,7 @@ it("a workflow nobody waits for has no answer to speak of", () => {
 
 describe("what a Reply step's settings say", () => {
   it.each([
-    ["orchestr:chat", "The visitor gets this as soon as the step runs. The steps after it go on without them."],
+    ["orchestr:chat", "The visitor gets this as soon as the step runs."],
     [
       "orchestr:tool_trigger",
       "An agent or an API call gets this as soon as the step runs. Another workflow that calls this one gets it when the run ends.",
@@ -97,6 +97,14 @@ describe("what a Reply step's settings say", () => {
   ])("in a workflow started by %s", (trigger, words) => {
     put(trigger, [REPLY], ["trigger", "reply"]);
     render(<ReplyNote node={REPLY} />);
-    expect(screen.getByTestId("reply-note")).toHaveTextContent(words);
+    expect(screen.getByTestId("reply-note").textContent).toBe(words);
+  });
+
+  it("says what becomes of the steps after it, where there are any", () => {
+    put("orchestr:chat", [REPLY, node("log", "Log it")], ["trigger", "reply"], ["reply", "log"]);
+    render(<ReplyNote node={REPLY} />);
+    expect(screen.getByTestId("reply-note").textContent).toBe(
+      "The visitor gets this as soon as the step runs. The steps after it go on without them.",
+    );
   });
 });

@@ -276,7 +276,7 @@ describe('runs endpoint on the general-DAG engine (e2e, isolated DB)', () => {
     };
 
     expect(await warningsOf(drawn())).toEqual([
-      '"Send" uses "Get price" but doesn\'t wait for it, so it can fail. Draw a wire from "Get price" to "Paid?", which comes before "Send".',
+      '"Send" can fail: it uses "Get price" but doesn\'t wait for it. Draw a wire from "Get price" to "Paid?", which comes before "Send".',
     ]);
     const wired = drawn(edge('price', 'paid'));
     expect(await warningsOf(wired)).toEqual([]);

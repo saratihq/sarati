@@ -74,7 +74,8 @@ const NATIVE_TRIGGERS: ReadonlyArray<Record<string, unknown>> = [
     name: 'Chat',
     type: INCOMING_CHAT_PUBLIC,
     category: 'control',
-    description: 'Fires the workflow from a chat message and replies with the final step output',
+    description:
+      'Starts the workflow with each chat message. The visitor gets what a Reply step says, else what the last step returns',
     // All presentational: they shape the hosted/embed chat surface, never the run.
     parameters: {
       greeting: {

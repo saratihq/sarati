@@ -21,7 +21,7 @@ import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
-import { RunAgainButton, RunAgainLinks, WhyNotAgain } from "./RunAgain";
+import { AgainUnknown, RunAgainButton, RunAgainLinks, WhyNotAgain } from "./RunAgain";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
@@ -374,12 +374,14 @@ function RunRow({
   onToggle: () => void;
   detail: RunDetail | null;
   error: string | null;
-  again: AgainOffer | null;
+  /** What running it again would do, `unknown` where that couldn't be read; null until it is, and for a run that didn't fail. */
+  again: AgainOffer | "unknown" | null;
   onAgain: (newRunId: string) => void;
-  onStale: () => void;
+  onStale: () => Promise<void>;
   onOpenRun: (runId: string) => boolean;
 }) {
-  const offer = isOpen && again?.refusal === null ? again : null;
+  const known = again === "unknown" ? null : again;
+  const offer = isOpen && known?.refusal === null ? known : null;
   return (
     <li id={`run-${run.id}`} className="relative" style={{ borderColor: "var(--orchestr-line)" }}>
       <button
@@ -454,7 +456,7 @@ function RunRow({
         )}
       </button>
       {offer && <RunAgainButton runId={run.id} offer={offer} onStarted={onAgain} onStale={onStale} />}
-      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again && <WhyNotAgain offer={again} run={run} />} onOpenRun={onOpenRun} />}
+      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again === "unknown" ? <AgainUnknown onRetry={onStale} /> : known && <WhyNotAgain offer={known} run={run} />} onOpenRun={onOpenRun} />}
     </li>
   );
 }
@@ -485,7 +487,7 @@ export default function WorkflowRunsPage() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [again, setAgain] = useState<AgainOffer | null>(null);
+  const [again, setAgain] = useState<{ of: string; offer: AgainOffer | "unknown" } | null>(null);
   const [shown, setShown] = useState<Shown>("everyone");
   const [count, setCount] = useState(PAGE);
   const [more, setMore] = useState<"loading" | "failed" | null>(null);
@@ -597,9 +599,9 @@ export default function WorkflowRunsPage() {
     detail !== null && (detail.status === "error" || detail.status === "cancelled") && !detail.dry_run && !detail.run_again;
   const askAgain = useCallback(async (id: string) => {
     try {
-      setAgain(await api.getRunAgainOffer(id));
+      setAgain({ of: id, offer: await api.getRunAgainOffer(id) });
     } catch {
-      setAgain(null);
+      setAgain({ of: id, offer: "unknown" });
     }
   }, []);
   useEffect(() => {
@@ -614,10 +616,11 @@ export default function WorkflowRunsPage() {
         const now = atWork ? await api.getRun(expanded, { stepOutputs: false }) : null;
         if (cancelled) return;
         if (now) setDetail(now);
-        setAgain(offer);
+        setAgain({ of: expanded, offer });
         atWork = offer.refusal === "at_work";
       } catch {
-        // Without an answer the run reads as it did before.
+        // While it asks every few seconds, the run reads as it did before.
+        if (!atWork && !cancelled) setAgain({ of: expanded, offer: "unknown" });
       }
       if (atWork && !cancelled) next = setTimeout(() => void ask(true), LIST_POLL_MS);
     };
@@ -648,13 +651,13 @@ export default function WorkflowRunsPage() {
     onToggle: () => toggle(run.id),
     detail,
     error: detailError,
-    again: expanded === run.id ? again : null,
+    again: expanded === run.id && again?.of === run.id ? again.offer : null,
     onAgain: (newRunId: string) => {
       setAgain(null);
       setWanted(newRunId);
       void load(count);
     },
-    onStale: () => void askAgain(run.id),
+    onStale: () => askAgain(run.id),
     onOpenRun: openRun,
   });
 

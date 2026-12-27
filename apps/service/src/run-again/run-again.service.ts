@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { makerOf } from '../auth/made-by';
 import type { Principal } from '../auth/principal';
+import { shapeKnownError } from '../common/all-exceptions.filter';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { deepEqual, type WorkflowIR } from '../ir/models';
@@ -56,6 +57,9 @@ export interface AgainChoice {
 
 /** The code of a refusal to run a run again that was run again already; `run_id` in its details is the newer run. */
 export const RUN_AGAIN_ALREADY = 'run_again_already';
+
+/** The code of a failure nobody foresaw after which it is certain that no run was started. */
+const RUN_AGAIN_NOT_STARTED = 'run_again_not_started';
 
 /** One version the run can be run again with, and all it takes to start it. */
 interface Candidate {
@@ -142,6 +146,7 @@ function toAnswer(refusal: AgainRefusal): DomainError {
 /** Runs a failed run again as a new run: from where it stopped, with what it did taken over, or from the beginning. */
 @Injectable()
 export class RunAgainService {
+  private readonly logger = new Logger(RunAgainService.name);
   // A run's whole record is read into memory, so one at a time.
   private reading: Promise<unknown> = Promise.resolve();
 
@@ -180,7 +185,9 @@ export class RunAgainService {
   async start(runRef: string, principal: Principal, choice: AgainChoice): Promise<{ run_id: string }> {
     const { read, candidate, takenOver } = await this.oneAtATime(() =>
       this.chosen(runRef, principal, choice),
-    );
+    ).catch((err: unknown) => {
+      throw shapeKnownError(err) ? err : this.notStarted(runRef, err);
+    });
     const { row, env, start } = read;
     const runId = randomUUID();
     try {
@@ -203,9 +210,25 @@ export class RunAgainService {
     } catch (err) {
       if (isUniqueViolationOf(err, AGAIN_OF_INDEX)) throw await this.already(row.id);
       if (isSwitchedOff(err)) throw toAnswer('switched_off');
-      throw err;
+      if (shapeKnownError(err) || (await this.mayHaveStarted(row.id))) throw err;
+      throw this.notStarted(runRef, err);
     }
     return { run_id: runId };
+  }
+
+  // A run refused as it started no longer counts as one that runs it again; any other does, and may go on.
+  private mayHaveStarted(scoped: string): Promise<boolean> {
+    return runAgainOf(this.dataSource.manager, scoped).then(
+      (newer) => newer !== null,
+      () => true,
+    );
+  }
+
+  private notStarted(runRef: string, cause: unknown): DomainError {
+    this.logger.error(`run ${runRef} was not run again: ${errorMessage(cause)}`);
+    return new DomainError("Couldn't run it again. Nothing was started.", 500, {
+      code: RUN_AGAIN_NOT_STARTED,
+    });
   }
 
   private async chosen(

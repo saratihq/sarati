@@ -736,6 +736,33 @@ describe("WorkflowRunsPage", () => {
       ...{ unsure: [], called: [], agents: [] },
     });
 
+    it("says so where it can't be read whether it can be run again, until it can", async () => {
+      getRunAgainOffer.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(refused("called"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "error")));
+      expect(await screen.findByText(/^Couldn't check whether this can be run again\./)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByText("Another workflow called this run: run that one again.")).toBeInTheDocument();
+      expect(screen.queryByText(/^Couldn't check/)).not.toBeInTheDocument();
+    });
+
+    it("whose button was pressed as another was opened leaves that one its own", async () => {
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      const offer = { ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] };
+      let late = (_: api.AgainOffer) => {};
+      getRunAgainOffer.mockResolvedValueOnce(offer).mockReturnValueOnce(new Promise((resolve) => (late = resolve))).mockResolvedValue(refused("called"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "error")));
+      await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
+      await click("b");
+      await act(async () => asked[1]!.answer(answerOf("b", "error")));
+      await screen.findByText("Another workflow called this run: run that one again.");
+      await act(async () => late(offer));
+      expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+    });
+
     it("whose step is still at work isn't asked about any more once it is closed", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
       getRunAgainOffer.mockResolvedValue(refused("at_work"));

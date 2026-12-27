@@ -35,7 +35,8 @@ once the trigger is connected to another step. To start several steps at once, c
 
 A step can use what another one returned only if it waits for it. **From v0.2.45 on**, saving warns you about one that
 doesn't, and names the wire to draw. That isn't always a wire to the step itself: one straight to a step behind an
-**If** would make it run whichever way the **If** goes, so the warning names the **If**.
+**If** would make it run whichever way the **If** goes, so the warning names the **If**. Where the step you use has an
+error output, it can name a second wire, from the end of that path, so that a failure skips nothing.
 
 With a loop inside another, a wire from the outer loop straight to a step of the inner one isn't
 followed: that step runs only in the inner loop's rounds. Saving warns you about it.

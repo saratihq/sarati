@@ -14,6 +14,12 @@ import { ConfirmDialog } from "./ui/confirm-dialog";
 /** How many steps are named before "and 26 more". */
 const NAMED = 5;
 
+/** What went wrong as it was started; only the service can know that nothing was. */
+function whyNotStarted(e: unknown): string {
+  if (e instanceof api.ApiError && (e.status < 500 || e.code === "run_again_not_started")) return e.message;
+  return "Something went wrong, but it may have started. Press again to see: it never starts twice.";
+}
+
 function Names({ names }: { names: string[] }) {
   const [all, setAll] = useState(false);
   const left = all ? 0 : names.length - NAMED;
@@ -134,7 +140,7 @@ function RunAgainDialog({
       const newer = e instanceof api.ApiError && e.code === "run_again_already" ? (e.body as { run_id?: string | null }).run_id : null;
       if (newer) return onStarted(newer);
       setBusy(false);
-      setError(e instanceof Error ? e.message : "Couldn't run it again.");
+      setError(whyNotStarted(e));
       if (e instanceof api.ApiError && e.status === 409) onStale();
     }
   };
@@ -191,19 +197,43 @@ export function RunAgainButton({
   runId: string;
   offer: AgainOffer;
   onStarted: (newRunId: string) => void;
-  onStale: () => void;
+  /** Asks what is offered now, which `offer` is once this settles. */
+  onStale: () => Promise<void>;
 }) {
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<"no" | "soon" | "now">("no");
   const opener = useRef<HTMLButtonElement>(null);
+  const ask = async () => {
+    setAsking("soon");
+    await onStale();
+    setAsking("now");
+  };
   return (
     <div className="max-md:px-3.5 max-md:pb-3 md:absolute md:right-10 md:top-2">
-      <Button ref={opener} variant="secondary" size="sm" className="md:h-7" onClick={() => setAsking(true)}>
+      <Button ref={opener} variant="secondary" size="sm" className="md:h-7" pending={asking === "soon"} onClick={() => void ask()}>
         Run again
       </Button>
-      {asking && (
-        <RunAgainDialog {...{ runId, offer, opener, onStarted, onStale }} onClose={() => setAsking(false)} />
+      {asking === "now" && (
+        <RunAgainDialog {...{ runId, offer, opener, onStarted }} onStale={() => void onStale()} onClose={() => setAsking("no")} />
       )}
     </div>
+  );
+}
+
+/** In place of the button while it isn't known whether the run can be run again. */
+export function AgainUnknown({ onRetry }: { onRetry: () => Promise<void> }) {
+  const [pending, setPending] = useState(false);
+  const retry = async () => {
+    setPending(true);
+    await onRetry();
+    setPending(false);
+  };
+  return (
+    <p role="status" className="text-[12px] m-0 my-2" style={{ color: "var(--orchestr-ink-muted)" }}>
+      Couldn&apos;t check whether this can be run again.{" "}
+      <Button variant="link" className="text-[12px] underline underline-offset-2" pending={pending} onClick={() => void retry()}>
+        Try again
+      </Button>
+    </p>
   );
 }
 
@@ -264,7 +294,7 @@ export function RunAgainLinks({ detail, onOpen }: { detail: RunDetail; onOpen: (
         <p className={line}>
           <CornerUpLeft size={12} className="shrink-0" />
           <span>
-            {wentOn ? "Goes on from" : neverBegan ? "Was to run again" : "Started over after"}{" "}
+            {wentOn ? "Goes on from" : neverBegan ? "Meant to run again" : "Started over after"}{" "}
             {earlier.status ? linkTo(earlier, `the run that ${howItEnded[earlier.status]} ${timeAgo(earlier.started_at)}`) : "a run that was deleted"}
           </span>
         </p>

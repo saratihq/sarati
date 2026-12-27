@@ -2790,11 +2790,12 @@ describe('a workflow with a Reply step', () => {
 
   describe('that answers with another step', () => {
     const says = (answer: string) => step('reply', 'orchestr:respond', { answer });
-    const early = (read: string, to = '"reply"') => [
-      'reply_too_soon',
-      'reply',
-      `"reply" answers with "${read}" but doesn't wait for it, so it can fail, and then nobody gets an answer. Draw a wire from "${read}" to ${to}.`,
-    ];
+    const said = (why: string, what: string) => ['reply_too_soon', 'reply', `"reply" ${why}. ${what}`];
+    const wireFrom = (read: string, to = '"reply"') => `Draw a wire from "${read}" to ${to}.`;
+    const canFail = (read: string) =>
+      `can fail, and then nobody gets an answer: it uses "${read}" but doesn't wait for it`;
+    const early = (read: string, to?: string) => said(canFail(read), wireFrom(read, to));
+    const another = 'Answer with a step that comes before "reply".';
 
     it.each([
       ['beside it', 'start>ask start>reply'],
@@ -2810,7 +2811,10 @@ describe('a workflow with a Reply step', () => {
         step('log'),
         says('{{ask.text}} {{ask.usage}} {{look.a ?? log.b}}'),
       ];
-      expect(told(steps, 'start>ask ask>reply start>look start>log')).toEqual([early('look'), early('log')]);
+      expect(told(steps, 'start>ask ask>reply start>look start>log')).toEqual([
+        early('look'),
+        said('may answer without "log": it uses that after ?? but doesn\'t wait for it', wireFrom('log')),
+      ]);
     });
 
     it('is told nothing where each comes before it, on whichever way, a failure being one', () => {
@@ -2838,15 +2842,26 @@ describe('a workflow with a Reply step', () => {
     });
 
     it('is told to answer with another step where no wire helps', () => {
-      const kept = (read: string) => [
-        'reply_too_soon',
-        'reply',
-        `"reply" answers with "${read}" but never sees what that returned, so it fails and nobody gets an answer. Answer with a step that comes before "reply".`,
-      ];
+      const fails = (read: string) =>
+        said(`fails, and nobody gets an answer: it never sees what "${read}" returned`, another);
       expect(
         told([loop, step('each'), says('{{each.a}} {{loop}}')], 'start>loop loop>each loop>reply:1'),
-      ).toEqual([kept('each')]);
-      expect(told([step('ask'), says('{{ask.text}}')], 'start>reply reply>ask')).toEqual([kept('ask')]);
+      ).toEqual([fails('each')]);
+      expect(told([step('ask'), says('{{ask.text}}')], 'start>reply reply>ask')).toEqual([fails('ask')]);
+      expect(told([step('ask'), says('{{trigger.a ?? ask.text}}')], 'start>reply reply>ask')).toEqual([
+        said('gets nothing from "ask": it never sees what that returned', another),
+      ]);
+    });
+
+    it('is told that it gets nothing from a step on the other way of an If', () => {
+      const nodes = [router(), step('ask'), says('{{ask.text}}'), reply('other')];
+      expect(told(nodes, 'start>if if>ask ask>other if>reply:1')).toEqual([
+        said('gets nothing from "ask": no run does both', another),
+      ]);
+    });
+
+    it('is told nothing of a Wait, which returns nothing', () => {
+      expect(told([wait('wait', 60), says('{{wait.a}}')], 'start>wait start>reply')).toEqual([]);
     });
   });
 
@@ -3065,17 +3080,21 @@ describe('a drawing a run takes otherwise than it looks', () => {
     const early = (id: string, uses: string, to = `"${id}"`, from = `"${uses}"`) => [
       'reads_too_soon',
       id,
-      `"${id}" uses "${uses}" but doesn't wait for it, so it can fail. Draw a wire from ${from} to ${to}.`,
+      `"${id}" can fail: it uses "${uses}" but doesn't wait for it. Draw a wire from ${from} to ${to}.`,
     ];
-    const unseen = (id: string, uses: string) => [
+    const elsewhere = (id: string, why: string) => [
       'reads_too_soon',
       id,
-      `"${id}" uses "${uses}" but never sees what that returned, so it fails. Use a step that comes before "${id}".`,
+      `"${id}" ${why}. Use a step that comes before "${id}".`,
     ];
+    const unseen = (id: string, uses: string) =>
+      elsewhere(id, `fails: it never sees what "${uses}" returned`);
+    const never = (id: string, uses: string) =>
+      elsewhere(id, `gets nothing from "${uses}": no run does both`);
     const unread = (id: string, uses: string, why: string, instead: string) => [
       'reads_too_soon',
       id,
-      `"${id}" can't read "${uses}"${why}, so it fails. Use "${instead}" instead${instead === 'agent' ? '.' : ': it has the results of all rounds.'}`,
+      `"${id}" fails: it can't read "${uses}"${why}. Use "${instead}" instead${instead === 'agent' ? '.' : ': it has the results of all rounds.'}`,
     ];
 
     it.each([
@@ -3103,15 +3122,96 @@ describe('a drawing a run takes otherwise than it looks', () => {
     });
 
     it.each([
-      ['comes after it', 'start>send send>get'],
-      ['stands on the other way of an If', 'start>if if>get if>send:1'],
-      ['stands further along the other way', 'start>if if>a a>get if>send:1'],
-      ['runs only when it fails', 'start>send send>get:0:error'],
-      ['runs where the step before it failed', 'start>a a>get:0:error a>send'],
-    ])('says to use another step where the one it uses %s', (_where, edges) => {
+      ['comes after it', 'start>send send>get', unseen],
+      ['stands on the other way of an If', 'start>if if>get if>send:1', never],
+      ['stands further along the other way', 'start>if if>a a>get if>send:1', never],
+      ['runs only when it fails', 'start>send send>get:0:error', unseen],
+      ['runs where the step before it failed', 'start>a a>get:0:error a>send', never],
+    ])('says to use another step where the one it uses %s', (_where, edges, said) => {
       const nodes = [router(), step('a'), step('get'), step('send', '{{get.a}}')];
       const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
-      expect(told(drawn, edges)).toEqual([unseen('send', 'get')]);
+      expect(told(drawn, edges)).toEqual([said('send', 'get')]);
+    });
+
+    it.each([
+      ['itself', 'start>get start>send get>log:0:error', '', 'get', 'log'],
+      [
+        'the step before an If',
+        'start>if start>get if>send if>other:1 get>log:0:error',
+        '"if", which comes before "send"',
+        'get',
+        'log',
+      ],
+      [
+        'itself, a step before the one it uses failing',
+        'start>a a>get start>send a>log:0:error',
+        '',
+        'a',
+        'log',
+      ],
+      [
+        'itself, more than one step handling the failure',
+        'start>get start>send get>a:0:error a>log',
+        '',
+        'get',
+        'log',
+      ],
+    ])('names a wire from what handles a failure as well, to %s', (_what, edges, to, of, from) => {
+      const nodes = [
+        router(),
+        ...['a', 'get', 'other', 'log'].map((id) => step(id)),
+        step('send', '{{get.a ?? 0}}'),
+      ];
+      const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
+      const and = `${to || '"send"'}, and one from "${from}" to ${to ? '"if"' : '"send"'} for when "${of}" fails`;
+      expect(told(drawn, edges)).toEqual([early('send', 'get', and)]);
+    });
+
+    it('names no wire where a failure would keep a step from running all the same', () => {
+      const others = ['get', 'log', 'tell'].map((id) => step(id));
+      const nodes = [router(), ...others, step('send', '{{get.a ?? 0}}')];
+      expect(told(nodes, 'start>get start>send get>if:0:error if>log if>tell:1')).toEqual([
+        elsewhere('send', 'can fail: it uses "get" but doesn\'t wait for it'),
+      ]);
+    });
+
+    it('is told only that a Wait returns nothing, and not to wait for it', () => {
+      const pause = node({
+        id: 'pause',
+        name: 'pause',
+        node_type: 'orchestr:wait_for_duration',
+        parameters: { amount: 1, unit: 'minutes' },
+      });
+      const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+      const nodes = [start, pause, step('send', '{{pause.a}}')];
+      const report = validateAuthoredIr(doc({ nodes, edges: wires('start>pause start>send') }), FACTS);
+      expect([report.warnings, report.ref_warnings]).toEqual([
+        [],
+        ['"send" references "pause", which produces no output — reference a step before it'],
+      ]);
+    });
+
+    it('is told of a tool by each agent that has it', () => {
+      const second = node({ ...agent(), id: 'second', name: 'second' });
+      const nodes = [step('get'), agent(), second, step('look', '{{get.a}}')];
+      const tools = 'agent>look:0:tool second>look:0:tool';
+      const wire = (to: string) => early('look', 'get', `"${to}", which uses "look"`);
+      expect(told(nodes, `start>get get>agent start>second ${tools}`)).toEqual([wire('second')]);
+      expect(told(nodes, `start>get get>second start>agent ${tools}`)).toEqual([wire('agent')]);
+      expect(told(nodes, `start>get start>agent start>second ${tools}`)).toEqual([wire('agent')]);
+      expect(told(nodes, `start>get get>agent get>second ${tools}`)).toEqual([]);
+    });
+
+    it('is told before what fails nothing, and after what fails in every run', () => {
+      const wait = node({
+        id: 'wait',
+        name: 'wait',
+        node_type: 'orchestr:wait_for_event',
+        parameters: { topic: 'approval', timeout_ms: 'soon' },
+      });
+      const nodes = [wait, step('get'), step('send', '{{get.a}}'), loop('each', { items: 'a, b' })];
+      const codes = told(nodes, 'start>wait start>get start>send start>each').map(([code]) => code);
+      expect(codes).toEqual(['loop_without_list', 'reads_too_soon', 'time_limit_not_used']);
     });
 
     it('says that it can fail where no wire helps and the other may be done by chance', () => {
@@ -3120,7 +3220,7 @@ describe('a drawing a run takes otherwise than it looks', () => {
         [
           'reads_too_soon',
           'send',
-          '"send" uses "get" but doesn\'t wait for it, so it can fail. Use a step that comes before "send".',
+          '"send" can fail: it uses "get" but doesn\'t wait for it. Use a step that comes before "send".',
         ],
       ]);
     });
@@ -3185,7 +3285,7 @@ describe('a drawing a run takes otherwise than it looks', () => {
 
     it('says to use the agent instead of its tool', () => {
       const tool = [agent(), step('get'), step('send', '{{get.a}}')];
-      const instead = unread('send', 'get', ', which only "agent" uses', 'agent');
+      const instead = unread('send', 'get', ', a tool of "agent"', 'agent');
       expect(told(tool, 'start>agent agent>get:0:tool agent>send')).toEqual([instead]);
       const inLoop = [loop('each'), ...tool];
       expect(told(inLoop, 'start>each each>agent agent>get:0:tool each>send:1')).toEqual([

@@ -275,7 +275,7 @@ describe('what is said of a large document', () => {
     );
     const told = warnings.map(({ message }) => message);
     expect(told[0]).toBe(
-      `"s0" uses "s1" but doesn't wait for it, so it can fail. Draw a wire from "s1" to "s0".`,
+      `"s0" can fail: it uses "s1" but doesn't wait for it. Draw a wire from "s1" to "s0".`,
     );
     expect(told).toHaveLength(101);
     expect(told.at(-1)).toBe('And 249,400 more.');

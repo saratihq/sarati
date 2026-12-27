@@ -197,13 +197,19 @@ function firstOf<T>(list: T[], more: (text: string) => T): T[] {
   return [...list.slice(0, MOST_TOLD), more(`And ${counted(list.length - MOST_TOLD)} more.`)];
 }
 
-/** What a run fails at whenever it gets there, unlike all else that is warned of. */
-const FAILS_THERE: ReadonlySet<string> = new Set(['fails_on_one_click', 'loop_without_list']);
+/** What a run fails at whenever it gets there, then what it can fail at; all else that is warned of comes after. */
+const WORST: readonly ReadonlySet<string>[] = [
+  new Set(['fails_on_one_click', 'loop_without_list']),
+  new Set(['reads_too_soon', 'reply_too_soon']),
+];
 
 /** `warnings` with those of a step that fails first, as a reader may see only the first. */
 function worstFirst(warnings: ValidationError[]): ValidationError[] {
-  const fails = ({ code }: ValidationError): boolean => FAILS_THERE.has(code);
-  return [...warnings.filter(fails), ...warnings.filter((warning) => !fails(warning))];
+  const rank = ({ code }: ValidationError): number => {
+    const at = WORST.findIndex((codes) => codes.has(code));
+    return at < 0 ? WORST.length : at;
+  };
+  return warnings.toSorted((a, b) => rank(a) - rank(b));
 }
 
 const firstProblems = (list: ValidationError[]): ValidationError[] =>
@@ -576,23 +582,33 @@ function secondReply(ways: ReplyWays, nodes: DocNode[]): Told[] {
 /** Each step a Reply step answers with that a run need not have done by then. */
 function repliesTooSoon(ways: ReplyWays, plan: DagPlan, order: RunOrder, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const inFlow = new Map(plan.nodes.map((node) => [node.id, node]));
-  const others = nodes.filter((node) => !isTriggerNode(node) && !isRouter(inFlow.get(node.id)));
+  const others = nodes.filter((node) => !isTriggerNode(node) && !NO_OUTPUT_TYPES.has(node.node_type));
   return nodes
     .filter((node) => ways.replies.some(({ id }) => id === node.id))
     .flatMap((reply) => {
       const before = ways.before(reply.id);
       const read = rootsReadIn(reply.parameters);
+      const readFirst = rootsReadFirst(reply.parameters);
       return others
         .filter(({ id }) => read.has(id) && !before.has(id) && id !== reply.id)
         .flatMap((other) =>
           warnAt([reply], 'reply_too_soon', (name) => {
-            const wire = wireToDraw(order, reply.id, other, byId);
-            const why =
-              wire !== null || order.mayFind(reply.id, other.id)
-                ? "doesn't wait for it, so it can fail, and then nobody gets an answer"
-                : 'never sees what that returned, so it fails and nobody gets an answer';
-            return `"${name}" answers with "${stepName(other)}" but ${why}. ${wire ?? `Answer with a step that comes before "${name}".`}`;
+            const used = `"${stepName(other)}"`;
+            const wire = wireToDraw(order, reply, reply.id, other, byId);
+            const instead = `Answer with a step that comes before "${name}".`;
+            const finds = wire === null ? order.finds(reply.id, other.id) : 'perhaps';
+            const why = readFirst.has(other.id)
+              ? {
+                  perhaps: `can fail, and then nobody gets an answer: it uses ${used} but doesn't wait for it`,
+                  nothing: `gets nothing from ${used}: no run does both`,
+                  never: `fails, and nobody gets an answer: it never sees what ${used} returned`,
+                }
+              : {
+                  perhaps: `may answer without ${used}: it uses that after ?? but doesn't wait for it`,
+                  nothing: `gets nothing from ${used}: no run does both`,
+                  never: `gets nothing from ${used}: it never sees what that returned`,
+                };
+            return `"${name}" ${why[finds]}. ${wire ?? instead}`;
           }).map((warning): Told => [warning, other.id]),
         );
     });
@@ -900,7 +916,7 @@ function wiresIntoTools(
   const ending = toolEndingRuns(plan);
   return edgesOf(ir).flatMap((edge) => {
     const [source, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
-    const agent = tool && byId.get(holders.get(tool.id) ?? '');
+    const agent = tool && byId.get(holders.get(tool.id)?.at(-1) ?? '');
     if (!source || !agent || edgePortType(edge) === AGENT_TOOL_PORT_TYPE) return [];
     const endsRuns = tool.id === ending;
     const change = endsRuns
@@ -1034,17 +1050,17 @@ function readsTooSoon(ir: Record<string, unknown>, order: RunOrder, nodes: DocNo
   };
   return valuesFilledIn(ir).flatMap(({ node: { id }, values }) => {
     const step = byId.get(id);
-    if (!step || isReplyNode(step) || !order.has(id)) return [];
-    const filled = [
-      TRIGGER_NAME,
-      ...order.loopsAround(id).flatMap((loop) => namesFilledInBy(byId.get(loop)!)),
-    ];
-    const before = order.before(id);
-    const early = [...rootsReadFirst(values)].filter(
-      (other) => other !== id && !filled.includes(other) && returns(other) && !before.has(other),
-    );
-    return early.flatMap((other) =>
-      warnAt([step], 'reads_too_soon', () => whatToUse(order, step, byId.get(other)!, byId)).map(
+    if (!step || isReplyNode(step)) return [];
+    const read = [...rootsReadFirst(values)].filter((other) => other !== id && returns(other));
+    // By the first of the agents it is too soon for, where it is a tool of several.
+    const early = new Map<string, string>();
+    for (const at of read.length > 0 ? order.runsAs(id) : []) {
+      const filled = order.loopsAround(at).flatMap((loop) => namesFilledInBy(byId.get(loop)!));
+      const known = new Set([...early.keys(), TRIGGER_NAME, ...filled, ...order.before(at)]);
+      for (const other of read) if (!known.has(other)) early.set(other, at);
+    }
+    return [...early].flatMap(([other, at]) =>
+      warnAt([step], 'reads_too_soon', () => whatToUse(order, step, at, byId.get(other)!, byId)).map(
         (warning): Told => [warning, other],
       ),
     );
@@ -1058,39 +1074,50 @@ const namedIn =
   (id: string): string =>
     `"${stepName(byId.get(id)!)}"`;
 
-/** What is wrong where `step` uses `other` without coming after it, and what to do. */
-function whatToUse(order: RunOrder, step: DocNode, other: DocNode, byId: StepsById): string {
+/** What is wrong where `step`, run as `at`, uses `other` without coming after it, and what to do. */
+function whatToUse(order: RunOrder, step: DocNode, at: string, other: DocNode, byId: StepsById): string {
   const named = namedIn(byId);
   const [name, used] = [named(step.id), named(other.id)];
-  const holder = order.holderToUse(step.id, other.id);
+  const holder = order.holderToUse(at, other.id);
   if (holder !== null) {
     const instead = named(holder);
-    return order.agentUsing(other.id) === holder
-      ? `${name} can't read ${used}, which only ${instead} uses, so it fails. Use ${instead} instead.`
-      : `${name} can't read ${used} inside ${instead}, so it fails. Use ${instead} instead: it has the results of all rounds.`;
+    return order.agentsUsing(other.id).includes(holder)
+      ? `${name} fails: it can't read ${used}, a tool of ${instead}. Use ${instead} instead.`
+      : `${name} fails: it can't read ${used} inside ${instead}. Use ${instead} instead: it has the results of all rounds.`;
   }
-  const wire = wireToDraw(order, step.id, other, byId);
-  if (wire !== null) return `${name} uses ${used} but doesn't wait for it, so it can fail. ${wire}`;
-  const why = order.mayFind(step.id, other.id)
-    ? "doesn't wait for it, so it can fail"
-    : 'never sees what that returned, so it fails';
-  return `${name} uses ${used} but ${why}. Use a step that comes before ${name}.`;
+  const wire = wireToDraw(order, step, at, other, byId);
+  const instead = `Use a step that comes before ${name}.`;
+  const finds = wire === null ? order.finds(at, other.id) : 'perhaps';
+  if (finds === 'nothing') return `${name} gets nothing from ${used}: no run does both. ${instead}`;
+  return finds === 'never'
+    ? `${name} fails: it never sees what ${used} returned. ${instead}`
+    : `${name} can fail: it uses ${used} but doesn't wait for it. ${wire ?? instead}`;
 }
 
-/** The wire that makes the step `id` wait for `other` and changes nothing about when it runs; null where none does. */
-function wireToDraw(order: RunOrder, id: string, other: DocNode, byId: StepsById): string | null {
-  const to = order.whereToWire(id, other.id);
-  if (to === null) return null;
+/** The wires that make `step`, run as `at`, wait for `other` and change nothing about what runs; null where none do. */
+function wireToDraw(
+  order: RunOrder,
+  step: DocNode,
+  at: string,
+  other: DocNode,
+  byId: StepsById,
+): string | null {
+  const wire = order.whereToWire(at, other.id);
+  if (wire === null) return null;
+  const { to, onFailure } = wire;
   const named = namedIn(byId);
-  const after = outputsOf(other)?.[1];
-  const from = after === undefined ? named(other.id) : `the "${after}" output of ${named(other.id)}`;
-  const target = named(to);
-  if (to === id) return `Draw a wire from ${from} to ${target}.`;
-  if (order.loopsAround(id).includes(to)) {
-    return `Draw a wire from ${from} to ${target}, which ${named(id)} is in.`;
-  }
-  const how = order.agentUsing(id) === to ? 'uses' : 'comes before';
-  return `Draw a wire from ${from} to ${target}, which ${how} ${named(id)}.`;
+  const from = (id: string): string => {
+    const after = outputsOf(byId.get(id)!)?.[1];
+    return after === undefined ? named(id) : `the "${after}" output of ${named(id)}`;
+  };
+  const how = (): string => {
+    if (order.loopsAround(at).includes(to)) return `, which ${named(step.id)} is in`;
+    return `, which ${to === at ? 'uses' : 'comes before'} ${named(step.id)}`;
+  };
+  const and = onFailure
+    ? `, and one from ${from(onFailure.from)} to ${named(to)} for when ${named(onFailure.of)} fails`
+    : '';
+  return `Draw a wire from ${from(other.id)} to ${named(to)}${to === step.id ? '' : how()}${and}.`;
 }
 
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */

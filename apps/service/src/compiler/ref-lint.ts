@@ -26,7 +26,11 @@ import { varsLeftAsText } from './vars-used';
  */
 
 // Control nodes that ROUTE: they write no output, so a `{{<id>.…}}` ref to one never resolves.
-export const NO_OUTPUT_TYPES: ReadonlySet<string> = new Set(['orchestr:if', 'orchestr:switch']);
+export const NO_OUTPUT_TYPES: ReadonlySet<string> = new Set([
+  'orchestr:if',
+  'orchestr:switch',
+  'orchestr:wait_for_duration',
+]);
 
 interface LintNode {
   id: string;

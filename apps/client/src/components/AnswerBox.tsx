@@ -86,13 +86,14 @@ export function ReplyNote({ node }: { node: IrNode }) {
   const doc = useWorkflow((s) => s.workflowJson);
   if (!doc || node.node_type !== REPLY_STEP) return null;
   const asker = answeringOf(doc)?.asker;
+  const goesOn = leadsOn(doc, node.id);
   return (
     <p
       className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
       style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       data-testid="reply-note"
     >
-      {asker === "visitor" && "The visitor gets this as soon as the step runs. The steps after it go on without them."}
+      {asker === "visitor" && `The visitor gets this as soon as the step runs.${goesOn ? " The steps after it go on without them." : ""}`}
       {asker === "caller" &&
         "An agent or an API call gets this as soon as the step runs. Another workflow that calls this one gets it when the run ends."}
       {!asker && "Nobody hears this reply. Only a chat, an agent, an API call or another workflow waits for an answer."}

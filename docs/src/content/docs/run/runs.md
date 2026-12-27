@@ -223,8 +223,9 @@ called it. Whoever may not edit the workflow sees no button, and neither has a d
 Over the API, `GET /api/runs/<id>/again` says what running it again would do, and `POST` to the same address starts it,
 with the `version_id` and the `variables` of one version in that answer, and `from`: `failure` or `beginning`. It answers
 `201` with the new `run_id`, or `409` with the code `run_again_already` and the `run_id` of the run there is, or with
-`run_again_variables_changed` when other variables than those have a new value by now: ask again what it would do. Keys
-and connected agents of a team workspace can't do either.
+`run_again_variables_changed` when other variables than those have a new value by now: ask again what it would do. A
+`500` with the code `run_again_not_started` means that no run was started. After any other `500` one may have been: `POST`
+again, which never starts a second one. Keys and connected agents of a team workspace can't do either.
 
 ## Cancelling
 
