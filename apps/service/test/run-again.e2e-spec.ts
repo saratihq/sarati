@@ -932,9 +932,16 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
           [run.id, step],
         )
       ).rows[0]!;
-    // A wait notices only as it next looks, some seconds later.
+    // A wait notices only as it next looks, some seconds later, and reads as the engine words it until its run is unwound.
     const ended = (run: Run, step: string) =>
-      until(async () => (await stepRow(run, step)).status !== 'running', `${step} to end`, 30_000);
+      until(
+        async () => {
+          const { status, error } = await stepRow(run, step);
+          return status !== 'running' && !error?.endsWith('has been cancelled');
+        },
+        `${step} to end`,
+        30_000,
+      );
     const linkOf = async ({ run_id }: Run) => (await get(`/api/runs/${run_id}`)).body.run_again as object;
 
     it('the run that ran it again leaves the button with that one, once it did something', async () => {
