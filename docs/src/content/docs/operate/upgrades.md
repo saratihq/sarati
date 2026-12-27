@@ -480,19 +480,22 @@ runs as before.
 
 #### An If that uses a skipped step finds it empty
 
-This is about an **If**, a **Switch** or any other step that uses one on a way the run did not take. **Check
-conditions such as "is not": an empty value is not 100, so the run now goes on down that way instead of failing.**
+This is about you if a step or a run of yours failed with *points at unknown step*. **It now goes on: an empty value is
+not equal to 100, and neither more nor less than 100. Look at which way the If or Switch takes then, and whether you
+want that.**
 
-Until now it depended on the order in which you had added the steps: the run found the value empty, or failed with
-*points at unknown step*. Now it is always empty, and [`??`](/build/data/#when-there-is-no-value) says what to use
-instead. Saving warns you about such a step: it *can't use* the other one, since *each run does only one of the two*.
-
+- **On an empty value,** *is not equal to* and *is false* hold, and the other conditions don't. A Switch then takes its
+  default output.
+- **Until now it depended on the order** in which you had added the steps: a step that used one on a way the run did
+  not take found it empty, or failed. Now it always finds it empty, as long as it comes after the If or Switch that
+  chose the way. [`??`](/build/data/#when-there-is-no-value) says what to use instead.
+- **Saving warns you about such a step:** it *can't use* the other one, since *each run does only one of the two*.
 - **A run that was already under way at such an If when you upgrade still fails there.**
   [Run it again](/run/runs/#running-a-failed-run-again), and it goes on.
 - **A loop over the items of a skipped step still fails**, and says that its Items gave nothing.
 - **On going back to v0.2.45 or earlier**, a run started here ends in an error if it has passed such an If, or comes to
   one. Nothing it did is done twice. One that had passed it can't be run again after the next upgrade either: start it
-  anew.
+  anew. That does every step again, so check its apps first.
 
 #### Three PagerDuty actions can be used
 
