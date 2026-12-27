@@ -239,7 +239,7 @@ describe("ConnectionsDialog: a pasted key", () => {
     expect(screen.getByRole("button", { name: "Test Sales" })).toBeVisible();
     expect(screen.getAllByTitle("It can no longer be read.")).toHaveLength(2);
     cleanup();
-    await open(row({ last_checked_at: "2026-12-20T12:00:00Z" }));
+    await open(row({ last_checked_at: new Date(Date.now() - 3_600_000).toISOString() }));
     expect(screen.getByTitle(/^Connected and active — checked .+ ago$/)).toBeInTheDocument();
   });
 
