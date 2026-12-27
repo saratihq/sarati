@@ -104,7 +104,7 @@ describe("PreviewPanel by keyboard", () => {
     const start = { id: "start", name: "Start", node_type: "orchestr:schedule", type_version: 1, parameters: {}, position: { x: 0, y: 0 }, metadata: {} };
     const doc = { version: "1", name: "Picked", nodes: [start], edges: [] };
     useWorkflow.setState({ workflowId: null, workflowJson: doc, workflowIr: structuredClone(doc) });
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await userEvent.click(screen.getByRole("button", { name: "Card start" }));
     act(() => screen.getByRole("button", { name: /Change/ }).focus());
     await userEvent.keyboard("{Enter}");
@@ -118,11 +118,8 @@ describe("PreviewPanel by keyboard", () => {
 });
 
 describe("PreviewPanel side panel", () => {
-  it.each([
-    ["the composer canvas", true],
-    ["the classic editor", false],
-  ])("+ Add step over an open step on %s shows the catalog in its place", async (_, bare) => {
-    render(<PreviewPanel bare={bare} />);
+  it("+ Add step over an open step shows the catalog in its place", async () => {
+    render(<PreviewPanel />);
     await openInspector();
 
     await userEvent.click(screen.getByRole("button", { name: "+ Add step" }));
@@ -135,14 +132,11 @@ describe("PreviewPanel side panel", () => {
     expect(screen.getByRole("button", { name: "+ Add step" })).toBeInTheDocument();
   });
 
-  it.each([
-    ["the composer canvas", true],
-    ["the classic editor", false],
-  ])("a run's result on %s hangs from the whole toolbar below 1024 px, and from its button above", async (_, bare) => {
+  it("a run's result hangs from the whole toolbar below 1024 px, and from its button above", async () => {
     const doc = structuredClone(useWorkflow.getState().workflowJson) as { nodes: Array<{ parameters: object }> };
     doc.nodes[1]!.parameters = { text: "Paid" };
     useWorkflow.setState({ workflowJson: doc as never });
-    render(<PreviewPanel bare={bare} />);
+    render(<PreviewPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Run" }));
 
     const result = (await screen.findByRole("button", { name: "Dismiss run result" })).closest(".absolute")!;
@@ -180,7 +174,7 @@ describe("PreviewPanel side panel", () => {
     ["one of its fields", () => screen.getByRole("textbox", { name: "Message" }).focus()],
     ["nothing", () => (document.activeElement as HTMLElement | null)?.blur()],
   ])("Escape with focus on %s closes the inspector and clears the canvas selection", async (_, focus) => {
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await openInspector();
     const nonce = canvas.last.selectNonce ?? 0;
 
@@ -196,7 +190,7 @@ describe("PreviewPanel side panel", () => {
     ["on the menu's button", () => screen.getByRole("button", { name: "Insert data from an earlier step" }).focus()],
     ["dropped to the page", () => (document.activeElement as HTMLElement | null)?.blur()],
   ])("Escape with the field menu open and focus %s closes only the menu", async (_, focus) => {
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await openInspector();
     await userEvent.click(screen.getByRole("button", { name: "Insert data from an earlier step" }));
     expect(screen.getByRole("menu")).toBeInTheDocument();
@@ -214,7 +208,7 @@ describe("PreviewPanel side panel", () => {
     ["Escape", () => userEvent.keyboard("{Escape}")],
     ["its ×", () => userEvent.click(screen.getAllByRole("button", { name: "Close catalog" }).at(-1)!)],
   ])("%s hands the catalog's focus to the button that opened it", async (_, shut) => {
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await userEvent.click(screen.getByText("+ Add step"));
     await screen.findByRole("textbox", { name: "Search the step catalog" });
     await shut();
@@ -223,7 +217,7 @@ describe("PreviewPanel side panel", () => {
   });
 
   it("Escape closes the catalog", async () => {
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await userEvent.click(screen.getByRole("button", { name: "+ Add step" }));
     expect(catalog()).toHaveFocus();
 
@@ -237,7 +231,7 @@ describe("PreviewPanel side panel", () => {
     render(
       <>
         <input aria-label="Version comment" />
-        <PreviewPanel bare />
+        <PreviewPanel />
       </>,
     );
     await openInspector();
@@ -254,7 +248,7 @@ describe("PreviewPanel side panel", () => {
   ])("Escape with a page dialog open and focus %s dismisses only the dialog", async (_, focus) => {
     render(
       <>
-        <PreviewPanel bare />
+        <PreviewPanel />
         <BranchMovedDialog />
       </>,
     );
@@ -276,7 +270,7 @@ describe("PreviewPanel side panel", () => {
   });
 
   it("Escape in the code editor stays with it, so Escape then Tab still moves focus out", async () => {
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await userEvent.click(screen.getByRole("button", { name: "Card shape" }));
     const editor = await screen.findByTestId("code-editor", {}, { timeout: 3000 });
     await waitFor(() => expect(editor.querySelector(".cm-content")).not.toBeNull());
@@ -293,7 +287,7 @@ describe("PreviewPanel side panel", () => {
   });
 
   it("a pane click and the inspector's close button empty the slot", async () => {
-    render(<PreviewPanel bare />);
+    render(<PreviewPanel />);
     await openInspector();
     await userEvent.click(screen.getByRole("button", { name: "Empty canvas" }));
     expect(inspector()).toBeNull();

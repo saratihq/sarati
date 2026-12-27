@@ -63,7 +63,7 @@ async function openEditor(wires: [from: string, to: string][] = []): Promise<voi
     const doc = { ...useWorkflow.getState().workflowJson, edges };
     useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc), lastGeneratedJson: structuredClone(doc) });
   }
-  render(<PreviewPanel ref={canvas} bare />);
+  render(<PreviewPanel ref={canvas} />);
   await waitFor(() => expect(step("shape").style.visibility).not.toBe("hidden"));
 }
 const canvas: { current: CanvasHandle | null } = { current: null };

@@ -1158,6 +1158,21 @@ describe("WorkflowEditPage opened from a saved template", () => {
     expect(canvas).toHaveClass("pt-14", "sm:pt-4");
   });
 
+  it.each([
+    ["with a composer", true],
+    ["without one", false],
+  ])("gives the canvas the whole window below the header, %s", async (_, available) => {
+    composer = available;
+    const { container } = render(<WorkflowEditPage />);
+
+    await screen.findByText(/^Editing/);
+    const canvas = screen.getByRole("main");
+    expect(container.firstElementChild).toHaveClass("h-dvh");
+    expect(canvas).toHaveClass("flex-1", "min-w-0");
+    expect(canvas.className).not.toMatch(/max-w-|mx-auto/);
+    expect(screen.queryByRole("button", { name: "Show composer panel" }) !== null).toBe(available);
+  });
+
   it("shows no setup steps on a branch", async () => {
     search = "setup=daily-digest&branch=lane";
     vi.mocked(api.listVersions).mockResolvedValue({
