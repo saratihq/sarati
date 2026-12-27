@@ -51,7 +51,7 @@ export const lockedOutReport = (lastGood: Date | null): BackupReport => ({
   subject: 'Your Sarati backups have stopped',
   heading: 'A check or a backup never ended',
   paragraphs: [
-    'One has been running for more than three hours, and no new backup can begin before it ends.',
+    'A check of a backup, or an earlier backup, has been running for more than three hours, and no new one can begin before it ends.',
     `Restart Sarati, which ends it. ${newest(lastGood)}`,
     'This email comes every day until then.',
   ],

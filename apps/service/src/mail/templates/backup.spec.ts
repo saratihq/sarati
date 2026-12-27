@@ -32,6 +32,9 @@ describe('emails about the backups', () => {
   });
 
   it('say what to do about a check that never ended', () => {
+    expect(lockedOutReport(NIGHT).paragraphs[0]).toBe(
+      'A check of a backup, or an earlier backup, has been running for more than three hours, and no new one can begin before it ends.',
+    );
     expect(lockedOutReport(NIGHT).paragraphs[1]).toBe(
       'Restart Sarati, which ends it. The newest copy is from Sunday 10 January, 03:00 UTC. Anything newer is lost if the server is.',
     );

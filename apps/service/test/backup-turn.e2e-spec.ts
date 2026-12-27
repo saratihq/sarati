@@ -192,7 +192,9 @@ describe('a turn of the nightly backup (e2e)', () => {
     await installed(10);
     const before = await loadState();
     await tellLockedOut(env, (line) => logged.push(line));
-    expect(logged).toEqual([expect.stringContaining('running for more than three hours')]);
+    expect(logged).toEqual([
+      expect.stringMatching(/^A check of a backup, or an earlier backup, has been running for more/),
+    ]);
     expect(subjects()).toEqual(['Your Sarati backups have stopped']);
     expect(mail.messages[0]!.text).toContain('Restart Sarati');
     expect(await loadState()).toEqual(before);
