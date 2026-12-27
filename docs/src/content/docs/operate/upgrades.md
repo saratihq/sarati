@@ -478,6 +478,22 @@ nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
 [uses another one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow
 runs as before.
 
+#### An If that uses a skipped step finds it empty
+
+This is about an **If**, a **Switch** or any other step that uses one on a way the run did not take. **Check
+conditions such as "is not": an empty value is not 100, so the run now goes on down that way instead of failing.**
+
+Until now it depended on the order in which you had added the steps: the run found the value empty, or failed with
+*points at unknown step*. Now it is always empty, and [`??`](/build/data/#when-there-is-no-value) says what to use
+instead. Saving warns you about such a step: it *can't use* the other one, since *each run does only one of the two*.
+
+- **A run that was already under way at such an If when you upgrade still fails there.**
+  [Run it again](/run/runs/#running-a-failed-run-again), and it goes on.
+- **A loop over the items of a skipped step still fails**, and says that its Items gave nothing.
+- **On going back to v0.2.45 or earlier**, a run started here ends in an error if it has passed such an If, or comes to
+  one. Nothing it did is done twice. One that had passed it can't be run again after the next upgrade either: start it
+  anew.
+
 #### Three PagerDuty actions can be used
 
 This is about you if you use PagerDuty. A workflow with *Get a trigger*, *Update a trigger* or *Add service to incident

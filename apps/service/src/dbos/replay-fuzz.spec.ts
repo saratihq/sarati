@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { Logger } from '@nestjs/common';
 
 import * as conditions from '../runtime/conditions';
 import type { DagNode } from '../runtime/dag-plan';
+import * as references from '../runtime/reference-resolver';
 
 import {
   FAILURE_PATHS_MIX,
@@ -11,6 +14,7 @@ import {
   FUZZ_WORKFLOW,
   ROUTED_MIX,
   randomDagPlan,
+  readingOtherWays,
   seeded,
   type Feature,
   type FuzzPlan,
@@ -306,6 +310,86 @@ describe('crash-and-replay fuzz over SimDBOS', () => {
     const sequenced = await fuzz('sequenced', FAILURE_PATHS_MIX);
     expect({ ...sequenced, budgetRefusals: 0, inFlightAtEnd: 0 }).toEqual(CLEAN);
   }, 240_000);
+
+  it.each([
+    ['Ifs and Switches', ROUTED_MIX],
+    ['error outputs that are paths', FAILURE_PATHS_MIX],
+  ])(
+    'settles skipped steps first without moving a start, over plans of %s that read across ways, and replays a run of either rule by its own',
+    async (_, mix) => {
+      let unknown = 0;
+      const { resolveReferences, resolveReference } = references;
+      const counting =
+        <A extends unknown[], T>(resolve: (...args: A) => T) =>
+        (...args: A): T => {
+          try {
+            return resolve(...args);
+          } catch (err) {
+            if (/points at unknown step/.test((err as Error).message)) unknown += 1;
+            throw err;
+          }
+        };
+      const spies = [
+        jest.spyOn(references, 'resolveReferences').mockImplementation(counting(resolveReferences)),
+        jest.spyOn(references, 'resolveReference').mockImplementation(counting(resolveReference)),
+      ];
+      const wrong: string[] = [];
+      const moved: number[] = [];
+      let freed = 0;
+      try {
+        for (let seed = 1; seed <= SEEDS; seed++) {
+          const drawn = readingOtherWays(randomDagPlan(seeded(seed), 'fuzz', mix), seeded(seed * 31));
+          const first = await crashAndReplay(drawn, seed, 'sequenced');
+          unknown = 0;
+          const byTurn = await crashAndReplay(drawn, seed, 'sequenced-by-turn');
+          if (wentWrong(first) || first.replayAudit.length > 0) wrong.push(`seed ${seed}, first`);
+          if (wentWrong(byTurn) || byTurn.replayAudit.length > 0) wrong.push(`seed ${seed}, by turn`);
+          if (isDeepStrictEqual(first.ops, byTurn.ops)) continue;
+          if (unknown > 0) freed += 1;
+          else moved.push(seed);
+        }
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+      process.stdout.write(`skipped steps first: ${freed} plans go on where a read by turn failed them\n`);
+      expect({ wrong, moved }).toEqual({ wrong: [], moved: [] });
+      if (mix === ROUTED_MIX) expect(freed).toBeGreaterThan(0);
+    },
+    240_000,
+  );
+
+  it('starts a step that reads a skipped one with seven others at work, which failed it while skipped steps waited their turn', async () => {
+    const beside = [{ source: 'check', port: 1 }];
+    const reading = (others: number): FuzzPlan => ({
+      plan: {
+        id: 'fuzz',
+        nodes: [
+          { kind: 'if', id: 'check', condition: { left: false, op: 'truthy' }, guards: [] },
+          ...Array.from({ length: others }, (_, i) => step(`busy${i}`, beside)),
+          {
+            ...step('reads', beside),
+            props: { latencyMs: 50, behaviour: 'ok', reads: '{{skipped.v}}' },
+          } as DagNode,
+          step('skipped', [{ source: 'check', port: 0 }]),
+          step('after', [{ source: 'reads', port: 0 }]),
+        ],
+      },
+      pins: {},
+      budget: 64,
+      features: new Set(),
+      fatal: new Set(),
+    });
+    const goesOn = async (others: number, engine: Engine): Promise<boolean> => {
+      const verdict = await crashAndReplay(reading(others), 1, engine);
+      expect([wentWrong(verdict), verdict.sameEnd]).toEqual([false, true]);
+      return verdict.ops.some((op) => op.endsWith('step|fuzz:after'));
+    };
+    expect([await goesOn(6, 'sequenced-by-turn'), await goesOn(7, 'sequenced-by-turn')]).toEqual([
+      true,
+      false,
+    ]);
+    expect([await goesOn(6, 'sequenced'), await goesOn(7, 'sequenced')]).toEqual([true, true]);
+  });
 
   it('still breaks a sequenced replay on the shared in-memory sub-workflow budget that the charged one replaces', async () => {
     const shared = await fuzz('sequenced-shared');

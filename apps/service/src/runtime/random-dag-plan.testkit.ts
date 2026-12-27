@@ -217,6 +217,61 @@ export function changedPlan(plan: DagPlan, rand: () => number, step: string): Da
   return frozen(next);
 }
 
+/**
+ * `fuzz` as somebody drew it who added its steps in another order, some of its routers, loops and actions reading any step
+ * of their scope or of one around it, most of all one on another way of the router they come right after.
+ */
+export function readingOtherWays(fuzz: FuzzPlan, rand: () => number): FuzzPlan {
+  const plan = structuredClone(fuzz.plan);
+  readAcross(plan, [], rand);
+  return { ...fuzz, plan: frozen(plan) };
+}
+
+function readAcross(scope: DagPlan, outer: readonly string[], rand: () => number): void {
+  const one = <T>(of: readonly T[]): T | undefined => of[Math.floor(rand() * of.length)];
+  const routers = new Set(scope.nodes.filter(isRouter).map(({ id }) => id));
+  const readable = scope.nodes.filter((node) => !isRouter(node) && node.kind !== 'delay');
+  const ids = [...readable.map(({ id }) => id), ...outer];
+  for (const node of scope.nodes) {
+    const others = ids.filter((id) => id !== node.id);
+    for (const child of childPlans(node)) readAcross(child, others, rand);
+    const [after] = node.guards.filter(({ source }) => routers.has(source));
+    const elsewhere = ({ source, port }: Guard): boolean => source === after?.source && port !== after.port;
+    const other = one(readable.filter(({ guards }) => guards.length > 0 && guards.every(elsewhere)));
+    const id = other?.id ?? one(others);
+    if (id && rand() < (other ? 0.7 : 0.03)) readsStep(node, `{{${id}.v}}`, one(OPS)!);
+  }
+  scope.nodes = inAnotherOrder(scope.nodes, one);
+}
+
+const isRouter = ({ kind }: DagNode): boolean => kind === 'if' || kind === 'switch';
+
+function readsStep(node: DagNode, reference: string, op: CompareOp): void {
+  const condition: Condition = { left: reference, op, right: 1 };
+  if (node.kind === 'if' || node.kind === 'while') node.condition = condition;
+  else if (node.kind === 'switch') node.cases[0]!.condition = condition;
+  else if (node.kind === 'forEach') node.items = reference;
+  else if (node.kind === 'action') node.props = { ...node.props, reads: reference };
+}
+
+// Any order in which each step still stands after its sources.
+function inAnotherOrder(
+  nodes: readonly DagNode[],
+  one: (of: readonly DagNode[]) => DagNode | undefined,
+): DagNode[] {
+  const left = new Map(nodes.map((node) => [node.id, node]));
+  const ordered: DagNode[] = [];
+  while (left.size > 0) {
+    const free = [...left.values()].filter(({ guards }) =>
+      guards.every(({ source }) => !left.has(failureOf(source) ?? source)),
+    );
+    const next = one(free)!;
+    left.delete(next.id);
+    ordered.push(next);
+  }
+  return ordered;
+}
+
 class PlanBuilder {
   readonly features = new Set<Feature>();
   readonly pins: Record<string, unknown> = {};

@@ -1113,7 +1113,7 @@ const namedIn =
   (id: string): string =>
     `"${stepName(byId.get(id)!)}"`;
 
-/** Whether such a run fails or goes on without the value depends on the order in which the steps were added. */
+/** A run finds nothing there, and goes on. */
 const usesOtherWay = (name: string, used: string): string =>
   `${name} can't use ${used}: each run does only one of the two. Use a step that comes before ${name}.`;
 

@@ -272,6 +272,7 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
       orgId: args.orgId,
       everyWaitByStep: true,
       budgetCharged: true,
+      skippedStepsFirst: args.skippedStepsFirst === true,
       takenOver: args.takenOver,
       follower,
     })

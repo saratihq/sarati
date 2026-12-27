@@ -116,6 +116,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       // The legacy engine's in-memory counter, shared by reference across the whole tree.
       subWorkflowBudget: ctx.budget,
       ownErrorLanePaths: ctx.ownErrorLanePaths,
+      skippedStepsFirst: ctx.skippedStepsFirst,
       budgetCharged: ctx.budgetCharged,
       subWorkflowRoot: ctx.rootRunId,
       lineage: ctx.lineage,

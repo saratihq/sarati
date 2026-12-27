@@ -140,6 +140,8 @@ export interface RunOptions {
   calledWorkflowId?: string;
   /** Each error lane's steps are keyed under its source, so two copies of one handler never share a key; off only on the legacy engine. Default true. */
   ownErrorLanePaths?: boolean;
+  /** Steps no way leads to are settled before any other starts, so whoever reads one finds it empty wherever it stands; off only for a run from before that, which settles each as its turn comes. Default true. */
+  skippedStepsFirst?: boolean;
   /** The per-run limits the run was admitted under; absent for a run admitted before limits existed, which runs without them. */
   limits?: RunLimits | null;
   /** The run tree's budget a nested run charges its steps to, its caller's; absent at a top level, which makes its own. */
@@ -206,6 +208,8 @@ export interface RunContext {
   calledWorkflowId: string | null;
   /** Whether an error lane runs under `<path><source id>#error/` rather than its source's own path. */
   ownErrorLanePaths: boolean;
+  /** Whether skipped steps settle before any other starts, rather than each as its turn comes. */
+  skippedStepsFirst: boolean;
   /** What this run's conditions may still read, counted in glue: a called run counts its own. */
   conditions: RunConditions;
   /** The per-run limits the run was admitted under, which every run it calls inherits; null when it has none. */
@@ -495,6 +499,7 @@ export abstract class BasePlanInterpreter {
       subWorkflowLineage: opts.subWorkflowLineage ?? [],
       calledWorkflowId: opts.calledWorkflowId ?? null,
       ownErrorLanePaths: opts.ownErrorLanePaths !== false,
+      skippedStepsFirst: opts.skippedStepsFirst !== false,
       conditions: new RunConditions(this.stepOutputMaxBytes > 0 ? undefined : Infinity),
       limits,
       meter,
@@ -672,6 +677,7 @@ export abstract class BasePlanInterpreter {
         budget: ctx.subWorkflowBudget,
         dryRun: ctx.dryRun,
         ownErrorLanePaths: ctx.ownErrorLanePaths,
+        skippedStepsFirst: ctx.skippedStepsFirst,
         budgetCharged: ctx.budgetCharged,
         rootRunId: ctx.subWorkflowRoot,
         lineage: ctx.subWorkflowLineage,

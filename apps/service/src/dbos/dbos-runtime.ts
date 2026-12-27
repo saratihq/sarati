@@ -113,6 +113,7 @@ async function runPlanOn(
     chatChannelKey: args.chatChannelKey,
     limits: args.limits ?? null,
     takenOver: args.takenOver,
+    skippedStepsFirst: args.skippedStepsFirst === true,
     ...engine,
   });
 }
@@ -274,6 +275,7 @@ export class DbosRuntime {
       const handle = await DBOS.startWorkflow(workflow, { workflowID: opts.runId })({
         plan,
         ...opts,
+        skippedStepsFirst: true,
         ...traceLink(),
       });
       return { result: (forHandle) => this.underWay.answered(opts.runId, handle.getResult(), forHandle) };

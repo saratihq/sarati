@@ -48,6 +48,8 @@ export interface SubWorkflowContext {
   dryRun: DryRun;
   /** The parent's error-lane keying, which the child runs under too, so a legacy parent's child keeps its keys. */
   ownErrorLanePaths: boolean;
+  /** When the parent settles skipped steps, which the child does too: it runs inside the parent's step, by the parent's rule. */
+  skippedStepsFirst: boolean;
   /** The parent's budget mode, which the child runs under too. */
   budgetCharged: boolean;
   /** The root of the run tree, which the child's agents' sub-workflow calls are charged to as well. */

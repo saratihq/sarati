@@ -136,23 +136,31 @@ export class DagInterpreter extends BasePlanInterpreter {
     });
     // Indices whose in-plan sources have all settled; always take the LOWEST next.
     const ready: number[] = [];
-    pending.forEach((count, i) => {
-      if (count === 0) ready.push(i);
-    });
 
     let halted = false; // once a node fails / error-lane-halts: launch no NEW work
     let haltError: unknown = null; // the first outcome to propagate after draining
     const active = new Map<Lane, string>();
     const failed = new Set<string>();
 
-    // Unblock a settled node's dependents; enqueue any that are now ready.
-    const settle = (id: string): void => {
-      for (const depIdx of dependents.get(id) ?? []) {
-        const remaining = pending[depIdx]! - 1;
-        pending[depIdx] = remaining;
-        if (remaining === 0) ready.push(depIdx);
+    // The dependents a settled node was the last source of.
+    const unblocked = (id: string): number[] =>
+      (dependents.get(id) ?? []).filter((idx) => (pending[idx]! -= 1) === 0);
+    // Records a skipped id as `undefined`, so whoever reads it gets that instead of tripping the resolver's
+    // "unknown step" throw. A truly-unknown id stays absent, so typo protection holds.
+    const skip = ({ id }: DagNode): number[] => {
+      scope[id] = undefined;
+      return unblocked(id);
+    };
+    // Skipped nodes settle before any other starts, wherever they stand in the plan. It moves no start: dependents come after their sources.
+    const enqueue = (indices: number[]): void => {
+      for (const idx of indices) {
+        const node = nodes[idx]!;
+        if (ctx.skippedStepsFirst && !routes.takes(node)) indices.push(...skip(node));
+        else ready.push(idx);
       }
     };
+    const settle = (id: string): void => enqueue(unblocked(id));
+    enqueue(pending.flatMap((count, i) => (count === 0 ? [i] : [])));
     const takeLowest = (): number => {
       let best = 0;
       for (let i = 1; i < ready.length; i++) if (ready[i]! < ready[best]!) best = i;
@@ -179,12 +187,8 @@ export class DagInterpreter extends BasePlanInterpreter {
       while (!halted && active.size < this.concurrency && ready.length > 0) {
         const idx = takeLowest();
         const node = nodes[idx]!;
-        if (!routes.takes(node)) {
-          // Skipped: record the id as `undefined` so a downstream OR-join referencing it
-          // resolves to `undefined` instead of tripping the resolver's fail-fast "unknown
-          // step" throw. A truly-unknown id stays absent, so typo protection holds.
-          scope[node.id] = undefined;
-          settle(node.id);
+        if (!ctx.skippedStepsFirst && !routes.takes(node)) {
+          enqueue(skip(node));
           continue;
         }
         if (node.kind === 'if') {

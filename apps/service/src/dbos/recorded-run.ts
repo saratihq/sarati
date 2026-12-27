@@ -15,6 +15,8 @@ export interface PlanWorkflowArgs {
   chatChannelKey?: string | null;
   /** Set on every run started since waits on a shared topic receive on their own step's; absent on one recovered from before. */
   sharedTopicsByStep?: boolean;
+  /** Set on every run started since skipped steps settle before any other starts; one without it keeps settling each as its turn comes, as its history was recorded. */
+  skippedStepsFirst?: boolean;
   /** The per-run limits it was admitted under, so a replay never asks again; absent on a run admitted before limits existed. */
   limits?: RunLimits;
   /** The request that started it, in the form of the W3C header of that name; absent without one, or with tracing off as it started. */

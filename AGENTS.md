@@ -134,6 +134,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `waitsRoutedByStep` answers for a plan that carries it — the field is absent on every run started
   before it existed, which keeps those runs receiving on each wait's authored topic, and changing the
   answer for a given plan moves in-flight receives, so it needs a new field.
+- The `skippedStepsFirst` field of the durable workflow's checkpointed args — absent on every run started before
+  skipped steps settled first, which keeps those runs settling each as its turn comes; a run read by the other rule
+  goes another way than its history, and may do a step twice.
 - The `traceparent` field of the durable workflow's checkpointed args and its W3C form
   (`00-<trace id>-<span id>-0<0|1>`) — in every run a request started while tracing was on; a change
   takes an in-flight run out of its request's trace.

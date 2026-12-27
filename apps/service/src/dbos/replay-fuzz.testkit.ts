@@ -57,9 +57,11 @@ import {
 /**
  * What runs the plan: the interpreter as `orchestr.runPlan` runs it; as `orchestr.runPlan.v2` runs it, over the
  * sequencer; the same over today's shared sub-workflow budget, which shows what the recorded budget adds; or the v2
- * options over plain lanes with no turn, which shows what the sequencer adds.
+ * options over plain lanes with no turn, which shows what the sequencer adds. `sequenced-by-turn` is `sequenced` for a
+ * run from before skipped steps settled first.
  */
-export type Engine = 'legacy' | 'sequenced' | 'sequenced-shared' | 'sequenced-limited' | 'unsequenced';
+export type Engine =
+  'legacy' | 'sequenced' | 'sequenced-shared' | 'sequenced-limited' | 'sequenced-by-turn' | 'unsequenced';
 
 /** The errors a lane engine treats as fatal: raised outside step bodies, tested on the live throw. */
 export function isFuzzFatal(error: unknown): boolean {
@@ -77,6 +79,8 @@ export function isFuzzFatal(error: unknown): boolean {
 
 /** Everything one crash-and-replay of a plan got wrong, by kind. */
 export interface ReplayVerdict {
+  /** The ops of the uninterrupted run, each by the place it took. */
+  ops: string[];
   /** The uninterrupted run reached its end, completed or failed; one left hanging is a harness fault. */
   firstSettled: boolean;
   /** Op-log audit violations of the uninterrupted run. */
@@ -173,6 +177,7 @@ export async function crashAndReplay(
   await world.clock.drive();
   const replayAudit = replay?.settled ? audit(fuzz.plan, world.wf.rows, replay.execution, engine) : [];
   return {
+    ops: [...probe.wf.rows.values()].map(({ id, name }) => `${id} ${name}`).sort(),
     firstSettled: first.settled,
     firstAudit,
     replayAudit,
@@ -290,8 +295,8 @@ export async function faultDuring(
 export async function goOnUntilDone(
   fuzz: FuzzPlan,
   seed: number,
-  /** Whether the first run is cancelled at a seeded moment, each later one killed at one and replayed, and the plan changed from run to run. */
-  { cancels = false, crashes = false, changes = false } = {},
+  /** Whether the first run is cancelled at a seeded moment, each later one killed at one and replayed, and the plan changed from run to run; and whether the first is from before skipped steps settled first. */
+  { cancels = false, crashes = false, changes = false, byTurn = false } = {},
 ): Promise<{ wrong: string[]; runs: number; takenOver: number; plans: number }> {
   const wrong: string[] = [];
   const succeeded = new Set<string>();
@@ -307,7 +312,8 @@ export async function goOnUntilDone(
   for (let runs = 1; ; runs++) {
     const last = runs === failing.length;
     const fatal = last ? new Set<string>() : fuzz.fatal;
-    const world = new World({ ...fuzz, plan, fatal }, seed, 'sequenced', {
+    const engine = byTurn && runs === 1 ? 'sequenced-by-turn' : 'sequenced';
+    const world = new World({ ...fuzz, plan, fatal }, seed, engine, {
       ...{ run: runs, takenOver, failing: failing[runs - 1] },
     });
     let run = world.start(seeded(seed * 7 + runs), 'first');
@@ -483,6 +489,10 @@ class World {
     return this.fuzz.plan;
   }
 
+  private get skippedStepsFirst(): boolean {
+    return this.engine !== 'legacy' && this.engine !== 'sequenced-by-turn';
+  }
+
   start(
     dbLatency: () => number,
     label: 'first' | 'crashed' | 'replay',
@@ -516,6 +526,7 @@ class World {
     const args = {
       ...{ plan, pins, externalUserId: 'fuzz', runId: this.wf.id, initialScope: { ...FUZZ_SCOPE } },
       takenOver: this.onward.takenOver,
+      ...(this.skippedStepsFirst ? { skippedStepsFirst: true } : {}),
     };
     return { args, ops, cancelled };
   }
@@ -539,8 +550,9 @@ class World {
       initialScope: { ...FUZZ_SCOPE, [EXECUTION]: label },
       subWorkflowBudget: { remaining: this.fuzz.budget },
       everyWaitByStep: this.engine !== 'legacy',
-      budgetCharged: ['sequenced', 'sequenced-limited', 'unsequenced'].includes(this.engine),
+      budgetCharged: this.engine !== 'legacy' && this.engine !== 'sequenced-shared',
       ownErrorLanePaths: this.engine !== 'legacy',
+      skippedStepsFirst: this.skippedStepsFirst,
       limits: this.engine === 'sequenced-limited' ? fuzzLimits(this.seed) : null,
       takenOver: this.onward.takenOver,
     });

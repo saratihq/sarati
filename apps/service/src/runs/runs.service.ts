@@ -1104,6 +1104,7 @@ export class RunsService implements OnApplicationShutdown {
       subWorkflowDepth: number;
       subWorkflowBudget: { remaining: number };
       ownErrorLanePaths: boolean;
+      skippedStepsFirst: boolean;
       budgetCharged: boolean;
       subWorkflowRoot: string;
       /** The runs between the root and the caller, the caller last. */
@@ -1166,6 +1167,7 @@ export class RunsService implements OnApplicationShutdown {
           subWorkflowDepth: opts.subWorkflowDepth,
           subWorkflowBudget: opts.subWorkflowBudget,
           ownErrorLanePaths: opts.ownErrorLanePaths,
+          skippedStepsFirst: opts.skippedStepsFirst,
           budgetCharged: opts.budgetCharged,
           subWorkflowRoot: opts.subWorkflowRoot,
           subWorkflowLineage: [...opts.lineage, scoped],
