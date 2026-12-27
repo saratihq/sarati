@@ -105,6 +105,36 @@ it("says on a branch's page that Publish is about main", async () => {
   expect(await screen.findByRole("button", { name: "Publish main v2" })).toBeInTheDocument();
 });
 
+describe("WorkflowOverviewPage: the on/off switch", () => {
+  const control = () => screen.queryByRole("switch", { name: "Workflow on or off" });
+
+  it("offers none where nothing but a person starts the workflow, nor for a service from before it", async () => {
+    for (const can_switch of [false, undefined]) {
+      vi.mocked(api.getWorkflow).mockResolvedValue({ ...workflow(1), can_switch });
+      const { unmount } = render(<WorkflowOverviewPage />);
+      await screen.findByRole("button", { name: "Publish v2" });
+      expect(control()).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("stands as the workflow does, and Publish says that it stays off", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ ...workflow(1), can_switch: true, off_since: "2026-12-25T11:52:00.000Z" });
+    render(<WorkflowOverviewPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Publish v2" }));
+    expect(control()).not.toBeChecked();
+    expect(screen.getByRole("dialog", { name: "Publish v2" })).toHaveTextContent("Nothing starts it until it is switched on.");
+  });
+
+  it("is held for a member of a team", async () => {
+    useOrgs.setState({ orgs: [{ id: "acme", name: "Acme", role: "member", is_personal: false }] as never, activeOrgId: "acme" });
+    vi.mocked(api.getWorkflow).mockResolvedValue({ ...workflow(1), can_switch: true });
+    render(<WorkflowOverviewPage />);
+    await waitFor(() => expect(control()).toHaveAttribute("aria-disabled", "true"));
+    expect(control()).toBeChecked();
+  });
+});
+
 describe("WorkflowOverviewPage on the example", () => {
   const strip = () => screen.queryByRole("region", { name: "Example" });
   const reviewIs = (status: string) =>

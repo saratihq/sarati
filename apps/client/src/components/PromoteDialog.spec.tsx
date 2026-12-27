@@ -158,6 +158,21 @@ describe("PromoteDialog", () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
+  it("says that a switched-off workflow stays off", async () => {
+    vi.mocked(api.promoteToEnvironment).mockResolvedValueOnce({
+      environment: "staging",
+      version_number: 3,
+      switched_off: true,
+      triggers: [],
+    } as unknown as Promoted);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+      "Promoted v3 to staging, still off",
+      "Nothing starts it until it is switched on.",
+    );
+  });
+
   it("warns with the reason when the environment's trigger isn't listening", async () => {
     const reason = "HTTP 404: the address answered with a web page, not with data";
     const triggers = [

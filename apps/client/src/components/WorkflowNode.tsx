@@ -7,6 +7,7 @@ import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react";
 import type { NodeProps } from "@xyflow/react";
 import { DIFF_COLORS, getNodeTypeLabel, hasTwoOutputPorts, opDropsRight, opLabel, outputPortCount } from "@/lib/constants";
 import type { AnswerSaid } from "@/lib/answering";
+import { scheduleOnCard } from "@/lib/schedule";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { pendingQuestionFor, useComposer } from "@/store/useComposer";
 import { useComposerConnectShows } from "@/store/useStepAccounts";
@@ -113,12 +114,14 @@ function CardBody({
   nodeType,
   category,
   subtitle,
+  parameters,
   dimmed = false,
 }: {
   label: string;
   nodeType: string;
   category: string;
   subtitle?: string;
+  parameters?: Record<string, unknown>;
   dimmed?: boolean;
 }) {
   // getNodeCategory buckets the whole built-in trigger family as "trigger", so
@@ -126,7 +129,7 @@ function CardBody({
   const isTrigger = category === "trigger";
   // Trigger kind comes from the node itself — one definition site
   // shared with the overview's read-only indicator.
-  const triggerSubtitle = triggerKindLabel(nodeType);
+  const triggerSubtitle = nodeType === "orchestr:schedule" ? scheduleOnCard(parameters ?? {}) : triggerKindLabel(nodeType);
   // Glyphs need a chip behind them; an app logo brings its own tile, so it fills
   // the 36px slot directly rather than nesting inside a second chip.
   const iconKind = nodeIconKind(nodeType);
@@ -158,7 +161,9 @@ function CardBody({
           style={{ color: "var(--orchestr-ink-subtle)" }}
         >
           {isTrigger && <Zap size={9} strokeWidth={2.5} className="shrink-0" />}
-          {subtitle ?? (isTrigger ? triggerSubtitle : getNodeTypeLabel(nodeType))}
+          <span className="truncate" title={isTrigger ? triggerSubtitle : undefined}>
+            {subtitle ?? (isTrigger ? triggerSubtitle : getNodeTypeLabel(nodeType))}
+          </span>
         </div>
       </div>
     </div>
@@ -314,7 +319,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
         {!isTrigger && (
           <Handle type="target" position={Position.Left} className="wf-port" isConnectable={connectable ?? false} />
         )}
-        <CardBody label={label} nodeType={nodeType} category={category} subtitle={answerSaid?.subtitle} />
+        <CardBody label={label} nodeType={nodeType} category={category} subtitle={answerSaid?.subtitle} parameters={parameters} />
         {twoPorts ? (
           <>
             <Handle

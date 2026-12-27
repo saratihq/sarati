@@ -28,6 +28,7 @@ import {
 import type { DagPlan } from '../runtime/dag-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import { answersWithRounds, extractChatReply } from '../runtime/terminal-output';
+import { switchedOff } from '../runtime/workflow-switch';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { WorkflowToolContractService } from '../workflows/workflow-tool-contract.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
@@ -93,6 +94,11 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     // rides along so every agent nested under this run shares one budget.
     const em = this.dataSource.manager;
     const wf = await this.resolveCallableWorkflow(em, call.workflowId, ctx);
+    const runId = childRunId(ctx.parentRunId, ctx.callKey);
+    // A call that had begun before the switch goes on when a crash repeats it.
+    if (wf.switchedOffAt && !(await this.runs.holdsRun(ctx.externalUserId, runId))) {
+      throw switchedOff(wf.name);
+    }
 
     // Resolve the LIVE version for the CALLER's env + load its document.
     const versionId = await this.envPointers.resolveVersionIdForCaller(em, wf, ctx.environmentId);
@@ -113,7 +119,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     );
     const started = this.runs.runSubWorkflowNested(plan, {
       externalUserId: ctx.externalUserId,
-      runId: childRunId(ctx.parentRunId, ctx.callKey),
+      runId,
       workflowId: wf.id,
       workflowVersionId: versionId,
       parentRunId: ctx.parentRunId,

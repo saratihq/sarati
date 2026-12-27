@@ -29,6 +29,10 @@ export class WorkflowEntity {
   @Column({ name: 'org_id', type: 'uuid', nullable: true })
   orgId!: string | null;
 
+  /** Since when it is switched off, in every environment; null while it is on (migration 088). */
+  @Column({ name: 'switched_off_at', type: 'timestamptz', nullable: true })
+  switchedOffAt!: Date | null;
+
   @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
   createdAt!: Date | null;
 

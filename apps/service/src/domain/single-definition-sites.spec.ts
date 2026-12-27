@@ -1197,8 +1197,8 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(offenders).toEqual([]);
   });
 
-  /** Constitution #21: who may change what an environment runs is one answer; a branch test under one, and running a run again with a version that isn't live there, ask it too. */
-  it('every pointer move, and a branch test under an environment, asks the one promote decision', () => {
+  /** Constitution #21: who may change what an environment runs is one answer; a branch test under one, the on/off switch, and running a run again with a version that isn't live there, ask it too. */
+  it('every pointer move, the on/off switch, and a branch test under an environment, asks the one promote decision', () => {
     const asking = sources()
       .filter((f) => /\.(?:assertMayPromote|promoteRightMissing)\s*\(/.test(f.text))
       .map((f) => f.rel)
@@ -1210,6 +1210,7 @@ describe('vault: one definition site per load-bearing question', () => {
       'workflows/env-pointers.service.ts',
       'workflows/versions-write.service.ts',
       'workflows/workflow-lifecycle.service.ts',
+      'workflows/workflow-switch.service.ts',
     ]);
   });
 

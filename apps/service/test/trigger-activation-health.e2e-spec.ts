@@ -14,6 +14,7 @@ import {
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { insertApiKey } from './support/api-keys';
+import { until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -167,6 +168,56 @@ describe('trigger activation health (e2e, mocked provider)', () => {
     expect(a.last_error).toContain('Gmail poll failed');
     expect(typeof a.last_polled_at).toBe('string');
     expect(Number.isNaN(Date.parse(a.last_polled_at as string))).toBe(false);
+  });
+
+  it('a schedule tells when it next starts a run: the time its check goes by, and none while paused', async () => {
+    const doc = pollingDoc();
+    const [on, say] = doc.nodes as [Record<string, unknown>, Record<string, unknown>];
+    on.node_type = 'orchestr:schedule';
+    on.parameters = { cron: '0 9 * * *', timezone: 'Asia/Dubai' };
+    say.parameters = { texts: ['{{trigger.scheduled_at}}'], separator: '' };
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: doc }),
+    ).expect(201);
+    const daily = deployed.body.workflow_id as string;
+    const health = async (): Promise<Record<string, unknown>> => {
+      const res = await asA(http().get(`/api/triggers/activations?workflow_id=${daily}`)).expect(200);
+      return (res.body.activations as Array<Record<string, unknown>>)[0]!;
+    };
+    const told = { cron: '0 9 * * *', interval_minutes: null, timezone: 'Asia/Dubai' };
+    const DAY = 24 * 60 * 60_000;
+    // Nine in Dubai is five o'clock UTC all year.
+    const nineAfter = (time: number): string => {
+      const nine = new Date(time).setUTCHours(5, 0, 0, 0);
+      return new Date(nine > time ? nine : nine + DAY).toISOString();
+    };
+
+    const setUp = Date.now();
+    expect((await health()).schedule).toEqual({ ...told, next_run_at: nineAfter(setUp) });
+
+    const lastFire = setUp - 1.5 * DAY;
+    await db.query(
+      `UPDATE runtime_activation_store s SET value = to_json($2::text) FROM runtime_trigger_activations a
+        WHERE a.id = s.activation_id AND a.workflow_id = $1 AND s.key = 'schedule.lastFire'`,
+      [daily, new Date(lastFire).toISOString()],
+    );
+    const due = nineAfter(lastFire);
+    expect((await health()).schedule).toEqual({ ...told, next_run_at: due });
+    await app.get(TriggersService).checkSchedules();
+    await until(async () => {
+      const { rows } = await db.query(
+        `SELECT 1 FROM runtime_runs WHERE workflow_id = $1 AND outputs::text LIKE '%' || $2 || '%'`,
+        [daily, due],
+      );
+      return rows.length === 1;
+    }, 'the run of the time the schedule told');
+    expect((await health()).schedule).toEqual({ ...told, next_run_at: nineAfter(Date.now()) });
+
+    await db.query(`UPDATE runtime_trigger_activations SET paused = true WHERE workflow_id = $1`, [daily]);
+    expect((await health()).schedule).toEqual({ ...told, next_run_at: null });
+    // A webhook or feed has no schedule to tell of.
+    const res = await asA(http().get(`/api/triggers/activations?workflow_id=${wfId}`)).expect(200);
+    expect((res.body.activations as Array<Record<string, unknown>>)[0]!.schedule).toBeNull();
   });
 
   it('a non-owner is refused — authz mirrors every workflow-scoped read', async () => {
