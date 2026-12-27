@@ -1,5 +1,6 @@
 import {
   fieldLabel,
+  fieldName,
   fillDeclared,
   matchTool,
   tokenize,
@@ -263,11 +264,11 @@ describe('translateProps', () => {
 
 describe('fillDeclared', () => {
   const declared = new Map([
-    ['text', { required: true, freeText: true }],
-    ['list', { required: true, freeText: false }],
-    ['size', { required: true, freeText: false, default: 10 }],
-    ['order', { required: false, freeText: false }],
-    ['note', { required: false, freeText: true, default: 'none' }],
+    ['text', { label: 'Text', required: true, freeText: true }],
+    ['list', { label: 'List', required: true, freeText: false }],
+    ['size', { label: 'Size', required: true, freeText: false, default: 10 }],
+    ['order', { label: 'Order', required: false, freeText: false }],
+    ['note', { label: 'Note', required: false, freeText: true, default: 'none' }],
   ]);
 
   it('unsets an emptied field, fills in defaults, and names a required one left with nothing', () => {
@@ -296,4 +297,21 @@ describe('fieldLabel', () => {
   ])('shows %s as %s, as the editor does', (key, label) => {
     expect(fieldLabel(key)).toBe(label);
   });
+});
+
+describe('fieldName', () => {
+  const declared = new Map([
+    ['sendUpdates', { label: 'Notify guests', required: false, freeText: false }],
+    ['databaseId', { label: 'Database', required: true, freeText: true }],
+  ]);
+  it.each([
+    ['sendUpdates', 'Notify guests'],
+    ['database_id', 'Database'],
+    ['start_time', 'Start Time'],
+  ])(
+    'calls %s "%s": by its own name, which an argument of the tool has too, or by one made from the key',
+    (key, name) => {
+      expect(fieldName(key, declared)).toBe(name);
+    },
+  );
 });

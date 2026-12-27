@@ -13,6 +13,8 @@ import { useWorkflow } from "@/store/useWorkflow";
 
 let search = "";
 const push = vi.fn();
+const replace = vi.fn();
+const router = { push, replace };
 vi.mock("./SetupChecklist", () => ({
   default: ({ slug, onDismiss }: { slug: string; onDismiss: () => void }) => (
     <button onClick={onDismiss}>Setup for {slug}</button>
@@ -20,7 +22,7 @@ vi.mock("./SetupChecklist", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "wf-1" }),
-  useRouter: () => ({ push, replace: vi.fn() }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
@@ -80,7 +82,7 @@ const refuseDrafts = () =>
   });
 const branchIsProtected = (isProtected: boolean) =>
   vi.mocked(api.listBranches).mockResolvedValue({
-    branches: [{ name: "main", is_protected: isProtected }],
+    branches: [{ name: "main", is_protected: isProtected }, { name: "lane", is_protected: false }],
   } as Awaited<ReturnType<typeof api.listBranches>>);
 const runsAs = (state: api.StepAccountState, accounts: string[]) =>
   vi.mocked(api.runAsAccounts).mockResolvedValue({
@@ -285,6 +287,89 @@ describe("WorkflowEditPage on a branch cut from a higher-numbered version", () =
     render(<WorkflowEditPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
     expect(await saveFrom()).toBe("lane-1");
+  });
+});
+
+describe("WorkflowEditPage on a branch that is gone", () => {
+  const slot = "orchestr:draft:user-1:~tab:wf-1@second";
+  const onSecond = { ...unsaved, base: { versionId: "second-2", ir: docOf("saved-on-second@example.test") } };
+  const said = () => vi.spyOn(toast, "info");
+  const opensMain = async () => {
+    render(<WorkflowEditPage />);
+    return screen.findByRole("button", { name: /Save new version/ });
+  };
+  const savedAgainst = async () => {
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    return vi.mocked(api.commitVersion).mock.lastCall![1];
+  };
+
+  it.each(["?branch=second", "?branch=second&v=2"])("opens main in its place, for %s, and says so", async (address) => {
+    const info = said();
+    search = address;
+    const { rerender } = render(<WorkflowEditPage />);
+    await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith("/workflows/wf-1/edit"));
+    expect(info).toHaveBeenCalledExactlyOnceWith("“second” is gone; this is main");
+    expect(screen.queryByRole("button", { name: /Save/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Opening the editor…")).toBeInTheDocument();
+
+    search = "";
+    rerender(<WorkflowEditPage />);
+    expect(await screen.findByText(/^Editing main/)).toBeInTheDocument();
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it("says nothing of the kind while the branches are loading, nor when they couldn't be", async () => {
+    const info = said();
+    search = "?branch=second";
+    let fail = (_: Error) => {};
+    vi.mocked(api.listBranches).mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(api.listBranches).toHaveBeenCalled());
+    expect(screen.getByText("Opening the editor…")).toBeInTheDocument();
+    await act(async () => fail(new Error("offline")));
+
+    expect(await screen.findByRole("button", { name: /Save to second/ })).toBeInTheDocument();
+    expect(info).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("offers the edits left unsaved there on main, to be merged with what main holds", async () => {
+    localStorage.setItem(slot, JSON.stringify(onSecond));
+    await opensMain();
+    expect(screen.getByRole("dialog")).toHaveTextContent("made on “second”, which is gone. Continue them on main");
+    expect(await savedAgainst()).toMatchObject({ branch: "main", base_version_id: "second-2", workflow_json: unsaved.ir });
+  });
+
+  it("says they can't be saved there while main is protected", async () => {
+    branchIsProtected(true);
+    localStorage.setItem(slot, JSON.stringify(onSecond));
+    await opensMain();
+    expect(screen.getByRole("dialog")).toHaveTextContent("which is gone. Main is protected, so you can open them there but not save them.");
+  });
+
+  it("has nothing to merge them with once main holds what the branch held", async () => {
+    localStorage.setItem(`${slot}#v2`, JSON.stringify({ ...onSecond, base: { versionId: "second-2", ir: head } }));
+    await opensMain();
+    expect(await savedAgainst()).toMatchObject({ branch: "main", base_version_id: "v1", workflow_json: unsaved.ir });
+  });
+
+  it.each([
+    ["on a branch that is still there", () => localStorage.setItem(slot.replace("second", "lane"), JSON.stringify(onSecond))],
+    ["kept by a release that didn't note what they were made on", () => localStorage.setItem(slot, JSON.stringify(unsaved))],
+    [
+      "when nobody can tell which branches there are",
+      () => {
+        localStorage.setItem(slot, JSON.stringify(onSecond));
+        vi.mocked(api.listBranches).mockRejectedValue(new Error("offline"));
+      },
+    ],
+  ])("leaves edits alone %s", async (_, given) => {
+    given();
+    await opensMain();
+    expect(screen.queryByText("Resume your draft?")).not.toBeInTheDocument();
+    expect(localStorage).toHaveLength(1);
   });
 });
 
@@ -1027,7 +1112,7 @@ describe("WorkflowEditPage on the example", () => {
 
   it.each([
     ["an ordinary workflow, a copy of the example included", "composer", ""],
-    ["a branch of the example", "example", "?branch=add-swiss-francs"],
+    ["a branch of the example", "example", "?branch=lane"],
     ["an older version of the example", "example", "?v=1"],
   ])("says nothing on %s", async (_, source, address) => {
     search = address;

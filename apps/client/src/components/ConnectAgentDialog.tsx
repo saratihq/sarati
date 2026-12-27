@@ -61,11 +61,11 @@ const MASK = "••••••••••••";
 
 const CLIENTS: readonly Chip<AgentClient>[] = [
   { value: "claude-code", label: "Claude Code" },
-  { value: "cursor", label: "Cursor" },
-  { value: "other", label: "Other clients", short: "Other" },
+  { value: "cursor", label: "Grok Build" },
+  { value: "other", label: "Other assistants", short: "Other" },
 ];
 
-const CLIENT_NAME: Record<AgentClient, string> = { "claude-code": "Claude Code", cursor: "Cursor", other: "Other clients" };
+const CLIENT_NAME: Record<AgentClient, string> = { "claude-code": "Claude Code", cursor: "Grok Build", other: "Other assistants" };
 
 const MUTED = { color: "var(--orchestr-ink-muted)" };
 const INK = { color: "var(--orchestr-ink)" };
@@ -164,7 +164,7 @@ function Footer({ mode }: { mode: AgentChoice | "existing" | "sign-in" }) {
       <ShieldCheck size={13} aria-hidden className="shrink-0 mt-px" />
       {mode === "sign-in" && (
         <span>
-          No agent can merge, promote or publish, so nothing it does goes live without a person. Revoke it any time in Settings › Keys.{" "}
+          No assistant can merge, promote or publish, so nothing it does goes live without a person. Revoke it any time in Settings › Keys.{" "}
           <a className={LINK} href={DOCS_MCP} target="_blank" rel="noreferrer noopener">
             MCP guide
           </a>
@@ -172,7 +172,7 @@ function Footer({ mode }: { mode: AgentChoice | "existing" | "sign-in" }) {
       )}
       {mode === "build" && (
         <span>
-          No agent can merge, promote or publish, so nothing it does goes live without a person.{" "}
+          No assistant can merge, promote or publish, so nothing it does goes live without a person.{" "}
           <a className={LINK} href={DOCS_PROTECT} target="_blank" rel="noreferrer noopener">
             Protect each workflow’s main
           </a>{" "}
@@ -203,14 +203,14 @@ function Footer({ mode }: { mode: AgentChoice | "existing" | "sign-in" }) {
 }
 
 const signInHintOf = (client: AgentClient): string => {
-  if (client === "cursor") return "Paste into ~/.cursor/mcp.json.";
-  if (client === "other") return "Add it as a remote MCP server in a client that signs in.";
+  if (client === "cursor") return "Paste into ~/.cursor/mcp.json. Cursor is now called Grok Build.";
+  if (client === "other") return "Add it as a remote MCP server in an assistant that signs in.";
   return "Run in a terminal. It loads in every project.";
 };
 
 const hintOf = (client: AgentClient, existing: boolean): string => {
-  if (client === "cursor") return "Paste into ~/.cursor/mcp.json.";
-  if (client === "other") return "For clients that start a local command (stdio). Needs Node.";
+  if (client === "cursor") return "Paste into ~/.cursor/mcp.json. Cursor is now called Grok Build.";
+  if (client === "other") return "For assistants that start a local command (stdio). Needs Node.";
   return existing ? "Replace ork_… with your key, then run it in a terminal." : "Run in a terminal. It loads in every project.";
 };
 
@@ -413,7 +413,7 @@ interface ConnectAgentDialogProps {
   signInResource?: string | null;
 }
 
-/** Connect an agent: the one line that lets an agent sign in, or this Sarati's MCP address and a key made for what the agent may do, shown once inside each client's ready setup. */
+/** Connect your AI assistant: the one line that lets an agent sign in, or this Sarati's MCP address and a key made for what the agent may do, shown once inside each client's ready setup. */
 export function ConnectAgentDialog(props: ConnectAgentDialogProps) {
   if (!props.open) return null;
   return <ConnectAgentBody {...props} />;
@@ -515,9 +515,9 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
       <ConfirmDialog
         open
         wide="Connection steps"
-        title="Connect an agent"
+        title="Connect your AI assistant"
         lead={{ icon: <Bot size={16} />, tone: "accent" }}
-        message="Use Sarati from Claude Code, Cursor or any MCP client. The agent acts as you."
+        message="Use Sarati from Claude Code or any other assistant that supports MCP. It acts as you."
         confirmLabel="Done"
         cancelLabel={null}
         returnFocusTo={returnFocusTo}
@@ -526,7 +526,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
       >
         <div className="flex flex-col gap-5">
           <section>
-            <StepHeading n={1}>Add Sarati to your client</StepHeading>
+            <StepHeading n={1}>Add Sarati to your assistant</StepHeading>
             <ClientSetup
               setupOf={(c) => signInSetup(c, signInResource!)}
               hintOf={signInHintOf}
@@ -546,11 +546,11 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
           <section>
             <StepHeading n={2}>Approve it in your browser</StepHeading>
             <p className="text-[11px] leading-4 m-0" style={MUTED}>
-              When it first connects, the agent opens Sarati in your browser. Choose what it may do, then approve.
+              When it first connects, your assistant opens Sarati in your browser. Choose what it may do, then approve.
             </p>
           </section>
           <p className="text-[11px] leading-4 m-0" style={MUTED}>
-            Client can’t sign in?{" "}
+            Your assistant can’t sign in?{" "}
             <button ref={toKeyButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={() => switchHow("key")}>
               Use an API key
             </button>
@@ -569,9 +569,9 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
       <ConfirmDialog
         open
         wide="Connection steps"
-        title="Connect an agent"
+        title="Connect your AI assistant"
         lead={{ icon: <Bot size={16} />, tone: "accent" }}
-        message="Use Sarati from Claude Code, Cursor or any MCP client. The agent acts as you, in your personal workspace."
+        message="Use Sarati from Claude Code or any other assistant that supports MCP. It acts as you, in your personal workspace."
         confirmLabel={stage === "choose" ? (attempt.sending ? "Creating…" : attempt.pending ? "Try again" : "Create key") : "Done"}
         cancelLabel={stage === "choose" ? "Cancel" : null}
         confirmDisabled={stage === "choose" && attempt.final}
@@ -608,7 +608,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
                 Using a key you already have
               </StepHeading>
               <p className="text-[11px] leading-4 m-0" style={MUTED}>
-                Its scopes decide the agent’s tools.{" "}
+                Its scopes decide the assistant’s tools.{" "}
                 <button ref={newKeyButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={() => switchTo("choose")}>
                   Make a new key instead
                 </button>
@@ -617,11 +617,11 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
           )}
           {stage === "choose" ? (
             <StepHeading n={3} muted>
-              Add Sarati to your client — ready once the key is made
+              Add Sarati to your assistant — ready once the key is made
             </StepHeading>
           ) : (
             <section>
-              <StepHeading n={3}>Add Sarati to your client</StepHeading>
+              <StepHeading n={3}>Add Sarati to your assistant</StepHeading>
               <ClientSetup
                 setupOf={(c) => clientSetup(c, baseUrl, SLOT)}
                 hintOf={(c) => hintOf(c, !key)}
@@ -648,7 +648,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
         open={reverifying}
         why={WHY_REVERIFY}
         returnTo={resumeHref(here(), RESUME_FLAG)}
-        back={{ to: resumeHref(here(), BACK_FLAG), label: "Back to Connect an agent" }}
+        back={{ to: resumeHref(here(), BACK_FLAG), label: "Back to Connect your AI assistant" }}
         onConfirmed={() => {
           forgetKeptChoice();
           setReverifying(false);
@@ -736,7 +736,7 @@ function ChooseStep({
   return (
     <section>
       <StepHeading n={2} id={heading}>
-        What may the agent do?
+        What may it do?
       </StepHeading>
       <AgentChoiceGroup
         labelledBy={heading}
@@ -758,7 +758,7 @@ function ChooseStep({
             <p className="text-[11px] leading-4 mt-2 m-0" style={MUTED}>
               Rather not copy a key?{" "}
               <button ref={signInButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={onSignIn}>
-                Let the agent sign in
+                Let the assistant sign in
               </button>
             </p>
           )}

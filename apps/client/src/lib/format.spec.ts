@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatDate, formatDateTime, formatDuration, formatUtcDay, humanizeKey, timeAgo } from "@/lib/format";
+import { formatDate, formatDateTime, formatDuration, formatUtcDay, fieldName, humanizeKey, timeAgo } from "@/lib/format";
 
 const DASH = "—";
 
@@ -106,6 +106,14 @@ describe("humanizeKey", () => {
     expect(Object.keys(service).length).toBeGreaterThan(10);
     expect(casingIn("format.ts", "KEY_ACRONYMS")).toEqual(service);
     for (const [word, shown] of Object.entries(service)) expect(humanizeKey(word)).toBe(shown);
+  });
+});
+
+describe("fieldName", () => {
+  it("is the field's own name, and one made from its key when it has none", () => {
+    expect(fieldName("sendUpdates", { label: "Notify guests" })).toBe("Notify guests");
+    expect(fieldName("sendUpdates", {})).toBe("Send Updates");
+    expect(fieldName("sendUpdates", undefined)).toBe("Send Updates");
   });
 });
 

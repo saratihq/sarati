@@ -26,7 +26,7 @@ const agent = (over: Partial<api.ConnectedAgent> = {}): api.ConnectedAgent => ({
   ...over,
 });
 
-const section = () => screen.getByRole("region", { name: "Connected agents" });
+const section = () => screen.getByRole("region", { name: "Connected assistants" });
 
 beforeEach(() => {
   listConnectedAgents.mockResolvedValue({ connected_agents: [] });
@@ -46,7 +46,7 @@ describe("ConnectedAgentsSettings", () => {
 
     const rows = await within(section()).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Claude CodeBuild with an agentconnected Dec 20, 2026 · never used"),
+      expect.stringContaining("Claude CodeBuild with your assistantconnected Dec 20, 2026 · never used"),
       expect.stringContaining("CursorOnly call my workflow toolsconnected Dec 20, 2026 · last used Dec 21, 2026"),
       expect.stringContaining("agent.example"),
     ]);
@@ -63,7 +63,7 @@ describe("ConnectedAgentsSettings", () => {
     render(<ConnectedAgentsSettings />);
 
     await user.click(await within(section()).findByRole("button", { name: "Revoke Claude Code" }));
-    const confirm = screen.getByRole("dialog", { name: "Revoke agent?" });
+    const confirm = screen.getByRole("dialog", { name: "Revoke assistant?" });
     expect(confirm).toHaveTextContent('"Claude Code" will stop working immediately.');
     expect(disconnectAgent).not.toHaveBeenCalled();
     await user.click(within(confirm).getByRole("button", { name: "Revoke" }));
@@ -80,9 +80,9 @@ describe("ConnectedAgentsSettings", () => {
     render(<ConnectedAgentsSettings />);
 
     await user.click(await within(section()).findByRole("button", { name: "Revoke Claude Code" }));
-    await user.click(within(screen.getByRole("dialog", { name: "Revoke agent?" })).getByRole("button", { name: "Revoke" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Revoke assistant?" })).getByRole("button", { name: "Revoke" }));
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't revoke agent", "Can't reach the Sarati server."));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't revoke assistant", "Can't reach the Sarati server."));
     expect(within(section()).getByText("Claude Code")).toBeInTheDocument();
   });
 
@@ -97,6 +97,6 @@ describe("ConnectedAgentsSettings", () => {
 
   it("names an agent that gave no name by where it lives", () => {
     expect(agentName({ client_name: null, client_id: "https://agent.example/client.json" })).toBe("agent.example");
-    expect(agentName({ client_name: null, client_id: "8b1f2d0e-0000-4000-8000-000000000001" })).toBe("Unnamed agent");
+    expect(agentName({ client_name: null, client_id: "8b1f2d0e-0000-4000-8000-000000000001" })).toBe("Unnamed assistant");
   });
 });

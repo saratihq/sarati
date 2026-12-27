@@ -85,6 +85,11 @@ export function humanizeKey(key: string): string {
     .join(" ");
 }
 
+/** A field's name on every screen: its own from the catalog, or one made from its key. */
+export function fieldName(key: string, spec: { label?: string } | undefined): string {
+  return spec?.label ?? humanizeKey(key);
+}
+
 /** "just now" / "5m ago" / "3h ago" / "2d ago", falling back to formatDate past a week. */
 export function timeAgo(iso: string | null | undefined): string {
   const d = parse(iso);

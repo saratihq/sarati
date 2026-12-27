@@ -295,7 +295,8 @@ describe('composio-direct-overrides — argument mapping', () => {
         sendUpdates: 'externalOnly',
         ...props,
       });
-    expect(() => create({ attendees: ['ann@example.com'] })).toThrow('Set Notify guests to');
+    const { label } = declaredProps('calendar.create_google_calendar_event').get('sendUpdates')!;
+    expect(() => create({ attendees: ['ann@example.com'] })).toThrow(`Set ${label} to`);
     for (const attendees of [undefined, null, [], '', '[]']) {
       expect(create({ attendees })).not.toHaveProperty('attendees');
     }

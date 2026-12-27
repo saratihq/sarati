@@ -7,7 +7,7 @@ import { directOverride, type DirectToolOverride } from './composio-direct-overr
 import { upstreamRejection } from './composio-upstream-rejection';
 import { requiredConstraintsFor } from './composio-required-constraints';
 import {
-  fieldLabel,
+  fieldName,
   fillDeclared,
   isBlank,
   matchTool,
@@ -149,16 +149,21 @@ export class ComposioExecutionProvider {
     dropped: string[],
   ): string[] {
     const warnings: string[] = [];
+    const declared = declaredProps(publicType);
     if (dropped.length > 0) {
       this.logger.warn(
         `Composio ${publicType} → ${toolSlug}: unmapped prop(s) dropped: ${dropped.join(', ')}`,
       );
       for (const name of dropped) {
-        warnings.push(`Input "${name}" has no matching argument on ${toolSlug} and was ignored.`);
+        warnings.push(
+          `Input "${fieldName(name, declared)}" has no matching argument on ${toolSlug} and was ignored.`,
+        );
       }
     }
     for (const name of translation.coercionSkipped) {
-      warnings.push(`Input "${name}" couldn't be converted to its declared type; ${toolSlug} may reject it.`);
+      warnings.push(
+        `Input "${fieldName(name, declared)}" couldn't be converted to its declared type; ${toolSlug} may reject it.`,
+      );
     }
     return warnings;
   }
@@ -178,12 +183,16 @@ export class ComposioExecutionProvider {
     const unmetGroups = requiredConstraintsFor(publicType).filter((group) => group.oneOf.every(notGiven));
     const frozen = frozenClockArguments(toolSlug).filter(notGiven);
     if (missing.length === 0 && unmetGroups.length === 0 && frozen.length === 0) return;
+    const declared = declaredProps(publicType);
+    const named = (fields: string[]): string[] => fields.map((field) => fieldName(field, declared));
     const parts: string[] = [];
-    if (missing.length > 0) parts.push(`missing required input(s): ${missing.map(fieldLabel).join(', ')}`);
+    if (missing.length > 0) parts.push(`missing required input(s): ${named(missing).join(', ')}`);
     for (const group of unmetGroups) parts.push(`provide at least one of: ${group.label}`);
     if (frozen.length > 0) {
       parts.push(
-        `set ${frozen.join(' and ')} — left empty, the provider fills in a fixed past date and silently hides results`,
+        `set ${named(frozen)
+          .map((name) => `"${name}"`)
+          .join(' and ')} — left empty, the provider fills in a fixed past date and silently hides results`,
       );
     }
     throw new DomainError(`"${publicType}" can't run — ${parts.join('; ')}`, 400);
