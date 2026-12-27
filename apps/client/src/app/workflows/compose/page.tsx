@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Rocket } from "lucide-react";
 import { useComposer } from "@/store/useComposer";
@@ -132,16 +132,18 @@ function ComposeNewWorkflow() {
     void loadTemplate();
   }, [loadTemplate]);
 
-  const theirExample = template.state === "theirs" ? template.workflowId : null;
+  const theirExample = templateSlug && template.state === "theirs" ? template.workflowId : null;
   useEffect(() => {
     if (theirExample) router.replace(editorUrl(theirExample, null));
   }, [theirExample, router]);
 
   // The composer names the plan it just described, so a save never files it as "Untitled workflow"; a template has its own name.
+  const takePlanName = useEffectEvent((planName: string) => {
+    if (!renamedByHand.current && !createdId && !templateSlug) setName(planName.trim());
+  });
   useEffect(() => {
-    if (!suggestedName || renamedByHand.current || createdId || templateSlug) return;
-    setName(suggestedName.trim());
-  }, [suggestedName, createdId, templateSlug]);
+    if (suggestedName) takePlanName(suggestedName);
+  }, [suggestedName]);
 
   // Every op_applied replaces the canvas document with the agent's, which carries the seeded name —
   // so the chosen name is re-asserted onto it rather than set once.

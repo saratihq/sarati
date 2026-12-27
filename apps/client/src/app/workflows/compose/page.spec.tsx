@@ -518,6 +518,18 @@ describe("the compose page opened from a template", () => {
     expect(storedDraft()).toMatchObject(unsaved);
   });
 
+  it("keeps a kept draft's name over an old chat's plan", async () => {
+    localStorage.setItem(draftKey, JSON.stringify({ ...unsaved, name: "Monday mail" }));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+    act(() => useComposer.setState({ suggestedName: "Weekly report" }));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Keep your draft" }));
+    await waitFor(() => expect(useWorkflow.getState().workflowJson?.name).toBe("Monday mail"));
+    await pastAutosave();
+    expect(storedDraft()?.name).toBe("Monday mail");
+  });
+
   it("asks before replacing a stored draft: using the template clears it", async () => {
     localStorage.setItem(draftKey, JSON.stringify(unsaved));
     vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
@@ -689,6 +701,17 @@ describe("the compose page opened on the example", () => {
     render(<ComposeNewWorkflowPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Start blank instead" }));
     expect(await screen.findByText("Resume your draft?")).toBeInTheDocument();
+  });
+
+  it("doesn't leave the blank canvas you started when a retry finds yours after all", async () => {
+    const again = Promise.withResolvers<{ workflow: Record<string, unknown>; workflow_id: string | null }>();
+    vi.mocked(templatesApi.getExample).mockRejectedValueOnce(new Error("Couldn't reach the server")).mockReturnValueOnce(again.promise);
+    render(<ComposeNewWorkflowPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start blank instead" }));
+    await act(async () => again.resolve({ workflow: example, workflow_id: "wf-example" }));
+    expect(ids()).toEqual(["trigger"]);
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("once saved, opens yours as you left it", async () => {
