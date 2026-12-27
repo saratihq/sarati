@@ -431,6 +431,13 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.44
+
+#### Scripts that use the API
+
+- **`GET /api/workflows/<id>/versions?branch=<name>` answers `404`** for a branch the workflow doesn't have, such as one
+  deleted by its merge. Until now it gave the versions of every branch. Without `branch` it still does.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

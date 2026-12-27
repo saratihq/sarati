@@ -221,6 +221,14 @@ describe('workflows read slice (e2e, isolated DB, mock auth)', () => {
     expect(own.inactive_tags).toEqual(['dev']); // activated=false
   });
 
+  it('GET versions — an unknown branch is refused, as by the other reads; no branch gives every version', async () => {
+    const versions = `/api/workflows/${wfId}/versions`;
+    const missing = await request(app.getHttpServer()).get(`${versions}?branch=nope`).expect(404);
+    expect(missing.body.detail).toBe('Branch not found: nope');
+    const all = await request(app.getHttpServer()).get(versions).expect(200);
+    expect(all.body.versions).toHaveLength(3);
+  });
+
   it('GET a version by number scoped to branch', async () => {
     const res = await request(app.getHttpServer())
       .get(`/api/workflows/${wfId}/versions/1?branch=feature-x`)
