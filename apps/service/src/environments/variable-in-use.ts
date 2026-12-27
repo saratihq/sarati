@@ -2,8 +2,7 @@ import type { EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { varsUsedBy } from '../compiler/vars-used';
-import { rawQuery } from '../database/raw-query';
-import { liveVersionsOf, type LiveVersion } from './live-versions';
+import { liveVersionsOf, type LiveVersion, versionsThatUse } from './live-versions';
 
 const MOST_NAMED = 3;
 
@@ -19,8 +18,10 @@ export async function assertNotInUse(
   from?: ReadonlySet<string>,
 ): Promise<void> {
   const live = (await liveVersionsOf(em, orgId)).filter((row) => !from || from.has(row.environmentId));
-  const reading = await versionsReading(em, name, live);
-  const using = live.filter((row) => row.versionId !== null && reading.has(row.versionId));
+  const reading = await versionsThatUse(em, live, name, (document: Parameters<typeof varsUsedBy>[0]) =>
+    varsUsedBy(document).some((use) => use.name === name),
+  );
+  const using = live.filter((row) => reading.has(row.versionId));
   if (using.length === 0) return;
   throw new DomainError(
     `The variable "${name}" is in use: ${named(using)}. First make a version live there that doesn't use it`,
@@ -33,25 +34,6 @@ export async function assertNotInUse(
         environment: row.environment,
       })),
     },
-  );
-}
-
-async function versionsReading(
-  em: EntityManager,
-  name: string,
-  live: LiveVersion[],
-): Promise<ReadonlySet<string>> {
-  const ids = [...new Set(live.flatMap((row) => row.versionId ?? []))];
-  if (ids.length === 0) return new Set();
-  // A version that uses the name has it in its text, so only those are read whole.
-  const rows = await rawQuery<{ id: string; document: Parameters<typeof varsUsedBy>[0] }>(
-    em,
-    `SELECT id, COALESCE(workflow_ir, workflow_json) AS document FROM workflow_versions
-      WHERE id = ANY($1) AND strpos(COALESCE(workflow_ir, workflow_json)::text, $2) > 0`,
-    [ids, name],
-  );
-  return new Set(
-    rows.filter(({ document }) => varsUsedBy(document).some((use) => use.name === name)).map(({ id }) => id),
   );
 }
 

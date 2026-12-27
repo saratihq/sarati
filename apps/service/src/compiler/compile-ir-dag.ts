@@ -1142,6 +1142,16 @@ function calledWorkflowId(node: IRNode, enclosingWorkflowId: string | undefined)
   return workflowId;
 }
 
+/** Whether a step of `document`, an AI Agent's tool included, calls the workflow `workflowId`. */
+export function callsWorkflow(document: Partial<WorkflowIR> | null, workflowId: string): boolean {
+  return (document?.nodes ?? []).some(
+    ({ node_type, parameters }) =>
+      node_type === ORCHESTR_CALL_WORKFLOW &&
+      typeof parameters.workflow_id === 'string' &&
+      parameters.workflow_id.trim() === workflowId,
+  );
+}
+
 /**
  * Lower a main-path `orchestr:call_workflow` to a runnable step. Its `input` parameters
  * become the child's firing event, so `{{trigger.<field>}}` inside the child reads them.

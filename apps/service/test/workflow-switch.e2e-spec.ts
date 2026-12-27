@@ -438,7 +438,7 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
     await call(wf).expect(202);
     await until(() => Promise.resolve(held.length === 1), 'the slow step');
     const effects = await as(owner, http().get(`/api/workflows/${wf}/switch`)).expect(200);
-    expect(effects.body).toEqual({ runs_under_way: 1, waiting_events: 0 });
+    expect(effects.body).toEqual({ runs_under_way: 1, waiting_events: 0, callers: [] });
     await turn(wf, false).expect(200);
     held.pop()!();
     await until(async () => (await runsOf(wf))[0]?.status === 'completed', 'the run to finish');
@@ -515,6 +515,53 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
       off_by: owner.name,
       off_made_by: { kind: 'agent', name: null, client_id: null },
     });
+  });
+
+  it('before it is switched off, says which other workflows are on and call it from a live version, and no others', async () => {
+    const called = await deploy(callable('Send invoice', 'send_invoice'));
+    const callers = async (who = owner) =>
+      (await as(who, http().get(`/api/workflows/${called}/switch`)).expect(200)).body.callers as unknown;
+    expect(await callers()).toEqual([]);
+
+    const calls = (name: string) => ({ ...callerOf(called), name });
+    const paid = await deploy(calls('Order paid'));
+    const asTool = await deploy({
+      ...ir(
+        [
+          irNode('on', 'orchestr:webhook', {}),
+          irNode('agent', 'orchestr:agent', {
+            model: { provider: 'claude', model: 'claude-opus-4-8' },
+            system_prompt: 'Send it.',
+            input: 'go',
+          }),
+          irNode('call', 'orchestr:call_workflow', { workflow_id: called, tool_name: 'send' }),
+        ],
+        [irEdge('on', 'agent'), irEdge('agent', 'call', 'tool')],
+      ),
+      name: 'Monthly clients',
+    });
+    const off = await deploy({
+      ...calls('Off already'),
+      nodes: [irNode('on', 'orchestr:webhook', {}), ...calls('').nodes.slice(1)],
+    });
+    await turn(off, false).expect(200);
+    const wasCalling = await deploy(calls('Called it once'));
+    await saveNext(wasCalling, startedBy('Called it once', 'orchestr:trigger'));
+    await as(owner, http().post(`/api/workflows/${wasCalling}/publish`).send({})).expect(201);
+    await as(
+      owner,
+      http()
+        .post('/api/deploy')
+        .send({ workflow_json: calls('Draft'), live: false }),
+    ).expect(201);
+    await deploy(startedBy(`Names ${called} only`, 'orchestr:webhook'));
+
+    const both = [
+      { workflow_id: asTool, workflow_name: 'Monthly clients' },
+      { workflow_id: paid, workflow_name: 'Order paid' },
+    ];
+    expect(await callers()).toEqual(both);
+    expect(await callers(member)).toEqual(both);
   });
 
   it('has nothing to switch where a person running it is the only start, or nothing is live', async () => {
