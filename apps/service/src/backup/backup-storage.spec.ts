@@ -12,7 +12,7 @@ describe('BackupStorage', () => {
   let asked: string[];
   let signedAt: string[];
   let serverDate: Date | null;
-  let answers: Record<string, { status: number; body?: string }>;
+  let answers: Record<string, { status: number; body?: string; unfinished?: boolean }>;
   let storage: BackupStorage;
 
   beforeEach(async () => {
@@ -26,18 +26,23 @@ describe('BackupStorage', () => {
       asked.push(`${req.method} ${pathname} ${query}`);
       signedAt.push(String(req.headers['x-amz-date']).slice(0, 8));
       if (serverDate) res.setHeader('date', serverDate.toUTCString());
-      const { status, body } = answers[`${req.method} ${query}`] ?? { status: 204 };
-      res.writeHead(status, { 'content-type': 'application/xml' }).end(body);
+      const { status, body, unfinished } = answers[`${req.method} ${query}`] ?? { status: 204 };
+      res.writeHead(status, { 'content-type': 'application/xml' });
+      if (unfinished) res.write(body);
+      else res.end(body);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address() as AddressInfo;
-    storage = new BackupStorage(`http://127.0.0.1:${port}/copies`, 'id', 'secret-key');
+    storage = storageWith();
   });
   afterEach(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
 
+  const storageWith = (limit?: AbortSignal, quietMs?: number): BackupStorage => {
+    const { port } = server.address() as AddressInfo;
+    return new BackupStorage(`http://127.0.0.1:${port}/copies`, 'id', 'secret-key', limit, quietMs);
+  };
   const page = (inside: string): { status: number; body: string } => ({
     status: 200,
     body: `<?xml version="1.0"?><ListVersionsResult>${inside}</ListVersionsResult>`,
@@ -115,6 +120,25 @@ describe('BackupStorage', () => {
     await storage.versions();
     await storage.versions();
     expect(signedAt).toEqual([today, today]);
+  });
+
+  it('gives up on a storage that goes quiet in the middle of its answer', async () => {
+    answers['GET first'] = { ...page('<IsTruncated>false</IsTruncated>'), unfinished: true };
+    await expect(storageWith(undefined, 100).versions()).rejects.toThrow('could not be reached');
+  });
+
+  it('ends with its limit, and names that as the reason', async () => {
+    const half = { ...page(''), unfinished: true };
+    answers = { 'GET first': half, 'DELETE young': half };
+    for (const ask of [
+      (s: BackupStorage) => s.versions(),
+      (s: BackupStorage) => s.remove([stored('young')], NOW),
+    ]) {
+      const limit = new AbortController();
+      const asking = ask(storageWith(limit.signal));
+      setTimeout(() => limit.abort(new Error('time is over')), 100);
+      await expect(asking).rejects.toThrow('time is over');
+    }
   });
 
   it('takes the region from the address, where it has one', () => {

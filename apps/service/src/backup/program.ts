@@ -1,11 +1,15 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 
+import { cutText } from '../common/whole-json';
+
 const KILL_AFTER_MS = 10_000;
+/** Of what a program writes to stderr, as much is kept of its beginning and of its end. */
 const KEPT_STDERR = 4_000;
+const MAX_REASON = 300;
 
 const running = new Set<number>();
 
-/** How a program ended: its exit code, null after a signal, and the end of what it wrote to stderr. */
+/** How a program ended: its exit code, null after a signal, and what it wrote to stderr, without the middle of much. */
 export interface Ended {
   code: number | null;
   stderr: string;
@@ -42,7 +46,7 @@ export function startProgram(
   const { pid } = child;
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-KEPT_STDERR);
+    stderr = withoutMiddle(stderr + chunk.toString('utf8'));
   });
   // A program that ends without reading its input closes the pipe under it; its exit code says why.
   child.stdin.on('error', () => undefined);
@@ -84,6 +88,16 @@ export async function runProgram(
   const end = await ended;
   opts.limit?.throwIfAborted();
   return { ...end, stdout: Buffer.concat(printed).toString('utf8') };
+}
+
+const withoutMiddle = (text: string): string =>
+  text.length <= 2 * KEPT_STDERR ? text : `${text.slice(0, KEPT_STDERR)}\n${text.slice(-KEPT_STDERR)}`;
+
+/** The first error one of Postgres' programs named, or null. What follows it can quote a row, and so can the words of a failed COPY. */
+export function firstError(stderr: string): string | null {
+  const said = /\w+: error: .*/.exec(stderr)?.[0];
+  if (!said) return null;
+  return cutText(/copy/i.test(said) ? said.replace(/(ERROR: [^"]*)".*/, '$1[…]') : said, MAX_REASON);
 }
 
 /** The last line a program wrote to stderr that says something. */

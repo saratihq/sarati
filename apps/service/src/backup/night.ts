@@ -9,16 +9,17 @@ import {
   smallReport,
 } from '../mail/templates/backup';
 import type { BackupStorage, Removal } from './backup-storage';
-import { type Counts, countsOf, opensASecret, sizeOf } from './database';
+import { type Counts, countsOf, namedUrl, opensASecret, sizeOf } from './database';
 import {
   bytesOf,
+  enoughOf,
   folderOf,
-  forRoom,
   isSnapshot,
   type Night,
   NIGHT_FILES,
   nightsIn,
   smallUntil,
+  spare,
   spent,
 } from './nights';
 import { Restic } from './restic';
@@ -89,7 +90,7 @@ async function upload({ db, databaseUrl, keys }: NightWork, restic: Restic): Pro
     '--compress=0',
     '--exclude-schema=pgboss',
     `--snapshot=${rows[0]!.snapshot}`,
-    `--dbname=${databaseUrl}`,
+    `--dbname=${namedUrl(databaseUrl)}`,
   ]);
   await db.query('COMMIT');
   await restic.check();
@@ -97,25 +98,29 @@ async function upload({ db, databaseUrl, keys }: NightWork, restic: Restic): Pro
   await restic.save(NIGHT_FILES.checked, JSON.stringify(checked));
 }
 
-/** Delete what is no longer kept, then as much as this night's copy needs; throws when it still won't fit. */
+/** Delete what is no longer kept, then as much as this night's copy needs, unless it won't fit even then. */
 async function makeRoom(work: NightWork, now: Date): Promise<void> {
   const { state, settings, storage, db } = work;
   const versions = await storage.versions();
   const own = nightsIn(versions, now).filter((night) => night.install === state.install);
+  const done = spent(own);
   let used = bytesOf(versions);
-  for (const night of spent(own)) used -= bytesOf((await clearAway(work, night, now)).deleted);
+  for (const night of done) used -= bytesOf((await clearAway(work, night, now)).deleted);
 
   if (settings.maxBytes === null) return;
   const last = own.find((night) => night.complete)?.bytes ?? (await sizeOf(db)).bytes;
   const needed = last * ROOM;
-  for (const night of forRoom(own)) {
-    if (used + needed <= settings.maxBytes) return;
+  let left = spare(own.filter((night) => !done.includes(night)));
+  while (used + needed > settings.maxBytes) {
+    const night = enoughOf(left, used + needed - settings.maxBytes)?.[0];
+    if (!night) {
+      throw new Error(
+        `the bucket holds ${inWords(used)}, and this copy needs about ${inWords(needed)} more, which is over the maximum of ${inWords(settings.maxBytes)}. SARATI_BACKUP_MAX_GB would have to be at least ${Math.ceil((used + needed) / GB)}`,
+      );
+    }
     used -= bytesOf((await clearAway(work, night, now)).deleted);
+    left = left.filter((other) => other !== night);
   }
-  if (used + needed <= settings.maxBytes) return;
-  throw new Error(
-    `the bucket holds ${inWords(used)}, and this copy needs about ${inWords(needed)} more, which is over the maximum of ${inWords(settings.maxBytes)}. SARATI_BACKUP_MAX_GB would have to be at least ${Math.ceil((used + needed) / GB)}`,
-  );
 }
 
 /** Delete the nights no longer kept, and note what somebody should know about the bucket. */

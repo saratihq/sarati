@@ -109,12 +109,24 @@ export function spent(nights: Night[]): Night[] {
   ];
 }
 
-/** The complete nights of one install that may go to make room, in the order they go: small ones, then the oldest, never the newest two of either size. */
-export function forRoom(nights: Night[]): Night[] {
-  const spare = (small: boolean): Night[] =>
+/** The complete nights of one install that may go to make room, in the order they are chosen: small ones, then the oldest, never the newest two of either size. */
+export function spare(nights: Night[]): Night[] {
+  const ofSize = (small: boolean): Night[] =>
     nights
       .filter((n) => n.complete && n.small === small)
       .slice(NIGHTS_SPARED)
       .reverse();
-  return [...spare(true), ...spare(false)];
+  return [...ofSize(true), ...ofSize(false)];
+}
+
+/** As many of the `spare` nights as free `bytes`, the youngest first: while a lock keeps that one, none of them goes in vain. Null when all together are too few. */
+export function enoughOf(spare: Night[], bytes: number): Night[] | null {
+  const chosen: Night[] = [];
+  let freed = 0;
+  for (const night of spare) {
+    if (freed >= bytes) break;
+    chosen.push(night);
+    freed += night.bytes;
+  }
+  return freed >= bytes ? chosen.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime()) : null;
 }

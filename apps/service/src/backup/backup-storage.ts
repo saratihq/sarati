@@ -13,7 +13,8 @@ const DAY_MS = 24 * 60 * 60_000;
 /** Between this machine's clock and the storage's. */
 const CLOCK_SLACK_MS = 60 * 60_000;
 const CONNECT_TIMEOUT_MS = 10_000;
-const REQUEST_TIMEOUT_MS = 60_000;
+/** How long the storage may say nothing, before its answer or in the middle of it. */
+const QUIET_MS = 60_000;
 /** The lock's answer; a wrong key or a wrong clock is a 403 too, under another name. */
 const DENIED = '403 AccessDenied';
 
@@ -57,8 +58,15 @@ export class BackupStorage {
   private readonly s3: S3Client;
   private readonly bucket: string;
 
-  /** @param to the storage's S3 endpoint and the bucket, `https://<endpoint>/<bucket>` */
-  constructor(to: string, keyId: string, key: string) {
+  /** @param to the storage's S3 endpoint and the bucket, `https://<endpoint>/<bucket>`
+   * @param limit ends every request once it aborts */
+  constructor(
+    to: string,
+    keyId: string,
+    key: string,
+    private readonly limit?: AbortSignal,
+    quietMs = QUIET_MS,
+  ) {
     const { origin, pathname } = new URL(to);
     this.bucket = pathname.slice(1);
     this.s3 = new S3Client({
@@ -73,7 +81,8 @@ export class BackupStorage {
       disableClockSkewCorrection: true,
       requestHandler: {
         connectionTimeout: CONNECT_TIMEOUT_MS,
-        requestTimeout: REQUEST_TIMEOUT_MS,
+        requestTimeout: quietMs,
+        socketTimeout: quietMs,
         throwOnRequestTimeout: true,
       },
     });
@@ -103,8 +112,10 @@ export class BackupStorage {
           KeyMarker: page?.NextKeyMarker,
           VersionIdMarker: page?.NextVersionIdMarker,
         }),
+        { abortSignal: this.limit },
       );
     } catch (err) {
+      this.limit?.throwIfAborted();
       throw plainError(err);
     }
   }
@@ -128,9 +139,12 @@ export class BackupStorage {
   /** What the storage answered instead of deleting it, or null once it is gone. */
   private async removeOne({ key, versionId }: StoredVersion): Promise<string | null> {
     try {
-      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }));
+      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }), {
+        abortSignal: this.limit,
+      });
       return null;
     } catch (err) {
+      this.limit?.throwIfAborted();
       const status = statusOf(err);
       if (status === 404) return null;
       if (status >= 400 && status < 500) return `${status} ${(err as S3ServiceException).name}`;

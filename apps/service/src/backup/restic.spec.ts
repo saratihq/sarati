@@ -1,4 +1,4 @@
-import { withoutValues } from './restic';
+import { reasonOf, withoutValues } from './restic';
 import type { BackupSettings } from './settings';
 
 const settings: BackupSettings = {
@@ -15,6 +15,18 @@ describe('what restic says', () => {
     const said = `Fatal: s3:${settings.to}/x refused ${settings.keyId} and ${settings.key}, ${settings.key} again, for ${settings.passphrase} of ${settings.email}`;
     expect(withoutValues(said, settings)).toBe(
       'Fatal: s3:[…]/x refused […] and […], […] again, for […] of […]',
+    );
+  });
+
+  it('names what the command said whose output it was to save', () => {
+    const failed = 'Fatal: unable to save snapshot: command failed: exit status 1';
+    const dump = 'pg_dump: error: server version: 17.2; pg_dump version: 16.11';
+    expect(reasonOf(`subprocess env: ${dump}\nsubprocess env: pg_dump: detail: more\n${failed}\n`)).toBe(
+      dump,
+    );
+    expect(reasonOf(`${failed}\n`)).toBe(failed);
+    expect(reasonOf(`subprocess env: ${dump}\nFatal: the storage said no\n`)).toBe(
+      'Fatal: the storage said no',
     );
   });
 });

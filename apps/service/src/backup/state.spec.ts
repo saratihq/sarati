@@ -1,20 +1,24 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { backupHealth } from './health';
 import {
   type BackupState,
+  beginTrial,
   countDownload,
   countTry,
+  countUnsettled,
   downloadIsFree,
   emailDue,
   loadState,
   newState,
   nextTry,
+  nightJustBegan,
   outOfTries,
   raise,
   saveState,
+  StateLost,
   trialDue,
 } from './state';
 
@@ -78,14 +82,35 @@ describe('emails, trial restores and downloads', () => {
     expect(trialDue(state, time('10T03:00:00'))).toBe(false);
     state.lastGood = { at: time('10T03:00:00').toISOString(), folder: 'one' };
     expect(trialDue(state, time('10T03:00:00'))).toBe(true);
-    state.trial = { folder: 'one', wellAt: null };
+    state.trial = { folder: 'one', wellAt: null, unsettled: 0 };
     expect(trialDue(state, time('10T04:00:00'))).toBe(false);
     state.lastGood.folder = 'two';
     expect(trialDue(state, time('11T03:00:00'))).toBe(true);
-    state.trial = { folder: 'two', wellAt: time('11T03:00:00').toISOString() };
+    state.trial = { folder: 'two', wellAt: time('11T03:00:00').toISOString(), unsettled: 0 };
     state.lastGood.folder = 'three';
     expect(trialDue(state, time('12T03:00:00'))).toBe(false);
     expect(trialDue(state, time('18T03:00:00'))).toBe(true);
+  });
+
+  it('tries a night again that nothing was found out about, three times in all', () => {
+    const state = newState();
+    state.lastGood = { at: time('10T03:00:00').toISOString(), folder: 'one' };
+    beginTrial(state, 'one');
+    expect(countUnsettled(state)).toBe(false);
+    expect(trialDue(state, time('10T04:00:00'))).toBe(true);
+    beginTrial(state, 'one');
+    expect(countUnsettled(state)).toBe(false);
+    beginTrial(state, 'one');
+    expect(countUnsettled(state)).toBe(true);
+    expect(trialDue(state, time('10T06:00:00'))).toBe(false);
+    beginTrial(state, 'two');
+    expect(countUnsettled(state)).toBe(false);
+  });
+
+  it('knows the first hour of a night', () => {
+    expect(
+      ['02:59:59', '03:00:00', '03:59:59', '04:00:00'].map((at) => nightJustBegan(time(`10T${at}`))),
+    ).toEqual([false, true, true, false]);
   });
 
   it('counts a download for free up to three times what is stored, each month anew', () => {
@@ -115,23 +140,32 @@ describe('the files on the volume', () => {
     expect(await loadState()).toEqual(state);
     expect((await stat(join(dir, 'state.json'))).mode & 0o777).toBe(0o600);
     expect((await stat(join(dir, 'status.json'))).mode & 0o777).toBe(0o644);
-    expect(await readFile(join(dir, 'status.json'), 'utf8')).toBe('{"last_good":null}');
+    expect(await readFile(join(dir, 'status.json'), 'utf8')).toBe('{"last_good":null,"opens":true}');
   });
 
-  it('begin anew when the state cannot be read', async () => {
+  it('say so when they cannot be read or written', async () => {
+    await mkdir(join(dir, 'state.json'));
+    await expect(loadState()).rejects.toThrow(StateLost);
+    await expect(saveState(newState())).rejects.toThrow(StateLost);
+  });
+
+  it('begin anew when the state is no longer whole', async () => {
     await writeFile(join(dir, 'state.json'), '{"install":');
     expect((await loadState()).tries).toBeNull();
   });
 
-  it('tell the service whether the last good night is under 36 hours old', async () => {
+  it('tell the service whether the last good night is under 36 hours old and opens', async () => {
     const state = newState();
     await saveState(state);
-    expect(await backupHealth()).toBe('late');
+    expect(await backupHealth()).toBe('failing');
     state.lastGood = { at: time('10T03:00:00').toISOString(), folder: 'f' };
     await saveState(state);
     expect(await backupHealth(time('11T14:59:59').getTime())).toBe('ok');
-    expect(await backupHealth(time('11T15:00:00').getTime())).toBe('late');
+    expect(await backupHealth(time('11T15:00:00').getTime())).toBe('failing');
+    raise(state, 'trial', report, time('10T03:10:00'));
+    await saveState(state);
+    expect(await backupHealth(time('10T04:00:00').getTime())).toBe('failing');
     await writeFile(join(dir, 'status.json'), 'null');
-    expect(await backupHealth()).toBe('late');
+    expect(await backupHealth()).toBe('failing');
   });
 });

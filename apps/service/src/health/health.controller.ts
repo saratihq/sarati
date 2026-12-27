@@ -9,9 +9,9 @@ import { PG_POOL } from '../database/database.module';
 /** The readiness route, which the container's health check calls. */
 export const READY_PATH = '/api/ready';
 
-const BACKUP_ANSWERS = { ok: 200, late: 503, off: 404 } as const;
+const BACKUP_ANSWERS = { ok: 200, failing: 503, off: 404 } as const;
 
-/** Liveness (`/api/health`, no I/O), readiness (`/api/ready`, where a failed DB check gates 503), and whether the last nightly backup is recent. */
+/** Liveness (`/api/health`, no I/O), readiness (`/api/ready`, where a failed DB check gates 503), and whether the last nightly backup is recent and opens. */
 @Controller()
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);

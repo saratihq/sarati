@@ -31,8 +31,9 @@ export async function sendDue(
 
 type Send = (report: BackupReport, repeatOf: string | null) => Promise<boolean>;
 
-function senderOf(
-  state: BackupState,
+/** Sends one report to the address in `state`; answers whether the mail provider took it, and logs why not. */
+export function senderOf(
+  state: Pick<BackupState, 'install' | 'email'>,
   env: Record<string, string | undefined>,
   log: (line: string) => void,
 ): Send {

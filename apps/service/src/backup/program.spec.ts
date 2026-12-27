@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { endPrograms, lastWords, runProgram } from './program';
+import { endPrograms, firstError, lastWords, runProgram } from './program';
 
 const env = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
 const sh = (script: string, ...args: string[]): [string, string[]] => ['sh', ['-c', script, 'sh', ...args]];
@@ -72,6 +72,34 @@ describe('runProgram', () => {
 
   it('fails for a program that is not there', async () => {
     await expect(runProgram('no-such-program', [], { env })).rejects.toThrow('ENOENT');
+  });
+
+  it('keeps the beginning and the end of what a program says, however much it is', async () => {
+    const { stderr } = await runProgram(
+      ...sh(
+        'echo first >&2; i=0; while [ $i -lt 3000 ]; do echo between >&2; i=$((i+1)); done; echo last >&2',
+      ),
+      { env },
+    );
+    expect(stderr).toMatch(/^first\n[^]*last\n$/);
+    expect(stderr.length).toBeLessThan(9_000);
+  });
+
+  it('names the first error of a Postgres program without the row it is about', () => {
+    const copy = [
+      'pg_restore: while PROCESSING TOC:',
+      'pg_restore: from TOC entry 3; 0 16386 TABLE DATA people me',
+      'pg_restore: error: COPY failed for table "people": ERROR:  invalid input syntax for type integer: "somebody@example.com"',
+      'CONTEXT:  COPY people, line 1, column id: "somebody@example.com"',
+    ];
+    expect(firstError(copy.join('\n'))).toBe(
+      'pg_restore: error: COPY failed for table "people": ERROR:  invalid input syntax for type integer: […]',
+    );
+    expect(firstError('pg_restore: error: could not execute query: ERROR:  relation "a" exists\nmore')).toBe(
+      'pg_restore: error: could not execute query: ERROR:  relation "a" exists',
+    );
+    expect(firstError(`pg_dump: error: ${'x'.repeat(500)}`)).toHaveLength(300);
+    expect(firstError('somebody@example.com\n')).toBeNull();
   });
 
   it('quotes the last line that says something', () => {

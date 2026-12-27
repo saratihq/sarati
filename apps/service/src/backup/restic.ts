@@ -1,6 +1,6 @@
 import { cutText } from '../common/whole-json';
 import { regionOf } from './backup-storage';
-import { type Ended, lastWords, type Program, runProgram, startProgram } from './program';
+import { type Ended, firstError, lastWords, type Program, runProgram, startProgram } from './program';
 import type { BackupSettings } from './settings';
 
 const WRONG_PASSPHRASE = 12;
@@ -90,12 +90,18 @@ export class Restic {
   private assertWell(what: string, { code, stderr }: Ended): void {
     if (code === 0) return;
     this.limit?.throwIfAborted();
-    const reason = cutText(withoutValues(lastWords(stderr), this.settings), MAX_REASON);
+    const reason = cutText(withoutValues(reasonOf(stderr), this.settings), MAX_REASON);
     throw new ResticFailed(`restic could not ${what}: ${reason}`, code === WRONG_PASSPHRASE);
   }
 }
 
 const readArgs = (name: string): string[] => ['dump', '--no-lock', '--path', `/${name}`, 'latest', name];
+
+// When the command whose output it saves fails, restic ends with no more than that command's exit code.
+export function reasonOf(stderr: string): string {
+  const last = lastWords(stderr);
+  return (last.includes('command failed') && firstError(stderr)) || last;
+}
 
 /** `text` with every value of the settings taken out. */
 export function withoutValues(text: string, settings: BackupSettings): string {

@@ -37,6 +37,16 @@ export const settingsReport = (lastGood: Date | null, wrong: string[]): BackupRe
   paragraphs: [...wrong, `No backup is made until that is fixed. ${newest(lastGood)}`],
 });
 
+export const stateReport = (reason: string): BackupReport => ({
+  subject: 'Your Sarati backups have stopped',
+  heading: "The backup can't use its disk",
+  paragraphs: [
+    `Sarati couldn't read or write the backup's own files: ${reason}`,
+    'No backup is made until that works again. Most often the disk is full.',
+    'This email comes every night until then.',
+  ],
+});
+
 export const smallReport = (night: { at: Date; bytes: number }, until: Date | null): BackupReport => ({
   subject: "Last night's Sarati backup is unusually small",
   heading: 'The newest backup is unusually small',

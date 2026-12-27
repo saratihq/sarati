@@ -1,5 +1,5 @@
 import type { StoredVersion } from './backup-storage';
-import { folderOf, forRoom, nightsIn, smallUntil, spent } from './nights';
+import { enoughOf, folderOf, nightsIn, smallUntil, spare, spent } from './nights';
 
 const OWN = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -85,8 +85,21 @@ describe('which nights count and which go', () => {
     expect(nights.map((n) => n.small)).toEqual([false, false]);
   });
 
+  it('frees room with as few nights as do, the youngest of them first, and with none when all are too few', () => {
+    const nights = spare(
+      nightsIn(
+        days(1, 7).flatMap((d) => night(d)),
+        at(7),
+      ),
+    );
+    expect(dates(nights)).toEqual([1, 2, 3, 4, 5]);
+    expect(dates(enoughOf(nights, 2_500)!)).toEqual([3, 2, 1]);
+    expect(dates(enoughOf(nights, 1_000)!)).toEqual([1]);
+    expect(enoughOf(nights, 5_001)).toBeNull();
+  });
+
   it('makes room with small nights first, then the oldest, never with the newest two of either size', () => {
     const versions = [...days(1, 5).flatMap((d) => night(d)), ...days(6, 9).flatMap((d) => night(d, 99))];
-    expect(dates(forRoom(nightsIn(versions, at(9))))).toEqual([6, 7, 1, 2, 3]);
+    expect(dates(spare(nightsIn(versions, at(9))))).toEqual([6, 7, 1, 2, 3]);
   });
 });

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { type Counts, countsOf, openDatabase, opensASecret } from './database';
 import type { NightChecked, NightKeys } from './night';
 import { NIGHT_FILES } from './nights';
-import { type Ended, lastWords, runProgram, startProgram } from './program';
+import { type Ended, firstError, runProgram, startProgram } from './program';
 import type { Restic } from './restic';
 
 const FOLDER = 'sarati-trial-';
@@ -22,6 +22,14 @@ export class NoRoom extends Error {
   constructor() {
     super('there is no room on this server to restore the copy beside Sarati');
     this.name = 'NoRoom';
+  }
+}
+
+/** The copy was read, and it is not what it should be; trying again would find the same. */
+export class BadCopy extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'BadCopy';
   }
 }
 
@@ -47,7 +55,7 @@ export async function tryNight(restic: Restic, limit: AbortSignal): Promise<Coun
         const counts = await countsOf(db);
         assertSame(counts, checked);
         if ((await opensASecret(db, keys.FERNET_KEY)) === false) {
-          throw new Error('the key in the copy opens none of the logins in it');
+          throw new BadCopy('the key in the copy opens none of the logins in it');
         }
         return counts;
       } finally {
@@ -62,7 +70,9 @@ export async function tryNight(restic: Restic, limit: AbortSignal): Promise<Coun
 function assertSame(found: Counts, checked: Counts): void {
   for (const what of ['accounts', 'workflows', 'versions'] as const) {
     if (found[what] !== checked[what]) {
-      throw new Error(`it holds ${found[what]} ${what}, but ${checked[what]} were counted when it was made`);
+      throw new BadCopy(
+        `it holds ${found[what]} ${what}, but ${checked[what]} were counted when it was made`,
+      );
     }
   }
 }
@@ -70,7 +80,7 @@ function assertSame(found: Counts, checked: Counts): void {
 const env = (): Record<string, string> => ({ PATH: process.env.PATH ?? '' });
 
 function assertWell(what: string, { code, stderr }: Ended): void {
-  if (code !== 0) throw new Error(`${what} failed: ${lastWords(stderr)}`);
+  if (code !== 0) throw new Error(firstError(stderr) ?? `${what} ended with ${code ?? 'a signal'}`);
 }
 
 /** Run `work` with a Postgres nobody else can reach, whose data goes to `dir`. */

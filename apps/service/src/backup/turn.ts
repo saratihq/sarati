@@ -9,29 +9,35 @@ import {
   failingReport,
   firstResultReport,
   settingsReport,
+  stateReport,
   trialReport,
 } from '../mail/templates/backup';
 import { parseRecipient } from '../mail/recipient';
 import { BackupStorage } from './backup-storage';
-import { type Counts, countsOf, openDatabase } from './database';
-import { sendDue } from './emails';
+import { type Counts, countsOf, openDatabase, schemaIsStill } from './database';
+import { sendDue, senderOf } from './emails';
 import { makeNight, type NightKeys } from './night';
 import { bytesOf, type Night, nightsIn } from './nights';
-import { Restic } from './restic';
+import { Restic, ResticFailed } from './restic';
 import { type BackupSettings, readSettings } from './settings';
 import {
   type BackupState,
+  beginTrial,
   countDownload,
   countTry,
+  countUnsettled,
   downloadIsFree,
   loadState,
+  newState,
   nextTry,
+  nightJustBegan,
   outOfTries,
   raise,
   saveState,
+  StateLost,
   trialDue,
 } from './state';
-import { NoRoom, removeLeftovers, tryNight } from './trial';
+import { BadCopy, NoRoom, removeLeftovers, tryNight } from './trial';
 
 const HOUR_S = 3_600;
 const TRY_LIMIT_MS = 2 * HOUR_S * 1_000;
@@ -56,8 +62,21 @@ async function within<T>(what: string, ms: number, work: (limit: AbortSignal) =>
 }
 
 /** Do whatever is due: tonight's copy, a trial restore, emails. Answers in how many seconds to look again, an hour at most. */
-export async function takeTurn(env: Env, log: Log): Promise<number> {
-  const now = new Date();
+export async function takeTurn(env: Env, log: Log, now = new Date()): Promise<number> {
+  try {
+    return await turnOf(env, log, now);
+  } catch (err) {
+    if (!(err instanceof StateLost)) throw err;
+    log(`${err.message}.`);
+    // Nothing can be noted down, so only the clock keeps this from being told every hour.
+    const email = parseRecipient(env.SARATI_BACKUP_EMAIL ?? '');
+    if (nightJustBegan(now))
+      await senderOf({ ...newState(), email }, env, log)(stateReport(`${err.message}.`), null);
+    return HOUR_S;
+  }
+}
+
+async function turnOf(env: Env, log: Log, now: Date): Promise<number> {
   await removeLeftovers();
   const state = await loadState();
   const settings = settingsOf(state, env, now);
@@ -104,13 +123,17 @@ async function tryTonight(
   try {
     const databaseUrl = env.DATABASE_URL ?? '';
     db = await openDatabase(databaseUrl);
+    if (!(await schemaIsStill(db))) throw new Error('Sarati is starting and goes first');
     if ((await countsOf(db)).accounts === 0) {
+      if (state.lastGood) throw new Error('the database holds no account any more');
       state.tries = before;
       return;
     }
-    const storage = new BackupStorage(settings.to, settings.keyId, settings.key);
-    const work = { state, settings, storage, db, databaseUrl, keys: keysOf(env, state), log };
-    const made = await within('the try', TRY_LIMIT_MS, (limit) => makeNight({ ...work, limit }, now));
+    const work = { state, settings, db, databaseUrl, keys: keysOf(env, state), log };
+    const made = await within('the try', TRY_LIMIT_MS, (limit) => {
+      const storage = new BackupStorage(settings.to, settings.keyId, settings.key, limit);
+      return makeNight({ ...work, storage, limit }, now);
+    });
     itWorked(state, made);
   } catch (err) {
     state.lastError = errorMessage(err);
@@ -143,7 +166,9 @@ export async function newestNight(
   settings: BackupSettings,
   install: string,
 ): Promise<{ night: Night | undefined; stored: number }> {
-  const versions = await new BackupStorage(settings.to, settings.keyId, settings.key).versions();
+  const versions = await within('listing the bucket', TRIAL_LIMIT_MS, (limit) =>
+    new BackupStorage(settings.to, settings.keyId, settings.key, limit).versions(),
+  );
   const night = nightsIn(versions, new Date()).find((n) => n.install === install && n.complete);
   return { night, stored: bytesOf(versions) };
 }
@@ -165,16 +190,26 @@ export async function restoreOnTrial(
 export const wholeCopy = ({ accounts, workflows, versions }: Counts): string =>
   `Restored into a database of its own, it holds everything that was counted when it was made (accounts: ${accounts}, workflows: ${workflows}, versions: ${versions}).`;
 
+/** Whether `err` says something about the copy itself, rather than about the storage or the server just now. */
+const settled = (err: unknown): boolean =>
+  err instanceof BadCopy || (err instanceof ResticFailed && err.wrongPassphrase);
+
+function tellOfTrial(state: BackupState, night: Date, err: unknown, now: Date): void {
+  state.trial.unsettled = 0;
+  raise(state, 'trial', trialReport(night, `${errorMessage(err)}.`), now);
+}
+
 async function tryNewest(state: BackupState, settings: BackupSettings, now: Date, log: Log): Promise<void> {
   const at = lastGoodOf(state)!;
-  state.trial.folder = state.lastGood!.folder;
+  beginTrial(state, state.lastGood!.folder);
   let found: string | null = null;
   let bytes = 0;
   try {
     const { night, stored } = await newestNight(settings, state.install);
-    if (!night) throw new Error('the bucket no longer lists it');
+    if (!night) throw new BadCopy('the bucket no longer lists it');
     bytes = night.bytes;
     if (!downloadIsFree(state, bytes, stored, now)) {
+      state.trial.unsettled = 0;
       log(`${night.folder} was not tried out: this month's free downloads are used up.`);
       return;
     }
@@ -183,12 +218,14 @@ async function tryNewest(state: BackupState, settings: BackupSettings, now: Date
     state.trial.wellAt = now.toISOString();
     delete state.problems.trial;
   } catch (err) {
+    if (err instanceof StateLost) throw err;
     log(`the trial restore of ${state.trial.folder} didn't work: ${errorMessage(err)}.`);
     if (!(err instanceof NoRoom)) {
-      raise(state, 'trial', trialReport(at, `${errorMessage(err)}.`), now);
+      if (settled(err) || countUnsettled(state)) tellOfTrial(state, at, err, now);
       return;
     }
   }
+  state.trial.unsettled = 0;
   if (state.firstResultTold) return;
   state.notices.push(firstResultReport(at, bytes, found));
   state.firstResultTold = true;
