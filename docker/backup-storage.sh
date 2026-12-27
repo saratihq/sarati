@@ -38,3 +38,16 @@ start_storage() {
   lock='<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>6</Days></DefaultRetention></Rule></ObjectLockConfiguration>'
   s3 PUT '?object-lock=' -H "Content-MD5: $(printf %s "$lock" | openssl md5 -binary | base64)" --data-binary "$lock"
 }
+
+# flip <night>: changes one byte in the largest file of a night; a second time makes it whole again
+flip() {
+  docker run --rm --volumes-from backup-storage --user 0 --entrypoint node "$image" -e '
+    const fs = require("node:fs");
+    const files = fs.readdirSync(process.argv[1], { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+    const paths = files.map((f) => f.parentPath + "/" + f.name).sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
+    const file = fs.openSync(paths[0], "r+");
+    const byte = Buffer.alloc(1);
+    fs.readSync(file, byte, 0, 1, 1000);
+    byte[0] ^= 1;
+    fs.writeSync(file, byte, 0, 1, 1000);' "/data/locked/$1/data"
+}

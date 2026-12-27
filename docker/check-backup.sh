@@ -424,18 +424,7 @@ echo "ok: with 1 GB of memory, $(sql "SELECT pg_size_pretty(pg_database_size('sa
 
 # ---------------------------------------------------------------- one byte changed
 
-flip() {
-  docker run --rm --volumes-from backup-storage --user 0 --entrypoint node "$image" -e '
-    const fs = require("node:fs");
-    const files = fs.readdirSync(process.argv[1], { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
-    const paths = files.map((f) => f.parentPath + "/" + f.name).sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
-    const file = fs.openSync(paths[0], "r+");
-    const byte = Buffer.alloc(1);
-    fs.readSync(file, byte, 0, 1, 1000);
-    byte[0] ^= 1;
-    fs.writeSync(file, byte, 0, 1, 1000);' "/data/locked/$large/data"
-}
-flip
+flip "$large"
 if docker exec backup-one sarati-check-backup > /tmp/checked.txt 2>&1; then fail 'a night with one byte changed opens'; fi
 echo "ok: a night with one byte changed does not open: $(tail -1 /tmp/checked.txt)"
 flip

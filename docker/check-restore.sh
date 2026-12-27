@@ -127,7 +127,21 @@ latest="-e SARATI_RESTORE=latest $yes"
 i=0
 until curl -fsS http://127.0.0.1:7070/health >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -le 30 ] || fail 'the storage does not come back'; sleep 1; done
 [ -z "$(on_volume restore-empty)" ] || fail "refusals leave something behind: $(on_volume restore-empty)"
-echo 'ok: nine reasons not to restore each end the start with one line, and the volume stays as it was'
+echo 'ok: eight reasons not to restore each end the start with one line, and the volume stays as it was'
+
+# A copy damaged in the bucket: found out while it is loaded, so the count of its downloads is left, and nothing else.
+flip "$night"
+docker volume create restore-damaged >/dev/null
+# shellcheck disable=SC2086
+sarati -d --name restore-damaged -v restore-damaged:/data $latest "$image" >/dev/null
+ended=$(timeout 120 docker wait restore-damaged) || fail 'it goes on with a damaged copy'
+[ "$ended" != 0 ] || fail 'a damaged copy ends well'
+docker logs restore-damaged 2>&1 | grep -q "^sarati restore: $night could not be brought back: restic could not read sarati\.dump" \
+  || { docker logs restore-damaged 2>&1 | grep '^sarati restore'; fail 'a damaged copy is not named as the reason'; }
+[ "$(on_volume restore-damaged) $(on_volume restore-damaged .restore)" = '.restore  downloads.json ' ] \
+  || fail "a damaged copy leaves $(on_volume restore-damaged)with $(on_volume restore-damaged .restore)"
+flip "$night"
+echo 'ok: a copy with one byte changed is not brought back, and the log says that it could not be read'
 
 # A migration that fails on the copy.
 echo 'SELECT 1 / 0;' > /tmp/999_broken.sql
@@ -224,4 +238,4 @@ until_up 'a restore whose move was cut off'
 docker start backup-storage >/dev/null
 echo 'ok: settings left behind stop no later start, even with the storage down, and a move that was cut off is finished'
 
-docker rm -f -v restore-old restore-new restore-refused restore-broken restore-net backup-storage >/dev/null
+docker rm -f -v restore-old restore-new restore-refused restore-damaged restore-broken restore-net backup-storage >/dev/null
