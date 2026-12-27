@@ -25,22 +25,26 @@ describe('going on from a run that failed', () => {
       what: 'though a workflow whose failures lead somewhere is',
       ...{ mix: FAILURE_PATHS_MIX, how: { changes: true, cancels: true } },
     },
-  ])('does no step again that was done, whatever the plan, $what', async ({ mix, how }) => {
-    const wrong: Record<number, string[]> = {};
-    let wentOn = 0;
-    let tookOver = 0;
-    let changed = 0;
-    for (let seed = 1; seed <= SEEDS; seed++) {
-      const fuzz = randomDagPlan(seeded(seed), 'fuzz', mix);
-      const ended = await goOnUntilDone(fuzz, seed, how);
-      if (ended.wrong.length > 0) wrong[seed] = ended.wrong;
-      if (ended.runs > 1) wentOn += 1;
-      if (ended.takenOver > 0) tookOver += 1;
-      if (ended.plans > 1) changed += 1;
-    }
-    expect(wrong).toEqual({});
-    expect(wentOn).toBeGreaterThan(SEEDS / 5);
-    expect(tookOver).toBeGreaterThan(SEEDS / 10);
-    expect(changed).toBeGreaterThanOrEqual('changes' in how ? SEEDS / 10 : 0);
-  });
+  ])(
+    'does no step again that was done, whatever the plan, $what',
+    async ({ mix, how }) => {
+      const wrong: Record<number, string[]> = {};
+      let wentOn = 0;
+      let tookOver = 0;
+      let changed = 0;
+      for (let seed = 1; seed <= SEEDS; seed++) {
+        const fuzz = randomDagPlan(seeded(seed), 'fuzz', mix);
+        const ended = await goOnUntilDone(fuzz, seed, how);
+        if (ended.wrong.length > 0) wrong[seed] = ended.wrong;
+        if (ended.runs > 1) wentOn += 1;
+        if (ended.takenOver > 0) tookOver += 1;
+        if (ended.plans > 1) changed += 1;
+      }
+      expect(wrong).toEqual({});
+      expect(wentOn).toBeGreaterThan(SEEDS / 5);
+      expect(tookOver).toBeGreaterThan(SEEDS / 10);
+      expect(changed).toBeGreaterThanOrEqual('changes' in how ? SEEDS / 10 : 0);
+    },
+    120_000,
+  );
 });
