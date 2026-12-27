@@ -284,7 +284,7 @@ describe("a workflow created after its page was left", () => {
 
     expect(await created).toEqual({ left: true });
     expect(store()).toMatchObject({ workflowId: "b", workflowName: "Copy", isLoading: false, step: "preview", stripReady: true, error: null });
-    expect(own.drop.mock.calls).toEqual(works ? [[docOf("Fresh")]] : []);
+    expect(own.savedAs.mock.calls).toEqual(works ? [["new", docOf("Fresh"), new Date().toISOString()]] : []);
     if (!works) expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Fresh"', "The service is unreachable. Your edits are kept as a draft."]]);
   });
 });

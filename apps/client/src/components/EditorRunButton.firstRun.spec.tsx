@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import EditorRunButton from "@/components/EditorRunButton";
-import { useWorkflow } from "@/store/useWorkflow";
+import { connectAppWithFeedback } from "@/lib/managedConnect";
+import { useStepSamples } from "@/store/useStepSamples";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -16,12 +18,15 @@ vi.mock("@/api/client", async (importOriginal) => ({
   runAsAccounts: vi.fn(),
 }));
 vi.mock("@/api/templates", async (importOriginal) => ({ ...(await importOriginal<typeof templatesApi>()), getTemplate: vi.fn() }));
+vi.mock("@/lib/managedConnect", async (importOriginal) => ({ ...(await importOriginal<object>()), connectAppWithFeedback: vi.fn() }));
 vi.mock("@/lib/workflow-validation", () => ({ useMissingRequired: () => [] }));
 
 const runWorkflowIr = vi.mocked(api.runWorkflowIr);
 const listRuns = vi.mocked(api.listRuns);
 const loadNodeTypeOptions = vi.mocked(api.loadNodeTypeOptions);
 const getTemplate = vi.mocked(templatesApi.getTemplate);
+const connectApp = vi.mocked(connectAppWithFeedback);
+const scope = () => sampleScopeOf(useWorkflow.getState());
 
 const START = { name: "Sara Khan", email: "sara@example.com" };
 const DOC = {
@@ -50,6 +55,11 @@ const fromTemplate = (over: object = {}, first_run: templatesApi.TemplateFirstRu
   useWorkflow.setState({ workflowJson: DOC, workflowId: null, templateSlug: `lead-${++nth}`, ranForReal: false, ...over });
 };
 const button = (name: string) => screen.getByRole("button", { name });
+// It waits until it is known which apps are connected.
+const runNow = async () => {
+  await waitFor(() => expect(button("Run now")).not.toHaveAttribute("aria-disabled", "true"));
+  await userEvent.click(button("Run now"));
+};
 const asked = () => screen.findByRole("dialog", { name: "Run once, for real" });
 const lines = () => within(screen.getByRole("dialog")).getAllByRole("listitem").map((li) => li.textContent);
 const setChannel = (channel: string) =>
@@ -57,6 +67,8 @@ const setChannel = (channel: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useStepSamples.getState().clear();
+  connectApp.mockResolvedValue("conn-new");
   runWorkflowIr.mockResolvedValue({ run_id: "r-1", outputs: {} } as api.RunIrResult);
   listRuns.mockResolvedValue({ runs: [] });
   vi.mocked(api.listNodeTypes).mockResolvedValue({
@@ -91,11 +103,13 @@ describe("the first real Run of a workflow from a template", () => {
     render(<EditorRunButton />);
     await userEvent.click(button("Run"));
     await asked();
-    await userEvent.click(button("Run now"));
+    await runNow();
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(runWorkflowIr.mock.calls[0]!.slice(0, 2)).toEqual([DOC, START]);
     await screen.findByText("Completed");
+    expect(screen.getByText("Started with the template's example.")).toBeInTheDocument();
+    expect(button("Run")).toHaveAttribute("title", "Starts with the template's example");
     await userEvent.click(button("Run"));
     await waitFor(() => expect(runWorkflowIr).toHaveBeenCalledTimes(2));
     expect(runWorkflowIr.mock.calls[1]![1]).toEqual(START);
@@ -135,14 +149,75 @@ describe("the first real Run of a workflow from a template", () => {
     expect(runWorkflowIr.mock.calls.map(([, start, opts]) => [start, opts?.dryRun])).toEqual([[START, true], [START, true]]);
   });
 
-  it("asks of a saved workflow only until one of its runs was real", async () => {
-    const ran = (dry_run: boolean) => ({ runs: [{ run_id: "r", dry_run } as api.ListedRun] });
-    fromTemplate({ workflowId: "wf-1" });
-    listRuns.mockResolvedValue(ran(true));
-    const { unmount } = render(<EditorRunButton />);
+  it("asks again after one that failed", async () => {
+    fromTemplate();
+    runWorkflowIr.mockRejectedValueOnce(new Error("“Add the lead” has no Google Sheets account to run as."));
+    render(<EditorRunButton />);
+    await userEvent.click(button("Run"));
+    await asked();
+    await runNow();
+    await screen.findByText("Failed");
+
     await userEvent.click(button("Run"));
     expect(await asked()).toBeInTheDocument();
-    unmount();
+    expect(runWorkflowIr).toHaveBeenCalledTimes(1);
+  });
+
+  it("connects the apps still missing one after the other, then runs", async () => {
+    const accounts = (...none: string[]) =>
+      vi.mocked(api.runAsAccounts).mockResolvedValue({
+        steps: [["row", "google-sheets"], ["post", "slack"]].map(
+          ([node_id, app]) => ({ node_id, app, state: none.includes(app!) ? "none" : "one", connection_id: null }) as unknown as api.StepAccount,
+        ),
+      });
+    fromTemplate();
+    accounts("google-sheets", "slack");
+    render(<EditorRunButton />);
+    await userEvent.click(button("Run"));
+    const dialog = await asked();
+    const blue = () => within(dialog).getAllByRole("button").at(-1)!;
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Google Sheets"));
+    expect(blue()).toHaveAttribute("data-variant", "ai");
+    expect(within(dialog).getByText("Google Sheets and Slack aren't connected yet.")).toBeInTheDocument();
+    expect(within(dialog).queryByText(FIRST.later!)).toBeNull();
+
+    accounts("slack");
+    await userEvent.click(blue());
+    expect(connectApp).toHaveBeenLastCalledWith("google-sheets", "Google Sheets");
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Slack"));
+    expect(within(dialog).getByText("Slack isn't connected yet.")).toBeInTheDocument();
+    accounts();
+    await userEvent.click(blue());
+    await waitFor(() => expect(blue()).toHaveTextContent("Run now"));
+    expect(within(dialog).getByText(FIRST.later!)).toBeInTheDocument();
+    await waitFor(() => expect(dialog).toHaveFocus());
+    expect(runWorkflowIr).not.toHaveBeenCalled();
+    await userEvent.click(blue());
+    expect(runWorkflowIr).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts with the sample you gave the trigger in place of the template's example, and says so", async () => {
+    fromTemplate();
+    act(() => useStepSamples.getState().setSample(scope(), "trigger", { email: "ana@example.com" }));
+    render(<EditorRunButton />);
+    await userEvent.click(button("Run"));
+    const dialog = await asked();
+    expect(within(dialog).getByText("Starts with the sample you gave the trigger.")).toBeInTheDocument();
+    expect(within(dialog).queryByText(FIRST.begins!.says)).toBeNull();
+    await runNow();
+    expect(runWorkflowIr.mock.calls[0]![1]).toEqual({ email: "ana@example.com" });
+  });
+
+  it("asks of a saved workflow only until one of its runs completed for real", async () => {
+    const ran = (dry_run: boolean, status = "completed") => ({ runs: [{ run_id: "r", dry_run, status } as api.ListedRun] });
+    fromTemplate({ workflowId: "wf-1" });
+    for (const runs of [ran(true), ran(false, "error")]) {
+      listRuns.mockResolvedValue(runs);
+      const { unmount } = render(<EditorRunButton />);
+      await userEvent.click(button("Run"));
+      expect(await asked()).toBeInTheDocument();
+      unmount();
+    }
 
     listRuns.mockResolvedValue(ran(false));
     render(<EditorRunButton />);
@@ -164,7 +239,12 @@ describe("the first real Run of a workflow from a template", () => {
     act(() => setChannel("C099"));
     await waitFor(() => expect(lines()[1]).toBe("Sends a message to #leads"));
     act(() => setChannel("{{row.channel}}"));
-    expect(lines()[1]).toBe("Sends a message to the channel you picked");
+    expect(lines()[1]).toBe("Sends a message to the channel an earlier step names");
+    act(() => {
+      useStepSamples.getState().setSample(scope(), "post", { ok: true });
+      useStepSamples.getState().pinStep("post");
+    });
+    expect(lines()[1]).toBe("“Tell the team” uses its pinned answer");
   });
 
   it("says that it also runs the steps you added", async () => {
@@ -180,13 +260,13 @@ describe("Run where no template says anything", () => {
   it.each([
     ["the template is gone from this release", () => getTemplate.mockRejectedValue(new api.ApiError("not found", 404))],
     ["the template has no such words", () => getTemplate.mockResolvedValue({ workflow: DOC, first_run: null } as unknown as templatesApi.TemplateDetail)],
-  ])("runs at once with nothing when %s", async (_, answer) => {
+  ])("runs at once with an empty event when %s", async (_, answer) => {
     fromTemplate();
     answer();
     render(<EditorRunButton />);
     await userEvent.click(button("Run"));
     await waitFor(() => expect(runWorkflowIr).toHaveBeenCalledTimes(1));
-    expect(runWorkflowIr.mock.calls[0]![1]).toBeUndefined();
+    expect(runWorkflowIr.mock.calls[0]![1]).toEqual({});
   });
 
   it("doesn't run what it couldn't look up, says so, and looks again", async () => {

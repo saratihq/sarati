@@ -153,7 +153,8 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `orchestr.runPlan.v2` run.
 - The slug of every template shipped (its directory's name under `apps/service/data/templates`) — in
   `workflows.template_slug` of each workflow saved from it since migration 093; renaming or reusing one changes what
-  the first real Run of those workflows says and starts with.
+  the first real Run of those workflows says and starts with, and so does a changed start event or step id under the
+  same slug: either needs a new one.
 - The `workflows.source` value `example` and the `example: true` mark in `domain_events.payload` — the
   first is how a person's example is found again, so renaming it makes everyone a second one; the
   second keeps examples out of our counts.

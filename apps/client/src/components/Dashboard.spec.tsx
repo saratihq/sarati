@@ -37,6 +37,8 @@ const page = (names: string[], total = names.length) => ({
   offset: 0,
   limit: 50,
 });
+/** So many workflows that they can be searched. */
+const enough = (...names: string[]) => page([...names, ...Array.from({ length: 7 - names.length }, (_, i) => `Filler ${i}`)]);
 const emptyState = () => screen.queryByRole("heading", { name: "Build your first workflow" });
 const failure = () => screen.queryByRole("alert");
 const retry = () => screen.getByRole("button", { name: "Retry" });
@@ -85,7 +87,7 @@ const draftNames = () => within(screen.getByRole("list", { name: "Drafts" })).ge
 const LEADS = "0f0f0f0f-0000-4000-8000-000000000001";
 
 it("shows only what runs as Active, a switched-off workflow under Off, and one never published under Not live yet", async () => {
-  const listed = page(["Runs", "Switched off", "Draft"]);
+  const listed = enough("Runs", "Switched off", "Draft");
   Object.assign(listed.workflows[1]!, { off_since: "2026-12-25T11:52:00.000Z" });
   Object.assign(listed.workflows[2]!, { active: false });
   listWorkflows.mockResolvedValue(listed);
@@ -99,6 +101,24 @@ it("shows only what runs as Active, a switched-off workflow under Off, and one n
   }
   await userEvent.click(screen.getByRole("button", { name: "All" }));
   await waitFor(() => expect(shown()).toHaveLength(3));
+});
+
+it("offers a search and filters from seven workflows on, and keeps them while they hide something", async () => {
+  const search = () => screen.queryByRole("textbox", { name: "Search workflows" });
+  listWorkflows.mockResolvedValue(page(["1", "2", "3", "4", "5", "6"]));
+  const { unmount } = render(<Dashboard />);
+  await screen.findByText("6");
+  expect([search(), screen.queryByRole("button", { name: "Active" })]).toEqual([null, null]);
+  unmount();
+
+  listWorkflows.mockResolvedValue(page(["1", "2", "3", "4", "5", "6", "7"]));
+  render(<Dashboard />);
+  await screen.findByText("7");
+  await userEvent.type(search()!, "3");
+  act(() => useWorkflow.setState((s) => ({ workflows: s.workflows.slice(0, 6), dashboardTotal: 6 })));
+  expect(search()).toHaveValue("3");
+  await userEvent.clear(search()!);
+  expect(search()).toBeNull();
 });
 
 describe("Dashboard of an empty workspace", () => {
@@ -211,7 +231,7 @@ describe("Dashboard's drafts", () => {
   });
 
   it("are found by name, and are neither active nor off", async () => {
-    listWorkflows.mockResolvedValue(page(["Order sync"]));
+    listWorkflows.mockResolvedValue(enough("Order sync"));
     keep(draftOf("Late payments", LEADS, 2));
     render(<Dashboard />);
     await screen.findByText("Order sync");
@@ -220,7 +240,8 @@ describe("Dashboard's drafts", () => {
     const search = screen.getByRole("textbox", { name: "Search workflows" });
 
     await userEvent.type(search, "PAYments");
-    expect([drafts(), none(), screen.queryByText("Order sync")]).toEqual([1, false, null]);
+    expect([drafts(), none()]).toEqual([1, false]);
+    await waitFor(() => expect(screen.queryByText("Order sync")).toBeNull());
     await userEvent.clear(search);
     await userEvent.type(search, "order");
     expect([drafts(), none()]).toEqual([0, false]);
@@ -232,6 +253,15 @@ describe("Dashboard's drafts", () => {
       await userEvent.click(screen.getByRole("button", { name: filter }));
       expect([filter, drafts()]).toEqual([filter, shown]);
     }
+  });
+
+  it("that two tabs left in different states each open what their own line says", async () => {
+    keep(draftOf("Leads", LEADS, 2));
+    saveDraft("u1", draftKeyOf("u1", null, "other-tab"), { ...draftOf("Leads", LEADS, 9), ir: { nodes: [], edges: [] } });
+    render(<Dashboard />);
+    await screen.findByText("or continue");
+    const links = within(screen.getByRole("list", { name: "Drafts" })).getAllByRole("link");
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([`/workflows/compose?draft=${LEADS}`, "/workflows/compose?copy=other-tab"]);
   });
 
   it("are deleted only once asked, with their chat, and hand the focus on", async () => {
@@ -506,8 +536,9 @@ describe("Searching the dashboard with more workflows than are loaded", () => {
     answers = [];
     listWorkflows.mockImplementation((params) => {
       const at = params?.offset ?? 0;
-      if (at === 0) return Promise.resolve(next(["Order sync"], 0, 3));
-      return new Promise((resolve) => answers.push(() => resolve(next([["Invoices"], ["Invoice totals"]][at - 1]!, at, 3))));
+      if (at === 0) return Promise.resolve(next(["Order sync"], 0, 9));
+      const rest = [["Invoices"], ["Invoice totals", "a", "b", "c", "d", "e", "f"]];
+      return new Promise((resolve) => answers.push(() => resolve(next(rest[at - 1]!, at, 9))));
     });
   });
 
@@ -517,7 +548,7 @@ describe("Searching the dashboard with more workflows than are loaded", () => {
     expect(listWorkflows).toHaveBeenCalledTimes(1);
     await userEvent.type(search(), "invoice t");
 
-    expect(screen.getByRole("status")).toHaveTextContent("Looking through all 3 workflows…");
+    expect(screen.getByRole("status")).toHaveTextContent("Looking through all 9 workflows…");
     expect(screen.queryByText(/No workflows match/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     await act(async () => answers[0]!());

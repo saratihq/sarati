@@ -499,16 +499,23 @@ There is nothing to do.
   [**New workflow**](/build/canvas/#edits-you-have-not-saved) opens an empty canvas at once and no longer asks about
   them. Drafts you have today show there too.
 - Each unsaved workflow has its own conversation with the composer. Until now they all shared one, so a new workflow
-  opened with the talk about the last. Deleting such a workflow deletes its conversation as well, and so does signing
-  out.
+  opened with the talk about the last. Saving the workflow keeps it, and deleting such a workflow deletes it too. So does
+  signing out, which names the drafts it deletes.
+- **A conversation about a workflow you never saved is deleted 30 days after its last message**, by the server and for
+  good, also where a browser still has the draft. One about a saved workflow stays.
+- A second new workflow with the same name gets a number: *Untitled workflow 2*.
+- Click anywhere on a workflow's card to open it; there is no **Open** button any more. The search and the filters appear
+  from seven workflows on, and find your drafts too.
 - The three number boxes at the top are gone, and so is what the empty dashboard said beside **New workflow**.
   **Open the example** is under **Help**.
 
-There is nothing to do. A conversation about an unsaved workflow stays with its draft. Where this browser has no draft
-of it, it no longer shows.
+There is nothing to do, unless you want to keep something said in an old conversation about a workflow that was never
+saved: copy it **before** you upgrade. The first start deletes those nobody wrote in for 30 days, and where this browser
+has no draft of it, a younger one no longer shows either.
 
-If you go back to v0.2.43, **New workflow** asks about your drafts again, and shows one of their conversations. None is
-lost: each is back with its draft once you upgrade again.
+If you go back to v0.2.44, **New workflow** asks about your drafts again. That release knows one conversation about
+unsaved workflows for all of them, and takes any one of those you have by then: **Start fresh** deletes that one, and
+**Save** moves it to the workflow you save. The others are back with their drafts once you upgrade again.
 
 #### Run starts with the event you gave the trigger
 

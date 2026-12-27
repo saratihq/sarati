@@ -36,6 +36,40 @@ beforeEach(() => {
   useWorkflow.setState({ workflowJson: { nodes: [], edges: [] }, workflowId: null });
 });
 
+describe("whether a workflow ran for real", () => {
+  const ran = () => useWorkflow.getState().ranForReal;
+  const scope = () => sampleScopeOf(useWorkflow.getState());
+  const saveAs = (workflow_id: string) => {
+    deployWorkflow.mockResolvedValueOnce(result({ workflow_id }));
+    return useWorkflow.getState().deploy();
+  };
+
+  it("is kept through its first save, whether the run completes before or after that", async () => {
+    useWorkflow.getState().startScratch();
+    useWorkflow.getState().noteRealRun(scope());
+    expect(ran()).toBe(true);
+    await saveAs("wf-before");
+    expect(ran()).toBe(true);
+
+    useWorkflow.getState().startScratch();
+    const started = scope();
+    await saveAs("wf-after");
+    expect(ran()).toBe(false);
+    useWorkflow.getState().noteRealRun(started);
+    expect(ran()).toBe(true);
+  });
+
+  it("is each draft's own, and still known when you come back to it", () => {
+    const LEADS = "0f0f0f0f-0000-4000-8000-000000000001";
+    useWorkflow.getState().startScratch({ name: "Leads", draftId: LEADS });
+    useWorkflow.getState().noteRealRun(scope());
+    useWorkflow.getState().startScratch({ name: "Leads 2", draftId: "0f0f0f0f-0000-4000-8000-000000000002" });
+    expect(ran()).toBe(false);
+    useWorkflow.getState().startScratch({ name: "Leads", draftId: LEADS });
+    expect(ran()).toBe(true);
+  });
+});
+
 describe("the samples seen in a workflow never saved", () => {
   const scope = () => sampleScopeOf(useWorkflow.getState());
 

@@ -90,6 +90,11 @@ editor picks it up where you left off; **clear conversation** deletes it. Reopen
 the canvas: it shows what you saved, plus any unsaved draft you choose to resume. A build still
 running when you come back merges only its own changes onto that canvas.
 
+**From v0.2.45 on**, each workflow you haven't saved yet has a conversation of its own, and saving the workflow keeps it.
+Deleting the draft from the dashboard deletes it, and so does signing out. One nobody wrote in for 30 days is
+deleted from the server; the draft itself stays in your browser. A conversation about a saved workflow stays until you
+clear it or delete the workflow.
+
 With your next message on the same branch, the composer is told which steps of its last draft are
 not on the canvas, and to leave them off unless you ask for them back. On a workflow that already
 exists, its save chip saves a new version — or says nothing was saved when the canvas has no changes.

@@ -510,6 +510,19 @@ describe("a new workflow and the drafts kept", () => {
     await waitFor(() => expect(ids()).toEqual(["trigger", "build_digest"]));
   });
 
+  it("goes on with a copy another tab left as a draft of its own, beside the newer one", async () => {
+    keepAs(MINE, { savedAt: "2026-12-01T09:00:00.000Z" });
+    localStorage.setItem(draftKeyOf("user-1", null, "other"), JSON.stringify({ ...unsaved, id: MINE, ir: docOf([trigger, step("older", "Older")]) }));
+    search = "copy=other";
+    window.history.replaceState(null, "", "/workflows/compose?copy=other");
+    const { unmount } = render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "older"]));
+    await waitFor(() => expect(inAddress()).toMatch(/^[0-9a-f-]{36}$/));
+    expect([inAddress() === MINE, window.location.search.includes("copy")]).toEqual([false, false]);
+    unmount();
+    expect(storedDrafts().map((d) => [d.id, d.savedAt])).toEqual([[MINE, "2026-12-01T09:00:00.000Z"], [inAddress(), unsaved.savedAt]]);
+  });
+
   it("opens another workflow when New workflow is pressed on one", async () => {
     const view = render(<ComposeNewWorkflowPage />);
     await waitFor(() => expect(inAddress()).not.toBeNull());
