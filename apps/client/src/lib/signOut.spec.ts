@@ -17,7 +17,7 @@ const order: string[] = [];
 beforeEach(() => {
   order.length = 0;
   writeLocalSession("a-sarati-session", new Date(Date.now() + 3_600_000).toISOString());
-  vi.mocked(api.createApiKey).mockResolvedValue({ id: "made", name: "Build agent", key: "ork_x", prefix: "ork_x", created_at: null });
+  vi.mocked(api.createApiKey).mockResolvedValue({ id: "made", name: "Assistant", key: "ork_x", prefix: "ork_x", created_at: null });
   vi.mocked(api.revokeApiKey).mockImplementation(async (id) => void order.push(`revoked ${id}`));
   vi.mocked(api.signOut).mockImplementation(async () => void order.push("signed out"));
 });
@@ -34,7 +34,7 @@ const drafts = () => loadDrafts("u1", "wf_1").length;
 
 describe("signOut", () => {
   it("revokes the key an attempt this tab holds made before the session ends", async () => {
-    await keepAttempt({ name: "Build agent", scopes: ["workflow:read"], idempotencyKey: "idem-held", user: null });
+    await keepAttempt({ name: "Assistant", scopes: ["workflow:read"], idempotencyKey: "idem-held", user: null });
     await signOut();
     expect(order).toEqual(["revoked made", "signed out"]);
   });

@@ -47,7 +47,7 @@ curl -X POST http://localhost:8080/api/api-keys/revoke-by-idempotency-key \
 ```
 
 It answers `{"status":"revoked"}`, or `{"status":"none"}` when that create made no key, or its key is
-already revoked. Then mint a new one. Settings and **Connect an agent** do this for you when a
+already revoked. Then mint a new one. Settings and **Connect your AI assistant** do this for you when a
 connection drops mid-create.
 
 ## Scopes

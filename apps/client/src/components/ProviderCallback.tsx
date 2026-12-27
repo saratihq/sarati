@@ -67,7 +67,7 @@ interface Failure {
   help?: { label: string; href: string };
   /** The invite refused this account, and the instance lets this provider sign up without one. */
   withoutInvite?: true;
-  /** What a "back" action reads, e.g. "Back to Connect an agent". */
+  /** What a "back" action reads, e.g. "Back to Connect your AI assistant". */
   backLabel?: string;
 }
 

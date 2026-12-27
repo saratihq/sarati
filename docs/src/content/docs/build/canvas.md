@@ -17,11 +17,8 @@ workflow, and the catalog has no other. **Undo** brings it back, and so does an 
 **+ Add step** opens the catalog. Picking a step drops it on the canvas and wires it to the step
 you had selected.
 
-To wire by hand, drag from one step's output port to another's input port.
-
-```
-Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire
-```
+To wire by hand, drag from one step's output port to another's input port. Drag a card to move its step.
+**Delete** removes the selected step or wire.
 
 A step with several wires into it runs once. It waits until every step before it has run or been
 skipped, and runs if at least one wire was taken. So a step wired straight from the trigger always runs,
@@ -128,8 +125,9 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 
 ### Where an error output can't lead
 
-Saving warns you about each of these or refuses it, and says what to change. With some of them a run ends
-once any error output of that workflow has handled a failure. The warning then says so.
+Saving warns you about each of these or refuses it, and says what to change. Publishing, restoring or promoting
+a version warns you again about most of them. With some a run ends once any error output of that workflow has handled a
+failure. The warning then says so.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
@@ -156,7 +154,7 @@ draft** or **Start fresh**. The draft stays when a save fails after you left, or
 ends. Each tab keeps its own. It goes once nothing is unsaved, or when the workflow is deleted.
 
 Edits you made on a branch, or starting from an older version, are offered only when you open that
-branch or that version again.
+branch or that version again. If the branch has been deleted since, they are offered on main.
 
 A draft is not a version, and no other browser or device sees it. If someone saved a newer version
 since, saving the draft asks before it merges the two.

@@ -146,6 +146,11 @@ export class ComposeCatalogService {
     };
   }
 
+  /** Whether one-click (managed) accounts work in `at`'s workspace — call before any transaction. */
+  async oneClickAt(at: AuthoringScope): Promise<boolean> {
+    return this.oneClickWorks(await this.scopeOf(at));
+  }
+
   /** No, too, with a stored key this instance can't decrypt: nothing runs on that one, and it never stops a save. */
   private async oneClickWorks(scope: PlatformKeyScope | null): Promise<boolean> {
     if (!scope) return false;

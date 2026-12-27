@@ -72,10 +72,13 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
-  that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
-  handles a failure and has an error output of its own. A run stops there again once an error output has handled
-  a failure. In v0.2.41, runs under way finish as they would here.
+- **To v0.2.41 or earlier**, change four drawings in your live workflows that can't start there: an error output
+  that leads to a step of the normal path, one that leads back to the loop its step is in, a step that handles a
+  failure and has an error output of its own, and an **AI Agent** on an error output that shares a tool with
+  another agent. A workflow that was *too large to run* there is so again. `sarati-failure-report` lists them all
+  on this version, under *Every run of these failed at its start before*. A run stops there again once an error
+  output has handled a failure. In v0.2.41, runs under way finish as they would here, but a workflow they call
+  there runs the old way.
 - **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
   error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
   there can also end in an error after you come back to this version.
@@ -86,14 +89,14 @@ the version you go back to.
   step sends the text `{{$vars.channel}}` itself.
 
 **To v0.2.41 or earlier**, events that [wait for room](/build/triggers/#events-that-wait-for-room) stay in the
-database and don't start there. Once you come back, those that came less than 24 hours ago start, and each older
-one is recorded as a failed run. To lose none, wait until this counts none, then go back:
+database and don't start there. Once you come back, those that came less than 24 hours ago start, unless you
+changed their trigger or connected its account again there, and each older one is recorded as a failed run. To lose none, wait until this counts none, then go back:
 
 ```bash
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT count(*) FROM trigger_waiting_events"
 ```
 
-**To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
+**To v0.2.41, v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
 v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
 version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there,
 a step it was running when you went back runs again there, and coming back to this version picks it up where it was.
@@ -475,6 +478,30 @@ own Google credentials nothing changes.
   still can't run there, and saving now tells you.
 - **Update event** still doesn't pass *Notify guests* on. That hasn't changed.
 
+#### Publishing tells you which steps can't run
+
+Until now only saving did, so a version could go live whose next run failed. Publishing, promoting and restoring now
+name each step the one-click account of that environment can't run, and each loop without a list to go through. The
+version still goes live.
+
+A warning about several steps begins with one that fails, and **Show all** opens the rest.
+
+#### The example opens unsaved
+
+**Open the example** made a workflow as soon as you pressed it. Now it only opens it: look around, run it, go back, and
+nothing is left behind. **Save** makes it a workflow, with the change to review. Examples you already have stay.
+
+#### "Connect an agent" is now "Connect your AI assistant"
+
+It's about the assistant you already use, such as Claude Code, not about the *AI Agent* step. The list in
+**Settings → Keys** is now called **Connected assistants**. Everything that is connected stays connected.
+
+#### Some fields have a clearer name
+
+Fields of Sarati's own steps were named after their key: Google Calendar's *Notify guests* read *Send Updates*, Slack's
+*Message* read *Text*, Linear's *Team* read *Team ID*. The form, the warnings and a failed run now all say the clearer
+name. Nothing in your workflows changes, and there is nothing to do.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure
@@ -487,6 +514,9 @@ Until now the run stopped after that. Now it [goes on](/build/canvas/#go-on-afte
 too: steps beside the failed one run, a loop takes its next item, and a wire back to the normal path is followed.
 A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
 end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+
+After a failure, a step that asks for a value of a step the failure skipped used to fail. Now it runs, with an
+empty value or with what stands after [`??`](/build/data/#when-there-is-no-value).
 
 1. **Be on v0.2.41.** From an earlier version, set `SARATI_VERSION=0.2.41` in `.env` and upgrade to it first. You can
    also upgrade straight to this version: do step 4 first, and steps 2 and 3 right after the upgrade.
@@ -503,9 +533,9 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
    change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
    the list names. It works the same in both versions.
 4. **Take off what must not begin to run.** Some live workflows failed at the start of every run until now, and may
-   begin to run: they were *too large to run*, or an error output led to a step of the normal path or left a step that
-   itself handles a failure. If you know of one and no longer want it, open **Promote** at its live version and choose
-   **Remove from production** now.
+   begin to run: they were *too large to run*, or have one of the four drawings that
+   [can't start in v0.2.41](#going-back). If you know of one and no longer want it, open **Promote** at its live
+   version and choose **Remove from production** now.
 5. **Upgrade, then run the command once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only
    this version also lists:
    - **Workflows that may begin to run,** the ones of step 4.
@@ -513,7 +543,10 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
      ignored, and now its target waits for it, through a long **Wait** too. To run the target without that, lead the
      wire to a copy of it.
 
-Runs under way finish the old way.
+   The command lists only what is live. So run it again after you publish, restore or promote a version saved before
+   the upgrade. Doing so also warns you where a step fails, waits or doesn't run because of an error output.
+
+Runs under way finish the old way. A workflow that such a run calls after the upgrade runs the new way.
 
 #### A one-click trigger that Composio paused says so
 
@@ -521,6 +554,10 @@ This is about one-click triggers. Composio pauses a trigger when its account exp
 showing both as working. Now the account reads as expired and the workflow as not listening, within fifteen minutes.
 If you see that right after the upgrade, the trigger was paused before it: connect the account again and assign it
 under **Integrations → Environments** ([more](/build/triggers/)).
+
+In an organization that uses a Composio key of its own, Sarati notices neither a paused trigger nor an expired
+account yet, and **Test** can't check a one-click account there. Disconnecting one there doesn't delete it at
+Composio, so delete it in your Composio account too. A later version mends all of this.
 
 #### An event an app sends to a full workspace waits
 
@@ -1164,7 +1201,7 @@ change with the new image.
 
 An agent that supports MCP authorization now needs only your instance's address. It opens a Sarati
 page in your browser, where you choose what it may do and approve it:
-[Sign in from the agent](/agents/mcp/#sign-in-from-the-agent).
+[Sign in from the agent](/agents/mcp/#sign-in-from-the-assistant).
 
 - **It turns on by itself** where [`PUBLIC_BASE_URL`](/operate/configuration/), which follows
   `SARATI_URL` unless you set it, is `https`, or plain `http` on the machine itself, as on a default

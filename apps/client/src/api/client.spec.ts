@@ -116,7 +116,7 @@ describe("absoluteApiUrl", () => {
 
 describe("apiOrigin", () => {
   it.each([
-    ["a same-origin build", "", "https://try.sarati.io", "https://try.sarati.io"],
+    ["a same-origin build", "", "https://app.sarati.io", "https://app.sarati.io"],
     ["an API on its own origin", "https://api.example.com", "https://app.example.com", "https://api.example.com"],
     ["an API under a path on this origin", "/sarati", "http://192.168.1.20:8080", "http://192.168.1.20:8080/sarati"],
     ["the dev fallback", "http://localhost:8001", "http://localhost:3100", "http://localhost:8001"],

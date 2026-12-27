@@ -481,7 +481,7 @@ describe("ReverifyDialog: begun outside Settings", () => {
     const begin = vi.mocked(providerFlow.beginProviderFlow);
     begin.mockReturnValue(new Promise(() => undefined));
     signsInWith(false, ["github", "google"], ["github", "google"]);
-    const back = { to: "/?connect-agent-back=1", label: "Back to Connect an agent" };
+    const back = { to: "/?connect-agent-back=1", label: "Back to Connect your AI assistant" };
     const user = userEvent.setup();
     render(<ReverifyDialog open why="A new key needs you to confirm it's you." returnTo="/?connect-agent=1" back={back} onConfirmed={vi.fn()} onCancel={vi.fn()} />);
     const dialog = screen.getByRole("dialog");

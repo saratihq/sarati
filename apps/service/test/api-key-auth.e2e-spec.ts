@@ -8,6 +8,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { configureApp } from '../src/bootstrap';
+import { DEFAULT_CLIENT_ORIGIN } from '../src/config/env.config';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -76,6 +77,19 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
     expect(issued.key).toMatch(/^ork_/);
     const row = await db.query(`SELECT scopes, org_id FROM api_keys WHERE prefix = $1`, [issued.prefix]);
     expect(row.rows[0]).toEqual({ scopes: ['workflow:read'], org_id: keysOrg });
+  });
+
+  it('lets the browser client send every header it creates a key with, where the client has an address of its own', async () => {
+    const sent = ['authorization', 'content-type', 'idempotency-key', 'x-org-id'];
+    const res = await request(app.getHttpServer())
+      .options('/api/api-keys')
+      .set('Origin', DEFAULT_CLIENT_ORIGIN)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', sent.join(','))
+      .expect(204);
+    expect(res.headers['access-control-allow-origin']).toBe(DEFAULT_CLIENT_ORIGIN);
+    const allowed = String(res.headers['access-control-allow-headers']).toLowerCase().split(',');
+    expect(allowed).toEqual(expect.arrayContaining(sent));
   });
 
   it('a valid ork_ key resolves to its owner + updates last_used_at', async () => {

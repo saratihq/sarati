@@ -181,8 +181,8 @@ describe('compose slice (e2e, mock auth)', () => {
         ops: [{ op: 'add_node', node: { id: 'x', node_type: 'slack.summon_dragon' } }],
       })
       .expect(422);
-    expect(res.body.detail).toMatch(/unknown action type "slack\.summon_dragon"/);
-    expect(res.body.detail).toMatch(/search_catalog/);
+    expect(res.body.detail).toMatch(/unknown type "slack\.summon_dragon"/);
+    expect(res.body.detail).toMatch(/search the catalog and copy the exact "type" value/);
   });
 
   it('POST /api/compose/apply-ops rejects an empty batch and a malformed ir', async () => {
