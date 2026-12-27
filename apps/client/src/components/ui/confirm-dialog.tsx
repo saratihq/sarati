@@ -32,7 +32,7 @@ interface ConfirmDialogProps {
   children?: ReactNode;
   /** Names what it shows at length, like a diff: the dialog widens, and `children` scroll between its heading and buttons as a region of that name the keyboard reaches. */
   wide?: string;
-  /** Its contents change while it is open: it grows upwards once it can be confirmed, so its buttons stay where they are. */
+  /** Its contents change while it is open: it grows upwards once it can be confirmed, as far as the window has room, so its buttons stay where they are. */
   growsUp?: boolean;
   /** Where focus goes on close, when the control that opened it is gone. Defaults to the element focused at open, else the section it is in. */
   returnFocusTo?: () => HTMLElement | null | undefined;
@@ -136,7 +136,7 @@ function ConfirmDialogBody({
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (growsUp && !confirmBlocked && dialog) dialog.style.translate = `0 calc((${dialog.offsetHeight}px - 100%) / 2)`;
+    if (growsUp && !confirmBlocked && dialog) dialog.style.translate = `0 max((${dialog.offsetHeight}px - 100%) / 2, min(0px, 1rem - 50dvh + 50%))`;
   }, [growsUp, confirmBlocked]);
 
   const confirm = () => {

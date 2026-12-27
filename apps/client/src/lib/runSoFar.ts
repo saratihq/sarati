@@ -9,7 +9,7 @@ export function isActive(status: string): boolean {
 export interface RunSoFar {
   /** Each step that finished, once by name, with how often; none a test run replayed. */
   done: string[];
-  /** Steps that failed without ending the run. */
+  /** Steps that failed, whether the run goes on from them or only lets its other branches finish. */
   failed: string[];
   /** Whether a step was replayed from its pinned output. */
   replayed: boolean;
@@ -37,7 +37,7 @@ export function runSoFar({ steps, calls = [] }: Pick<RunDetail, "steps" | "calls
   const finished = steps.filter((s) => !s.withheld && (s.status === "completed" || s.status === "success"));
   return {
     done: named(finished.filter((s) => !s.pinned)),
-    failed: named(steps.filter((s) => s.status === "error" && s.continued)),
+    failed: named(steps.filter((s) => s.status === "error")),
     replayed: finished.some((s) => s.pinned),
     underWay: named(steps.filter((s) => s.status === "running" && !s.waiting && !callers.has(s.step_key))),
     closing: named(steps.filter((s) => s.waiting && s.waiting.kind !== "timer")),

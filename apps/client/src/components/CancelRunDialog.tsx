@@ -16,7 +16,7 @@ const quoted = (names: string[]): string => firstFew(names.map((name) => `“${n
 const staysDone = (names: string[]): string => `What ${names.length > 1 ? "they have" : "it has"} already done stays done.`;
 
 function nothingDone({ failed, replayed }: RunSoFar): string {
-  if (failed.length > 0) return `Failed, and the run went on: ${quoted(failed)}.`;
+  if (failed.length > 0) return `Failed: ${quoted(failed)}.`;
   return replayed ? "It has only replayed pinned data so far." : "No step has finished yet.";
 }
 
@@ -117,7 +117,7 @@ export default function CancelRunDialog({
     <ConfirmDialog
       open
       title="Cancel this run?"
-      message="It stops at its next step, and can't be carried on from there."
+      message="It stops at its next step."
       destructive
       confirmLabel={busy ? "Cancelling…" : "Cancel run"}
       cancelLabel="Keep it running"

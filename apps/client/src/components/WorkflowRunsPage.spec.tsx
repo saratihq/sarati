@@ -323,7 +323,12 @@ describe("WorkflowRunsPage", () => {
       [
         "that its only step so far failed",
         { steps: [{ step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: true }] },
-        "Failed, and the run went on: “Tell Slack”.",
+        "Failed: “Tell Slack”.",
+      ],
+      [
+        "the same of one the run doesn't go on from, while another branch still waits",
+        { status: "waiting", steps: [{ step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: false }, steps[1]!] },
+        "Failed: “Tell Slack”.Stops waiting for a decision: “Ask Maya”.",
       ],
       [
         "that a test run has only replayed",
@@ -337,7 +342,7 @@ describe("WorkflowRunsPage", () => {
       ],
     ])("says %s", async (_, detail, says) => {
       const { dialog } = await asked(detail);
-      expect(dialog).toHaveTextContent(`and can't be carried on from there.${says}Keep it runningCancel run`, { normalizeWhitespace: true });
+      expect(dialog).toHaveTextContent(`It stops at its next step.${says}Keep it runningCancel run`, { normalizeWhitespace: true });
     });
 
     describe("while the question stands open", () => {

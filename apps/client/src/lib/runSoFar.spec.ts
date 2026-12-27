@@ -34,9 +34,9 @@ describe("what a run has done so far", () => {
     expect(runSoFar({ steps })).toMatchObject({ done: [], underWay: [], closing: ["Ask Maya", "Ask Tom"], calling: [] });
   });
 
-  it("counts no step a test run replayed as done, and tells one that failed without ending the run from one that ended it", () => {
-    const steps = [step("Get guests", "completed", { pinned: true }), step("Tell Slack", "error", { continued: true }), step("Add row", "error")];
-    expect(runSoFar({ steps })).toMatchObject({ done: [], failed: ["Tell Slack"], replayed: true });
+  it("counts no step a test run replayed as done, nor one that failed, whether or not the run goes on from it", () => {
+    const steps = [step("Get guests", "completed", { pinned: true }), step("Tell Slack", "error", { continued: true }), step("Add row", "error", { continued: false })];
+    expect(runSoFar({ steps })).toMatchObject({ done: [], failed: ["Tell Slack", "Add row"], replayed: true });
     expect(runSoFar({ steps: [step("Get guests", "completed", { pinned: false })] })).toMatchObject({ done: ["Get guests"], failed: [], replayed: false });
   });
 

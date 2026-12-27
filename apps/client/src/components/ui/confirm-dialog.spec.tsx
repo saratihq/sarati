@@ -112,6 +112,18 @@ function FieldOfItsOwn({ close }: { close: () => void }) {
   );
 }
 
+describe("ConfirmDialog: growing upwards, for its buttons to stay where they are", () => {
+  it("does so from its height once it can be confirmed, and only as far as the window has room", () => {
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
+    onTestFinished(() => height.mockRestore());
+    const asks = (confirmDisabled: boolean) => <ConfirmDialog open growsUp confirmDisabled={confirmDisabled} message="Sure?" onConfirm={vi.fn()} onCancel={vi.fn()} />;
+    const { rerender } = render(asks(true));
+    expect(screen.getByRole("dialog").style.translate || "none").toBe("none");
+    rerender(asks(false));
+    expect(screen.getByRole("dialog").style.translate).toMatch(/300px.*50dvh/);
+  });
+});
+
 describe("ConfirmDialog, under StrictMode as in development: opened by keyboard, focus lands where it does in production", () => {
   it("on its typed-name field, which takes what is typed, and goes back to what opened it on Escape", async () => {
     const user = userEvent.setup();
