@@ -80,6 +80,11 @@ describe('which nights count and which go', () => {
     expect(nights.map((n) => n.small)).toEqual([false, false, false]);
   });
 
+  it('measures a night against its own install’s alone', () => {
+    const nights = nightsIn([...night(1, 1_000_000, 3, OTHER), ...night(2)], at(2));
+    expect(nights.map((n) => n.small)).toEqual([false, false]);
+  });
+
   it('makes room with small nights first, then the oldest, never with the newest two of either size', () => {
     const versions = [...days(1, 5).flatMap((d) => night(d)), ...days(6, 9).flatMap((d) => night(d, 99))];
     expect(dates(forRoom(nightsIn(versions, at(9))))).toEqual([6, 7, 1, 2, 3]);
