@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
 
 import { cutText } from '../common/whole-json';
 
@@ -9,7 +10,7 @@ const MAX_REASON = 300;
 
 const running = new Set<number>();
 
-/** How a program ended: its exit code, null after a signal, and what it wrote to stderr, without the middle of much. */
+/** How a program ended: its exit code, null after a signal, and what it wrote to stderr, without the middle of much; before that, what came in on descriptor 3. */
 export interface Ended {
   code: number | null;
   stderr: string;
@@ -42,11 +43,19 @@ export function startProgram(
   env: Record<string, string>,
   limit?: AbortSignal,
 ): Program {
-  const child = spawn(command, args, { env, detached: true });
+  const child = spawn(command, args, {
+    env,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+  });
   const { pid } = child;
   let stderr = '';
+  let aside = '';
   child.stderr.on('data', (chunk: Buffer) => {
     stderr = withoutMiddle(stderr + chunk.toString('utf8'));
+  });
+  (child.stdio[3] as Readable).on('data', (chunk: Buffer) => {
+    aside = withoutMiddle(aside + chunk.toString('utf8'));
   });
   // A program that ends without reading its input closes the pipe under it; its exit code says why.
   child.stdin.on('error', () => undefined);
@@ -66,7 +75,7 @@ export function startProgram(
     child.once('exit', () => {
       if (pid !== undefined) signalGroup(pid, 'SIGKILL');
     });
-    child.once('close', (code) => resolve({ code, stderr }));
+    child.once('close', (code) => resolve({ code, stderr: aside + stderr }));
   }).finally(() => {
     clearTimeout(kill);
     limit?.removeEventListener('abort', stop);

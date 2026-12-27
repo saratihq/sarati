@@ -5,6 +5,8 @@ import type { BackupSettings } from './settings';
 
 const WRONG_PASSPHRASE = 12;
 const MAX_REASON = 300;
+// restic can end before it has read the last words of the command it saves, so they come past it, on descriptor 3.
+const PAST_RESTIC = ['sh', '-c', 'exec "$@" 2>&3', 'sh'];
 
 /** restic ended badly; the message holds none of the settings' values. */
 export class ResticFailed extends Error {
@@ -36,7 +38,7 @@ export class Restic {
 
   /** Save what `command` prints as the file `name`; one that ends badly leaves no snapshot. It gets an empty environment but for PATH. */
   async saveOutputOf(name: string, command: string[]): Promise<void> {
-    const clean = ['env', '-i', `PATH=${process.env.PATH ?? ''}`, ...command];
+    const clean = [...PAST_RESTIC, 'env', '-i', `PATH=${process.env.PATH ?? ''}`, ...command];
     await this.run(`save ${name}`, [
       'backup',
       '--stdin-from-command',
