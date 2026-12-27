@@ -2375,8 +2375,14 @@ export interface RunStepInfo {
   /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
+  /** Whether a test run replayed its pinned output instead of carrying it out. */
+  pinned?: boolean;
   /** Whether the run went on after its error. */
   continued?: boolean;
+  /** Whether a cancel stopped it, so it didn't fail though its status is `error`. */
+  cancelled?: boolean;
+  /** Whether a restart cut it off and the run, started over, ended without it; `continued` too, though it didn't fail. */
+  cut_off?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */
@@ -2492,6 +2498,11 @@ export async function getRun(runId: string, opts?: { stepOutputs: boolean }): Pr
 
 export async function getStepOutput(runId: string, stepKey: string): Promise<StepOutput> {
   return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
+}
+
+/** Cancels a run, so no further step starts; the answer is how it ended, which for one that had ended already is not `cancelled`. */
+export async function cancelRun(runId: string): Promise<{ status: RunStatus }> {
+  return request(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
 }
 
 /** Waits parked on a wait-for-event step (approvals inbox), oldest first. */

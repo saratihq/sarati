@@ -166,13 +166,20 @@ step boom  : error — http.send_request failed: HTTP 500
   the model again only when that can help: the vendor was too busy, had a fault of its own or didn't
   answer. A wrong key or an unknown model fails the step at once.
 - **Per step** — set *On failure* to *Continue*, or give the step an
-  [error output](/build/canvas/#when-a-step-fails), so one failure does not end the run.
+  [error output](/build/canvas/#when-a-step-fails), so one failure does not end the run. In **Runs**, that step reads
+  *Failed, and the run went on.* in grey. Only a step that ended the run is red.
 - **Per run** — fire the trigger again. Send an `Idempotency-Key` header if a duplicate would
   matter.
 
 [Not every step has the first two](/build/canvas/#when-a-step-fails).
 
 ## Cancelling
+
+**From v0.2.45 on**, press **Cancel** on a running or waiting run in the workflow's **Runs**, or **Cancel run** once it
+is open. A question says first what the run has already done, because that stays done. Anyone who may edit workflows in
+the workspace can cancel any run of them, a run that waits for an approval too. Someone who can only view can't.
+
+Over the API:
 
 ```bash
 curl -X POST http://localhost:8080/api/runs/<run-id>/cancel
@@ -181,20 +188,22 @@ curl -X POST http://localhost:8080/api/runs/<run-id>/cancel
 Idempotent — cancelling an already-finished run is not an error, and answers with the status it
 finished in.
 
-The run is listed as **Cancelled** at once and stops at its next step. A step already making its
+The run is listed as **Cancelled** at once, and no further step starts. A step already making its
 call finishes, because a request that has gone out can't be taken back, and that includes the HTTP
-client retrying that one request. The step's own retry setting makes no further attempt, a step waiting
+client retrying that one request. An AI Agent stops before its next tool, and what its tools have done so far stays done. The step's own retry setting makes no further attempt, a step waiting
 for its next one ends within about ten seconds, and nothing after it starts. A caller still waiting on
 the run's answer gets `409` with the code `run_cancelled`.
 
-Every wait or delay the run is parked on ends and says *Cancelled before it finished*, and a
-decision someone sent that the run had not yet taken is dropped. One the run had already taken
-stands, and its wait records who made it. On a durable run
+In **Runs**, each step the cancel stopped says *Cancelled*. Over the API it has the status `error`,
+with `cancelled: true` and the error *Cancelled before it finished*.
+
+Every wait or delay the run is parked on ends, and a decision someone sent that the run had not yet
+taken is dropped. One the run had already taken stands, and its wait records who made it. On a durable run
 (the default) that can take up to about ten seconds, so a delay with less than that left simply runs
 out. A run v0.2.24 or earlier started is slower to stop: there a delay of a minute or less runs out
 first.
 On a run that isn't durable (`DBOS_ENABLED=false`, or a dry run) it ends at once. A workflow the run
-is calling is cancelled with it and stops at its next step.
+is calling is cancelled with it, and no further step of it starts.
 
 If the engine can't be told of a durable run's cancel, the cancel answers `500` and changes nothing,
 so it is safe to try again.

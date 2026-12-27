@@ -81,8 +81,9 @@ While a workflow is off:
 - **Nothing starts it.** Its schedule and its app triggers start no runs, and what comes in isn't run. A webhook
   and a chat answer `404` with *This workflow is switched off.* A **Call workflow** step, your AI assistant and the API are
   told the same.
-- **Runs under way finish,** and so do the calls they had already made to other workflows. Events that
-  [wait for room](/build/triggers/#events-that-wait-for-room) are thrown away.
+- **Runs under way finish,** and so do the calls they had already made to other workflows. To stop one,
+  [cancel it](/run/runs/#cancelling). Events that [wait for room](/build/triggers/#events-that-wait-for-room) are thrown
+  away.
 - **You can still work on it.** Running it by hand, dry runs, testing a branch, saving and publishing go on as before.
   Publishing leaves it off: *Published v5, still off.*
 

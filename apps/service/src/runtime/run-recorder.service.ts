@@ -35,10 +35,11 @@ const MAX_STORED_JSON_CHARS = 16_000;
 /** How much of an oversized value's JSON is kept as a readable head. */
 const TRUNCATED_HEAD_CHARS = 2_000;
 /** What a step reads as when a cancel interrupted it, in place of the engine's own wording. */
-const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
+export const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
 // What a step reads as when a stop for a limit interrupted it.
 const STOPPED_STEP_ERROR = 'Stopped before it finished — the run reached a limit.';
-const CUT_OFF_STEP_ERROR =
+/** What a step reads as when a restart cut it off and the run, started over, had no use for it. */
+export const CUT_OFF_STEP_ERROR =
   'Cut off when the service restarted. The run then started over and ended without this step.';
 // A run a limit ended: final, so nothing it does afterwards rewrites it.
 const LIMIT_ENDED = `(status = 'error' AND starts_with(COALESCE(error, ''), '${RUN_LIMIT_PREFIX}'))`;

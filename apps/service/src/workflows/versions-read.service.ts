@@ -33,16 +33,19 @@ export class VersionsReadService {
     private readonly branches: BranchService,
   ) {}
 
-  async getBranchByName(workflowId: string, name: string): Promise<WorkflowBranchEntity | null> {
-    return this.dataSource.manager.findOne(WorkflowBranchEntity, { where: { workflowId, name } });
+  /** The branch of that name; one the workflow doesn't have RAISES, as any other answer would be about other branches. */
+  private async branchNamed(workflowId: string, name: string): Promise<WorkflowBranchEntity> {
+    const branch = await this.dataSource.manager.findOne(WorkflowBranchEntity, {
+      where: { workflowId, name },
+    });
+    if (!branch) throw new DomainError(`Branch not found: ${name}`, 404);
+    return branch;
   }
 
   async listVersions(workflowId: string, branchName: string | null): Promise<Record<string, unknown>> {
     const em = this.dataSource.manager;
     const wf = await this.workflowsRead.getWorkflowEntity(workflowId);
-
-    let targetBranch: WorkflowBranchEntity | null = null;
-    if (branchName) targetBranch = await this.getBranchByName(workflowId, branchName);
+    const targetBranch = branchName ? await this.branchNamed(workflowId, branchName) : null;
 
     let versions = await em.find(WorkflowVersionEntity, {
       where: targetBranch ? { workflowId, branchId: targetBranch.id } : { workflowId },
@@ -143,8 +146,7 @@ export class VersionsReadService {
 
   /** A branch's current head version; an unresolvable branch name RAISES, as a numbered ref does. */
   async findBranchHead(workflowId: string, branchName: string): Promise<WorkflowVersionEntity | null> {
-    const branch = await this.getBranchByName(workflowId, branchName);
-    if (!branch) throw new DomainError(`Branch not found: ${branchName}`, 404);
+    const branch = await this.branchNamed(workflowId, branchName);
     if (!branch.headVersionId) return null;
     return this.findVersionById(workflowId, branch.headVersionId);
   }
@@ -167,8 +169,7 @@ export class VersionsReadService {
     branchName: string | null,
   ): Promise<WorkflowVersionEntity | null> {
     if (branchName) {
-      const branch = await this.getBranchByName(workflowId, branchName);
-      if (!branch) throw new DomainError(`Branch not found: ${branchName}`, 404);
+      const branch = await this.branchNamed(workflowId, branchName);
       return this.dataSource.manager.findOne(WorkflowVersionEntity, {
         where: { workflowId, versionNumber, branchId: branch.id },
       });

@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDashed,
+  CircleSlash,
+  CircleX,
   CornerDownRight,
   CornerUpLeft,
   User,
@@ -18,9 +20,11 @@ import * as api from "@/api/client";
 import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
 import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
+import { isActive } from "@/lib/runSoFar";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
-import { useWorkspace } from "@/store/useOrgs";
+import { mayEditWorkflows, useOrgs, useWorkspace } from "@/store/useOrgs";
+import CancelRunDialog from "./CancelRunDialog";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
@@ -31,6 +35,8 @@ import { useWorkflowContext } from "./WorkflowDetail";
 import WorkflowFailureEmails from "./WorkflowFailureEmails";
 
 const LIST_POLL_MS = 3000;
+/** How often an ended run is asked for again while a step of it still closes: a cancelled one's wait takes up to ten seconds. */
+const CLOSING_POLLS = 20;
 
 // Status presentation — one source for the dot, label, and text color.
 const STATUS_META: Record<api.RunStatus, { label: string; color: string }> = {
@@ -51,10 +57,6 @@ function statusMeta(status: string, dry = false) {
   if (status === "completed") return { label: "Dry run", color: "var(--orchestr-ink-muted)" };
   if (status === "error") return { label: "Dry run failed", color: meta.color };
   return meta;
-}
-
-function isActive(status: string): boolean {
-  return status === "running" || status === "waiting";
 }
 
 function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
@@ -80,7 +82,11 @@ function stepDuration(step: RunStepInfo): string | null {
 
 function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
   const [open, setOpen] = useState(false);
+  const cancelled = step.cancelled === true;
   const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
+  const wentOn = failed && step.continued === true;
+  // Only a step that ended its run is red.
+  const quiet = cancelled || wentOn ? "var(--orchestr-ink-muted)" : null;
   const withheld = step.withheld ?? null;
   const succeeded = !withheld && (step.status === "completed" || step.status === "success");
   const duration = stepDuration(step);
@@ -93,6 +99,10 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
         <CircleDashed size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
       ) : succeeded ? (
         <Check size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-success)" }} />
+      ) : cancelled ? (
+        <CircleSlash size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
+      ) : wentOn ? (
+        <CircleX size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
       ) : failed ? (
         <X size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-danger)" }} />
       ) : (
@@ -108,7 +118,7 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           <span
             className="text-[13px] truncate"
             title={name}
-            style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+            style={{ color: quiet ?? (failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)") }}
           >
             {name}
           </span>
@@ -147,9 +157,14 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
             {step.decided_at ? ` · ${timeAgo(step.decided_at)}` : ""}
           </p>
         )}
+        {wentOn && !step.cut_off && (
+          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-muted)" }}>
+            Failed, and the run went on.
+          </p>
+        )}
         {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
-            {step.error}
+          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: quiet ?? "var(--orchestr-danger)" }}>
+            {cancelled ? "Cancelled" : step.error}
           </p>
         )}
         {withheld && (
@@ -269,7 +284,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
           </p>
         )}
         {/* The run error usually copies the failing step's — only render it when it adds something. */}
-        {detail.error && !detail.steps.some((s) => s.error === detail.error) && (
+        {detail.error && !detail.steps.some((s) => s.error === detail.error && !s.continued) && (
           <div
             className="mt-2 py-2 px-3 rounded-lg text-[12px] break-words"
             style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
@@ -337,6 +352,7 @@ function RunRow({
   startedBy,
   isOpen,
   onToggle,
+  onCancel,
   detail,
   error,
 }: {
@@ -345,18 +361,20 @@ function RunRow({
   startedBy: string | null;
   isOpen: boolean;
   onToggle: () => void;
+  /** Asks whether to cancel it; left out where it can't be cancelled here. */
+  onCancel?: () => void;
   detail: RunDetail | null;
   error: string | null;
 }) {
   return (
-    <li id={`run-${run.id}`} style={{ borderColor: "var(--orchestr-line)" }}>
+    <li id={`run-${run.id}`} className="relative" style={{ borderColor: "var(--orchestr-line)" }}>
       <button
         onClick={onToggle}
         className={`w-full flex flex-wrap gap-x-2.5 gap-y-1.5 md:grid ${COLUMNS} md:gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors`}
         aria-expanded={isOpen}
       >
         <StatusDot status={run.status} dry={run.dry_run === true} />
-        <span className="order-2 basis-full min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 md:contents">
+        <span className={`order-2 basis-full min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 md:contents ${onCancel && !isOpen ? "pr-18" : ""}`}>
           <span className="min-w-0 max-md:flex max-md:items-baseline max-md:gap-1.5">
             {run.source && (
               <span
@@ -421,6 +439,25 @@ function RunRow({
           <ChevronRight size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
         )}
       </button>
+      {onCancel && !isOpen && (
+        <Button
+          variant="secondary"
+          size="xs"
+          // The ::before makes the 24 px button a 44 px target on a phone.
+          className="absolute right-3.5 bottom-2 md:right-12 md:bottom-auto md:top-1/2 md:-translate-y-1/2 max-md:before:absolute max-md:before:inset-x-0 max-md:before:-top-3.5 max-md:before:-bottom-2 max-md:before:content-['']"
+          aria-label={`Cancel the run started ${timeAgo(run.started_at)}`}
+          onClick={onCancel}
+        >
+          Cancel
+        </Button>
+      )}
+      {onCancel && isOpen && (
+        <div className="flex flex-wrap items-center gap-2 px-3.5 pt-1.5 pb-3">
+          <Button variant="secondary" size="sm" onClick={onCancel}>
+            Cancel run
+          </Button>
+        </div>
+      )}
       {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} />}
     </li>
   );
@@ -456,6 +493,9 @@ export default function WorkflowRunsPage() {
   const [count, setCount] = useState(PAGE);
   const [more, setMore] = useState<"loading" | "failed" | null>(null);
   const workspace = useWorkspace();
+  const mayEdit = useOrgs(mayEditWorkflows);
+  const [cancelling, setCancelling] = useState<ListedRun | null>(null);
+  const [asked, setAsked] = useState(0);
 
   // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
@@ -533,13 +573,14 @@ export default function WorkflowRunsPage() {
     if (!expanded) return;
     let cancelled = false;
     let next: ReturnType<typeof setTimeout> | undefined;
+    let closing = CLOSING_POLLS;
     const fetchDetail = async () => {
       try {
         const d = await api.getRun(expanded, { stepOutputs: false });
         if (cancelled) return;
         setDetail(d);
         setDetailError(null);
-        if (!isActive(d.status)) return;
+        if (!isActive(d.status) && (!d.steps.some((s) => isActive(s.status)) || closing-- === 0)) return;
       } catch (e) {
         if (cancelled) return;
         setDetail((prev) => {
@@ -554,12 +595,18 @@ export default function WorkflowRunsPage() {
       cancelled = true;
       clearTimeout(next);
     };
-  }, [expanded]);
+  }, [expanded, asked]);
 
   const toggle = (id: string) => {
     setDetail(null);
     setDetailError(null);
     setExpanded((cur) => (cur === id ? null : id));
+  };
+
+  const cancelled = () => {
+    setCancelling(null);
+    setAsked(asked + 1);
+    void load(count);
   };
 
   const rowOf = (run: ListedRun) => ({
@@ -568,6 +615,8 @@ export default function WorkflowRunsPage() {
     startedBy: whoStarted(run, userId),
     isOpen: expanded === run.id,
     onToggle: () => toggle(run.id),
+    // A called run ends only with the run that called it.
+    onCancel: mayEdit && isActive(run.status) && run.source !== "sub_workflow" ? () => setCancelling(run) : undefined,
     detail,
     error: detailError,
   });
@@ -681,6 +730,15 @@ export default function WorkflowRunsPage() {
             </RetryRegion>
           )}
         </RetryRegion>
+      )}
+
+      {cancelling && (
+        <CancelRunDialog
+          run={cancelling}
+          lineOfRun={() => document.getElementById(`run-${cancelling.id}`)?.querySelector("button")}
+          onClose={() => setCancelling(null)}
+          onCancelled={cancelled}
+        />
       )}
     </div>
   );

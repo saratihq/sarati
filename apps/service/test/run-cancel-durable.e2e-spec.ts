@@ -251,6 +251,42 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
     }).toEqual({ answer: 409, approval: 'Cancelled before it finished', handlerEndedBeforeTheCancel: true });
   }, 60_000);
 
+  it('a branch that failed for good leaves the run waiting on another, its step an error the run did not go on from, until a cancel ends it', async () => {
+    const answer = http()
+      .post('/api/runs/from-ir')
+      .send({
+        run_id: 'failed-beside-a-wait',
+        workflow_ir: doc(
+          [
+            node('hook', 'orchestr:webhook', {}),
+            node('refused', 'http.send_request', { method: 'POST', url: `${base}/flaky`, body: {} }),
+            node('after', 'http.send_request', { method: 'POST', url: `${base}/after-refused`, body: {} }),
+            node('approve', 'orchestr:wait_for_event', { topic: 'approval' }),
+          ],
+          [edge('hook', 'refused'), edge('refused', 'after'), edge('hook', 'approve')],
+        ),
+      })
+      .then((res) => res);
+    await untilHit('/flaky');
+    await pause(1_000);
+
+    const live = await until('failed-beside-a-wait', 'waiting');
+    expect(stepsOf(live).get('refused')).toMatchObject({
+      status: 'error',
+      continued: false,
+      cancelled: false,
+    });
+    expect(stepsOf(live).get('approve')).toMatchObject({ waiting: { kind: 'event' } });
+    expect(stepsOf(live).has('after')).toBe(false);
+
+    await cancel('failed-beside-a-wait').expect(200);
+    expect((await answer).body.code).toBe('run_cancelled');
+    expect(hitsOn('/after-refused')).toBe(0);
+    const ended = stepsOf(await until('failed-beside-a-wait', 'cancelled'));
+    expect(ended.get('refused')).toMatchObject({ status: 'error', cancelled: false });
+    expect(ended.get('approve')).toMatchObject({ status: 'error', cancelled: true });
+  }, 60_000);
+
   it('a run cancelled mid-step finishes that step, then starts no other', async () => {
     const answer = request(app.getHttpServer())
       .post('/api/runs')
