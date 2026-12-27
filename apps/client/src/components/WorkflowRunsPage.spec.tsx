@@ -54,7 +54,7 @@ describe("WorkflowRunsPage", () => {
     vi.useRealTimers();
     getRun.mockReset();
     getStepOutput.mockReset();
-    getRunAgainOffer.mockReset();
+    getRunAgainOffer.mockReset().mockRejectedValue(new Error("offline"));
     useAuth.setState({ user: null });
   });
 
@@ -277,6 +277,19 @@ describe("WorkflowRunsPage", () => {
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { expanded: false }));
       expect(cancels().map((button) => button.textContent)).toEqual(["Cancel run"]);
+    });
+
+    it("makes way for Run again once the opened run has ended, though the list still says it runs", async () => {
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      const goes_on = { changed: [], added: [], gone: [], asked_again: [] };
+      const nothing = { at_work: [], done: [], failed: [], unsure: [], called: [], agents: [] };
+      getRunAgainOffer.mockResolvedValue({ ...nothing, refusal: null, from: null, versions: [{ ...version, goes_on }] });
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "a", status: "running" })] });
+      getRun.mockResolvedValue({ ...run({ run_id: "a", status: "error" }), steps: [] });
+      render(<WorkflowRunsPage />);
+      await userEvent.click(await screen.findByRole("button", { expanded: false }));
+      expect(await screen.findByRole("button", { name: "Run again" })).toBeInTheDocument();
+      expect(cancels()).toEqual([]);
     });
 
     it("says first what is done and what no longer waits, and leaves the run alone when told to", async () => {
@@ -1051,6 +1064,20 @@ describe("WorkflowRunsPage", () => {
       expect(screen.queryByText(/^Couldn't check/)).not.toBeInTheDocument();
     });
 
+    it("that is still at work when it is checked again is asked about until it has ended", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      getRunAgainOffer.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(refused("at_work")).mockResolvedValue(refused("called"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
+      await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
+      expect(await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.')).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.queryByText(/is still working/)).not.toBeInTheDocument();
+      expect(screen.getByText("Another workflow called this run: run that one again.")).toBeInTheDocument();
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(3);
+    });
+
     it("whose button was pressed as another was opened leaves that one its own", async () => {
       const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
       const offer = { ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] };
@@ -1091,6 +1118,9 @@ describe("WorkflowRunsPage", () => {
       await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
       expect(await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.')).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(3_500));
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/^"Ask the warehouse" is still working/)).toBeInTheDocument();
       await later();
       const ended = answerOf("a", "cancelled");
       await waitFor(() => expect(asked).toHaveLength(2));

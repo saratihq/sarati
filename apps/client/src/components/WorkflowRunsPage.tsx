@@ -39,6 +39,8 @@ const LIST_POLL_MS = 3000;
 /** How often an ended run is asked for again while a step of it still closes: a cancelled one's wait takes up to ten seconds. */
 const CLOSING_POLLS = 20;
 
+const offerOf = (id: string): Promise<AgainOffer | "unknown"> => api.getRunAgainOffer(id).catch(() => "unknown" as const);
+
 // Status presentation — one source for the dot, label, and text color.
 const STATUS_META: Record<api.RunStatus, { label: string; color: string }> = {
   completed: { label: "Completed", color: "var(--orchestr-success)" },
@@ -638,39 +640,39 @@ export default function WorkflowRunsPage() {
 
   const mayRunAgain =
     detail !== null && (detail.status === "error" || detail.status === "cancelled") && !detail.dry_run && !detail.run_again;
-  const askAgain = useCallback(async (id: string) => {
-    try {
-      setAgain({ of: id, offer: await api.getRunAgainOffer(id) });
-    } catch {
-      setAgain({ of: id, offer: "unknown" });
-    }
-  }, []);
+  const askAgain = useCallback(async (id: string) => setAgain({ of: id, offer: await offerOf(id) }), []);
   useEffect(() => {
     setAgain(null);
     if (!expanded || !mayRunAgain) return;
-    let cancelled = false;
-    let next: ReturnType<typeof setTimeout> | undefined;
-    const ask = async (atWork: boolean) => {
-      try {
-        const offer = await api.getRunAgainOffer(expanded);
-        if (cancelled) return;
-        setAgain({ of: expanded, offer });
-        const ended = atWork && offer.refusal !== "at_work";
-        atWork = offer.refusal === "at_work";
-        // The run itself is asked for again only so often, so the step's end may not have been read.
-        if (ended) setAsked((n) => n + 1);
-      } catch {
-        // While it asks every few seconds, the run reads as it did before.
-        if (!atWork && !cancelled) setAgain({ of: expanded, offer: "unknown" });
-      }
-      if (atWork && !cancelled) next = setTimeout(() => void ask(true), LIST_POLL_MS);
-    };
-    void ask(false);
+    let closed = false;
+    void offerOf(expanded).then((offer) => {
+      if (!closed) setAgain({ of: expanded, offer });
+    });
     return () => {
-      cancelled = true;
-      clearTimeout(next);
+      closed = true;
     };
   }, [expanded, mayRunAgain]);
+
+  // Whoever asked last: a step still at work is asked about until it has ended.
+  const atWork = again?.of === expanded && again.offer !== "unknown" && again.offer.refusal === "at_work";
+  useEffect(() => {
+    if (!expanded || !atWork) return;
+    let closed = false;
+    const ask = async () => {
+      const offer = await offerOf(expanded);
+      if (closed) return;
+      // While it asks every few seconds, the run reads as it did before.
+      if (offer !== "unknown") setAgain({ of: expanded, offer });
+      if (offer === "unknown" || offer.refusal === "at_work") next = setTimeout(() => void ask(), LIST_POLL_MS);
+      // The run itself is asked for again only so often, so the step's end may not have been read.
+      else setAsked((n) => n + 1);
+    };
+    let next = setTimeout(() => void ask(), LIST_POLL_MS);
+    return () => {
+      closed = true;
+      clearTimeout(next);
+    };
+  }, [expanded, atWork]);
 
   const openRun = (runId: string): boolean => {
     if (!runs || !runNamed(runs, runId)) return false;
@@ -690,6 +692,9 @@ export default function WorkflowRunsPage() {
     void load(count);
   };
 
+  /** The list and the opened run are read on timers of their own; the buttons of an open row go by the run. */
+  const statusOf = (run: ListedRun) => (expanded === run.id && detail ? detail.status : run.status);
+
   const rowOf = (run: ListedRun) => ({
     run,
     handle: handleOf(run, userId),
@@ -697,7 +702,7 @@ export default function WorkflowRunsPage() {
     isOpen: expanded === run.id,
     onToggle: () => toggle(run.id),
     // A called run ends only with the run that called it.
-    onCancel: mayEdit && isActive(run.status) && run.source !== "sub_workflow" ? () => setCancelling(run) : undefined,
+    onCancel: mayEdit && isActive(statusOf(run)) && run.source !== "sub_workflow" ? () => setCancelling(run) : undefined,
     detail,
     error: detailError,
     again: expanded === run.id && again?.of === run.id ? again.offer : null,
