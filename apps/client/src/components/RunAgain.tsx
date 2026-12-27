@@ -1,59 +1,82 @@
 "use client";
 
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState, type CSSProperties, type RefObject } from "react";
 import Link from "next/link";
 import { CornerDownRight, CornerUpLeft } from "lucide-react";
 import * as api from "@/api/client";
 import type { AgainOffer, AgainVersion, RunDetail, RunLink } from "@/api/client";
 import { timeAgo } from "@/lib/format";
-import { type AgainNote, goesOnWith, goingOnWords, isAnythingDone, startingOverWords, versionLabel } from "@/lib/runAgain";
+import { type AgainNote, type AgainWords, goesOnWith, goingOnWords, isAnythingDone, startingOverWords, versionLabel } from "@/lib/runAgain";
 import { Button } from "./ui/button";
 import { ChipGroup } from "./ui/chip-group";
 import { ConfirmDialog } from "./ui/confirm-dialog";
 
-/** How many finished steps are named before "and 26 more". */
+/** How many steps are named before "and 26 more". */
 const NAMED = 5;
 
-function DoneNames({ names }: { names: string[] }) {
+function Names({ names }: { names: string[] }) {
   const [all, setAll] = useState(false);
-  if (names.length === 0) return null;
   const left = all ? 0 : names.length - NAMED;
-  const shown = left > 1 ? names.slice(0, NAMED) : names;
   return (
-    <p className="text-[13px] m-0 mt-1 leading-relaxed break-words max-h-[40vh] overflow-y-auto" style={{ color: "var(--orchestr-ink)" }}>
-      {shown.join(", ")}
+    <>
+      {(left > 1 ? names.slice(0, NAMED) : names).join(", ")}
       {left > 1 && (
         <>
           {" "}
           <button
             type="button"
             className="p-0 bg-transparent border-none cursor-pointer underline underline-offset-2"
-            style={{ color: "var(--orchestr-ink)", font: "inherit" }}
+            style={{ color: "inherit", font: "inherit" }}
             onClick={() => setAll(true)}
           >
             {`and ${left} more`}
           </button>
         </>
       )}
-    </p>
+    </>
   );
 }
 
-function Notes({ notes }: { notes: AgainNote[] }) {
-  if (notes.length === 0) return null;
+function NoteLines({ notes, names: namesLook }: { notes: AgainNote[]; names: CSSProperties }) {
+  return notes.map(({ text, names }) => (
+    <span key={text} className="block break-words">
+      {text}
+      {names.length > 0 && (
+        <span style={namesLook}>
+          {" "}
+          <Names names={names} />
+        </span>
+      )}
+    </span>
+  ));
+}
+
+// Spans, for they stand in the dialog's description: whoever hears it hears what happens twice before the button.
+function Words({ words: { message, intro, done, notes, twice } }: { words: AgainWords }) {
   return (
-    <div
-      className="mt-3 rounded-lg px-3 py-2 text-[12px] leading-relaxed space-y-1.5 max-h-[40vh] overflow-y-auto"
-      style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
-      data-testid="run-again-notes"
-    >
-      {notes.map(({ text, names }) => (
-        <p key={text} className="m-0 break-words">
-          {text}
-          {names.length > 0 && <span className="font-semibold">{` ${names.join(", ")}`}</span>}
-        </p>
-      ))}
-    </div>
+    <>
+      {message}
+      {intro && <span className="block mt-2">{intro}</span>}
+      {done.length > 0 && (
+        <span className="block mt-1 max-h-[40vh] overflow-y-auto" style={{ color: "var(--orchestr-ink)" }}>
+          <Names names={done} />
+        </span>
+      )}
+      {notes.length > 0 && (
+        <span className="block mt-2 space-y-1" data-testid="run-again-notes">
+          <NoteLines notes={notes} names={{ color: "var(--orchestr-ink)" }} />
+        </span>
+      )}
+      {twice.length > 0 && (
+        <span
+          className="block mt-3 rounded-lg px-3 py-2 text-[12px] space-y-1.5 max-h-[40vh] overflow-y-auto"
+          style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
+          data-testid="run-again-twice"
+        >
+          <NoteLines notes={twice} names={{ fontWeight: 600 }} />
+        </span>
+      )}
+    </>
   );
 }
 
@@ -120,7 +143,7 @@ function RunAgainDialog({
       key={startsOver ? "over" : "on"}
       open
       title={words.title}
-      message={words.message}
+      message={<Words words={words} />}
       confirmLabel={startsOver ? "Run all again" : "Run again"}
       cancelLabel={back ? "Back" : "Cancel"}
       landOnCancel={startsOver}
@@ -149,13 +172,6 @@ function RunAgainDialog({
         setStartsOver(false);
       }}
     >
-      {words.intro && (
-        <p className="text-[13px] m-0 mt-2 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
-          {words.intro}
-        </p>
-      )}
-      <DoneNames names={words.done} />
-      <Notes notes={words.notes} />
       {isChoice && <VersionChoice versions={versions} value={version} onChange={setVersion} />}
     </ConfirmDialog>
   );

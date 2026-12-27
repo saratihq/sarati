@@ -791,7 +791,12 @@ export class RunsService implements OnApplicationShutdown {
           takenOver: opts.takenOver,
         });
       };
-      const durable = await this.startDurable(scoped, recorded ? null : admission, start, startDataFrom(opts));
+      const durable = await this.startDurable(
+        scoped,
+        recorded ? null : admission,
+        start,
+        startDataFrom(opts),
+      );
       return { runId, outcome: (forHandle) => this.settle(durable.result(forHandle), scoped, runId) };
     }
     const running = this.inProcess.get(scoped);
@@ -1716,7 +1721,8 @@ export class RunsService implements OnApplicationShutdown {
     const earlier = rows.find((row) => row.id === againOf);
     const later = rows.find((row) => row.id !== againOf);
     return {
-      again_of: againOf === null ? null : earlier ? link(earlier) : { run_id: null, status: null, started_at: null },
+      again_of:
+        againOf === null ? null : earlier ? link(earlier) : { run_id: null, status: null, started_at: null },
       run_again: later ? link(later) : null,
     };
   }
@@ -1724,7 +1730,9 @@ export class RunsService implements OnApplicationShutdown {
   /** The run `runRef` names, for one who may act on it; null when there is none, or it isn't theirs to touch. */
   async actionable(runRef: string, access: RunAccess): Promise<RuntimeRunEntity | null> {
     if (!this.dataSource) return null;
-    const { row } = await this.resolveActionableRun(this.dataSource.manager, runRef, access, { without: 'outputs' });
+    const { row } = await this.resolveActionableRun(this.dataSource.manager, runRef, access, {
+      without: 'outputs',
+    });
     return row;
   }
 
@@ -1809,9 +1817,12 @@ export class RunsService implements OnApplicationShutdown {
       started_by_kind: string | null;
       started_by_id: string | null;
       started_by_name: string | null;
+      person_email: string | null;
+      person_name: string | null;
     }> = await this.dataSource.query(
       `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
               r.started_by_kind, r.started_by_id, r.started_by_name,
+              ${shownEmailSql('p')} AS person_email, p.name AS person_name,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
               r.workflow_version_id, v.version_number,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
@@ -1819,6 +1830,7 @@ export class RunsService implements OnApplicationShutdown {
          LEFT JOIN workflows w ON w.id = r.workflow_id
          LEFT JOIN workflow_versions v ON v.id = r.workflow_version_id
          LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN users p ON r.started_by_kind = 'person' AND p.id = r.started_by_id
         WHERE ${where}
         ORDER BY r.started_at DESC
         LIMIT $${params.length}`,
@@ -1849,7 +1861,10 @@ export class RunsService implements OnApplicationShutdown {
       finished_at: r.finished_at?.toISOString() ?? null,
       duration_ms: durationMs(r.started_at, r.finished_at),
       triggered_by: { id: r.triggered_by, email: r.triggered_by_email, name: r.triggered_by_name },
-      started_by: r.started_by_kind ? { kind: r.started_by_kind, name: r.started_by_name } : null,
+      started_by:
+        r.started_by_kind === 'person'
+          ? { kind: 'person', id: r.started_by_id, email: r.person_email, name: r.person_name }
+          : r.started_by_kind && { kind: r.started_by_kind, name: r.started_by_name },
     }));
   }
 

@@ -97,7 +97,7 @@ export const VISIBLE_RUN_SQL = `(r.user_id = $1 OR w.org_id = $2) AND ${runReach
 const STARTED_BY_A_PERSON: readonly RunSource[] = ['manual', 'api', 'mcp', 'review_test'];
 
 /** Beside {@link VISIBLE_RUN_SQL}: only the runs the caller started, not those a trigger of theirs did. */
-export const STARTED_BY_CALLER_SQL = `r.user_id = $1 AND r.source IN (${STARTED_BY_A_PERSON.map((s) => `'${s}'`).join(', ')})`;
+export const STARTED_BY_CALLER_SQL = `(CASE WHEN r.started_by_kind = 'person' THEN r.started_by_id = $1 ELSE r.user_id = $1 AND r.source IN (${STARTED_BY_A_PERSON.map((s) => `'${s}'`).join(', ')}) END)`;
 
 /** The first five parameters of a query filtered by {@link VISIBLE_RUN_SQL}. */
 export function visibleRunParams(access: RunAccess): unknown[] {

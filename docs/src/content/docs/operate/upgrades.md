@@ -75,6 +75,8 @@ the version you go back to.
 - **To v0.2.43 or earlier**, take the [Reply steps](#a-reply-step-answers-while-the-run-goes-on) out of your live
   workflows. No run of one starts there. Let runs under way finish first, or cancel them.
   [This lists both](#a-reply-step-answers-while-the-run-goes-on).
+- **To v0.2.43 or earlier**, also let the runs started with [**Run again**](#a-failed-run-can-be-run-again) finish, or
+  cancel them. They stand still there.
 - **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
   handles a failure and has an error output of its own. A run stops there again once an error output has handled
@@ -447,6 +449,19 @@ already answered: let it finish first, or cancel it. This lists the live workflo
 
 ```bash
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, u.name) AS workflow, coalesce(u.environment, 'Default') AS environment, u.used_by FROM (SELECT p.workflow_id, NULL AS name, p.environment, 'live version' AS used_by, coalesce(v.workflow_ir, v.workflow_json)::text AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id UNION ALL SELECT workflow_id, plan_id, environment, status || ' run of ' || to_char(started_at, 'YYYY-MM-DD HH24:MI'), plan::text FROM runtime_runs WHERE status IN ('running', 'waiting')) u LEFT JOIN workflows w ON w.id = u.workflow_id WHERE u.doc ~ '\"orchestr:respond\"|\"kind\": *\"reply\"' ORDER BY 1, 2, 3"
+```
+
+#### A failed run can be run again
+
+**Runs** has a new button on a failed run, [**Run again**](/run/runs/#running-a-failed-run-again). There is nothing to
+do. For a run that failed before the upgrade, it warns that each failed step may have worked, since that wasn't
+recorded yet.
+
+**Before you go back to v0.2.43 or earlier, let the runs started with it finish, or cancel them.** They stand still
+there: an approval can still be given, but the run takes it only once you come back. This lists those under way:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, r.plan_id) AS workflow, coalesce(r.environment, 'Default') AS environment, r.status, r.started_at FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id WHERE r.again_of IS NOT NULL AND r.status IN ('running', 'waiting') ORDER BY 1, 2"
 ```
 
 ### v0.2.43

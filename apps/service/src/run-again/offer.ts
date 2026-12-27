@@ -7,13 +7,14 @@ import type { DagNode, DagPlan } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import type { InTheWay } from './going-on';
 
-/** Why a run can't be run again; `not_failed`, `again`, `called`, `test` and `no_right` go without saying. */
+/** Why a run can't be run again; `not_failed`, `again`, `test` and `no_right` go without saying. `no_promote`: they may edit, and only a version that isn't live is left. */
 export type AgainRefusal =
   | 'not_failed'
   | 'again'
   | 'called'
   | 'test'
   | 'no_right'
+  | 'no_promote'
   | 'no_workflow'
   | 'personal'
   | 'environment_deleted'

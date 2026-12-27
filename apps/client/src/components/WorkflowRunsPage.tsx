@@ -459,7 +459,7 @@ function RunRow({
         )}
       </button>
       {offer && <RunAgainButton runId={run.id} offer={offer} onStarted={onAgain} onStale={onStale} />}
-      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again && whyNotAgain(again)} onOpenRun={onOpenRun} />}
+      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} notAgain={again && whyNotAgain(again, run)} onOpenRun={onOpenRun} />}
     </li>
   );
 }

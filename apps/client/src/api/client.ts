@@ -2419,6 +2419,7 @@ export interface AgainOffer {
     | "called"
     | "test"
     | "no_right"
+    | "no_promote"
     | "no_workflow"
     | "personal"
     | "environment_deleted"

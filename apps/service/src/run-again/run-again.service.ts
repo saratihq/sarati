@@ -91,14 +91,27 @@ const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
   test: { message: "A test can't be run again from here: start it anew.", status: 409 },
   no_right: { message: 'Running a run again takes the right to edit its workflow.', status: 403 },
   no_workflow: { message: 'The workflow of this run was deleted.', status: 409 },
-  personal: {
-    message: 'This run uses the accounts of the person who started it, so only they can run it again.',
+  no_promote: {
+    message: 'Running this again takes the right to promote to its environment.',
     status: 403,
   },
-  environment_deleted: { message: 'Its environment was deleted.', status: 409 },
-  no_data: { message: "This run can't be run again: its data wasn't stored.", status: 409 },
+  personal: {
+    message: 'Only the person who started this run can run it again: it uses their own accounts.',
+    status: 403,
+  },
+  environment_deleted: {
+    message:
+      "This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.",
+    status: 409,
+  },
+  no_data: {
+    message:
+      "This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.",
+    status: 409,
+  },
   cannot_tell: {
-    message: "This run can't be run again: what it did can't be told for certain.",
+    message:
+      "This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.",
     status: 409,
   },
 };
@@ -232,9 +245,8 @@ export class RunAgainService {
 
   // What needs no reading of its record.
   private async assertMay(row: RuntimeRunEntity, principal: Principal): Promise<WorkflowEntity> {
-    if (row.parentRunId) throw new NotAgain('called');
-    if (row.dryRun || row.reviewId) throw new NotAgain('test');
     if (row.status !== 'error' && row.status !== 'cancelled') throw new NotAgain('not_failed');
+    if (row.dryRun || row.reviewId) throw new NotAgain('test');
     if (row.status === 'cancelled') {
       const failed = await this.dataSource.manager.find(RuntimeRunStepEntity, {
         select: { nodeId: true, status: true, continued: true, error: true },
@@ -249,6 +261,7 @@ export class RunAgainService {
       if (failedNodeIdOf(steps) === null) throw new NotAgain('not_failed');
     }
     const wf = await this.editable(row.workflowId, principal);
+    if (row.parentRunId) throw new NotAgain('called');
     if (row.environment === null && row.userId !== principal.user.id) throw new NotAgain('personal');
     return wf;
   }
@@ -316,7 +329,7 @@ export class RunAgainService {
       (await this.envPointers.promoteRightMissing(em, wf.orgId, principal)) === null;
     if (mayPick && (plan || before))
       candidates.push(await this.candidate(judged, before, beforeIsLive, nameOf));
-    if (candidates.length === 0) throw new NotAgain(before || plan ? 'no_right' : 'no_data');
+    if (candidates.length === 0) throw new NotAgain(before || plan ? 'no_promote' : 'no_data');
     return { row, start, walked, plan, env, candidates, nameOf };
   }
 
