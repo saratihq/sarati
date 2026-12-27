@@ -37,12 +37,12 @@ const KEY_HINTS: Record<string, string> = {
   buffer:
     "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures. Pick the longest time; after it the key stops working.",
   claude:
-    "Make a key at https://platform.claude.com/keys/api-keys. What it uses is billed there, separately from a Claude subscription.",
+    "Make a key at https://platform.claude.com/keys/api-keys. You need credit there first: buy some, or claim what comes with Claude Max, Ultra or Team.",
   gemini:
-    "Make a key at https://aistudio.google.com/apikey. Google lets you use some models free up to a limit; anything more is billed by Google.",
-  mistral: "Make a key at https://console.mistral.ai/api-keys. What it uses is billed by Mistral.",
+    "Make a key at https://aistudio.google.com/apikey. Some models are free up to a limit; for the others, set up billing there.",
+  mistral: "Make a key at https://console.mistral.ai/api-keys. It answers only with a paid Mistral plan, or with credit and pay-as-you-go switched on there.",
   openai:
-    "Make a key at https://platform.openai.com/api-keys. What it uses is billed there, separately from a ChatGPT subscription.",
+    "Make a key at https://platform.openai.com/api-keys. You need credit there first: buy some, or claim what comes with ChatGPT Pro or Business.",
 };
 
 export function keyHintOf({ slug }: ByoApp): string | undefined {

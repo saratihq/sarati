@@ -66,11 +66,11 @@ describe("ByoConnectForm, an API key", () => {
   });
 
   it.each([
-    ["claude", "Claude", "platform.claude.com/keys/api-keys", /billed there, separately from a Claude subscription\.$/],
-    ["openai", "OpenAI", "platform.openai.com/api-keys", /billed there, separately from a ChatGPT subscription\.$/],
-    ["gemini", "Google Gemini", "aistudio.google.com/apikey", /free up to a limit; anything more is billed by Google\.$/],
-    ["mistral", "Mistral", "console.mistral.ai/api-keys", /billed by Mistral\.$/],
-  ])("links to where the key of %s is made, and says who is paid for its use", async (slug, name, address, paid) => {
+    ["claude", "Claude", "platform.claude.com/keys/api-keys", /You need credit there first: .+ comes with Claude Max, Ultra or Team\.$/],
+    ["openai", "OpenAI", "platform.openai.com/api-keys", /You need credit there first: .+ comes with ChatGPT Pro or Business\.$/],
+    ["gemini", "Google Gemini", "aistudio.google.com/apikey", /free up to a limit; for the others, set up billing there\.$/],
+    ["mistral", "Mistral", "console.mistral.ai/api-keys", /only with a paid Mistral plan, or with credit and pay-as-you-go switched on there\.$/],
+  ])("links to where the key of %s is made, and says what it needs before it answers", async (slug, name, address, paid) => {
     await openForm(key(slug, name));
     expect(screen.getByRole("link", { name: address })).toHaveAttribute("href", `https://${address}`);
     expect(screen.getByLabelText("API key")).toHaveAccessibleDescription(paid);
