@@ -124,11 +124,13 @@ export class ThreadStore implements OnApplicationShutdown {
     return { threadId: found.id };
   }
 
-  /** Deletes everybody's threads about workflows never saved in which nothing was written for `days` days; how many. */
+  /** Deletes everybody's threads about workflows never saved in which nothing was written for `days` days, passing over one in use; how many. */
   async deleteUnsavedUnused(days: number): Promise<number> {
     const res = await this.mustPool().query(
-      `DELETE FROM composer_threads
-        WHERE workflow_id IS NULL AND updated_at < now() - make_interval(days => $1)`,
+      `DELETE FROM composer_threads WHERE id IN (
+         SELECT id FROM composer_threads
+          WHERE workflow_id IS NULL AND updated_at < now() - make_interval(days => $1)
+            FOR UPDATE SKIP LOCKED)`,
       [days],
     );
     return res.rowCount ?? 0;

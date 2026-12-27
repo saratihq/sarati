@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 
 import type { ConfigService } from '@nestjs/config';
 import { Client, Pool } from 'pg';
@@ -187,5 +188,23 @@ describe('chats about unsaved workflows (e2e, throwaway Postgres database)', () 
       await chatsOf('workflow_id', workflowId),
     ]).toEqual([0, 1, 1]);
     expect(here.sessions.get(id)).toBeUndefined();
+  });
+
+  it('passes over a chat somebody holds, so it never waits with others in hand', async () => {
+    const [held, free] = [randomUUID(), randomUUID()];
+    const here = agent();
+    for (const draftId of [held, free]) await here.say('forgotten', { draftId });
+    await db.query(
+      `UPDATE composer_threads SET updated_at = now() - interval '31 days' WHERE draft_id = ANY($1)`,
+      [[held, free]],
+    );
+    await db.query('BEGIN');
+    await db.query(`SELECT 1 FROM composer_threads WHERE draft_id = $1 FOR UPDATE`, [held]);
+    const cleaned = here.threads.deleteUnsavedUnused(30);
+    const first = await Promise.race([cleaned, setTimeout(3000, 'waited')]);
+    await db.query('COMMIT');
+    await cleaned;
+    expect(first).toBe(1);
+    expect([await chatsOf('draft_id', held), await chatsOf('draft_id', free)]).toEqual([1, 0]);
   });
 });
