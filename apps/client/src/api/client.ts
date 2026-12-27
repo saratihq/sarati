@@ -2440,7 +2440,7 @@ export interface AgainVersion {
   /** What is different in going on from where the run stopped; null where it can only start over. */
   goes_on: { changed: string[]; added: string[]; gone: string[]; asked_again: string[] } | null;
   /** The step this version can't go on for. */
-  in_the_way: { why: "changed" | "moved" | "asked_again" | "too_large"; step: string; rounds: number | null } | null;
+  in_the_way: { why: "changed" | "new_value" | "moved" | "asked_again" | "too_large"; step: string; rounds: number | null } | null;
   /** The variables whose values are others than the run had. */
   variables: string[];
   /** Why no run of it can start now. */
@@ -2461,6 +2461,7 @@ export interface AgainOffer {
     | "no_workflow"
     | "personal"
     | "environment_deleted"
+    | "never_began"
     | "no_data"
     | "cannot_tell"
     | null;

@@ -9,6 +9,7 @@ import { rawMutate, rawQuery } from '../database/raw-query';
 import { DbosRuntime } from '../dbos/dbos-runtime';
 import { RUN_ACTIVE_SECONDS } from '../entitlements/run-limits';
 import {
+  CANCELLED_STEP_ERROR,
   CLEAR_CLAIM,
   CLEAR_SLOT,
   CLEAR_WAIT,
@@ -150,17 +151,16 @@ export class RunReaperService implements OnApplicationBootstrap, OnModuleDestroy
     // (B) a parked wait past its window means nothing will resume the run — unless a decision is on its way to it.
     const timedOutWaits = await this.reapLapsedWaits(seconds);
 
-    // (C) a step outlives only a run that has ended; a live run's step can span its park.
+    // (C) a step outlives only a run that has ended, and goes on here past a cancel; a live run's step can span its park.
     const orphanSteps = await rawMutate(
       em,
       `UPDATE runtime_run_steps s
           SET status = 'error', finished_at = now(),
-              error = COALESCE(s.error, $2)
-        WHERE s.status = 'running' AND s.started_at < ${cutoff}
-          AND NOT EXISTS (
-            SELECT 1 FROM runtime_runs r WHERE r.id = s.run_id AND r.status IN ('running', 'waiting')
-          )`,
-      [seconds, REAPED_STEP_ERROR],
+              error = CASE WHEN r.status = 'cancelled' THEN $3 ELSE COALESCE(s.error, $2) END
+         FROM runtime_runs r
+        WHERE r.id = s.run_id AND r.status NOT IN ('running', 'waiting')
+          AND s.status = 'running' AND s.started_at < ${cutoff} AND NOT s.run_id = ANY($4)`,
+      [seconds, REAPED_STEP_ERROR, CANCELLED_STEP_ERROR, this.runs.atWorkHere()],
     );
     // A claim a cancel left for its wait's resume, on a run ended so long ago that the resume never came.
     await rawMutate(

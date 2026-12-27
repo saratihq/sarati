@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import { RunAgainButton } from "@/components/RunAgain";
+import { RunAgainButton, RunAgainLinks } from "@/components/RunAgain";
 
 vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<typeof api>()), runAgain: vi.fn() }));
 const runAgain = vi.mocked(api.runAgain);
@@ -140,5 +140,24 @@ describe("running a failed run again", () => {
     expect(await screen.findByText("Another version is live since.")).toBeInTheDocument();
     expect(onStale).toHaveBeenCalledOnce();
     expect(onStarted).not.toHaveBeenCalled();
+  });
+});
+
+describe("the runs one belongs with", () => {
+  const step = (taken_over: boolean) => ({ taken_over }) as api.RunDetail["steps"][number];
+  const said = (steps: api.RunDetail["steps"], status: api.RunStatus) => {
+    const again_of = { run_id: "old", status: "error" as const, started_at: null };
+    const detail = { workflow_id: "wf", steps, status, again_of, run_again: null } as unknown as api.RunDetail;
+    const { unmount } = render(<RunAgainLinks detail={detail} onOpen={() => true} />);
+    const text = screen.getByTestId("run-again-links").textContent;
+    unmount();
+    return text;
+  };
+
+  it("says how it follows the earlier one, also where it never began", () => {
+    expect(said([step(true), step(false)], "completed")).toMatch(/^Goes on from the run that failed/);
+    expect(said([step(false)], "error")).toMatch(/^Started over after the run that failed/);
+    expect(said([], "running")).toMatch(/^Started over after the run that failed/);
+    expect(said([], "error")).toMatch(/^Was to run again the run that failed/);
   });
 });

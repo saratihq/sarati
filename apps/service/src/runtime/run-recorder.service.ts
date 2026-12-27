@@ -187,6 +187,9 @@ export interface StartData {
   pins?: Record<string, unknown>;
 }
 
+/** What is kept of a run that never began: what it would have started with, or the id of the run it was to run again, which has all of that itself. */
+export type KeptStart = StartData | { again_of: string };
+
 /** The index that keeps a run from being run again twice. */
 export const AGAIN_OF_INDEX = 'uq_runtime_runs_again_of';
 
@@ -357,6 +360,16 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.called_vars ?? null;
   }
 
+  /** The variables the runs that `scopedRunIds` called read themselves, with the value each had there; one in the later of two is the later's. */
+  async variablesOfCalls(scopedRunIds: readonly string[]): Promise<Record<string, VariableValue>> {
+    const rows = await rawQuery<{ called_vars: Record<string, VariableValue> }>(
+      this.dataSource.manager,
+      `SELECT called_vars FROM runtime_runs WHERE id = ANY($1) AND called_vars IS NOT NULL ORDER BY started_at`,
+      [scopedRunIds],
+    );
+    return Object.assign({}, ...rows.map((row) => row.called_vars)) as Record<string, VariableValue>;
+  }
+
   /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when a workflow of theirs is switched off, it has no room or `assertRoom`, told which it recorded, throws. */
   async runsAdmitted(
     runs: readonly RunAdmission[],
@@ -423,7 +436,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     error: string,
     meta?: RunStartMeta,
     failOpen = true,
-    startData: StartData | null = null,
+    startData: KeptStart | null = null,
   ): Promise<boolean> {
     // It leaves the run it would have run again as it is, to be run again.
     const refused = { ...meta, againOf: null };
@@ -454,7 +467,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     failOpen = true,
     limits: RunLimits | null = null,
     em: EntityManager = this.dataSource.manager,
-    startData: StartData | null = null,
+    startData: KeptStart | null = null,
   ): Promise<boolean> {
     const recorded = await this.write<unknown[]>(
       op,
@@ -891,7 +904,6 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
-  /** The outputs a run's row holds; throws when they can't be read. */
   /** Whether a step of a run that ended is at work still, as a cancel lets it be; one that the service went down with is not. */
   async isStillAtWork(scopedRunId: string): Promise<boolean> {
     const rows = await rawQuery(
@@ -903,6 +915,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return rows.length > 0;
   }
 
+  /** The outputs a run's row holds; throws when they can't be read. */
   async runOutputs(scopedRunId: string): Promise<Record<string, unknown>> {
     const [row] = await rawQuery<{ outputs: Record<string, unknown> | null }>(
       this.dataSource.manager,
@@ -1062,7 +1075,7 @@ export async function refuseUnstarted(
   em: EntityManager,
   scopedRunId: string,
   reason: string,
-  startData: StartData | null,
+  startData: KeptStart | null,
 ): Promise<void> {
   await em.query(
     `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), again_of = NULL,
@@ -1076,12 +1089,17 @@ export async function refuseUnstarted(
   );
 }
 
-/** The run that runs `scopedRunId` again: `idle` where it was cancelled before it began a step itself, `unbegun` where it failed before any. */
-export async function runAgainOf(
-  em: EntityManager,
-  scopedRunId: string,
-): Promise<{ id: string; run_id: string; idle: boolean; unbegun: boolean } | null> {
-  const [row] = await rawQuery<{ id: string; run_id: string; idle: boolean; unbegun: boolean }>(
+/** A run that runs another again: `idle` where it was cancelled before it began a step itself, `unbegun` where it failed before any. */
+export interface NewerRun {
+  id: string;
+  run_id: string;
+  idle: boolean;
+  unbegun: boolean;
+}
+
+/** The run that runs `scopedRunId` again. */
+export async function runAgainOf(em: EntityManager, scopedRunId: string): Promise<NewerRun | null> {
+  const [row] = await rawQuery<NewerRun>(
     em,
     `SELECT id, run_id, ${cancelledIdleSql('runtime_runs')} AS idle, status = 'error' AND ${NO_STEP} AS unbegun
        FROM runtime_runs WHERE again_of = $1`,
@@ -1093,15 +1111,15 @@ export async function runAgainOf(
 /** Leaves the run that `scopedRunId` was to run again to be run again by another: `scopedRunId` ended before it did anything. */
 export async function forgetAgain(em: EntityManager, scopedRunId: string): Promise<void> {
   await em.query(
-    `UPDATE runtime_runs SET again_of = NULL
-      WHERE id = $1 AND ((status = 'error' AND ${NO_STEP}) OR ${cancelledIdleSql('runtime_runs')})`,
+    `UPDATE runtime_runs SET again_of = NULL, start_data = json_build_object('again_of', again_of)
+      WHERE id = $1 AND again_of IS NOT NULL AND ((status = 'error' AND ${NO_STEP}) OR ${cancelledIdleSql('runtime_runs')})`,
     [scopedRunId],
   );
 }
 
-/** What the refused run `scopedRunId` would have started with; null where that wasn't kept. */
-export async function startDataOf(em: EntityManager, scopedRunId: string): Promise<StartData | null> {
-  const [row] = await rawQuery<{ start_data: StartData | null }>(
+/** What was kept of the run `scopedRunId`, which never began; null where nothing was. */
+export async function keptStartOf(em: EntityManager, scopedRunId: string): Promise<KeptStart | null> {
+  const [row] = await rawQuery<{ start_data: KeptStart | null }>(
     em,
     `SELECT start_data FROM runtime_runs WHERE id = $1`,
     [scopedRunId],

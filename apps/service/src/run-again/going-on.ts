@@ -14,8 +14,8 @@ export interface RunVersion {
 
 /** Why a version can't go on from where a run stopped: the step in its way, and what is with it. */
 export interface InTheWay {
-  /** `changed`: it, or a step in it, was changed though it had begun. `moved`: it is done, and stands elsewhere now. `asked_again`: it would have to be answered again, and a loop behind it has begun. `too_large`: it did its work, and what it returned was too large to keep. */
-  why: 'changed' | 'moved' | 'asked_again' | 'too_large';
+  /** `changed`: it, or a step in it, was changed though it had begun. `new_value`: it had begun, and a variable it uses has another value now. `moved`: it is done, and stands elsewhere now. `asked_again`: it would have to be answered again, and a loop behind it has begun. `too_large`: it did its work, and what it returned was too large to keep. */
+  why: 'changed' | 'new_value' | 'moved' | 'asked_again' | 'too_large';
   step: string;
   /** The rounds of it that had begun, where it is a loop. */
   rounds: number | null;
@@ -130,13 +130,18 @@ function roundsIn(key: string): Array<{ loop: string; round: number }> {
 /** `inside` of the place the step of `key` ran in, whatever the round. */
 const placeOf = (key: string): string => key.slice(0, key.lastIndexOf('/') + 1).replaceAll(/#\d+\//g, '#/');
 
+/** Whether the settings of `node` itself, not of a step inside it, name one of `variables`. */
+const names = (node: DagNode, variables: ReadonlySet<string>): boolean =>
+  [...variablesInPlan({ ...node, body: undefined, branches: undefined, onErrorBranch: undefined })].some(
+    (name) => variables.has(name),
+  );
+
 /** Whether `node` itself, not a step inside it, may read one of `variables`. Which of them a called workflow or a Code step reads, nobody can tell. */
 function mayRead(node: DagNode, variables: ReadonlySet<string>): boolean {
   if (variables.size === 0) return false;
   if (node.kind === 'callWorkflow' || (node.kind === 'code' && node.takesVars)) return true;
   if (node.kind === 'agent' && node.tools.some(({ kind }) => kind === 'workflow')) return true;
-  const own = { ...node, body: undefined, branches: undefined, onErrorBranch: undefined };
-  return [...variablesInPlan(own)].some((name) => variables.has(name));
+  return names(node, variables);
 }
 
 const isOver = ({ state }: WalkedStep): boolean => state === 'done' || state === 'handled';
@@ -219,9 +224,10 @@ class Judge {
         // Its failure would end the new run too, before anything runs.
         const unhandled = step.state === 'handled' && !handlesFailure(now);
         if (now.node.kind !== step.kind || unhandled) return { why: 'changed', step: nodeId, rounds: null };
-      } else if (this.changes.steps.has(nodeId) && Object.keys(ops).some((op) => op.startsWith(`${key}#`))) {
+      } else if (Object.keys(ops).some((op) => op.startsWith(`${key}#`))) {
         // An AI Agent's earlier turns would go on under other instructions.
-        return { why: 'changed', step: nodeId, rounds: null };
+        if (this.changes.steps.has(nodeId)) return { why: 'changed', step: nodeId, rounds: null };
+        if (names(now.node, this.newValues)) return { why: 'new_value', step: nodeId, rounds: null };
       }
     }
     for (const id of new Set(Object.keys(routes).map(nodeIdIn))) {

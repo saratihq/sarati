@@ -144,9 +144,10 @@ describe('what a run says a failed step sent', () => {
     expect(await sentBy(action(2, { text: '{{trigger}}' }), [])).toBe('nothing');
   });
 
-  it('is unknown of a step that calls a workflow, whose other steps may have worked', async () => {
+  it('is unknown of a step that calls a workflow, whose other steps may have worked, unless that never began', async () => {
     const call: DagNode = { kind: 'callWorkflow', id: 'c', workflowId: 'child', input: {}, guards: [] };
     expect(await sentBy(call, ['refused'])).toBe('may have worked');
+    expect(await sentBy(call, ['nothing'])).toBe('nothing');
   });
 
   it('is said of each call an agent makes', async () => {

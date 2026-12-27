@@ -655,7 +655,7 @@ export abstract class BasePlanInterpreter {
   ): Promise<unknown> {
     const body = async (): Promise<unknown> => {
       stepIs('workflow');
-      await admit?.();
+      if (admit) await beforeSending(admit);
       const called = runner.run(call(), {
         externalUserId: ctx.externalUserId,
         environment: ctx.environment,
@@ -678,8 +678,8 @@ export abstract class BasePlanInterpreter {
       });
       // Its step or time refusal is its caller's too, recorded as the caller's own outcome in the caller's words.
       return called.catch((err: unknown) => {
-        // What its failed step sent says nothing of the steps before that one.
-        throw havingSent(callersRefusal(err, ctx.subWorkflowRoot !== ctx.runId), undefined);
+        const sent = sentBefore(err) === 'nothing' ? 'nothing' : undefined;
+        throw havingSent(callersRefusal(err, ctx.subWorkflowRoot !== ctx.runId), sent);
       });
     };
     return this.inStep(ctx, stepKey, body, agentKey);

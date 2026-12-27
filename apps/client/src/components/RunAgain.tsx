@@ -235,6 +235,7 @@ export function RunAgainLinks({ detail, onOpen }: { detail: RunDetail; onOpen: (
       </Link>
     );
   const wentOn = detail.steps.some(({ taken_over }) => taken_over);
+  const neverBegan = detail.steps.length === 0 && (detail.status === "error" || detail.status === "cancelled");
   const line = "text-[12px] m-0 mt-2 flex items-center gap-1.5";
   return (
     <div style={{ color: "var(--orchestr-ink-muted)" }} data-testid="run-again-links">
@@ -242,7 +243,7 @@ export function RunAgainLinks({ detail, onOpen }: { detail: RunDetail; onOpen: (
         <p className={line}>
           <CornerUpLeft size={12} className="shrink-0" />
           <span>
-            {wentOn ? "Goes on from" : "Started over after"}{" "}
+            {wentOn ? "Goes on from" : neverBegan ? "Was to run again" : "Started over after"}{" "}
             {earlier.status ? linkTo(earlier, `the run that ${howItEnded[earlier.status]} ${timeAgo(earlier.started_at)}`) : "a run that was deleted"}
           </span>
         </p>

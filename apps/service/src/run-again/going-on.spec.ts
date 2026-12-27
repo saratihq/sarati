@@ -242,6 +242,20 @@ describe('what another version takes over of a run', () => {
     it('nothing of one that had no turn yet, so it may be another now', () => {
       expect(told(on(before, drawing('stop'), ran(before, { agent: 'open' })))).toEqual(NOTHING);
     });
+
+    it('nothing where its task, or a tool of it, uses a variable that has another value now', () => {
+      const inTheWay = { why: 'new_value', step: 'agent', rounds: null };
+      const using = [
+        drawing('{{$vars.tone}}'),
+        drawing('go', node('tool', { separator: '{{$vars.tone}}' })),
+      ].map(versionOf);
+      for (const version of using) {
+        const walked = ran(version, { agent: 'open' }, {}, turn);
+        expect(told(on(version, version.ir, walked, 'tone'))).toEqual(inTheWay);
+        expect(told(on(version, version.ir, walked, 'other'))).toEqual(NOTHING);
+        expect(told(on(version, version.ir, ran(version, { agent: 'open' }), 'tone'))).toEqual(NOTHING);
+      }
+    });
   });
 
   describe('of an approval', () => {

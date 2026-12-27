@@ -30,9 +30,9 @@ import { planRefusal } from '../runtime/plan-size';
 import {
   AGAIN_OF_INDEX,
   forgetAgain,
+  keptStartOf,
   runAgainOf,
   RunRecorderService,
-  startDataOf,
   type StartData,
   stepNameIn,
 } from '../runtime/run-recorder.service';
@@ -63,6 +63,8 @@ interface Candidate {
   plan: DagPlan;
   on: GoingOn | InTheWay | null;
   variables: string[];
+  /** The values its variables have now, as it was judged with. */
+  values: Record<string, VariableValue>;
   cannotStart: string | null;
 }
 
@@ -109,6 +111,10 @@ const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
   environment_deleted: {
     message:
       "This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.",
+    status: 409,
+  },
+  never_began: {
+    message: 'This run stopped before its first step. Run the earlier one again instead.',
     status: 409,
   },
   no_data: {
@@ -186,6 +192,7 @@ export class RunAgainService {
         startedBy: makerOf(principal),
         againOf: row.id,
         takenOver,
+        variablesSeen: candidate.values,
       });
     } catch (err) {
       if (isUniqueViolationOf(err, AGAIN_OF_INDEX)) throw await this.already(row.id);
@@ -246,7 +253,7 @@ export class RunAgainService {
     const wf = await this.assertMay(row, principal);
     const newer = await runAgainOf(em, row.id);
     if (newer) {
-      const neverBegan = newer.idle || (newer.unbegun && !(await this.dbos.holdsWorkflow(newer.id)));
+      const neverBegan = await this.runs.neverBegan(newer);
       if (!neverBegan && toStart) throw await this.already(row.id);
       if (!neverBegan) throw new NotAgain('again');
     }
@@ -309,9 +316,10 @@ export class RunAgainService {
     principal: Principal,
   ): Promise<ReadRun> {
     const em = this.dataSource.manager;
-    const kept = await startDataOf(em, row.id);
+    const kept = await keptStartOf(em, row.id);
+    if (kept && 'again_of' in kept) throw new NotAgain('never_began');
     const record = kept ? null : await this.dbos.recordOf(row.id);
-    if (!kept && !record) throw new NotAgain('no_data');
+    if (!kept && !record) throw new NotAgain((await this.tookNoStep(row)) ? 'never_began' : 'no_data');
     const start = kept ?? {
       scope: withoutVariables(record!.args.initialScope ?? {}),
       ...(record!.args.pins ? { pins: record!.args.pins } : {}),
@@ -336,6 +344,7 @@ export class RunAgainService {
       before,
       walked,
       vars: heldVariables(record?.args.initialScope ?? {}),
+      calledVars: await this.recorder.variablesOfCalls([...(walked?.taken?.runs ?? []), row.id]),
     };
     const live = await this.liveVersion(wf, env, row);
     if (live && live.row.id !== before?.row.id && before && !start.pins && startAlike(before.ir, live.ir)) {
@@ -354,6 +363,12 @@ export class RunAgainService {
     return { row, start, walked, plan, env, candidates, nameOf };
   }
 
+  // One the service went down with before it began has no record, and what it was to start with is the earlier run's.
+  private async tookNoStep({ id, againOf }: RuntimeRunEntity): Promise<boolean> {
+    if (againOf === null) return false;
+    return !(await this.dataSource.manager.exists(RuntimeRunStepEntity, { where: { runId: id } }));
+  }
+
   private async candidate(
     {
       row,
@@ -363,6 +378,7 @@ export class RunAgainService {
       before,
       walked,
       vars,
+      calledVars,
     }: {
       row: RuntimeRunEntity;
       wf: WorkflowEntity;
@@ -371,6 +387,8 @@ export class RunAgainService {
       before: LoadedVersion | null;
       walked: WalkedRun | null;
       vars: Record<string, VariableValue>;
+      /** Those its called workflows read themselves. */
+      calledVars: Record<string, VariableValue>;
     },
     version: LoadedVersion | null,
     live: boolean,
@@ -384,25 +402,31 @@ export class RunAgainService {
     };
     let started: DagPlan;
     let cannotStart: string | null = null;
-    const variables: string[] = [];
+    let values: Candidate['values'] = {};
+    const variables = new Set<string>();
     try {
       started = asBefore && plan ? plan : this.compiler.compile(version!.ir, wf.id);
       cannotStart = planRefusal(started)?.message ?? null;
-      const uses = Boolean(started.vars) || started.allVars === true;
+      const uses = Boolean(started.vars) || started.allVars === true || Object.keys(calledVars).length > 0;
       const today: PlacedValues = uses ? await valuesAt(this.dataSource.manager, place) : new Map();
-      const given = uses ? valuesGiven(started, place, today) : {};
-      if (walked) variables.push(...Object.keys(given).filter((name) => !deepEqual(given[name], vars[name])));
+      values = valuesGiven(started, place, today);
+      if (walked) {
+        for (const name of Object.keys(values)) if (!deepEqual(values[name], vars[name])) variables.add(name);
+        for (const [name, had] of Object.entries(calledVars)) {
+          if (!deepEqual(today.get(name) ?? null, had)) variables.add(name);
+        }
+      }
     } catch (err) {
       if (!(err instanceof DomainError) && !(err instanceof Error)) throw err;
       return {
         ...{ versionId: version?.row.id ?? null, number: version?.row.versionNumber ?? null, live },
-        ...{ plan: started! ?? { id: wf.name, nodes: [] }, on: null, variables: [] },
+        ...{ plan: started! ?? { id: wf.name, nodes: [] }, on: null, variables: [], values: {} },
         cannotStart: isValueMissing(err) ? upperFirst(errorMessage(err)) : errorMessage(err),
       };
     }
     let on: Candidate['on'] = null;
     if (walked && plan) {
-      const run = { runId: row.id, walked, newValues: new Set(variables), nameOf };
+      const run = { runId: row.id, walked, newValues: variables, nameOf };
       on =
         started === plan
           ? goOnWith(plan, plan, run)
@@ -417,7 +441,8 @@ export class RunAgainService {
       },
       ...{
         on,
-        variables,
+        variables: [...variables],
+        values,
         cannotStart,
       },
     };

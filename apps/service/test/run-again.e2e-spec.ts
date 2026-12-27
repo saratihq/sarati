@@ -9,9 +9,13 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { ShuttingDown } from '../src/common/shutdown-deadline';
+import { DbosRuntime } from '../src/dbos/dbos-runtime';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import type { AgainOffer } from '../src/run-again/offer';
 import { uncountedFailure } from '../src/runs/failed-run-counter';
+import { RunReaperService } from '../src/runs/run-reaper.service';
+import { RunsService } from '../src/runs/runs.service';
 import {
   AGENT_MODEL_CALL,
   type AgentModelPort,
@@ -24,6 +28,7 @@ import { ir, irNode } from './support/golden-docs';
 import { chain, edgeOn, until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
 import { waitingIn } from './support/lock-probes';
+import { REFUSING_PORT } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase, withDatabase } from './support/test-db';
 
 const SECRET_KEY = 'an-e2e-secret-key-for-running-again';
@@ -513,6 +518,24 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect((await offered(inner, viewer.session)).refusal).toBe('no_right');
   }, 60_000);
 
+  it('says nothing was sent where the workflow it calls could not begin, and that it may have where it did', async () => {
+    const inputs = { tool_name: 'off', description: 'Off', inputs: [] };
+    const tool = irNode('trigger', 'orchestr:tool_trigger', inputs);
+    // Its last step fails before it sends anything, and the one before it did.
+    const stops = irNode('stops', 'http.send_request', { url: `http://127.0.0.1:${REFUSING_PORT}/x` });
+    const steps = [tool, send('begun', 'pay'), stops];
+    const called = await deploy(doc(steps, chain(['trigger', 'pay', 'stops']), 'Off'));
+    const call = irNode('call', 'orchestr:call_workflow', { workflow_id: called, arguments: {} });
+    const workflow = await deploy(doc([hook, call], chain(['trigger', 'call'])));
+    await turn(called, false);
+    const run = await failed(workflow);
+    await turn(called, true);
+    expect(await offered(run)).toMatchObject({ from: { name: 'call' }, unsure: [], called: [] });
+    expect(await offered(await failed(workflow))).toMatchObject({
+      ...{ unsure: [{ name: 'call', app: null }], called: [{ name: 'call', parts: ['pay'] }] },
+    });
+  }, 60_000);
+
   it('asks again for an approval whose step was changed since, and keeps it where none was', async () => {
     const wait = irNode('ok', 'orchestr:wait_for_event', { topic: 'refund', timeout_ms: 600_000 });
     const drawn = (euro: number) =>
@@ -603,6 +626,66 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect(['try', 'caught', 'yes', 'last'].map((id) => told.count(`/ways/${id}`))).toEqual([1, 1, 1, 2]);
   }, 60_000);
 
+  describe('one that never began', () => {
+    /** Runs a failed run again while no run can start, for `why`; gives both. */
+    const pressedInVain = async (at: string, why: Error) => {
+      const nodes = [hook, send(at, 'first'), send(at, 'mail')];
+      const workflow = await deploy(doc(nodes, chain(['trigger', 'first', 'mail'])));
+      told.says.set(`/${at}/mail`, 422);
+      const run = await failed(workflow);
+      const { versions } = await offered(run);
+      const start = jest.spyOn(app.get(DbosRuntime), 'startDurably').mockRejectedValueOnce(why);
+      await press(run, versions[0]!.version_id).expect(500);
+      start.mockRestore();
+      told.says.delete(`/${at}/mail`);
+      return { workflow, run, copy: (await runsOf(workflow))[1]! };
+    };
+    const linksOf = async ({ run_id }: Run) => {
+      const { body } = await get(`/api/runs/${run_id}`).expect(200);
+      return body as { again_of: { run_id: string } | null; run_again: object | null };
+    };
+
+    it('leaves the button with the first run, so nothing done is done twice', async () => {
+      const lost = new Error('Connection terminated unexpectedly');
+      const { workflow, run, copy } = await pressedInVain('refused', lost);
+      expect(copy.status).toBe('error');
+      expect(await offered(copy)).toMatchObject({ refusal: 'never_began', versions: [] });
+      const answer = await press(copy, null, 'beginning').expect(409);
+      expect(answer.body).toMatchObject({ code: 'run_again_never_began' });
+      expect((await linksOf(copy)).again_of).toMatchObject({ run_id: run.run_id });
+      expect((await linksOf(run)).run_again).toBeNull();
+
+      const next = await goesOn(workflow, run, 'completed', 2);
+      expect(['first', 'mail'].map((id) => told.count(`/refused/${id}`))).toEqual([1, 2]);
+      expect((await linksOf(run)).run_again).toMatchObject({ run_id: next.run_id });
+      expect((await linksOf(copy)).again_of).toMatchObject({ run_id: run.run_id });
+    }, 60_000);
+
+    it('gives the first run its button back where the service went down with it', async () => {
+      const { workflow, run, copy } = await pressedInVain('down', new ShuttingDown());
+      expect(copy.status).toBe('running');
+      expect((await offered(run)).refusal).toBe('again');
+      await db.query(`UPDATE runtime_runs SET started_at = now() - interval '1 day' WHERE id = $1`, [
+        copy.id,
+      ]);
+      await app.get(RunReaperService).reapStale();
+      expect((await runsOf(workflow)).map(({ status }) => status)).toEqual(['error', 'error']);
+      expect((await linksOf(run)).run_again).toBeNull();
+      expect((await offered(run)).refusal).toBeNull();
+      expect((await offered(copy)).refusal).toBe('never_began');
+      expect((await linksOf(copy)).again_of).toMatchObject({ run_id: run.run_id });
+
+      const { versions } = await offered(run);
+      await press(run, versions[0]!.version_id).expect(201);
+      await until(
+        async () => (await runsOf(workflow)).some(({ status }) => status === 'completed'),
+        'the run',
+      );
+      expect(['first', 'mail'].map((id) => told.count(`/down/${id}`))).toEqual([1, 2]);
+      expect((await linksOf(copy)).again_of).toMatchObject({ run_id: run.run_id });
+    }, 60_000);
+  });
+
   describe('a variable', () => {
     const says = (at: string) => {
       const uses = send(at, 'say', { to: '{{$vars.channel}}', order: '{{trigger.body.order}}' });
@@ -660,6 +743,86 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       await press(run, before.versions[0]!.version_id, 'beginning').expect(201);
       await reaches(workflow, 'completed', 2);
       expect(told.bodies.get('/unset/say')).toEqual([{ to: '#set', order: 9 }]);
+    }, 60_000);
+  });
+
+  describe('a variable behind an approval', () => {
+    const wait = irNode('ok', 'orchestr:wait_for_event', { topic: 'go', timeout_ms: 600_000 });
+    const approve = (run: Run) =>
+      post(`/api/runs/${run.run_id}/events`, { topic: 'go', payload: {} }).expect(200);
+    let production: string;
+    const make = (name: string) =>
+      post('/api/variables', { name, type: 'text', values: { [production]: 'old' } }).expect(201);
+    const set = (name: string, value: string) =>
+      as(owner.session, http().patch(`/api/variables/${name}`))
+        .send({ values: { [production]: value } })
+        .expect(200);
+    /** Runs the workflow over its approval to the step that fails. */
+    const approved = async (workflow: string): Promise<Run> => {
+      await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
+      await approve(await reaches(workflow, 'waiting'));
+      return reaches(workflow, 'error');
+    };
+
+    beforeAll(async () => {
+      const { rows } = await db.query<{ id: string }>(
+        `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
+        [org],
+      );
+      production = rows[0]!.id;
+    });
+
+    it('starts nothing where it was changed since the offer was read, and asks again once it is seen', async () => {
+      await make('sum');
+      const pay = send('between', 'pay', { sum: '{{$vars.sum}}' });
+      const workflow = await deploy(doc([hook, wait, pay], chain(['trigger', 'ok', 'pay'])));
+      told.says.set('/between/pay', 422);
+      const run = await approved(workflow);
+      told.says.delete('/between/pay');
+      const { versions } = await offered(run);
+      expect(versions[0]).toMatchObject({ variables: [], goes_on: PLAIN });
+
+      const runs = app.get(RunsService);
+      const admit = runs.admit.bind(runs);
+      const late = jest.spyOn(runs, 'admit').mockImplementationOnce(async (...args) => {
+        await set('sum', 'new');
+        return admit(...args);
+      });
+      const answer = await press(run, versions[0]!.version_id).expect(409);
+      late.mockRestore();
+      expect(answer.body).toMatchObject({ code: 'run_again_variables_changed' });
+      expect(await runsOf(workflow)).toHaveLength(1);
+      expect(told.count('/between/pay')).toBe(1);
+
+      expect((await offered(run)).versions[0]).toMatchObject({
+        ...{ variables: ['sum'], goes_on: { asked_again: ['ok'] } },
+      });
+      await approve(await goesOn(workflow, run, 'waiting'));
+      await reaches(workflow, 'completed', 1);
+      expect(told.bodies.get('/between/pay')).toEqual([{ sum: 'old' }, { sum: 'new' }]);
+    }, 60_000);
+
+    it('asks again where only the workflow it called had read it', async () => {
+      await make('amount');
+      const inputs = { tool_name: 'pay', description: 'Pays', inputs: [] };
+      const tool = irNode('trigger', 'orchestr:tool_trigger', inputs);
+      const pay = send('inner', 'pay', { amount: '{{$vars.amount}}' });
+      const called = await deploy(doc([tool, pay], chain(['trigger', 'pay']), 'Pay'));
+      const call = irNode('call', 'orchestr:call_workflow', { workflow_id: called, arguments: {} });
+      const workflow = await deploy(doc([hook, wait, call], chain(['trigger', 'ok', 'call'])));
+      told.says.set('/inner/pay', 422);
+      const run = await approved(workflow);
+      told.says.delete('/inner/pay');
+      expect((await offered(run)).versions[0]).toMatchObject({ variables: [], goes_on: PLAIN });
+      await set('amount', 'new');
+      expect((await offered(run)).versions[0]).toMatchObject({
+        ...{ variables: ['amount'], goes_on: { asked_again: ['ok'] } },
+      });
+      const next = await goesOn(workflow, run, 'waiting');
+      expect(told.count('/inner/pay')).toBe(1);
+      await approve(next);
+      await reaches(workflow, 'completed', 1);
+      expect(told.bodies.get('/inner/pay')).toEqual([{ amount: 'old' }, { amount: 'new' }]);
     }, 60_000);
   });
 
@@ -756,6 +919,40 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       expect(await stepRow(run, 'ok')).toEqual({ status: 'error', error: 'Cancelled before it finished' });
       expect((await offered(run)).refusal).toBe('not_failed');
       await press(run, null, 'beginning').expect(409);
+    }, 60_000);
+
+    it('a run whose step is out for hours stays at work, and that step is no failed one', async () => {
+      const workflow = await deploy(doc([hook, send('hours', 'slow')], chain(['trigger', 'slow'])));
+      let answer = (): void => undefined;
+      told.holds.set('/hours/slow', new Promise((go) => (answer = go)));
+      const begins = async (nth: number): Promise<Run> => {
+        await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
+        const run = await reaches(workflow, 'running', nth);
+        await until(() => Promise.resolve(told.count('/hours/slow') === nth + 1), 'the slow step');
+        await cancel(run);
+        await db.query(
+          `UPDATE runtime_run_steps SET started_at = now() - interval '3 hours' WHERE run_id = $1`,
+          [run.id],
+        );
+        return run;
+      };
+      const run = await begins(0);
+      const reaper = app.get(RunReaperService);
+      await reaper.reapStale();
+      expect(await stepRow(run, 'slow')).toEqual({ status: 'running', error: null });
+      expect((await offered(run)).refusal).toBe('not_failed');
+
+      // Had the service gone down with it, nothing here would be at work on it.
+      const gone = await begins(1);
+      const here = jest.spyOn(app.get(RunsService), 'atWorkHere').mockReturnValueOnce([run.id]);
+      await reaper.reapStale();
+      here.mockRestore();
+      expect(await stepRow(gone, 'slow')).toEqual({ status: 'error', error: 'Cancelled before it finished' });
+      expect((await offered(gone)).refusal).toBe('not_failed');
+
+      answer();
+      await ended(run, 'slow');
+      expect((await offered(run)).refusal).toBe('not_failed');
     }, 60_000);
 
     it('a run with a step that failed lets it run again, and not while another is at work', async () => {

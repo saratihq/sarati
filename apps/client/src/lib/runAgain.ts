@@ -55,6 +55,7 @@ function inTheWayOf(offer: AgainOffer): string | null {
   if (why === "too_large") return `${quoted(step)} worked, but its result was too large to keep, so this run can't go on from here.`;
   const cannot = `${version.live ? "the live " : ""}${versionName(version)} can't go on from here`;
   if (why === "asked_again") return `${upperFirst(cannot)}: ${quoted(step)} would ask again, but a later loop has begun.`;
+  if (why === "new_value") return `${quoted(step)} had begun, and a variable it uses was changed since, so ${cannot}.`;
   return `${quoted(step)} was ${why === "moved" ? "moved" : "changed"} since, so ${cannot}.`;
 }
 
@@ -164,6 +165,7 @@ export function startingOverWords(offer: AgainOffer, version: AgainVersion): Aga
 type Refusal = NonNullable<AgainOffer["refusal"]>;
 
 const WHY_NOT: Partial<Record<Refusal, (run: AgainRun) => string>> = {
+  never_began: () => "This run stopped before its first step. Run the earlier one again instead.",
   no_data: () => "This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.",
   cannot_tell: () => "This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.",
   switched_off: () => "This workflow is switched off. Switch it on to run this again.",

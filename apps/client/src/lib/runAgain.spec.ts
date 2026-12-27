@@ -142,7 +142,7 @@ describe("what running a run again says", () => {
 
   it("the live version can't go on: why, and the earlier one does", () => {
     const earlier = live({ version_id: "v12", version_number: 12, live: false });
-    const saidOf = (why: "changed" | "moved" | "asked_again", step: string) =>
+    const saidOf = (why: "changed" | "new_value" | "moved" | "asked_again", step: string) =>
       goingOn({ versions: [live({ goes_on: null, in_the_way: { why, step, rounds: null } }), earlier] });
     expect(saidOf("changed", "Each order")).toMatchObject({
       title: "Run again with v12?",
@@ -150,6 +150,9 @@ describe("what running a run again says", () => {
       intro: "These 2 steps are done and won't run again:",
     });
     expect(saidOf("moved", "Charge").message).toBe('"Charge" was moved since, so the live v14 can\'t go on from here.');
+    expect(saidOf("new_value", "Support agent").message).toBe(
+      '"Support agent" had begun, and a variable it uses was changed since, so the live v14 can\'t go on from here.',
+    );
     expect(saidOf("asked_again", "Ask Nina").message).toBe('The live v14 can\'t go on from here: "Ask Nina" would ask again, but a later loop has begun.');
   });
 });
@@ -159,6 +162,7 @@ describe("why a run has no button", () => {
   const why = (refusal: AgainOffer["refusal"], over: Partial<typeof run> = {}) => whyNotAgain(offer({ refusal }), { ...run, ...over });
 
   it("says what to do next", () => {
+    expect(why("never_began")).toBe("This run stopped before its first step. Run the earlier one again instead.");
     expect(why("no_data")).toBe("This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.");
     expect(why("cannot_tell")).toBe("This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.");
     expect(why("switched_off")).toBe("This workflow is switched off. Switch it on to run this again.");

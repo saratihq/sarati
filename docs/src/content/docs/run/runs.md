@@ -197,16 +197,20 @@ happens twice.
 What is live now counts:
 
 - **The live version** goes on. A step that was changed since and is done keeps its old result; an added one runs.
-  An approval is asked again when a step behind it was changed, or uses a variable that has another value now. Where the live version can't go on from there, for
-  example because the loop it stopped in was changed, the dialog says why and offers the version the run had. Choosing
-  that one, when it isn't live any more, takes the right to promote to the environment.
-- **Variables** have the value of today in the steps still to run. A loop that had begun goes on over the same list.
+  An approval is asked again when a step behind it was changed, or uses a variable that has another value now. Where the
+  live version can't go on from there, for example because the loop or the AI Agent it stopped in was changed, the dialog
+  says why and offers the version the run had. Choosing that one, when it isn't live any more, takes the right to promote
+  to the environment.
+- **Variables** have the value of today in the steps still to run, and the dialog names those that were changed. A loop
+  that had begun goes on over the same list. An **AI Agent** that had begun can't go on once a variable it uses was
+  changed. What a called workflow reads itself is compared once the first run had called it. Before that, it reads its
+  variables as it is called, like in any run, and nobody is asked again.
 - **The limits** count anew.
 - **An answer is given once.** A chat visitor or a caller who already had one gets no second.
 
 The new run is listed with what started the first one, and with who pressed the button, when a teammate did. A run can
 be run again once. If the new one fails or is cancelled, go on from there: it knows what all the runs before it did. Only
-a new run that was cancelled before it began a step itself gives the button back to the first.
+a new run that stopped before it began a step itself gives the button back to the first, and links to it.
 
 Not every failed run has the button. In its place it says why: its data isn't stored (a finished run is kept
 [14 days](#how-long-runs-are-kept)), it isn't certain which steps are done, its environment was deleted, its
@@ -216,7 +220,8 @@ called it. Whoever may not edit the workflow sees no button, and neither has a d
 
 Over the API, `GET /api/runs/<id>/again` says what running it again would do, and `POST` to the same address starts it,
 with `version_id` from that answer and `from`: `failure` or `beginning`. It answers `201` with the new `run_id`, or `409`
-with the code `run_again_already` and the `run_id` of the run there is. Keys and connected agents of a team workspace
+with the code `run_again_already` and the `run_id` of the run there is, or with `run_again_variables_changed` when a
+variable got another value in the meantime: ask again what it would do. Keys and connected agents of a team workspace
 can't do either.
 
 ## Cancelling

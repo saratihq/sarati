@@ -50,7 +50,7 @@ import {
   valuesSet,
 } from '../environments/run-values';
 import { computeDiff } from '../ir/diff';
-import type { WorkflowIR } from '../ir/models';
+import { deepEqual, type WorkflowIR } from '../ir/models';
 import { recordedMarkerOf } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
@@ -62,8 +62,9 @@ import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
 import type { DryRun } from '../runtime/dry-run';
 import { rawQuery } from '../database/raw-query';
 import {
-  cancelledIdleSql,
   descendantsInFlight,
+  type KeptStart,
+  keptStartOf,
   lockRunRow,
   overActiveTime,
   PARKED_STEP,
@@ -73,7 +74,8 @@ import {
   recordStop,
   REFUSED_RUN_ERROR_PREFIX,
   refuseUnstarted,
-  type StartData,
+  type NewerRun,
+  runAgainOf,
   RunRecorderService,
   stepNameIn,
   type RunAdmission,
@@ -173,6 +175,8 @@ export interface RunDispatchOptions {
   againOf?: string;
   /** What it takes over from that run, to go on from where it stopped. */
   takenOver?: TakenOver;
+  /** The values of the plan's variables that whoever starts it was shown: with others now it doesn't start. */
+  variablesSeen?: Record<string, VariableValue>;
 }
 
 /** Dispatch options for the IR entry points, which additionally resolve the caller's org. */
@@ -468,10 +472,15 @@ function provenanceOf(opts: IrRunOptions): RunStartMeta {
   };
 }
 
-const startDataFrom = ({ initialScope, pins }: RunDispatchOptions): StartData => ({
-  scope: withoutVariables(initialScope ?? {}),
-  ...(pins ? { pins } : {}),
-});
+const startDataFrom = ({ againOf, initialScope, pins }: RunDispatchOptions): KeptStart =>
+  againOf === undefined
+    ? { scope: withoutVariables(initialScope ?? {}), ...(pins ? { pins } : {}) }
+    : { again_of: againOf };
+
+const variablesChanged = (): DomainError =>
+  new DomainError('A variable has another value now. Look again before you run it.', 409, {
+    code: 'run_again_variables_changed',
+  });
 
 /** What the caller of a run refused for its variables is told, for one recorded under `runId`. */
 function refusedRun(err: DomainError, runId: string): DomainError {
@@ -702,6 +711,7 @@ export class RunsService implements OnApplicationShutdown {
           if (!plan.vars && !plan.allVars) return run;
           const place = placeOf(meta);
           const vars = valuesGiven(plan, place, await at(place));
+          if (run.opts.variablesSeen && !deepEqual(vars, run.opts.variablesSeen)) throw variablesChanged();
           return {
             opts: { ...run.opts, initialScope: withVariables(run.opts.initialScope, vars) },
             admission: { ...run.admission, meta: { ...meta, vars } },
@@ -824,7 +834,7 @@ export class RunsService implements OnApplicationShutdown {
     scoped: string,
     unrecorded: PlanAdmission | null,
     start: () => Promise<DurableRun>,
-    data: StartData,
+    data: KeptStart,
   ): Promise<DurableRun> {
     const em = this.dataSource?.manager;
     if (!em) return start();
@@ -870,7 +880,7 @@ export class RunsService implements OnApplicationShutdown {
     em: EntityManager,
     scoped: string,
     cause: unknown,
-    start: StartData,
+    start: KeptStart,
   ): Promise<void> {
     try {
       await em.transaction(async (tx) => {
@@ -1707,23 +1717,27 @@ export class RunsService implements OnApplicationShutdown {
     { id, againOf }: Pick<RuntimeRunEntity, 'id' | 'againOf'>,
     access: RunAccess,
   ): Promise<{ again_of: RunLink | null; run_again: RunLink | null }> {
+    const kept = againOf === null ? await keptStartOf(em, id) : null;
+    const before = kept && 'again_of' in kept ? kept.again_of : againOf;
+    const newer = await runAgainOf(em, id);
+    const after = newer && !(await this.neverBegan(newer)) ? newer.id : null;
     const rows = await rawQuery<{ id: string; run_id: string; status: string; started_at: Date | null }>(
       em,
       `SELECT r.id, r.run_id, r.status, r.started_at
          FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id
-        WHERE (r.id = $1 OR (r.again_of = $2 AND NOT ${cancelledIdleSql('r')})) AND ${runReachSql(3, 4)}`,
-      [againOf, id, access.orgIds, access.pinned],
+        WHERE r.id IN ($1, $2) AND ${runReachSql(3, 4)}`,
+      [before, after, access.orgIds, access.pinned],
     );
     const link = (row: (typeof rows)[number]): RunLink => ({
       run_id: row.run_id,
       status: row.status,
       started_at: row.started_at?.toISOString() ?? null,
     });
-    const earlier = rows.find((row) => row.id === againOf);
-    const later = rows.find((row) => row.id !== againOf);
+    const earlier = rows.find((row) => row.id === before);
+    const later = rows.find((row) => row.id === after);
     return {
       again_of:
-        againOf === null ? null : earlier ? link(earlier) : { run_id: null, status: null, started_at: null },
+        before === null ? null : earlier ? link(earlier) : { run_id: null, status: null, started_at: null },
       run_again: later ? link(later) : null,
     };
   }
@@ -2080,6 +2094,16 @@ export class RunsService implements OnApplicationShutdown {
   /** Whether a caller here still awaits the run's outcome, which reads its rows and its DBOS record until it has it. */
   isSettlingHere(scoped: string): boolean {
     return this.settling.has(scoped);
+  }
+
+  /** The runs at work in this process, those that ended and still have a step under way among them. */
+  atWorkHere(): string[] {
+    return this.held.ids();
+  }
+
+  /** Whether `newer` ended before it did anything, so that the run it was to run again can be run again by another. */
+  async neverBegan({ id, idle, unbegun }: NewerRun): Promise<boolean> {
+    return idle || (unbegun && !(await this.dbos.holdsWorkflow(id)));
   }
 
   /** Cancels a top-level run of an erased workspace through the one end a cancel takes; whether it ended it now. */

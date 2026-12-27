@@ -20,6 +20,7 @@ export type AgainRefusal =
   | 'no_workflow'
   | 'personal'
   | 'environment_deleted'
+  | 'never_began'
   | 'no_data'
   | 'cannot_tell';
 

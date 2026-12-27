@@ -21,6 +21,7 @@ export interface SubWorkflowCall {
 }
 
 export interface SubWorkflowRunner {
+  /** Where it refuses the call before the called run begins, its error says that nothing was sent; of a run that began it says nothing. */
   run(call: SubWorkflowCall, ctx: SubWorkflowContext): Promise<unknown>;
 }
 

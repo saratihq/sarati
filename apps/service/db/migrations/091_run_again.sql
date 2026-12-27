@@ -1,6 +1,7 @@
 -- 091 — a failed run run again. `runtime_runs.again_of` is the id of the run the new one runs again; no foreign key, so the earlier run can
 -- still be deleted. One new run per earlier run: one that did nothing itself lets go of it. `runtime_runs.start_data` is what a run refused before it
--- started would have started with: no durable record holds it. `runtime_run_steps.taken_over` marks a step whose result is the earlier run's.
+-- started would have started with: no durable record holds it. One that was to run another again keeps only that one's id there.
+-- `runtime_run_steps.taken_over` marks a step whose result is the earlier run's.
 -- Made only while missing, so a re-run waits on no writer.
 
 DO $$
