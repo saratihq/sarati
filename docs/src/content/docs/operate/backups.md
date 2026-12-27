@@ -139,6 +139,10 @@ folder in the bucket is named by its time in UTC.
 docker compose up -d && docker compose logs -f
 ```
 
+The log says how old the copy is. If it's older than it should be, run `docker compose down` and look in the
+bucket: whoever has its key can delete copies, though not change what is in one unnoticed. To start over with another
+copy, delete the new volume with `docker compose down -v` first.
+
 When it says that the copy is in place, remove the two lines again and run `docker compose up -d` once more.
 If you forget, nothing is brought back twice.
 
@@ -153,8 +157,10 @@ With `docker run`, use a new volume name and pass every setting as `-e NAME=valu
 
 Everything is as it was that night, and goes on from now:
 
-- **Everybody signs in again,** with the password of that night. Assistants connect again, and invites nobody
-  had accepted are sent again.
+- **Everybody signs in again,** with the password of that night. Assistants connect again. Invites nobody had
+  accepted are gone, so send them again.
+- **Two-step backup codes used since then work again.** Whoever used one makes new ones under
+  **Settings → Security → Two-step verification**.
 - **Every API key is revoked,** because one that was revoked after the copy would work again. The log says how
   many. Tell the people whose scripts used one.
 - **Triggers start from now.** What a schedule or an app missed in between isn't made up for. A workflow that
@@ -162,6 +168,7 @@ Everything is as it was that night, and goes on from now:
 - **Runs that were under way have ended,** with an error that says why. Each may have finished on the old
   Sarati, so look before you start one again. Approvals that were waiting can't be decided any more; the log
   names them.
+- **A workflow that was already failing that night** sends no email about it for a day.
 - **Copies go on** in the same folder of the bucket.
 
 **What people changed after that night is undone.** Tell them: "Check your password, two-step verification,
