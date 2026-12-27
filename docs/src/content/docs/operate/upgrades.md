@@ -431,6 +431,14 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.46
+
+#### Posts through Buffer, to a LinkedIn page too
+
+This is about you if you want a workflow to post to a LinkedIn company page, which LinkedIn's one-click account
+can't do. Connect [Buffer](/build/connections/#buffer-for-a-linkedin-page-and-other-social-accounts) with a key of
+your own. Nothing you have changes.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

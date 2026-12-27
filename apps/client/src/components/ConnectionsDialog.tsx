@@ -8,7 +8,7 @@ import * as api from "@/api/client";
 import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
-import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
+import { appMatches, loadByoApps, type ByoApp } from "@/lib/byoConnect";
 import { checkConnection } from "@/lib/checkConnection";
 import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
@@ -16,7 +16,7 @@ import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { environmentNames, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
-import ByoConnectForm from "./ByoConnectForm";
+import ByoConnectForm, { ByoAppGrid } from "./ByoConnectForm";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
 import { ConfirmDialog } from "./ui/confirm-dialog";
@@ -80,6 +80,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
   const [byoApps, setByoApps] = useState<ByoApp[] | null>(null);
   const [byoError, setByoError] = useState<string | null>(null);
+  /** The app found by the search whose own-credentials form is open. */
+  const [found, setFound] = useState<ByoApp>();
   // Null while unknown: a guess could sign someone in through the wrong app.
   const [envProviders, setEnvProviders] = useState<Set<string> | null>(null);
   /** Connections removed here, or found working: what was said of one before no longer holds. */
@@ -166,6 +168,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
           .then((rows) => {
             setByoApps(rows);
             setByoError(null);
+            useNodeIcons.getState().fetchIcons(rows.map((a) => `${a.slug}.connection`));
           })
           .catch((e: unknown) => setByoError(e instanceof Error ? e.message : "Failed to load apps")),
         api
@@ -294,14 +297,14 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
-    () =>
-      needle
-        ? searchable.filter(
-            (a) => a.slug.toLowerCase().includes(needle) || a.name.toLowerCase().includes(needle),
-          )
-        : [],
+    () => (needle ? searchable.filter((a) => appMatches(a, needle)) : []),
     [searchable, needle],
   );
+  // One that also signs in with one click is offered that way only.
+  const ownResults = useMemo(() => {
+    const oneClick = new Set(searchable.map((a) => a.slug));
+    return needle ? (byoApps ?? []).filter((a) => !oneClick.has(a.slug) && appMatches(a, needle)) : [];
+  }, [searchable, byoApps, needle]);
   const popular = useMemo(() => {
     const bySlug = new Map(available.map((a) => [a.slug, a]));
     return POPULAR_SLUGS.map((s) => bySlug.get(s)).filter((a): a is ManagedApp => a !== undefined);
@@ -449,6 +452,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                 <ByoConnectForm
                   key={replacing?.asked}
                   replaces={replaced}
+                  first={found}
                   connections={named}
                   settled={settled}
                   apps={byoApps}
@@ -458,6 +462,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                     managedAvailable
                       ? () => {
                           setReplacing(undefined);
+                          setFound(undefined);
                           setMode("managed");
                         }
                       : undefined
@@ -474,12 +479,27 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   </div>
                 ) : needle ? (
                   // Searching: one flat grid over the whole catalog, connected apps included and flagged.
-                  results.length === 0 ? (
+                  results.length + ownResults.length === 0 ? (
                     <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
                       No apps match “{q.trim()}”.
                     </p>
                   ) : (
-                    <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                    <div className="flex flex-col gap-4">
+                      {results.length > 0 && (
+                        <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                      )}
+                      {ownResults.length > 0 && (
+                        <Section label="With your own credentials">
+                          <ByoAppGrid
+                            apps={ownResults}
+                            onPick={(app) => {
+                              setFound(app);
+                              setMode("byo");
+                            }}
+                          />
+                        </Section>
+                      )}
+                    </div>
                   )
                 ) : (
                   <div className="flex flex-col gap-4">

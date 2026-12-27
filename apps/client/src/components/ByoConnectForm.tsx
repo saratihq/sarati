@@ -7,7 +7,9 @@ import * as api from "@/api/client";
 import type { ByoOAuthClient, Connection, SameOAuthApp } from "@/api/client";
 import { deleteConnection } from "@/api/environments";
 import {
+  appMatches,
   connectByoOAuth,
+  keyHintOf,
   personalTokenOf,
   shapeDirectCredential,
   type ByoApp,
@@ -23,6 +25,7 @@ import NodeIcon from "./NodeIcon";
 /** Bring-your-own-credentials connect surface: app picker, then a form off its `authScheme`. */
 export default function ByoConnectForm({
   apps,
+  first,
   envProviders,
   replaces,
   connections,
@@ -32,6 +35,8 @@ export default function ByoConnectForm({
 }: {
   /** BYO-able apps (SDK apps whose scheme isn't `none`). */
   apps: ByoApp[];
+  /** The app picked before this opened: its form opens at once. */
+  first?: ByoApp;
   /** App slugs that also have an env-configured OAuth app (offer our one-click). */
   envProviders: Set<string>;
   /** The connection a new one takes the place of, as it stands now: its app's form opens at once. */
@@ -46,10 +51,10 @@ export default function ByoConnectForm({
   onBack?: () => void;
 }) {
   const [chosen, setChosen] = useState<ByoApp | null>(
-    () => (replaces ? appToReconnect(replaces, apps) : null),
+    () => (replaces ? appToReconnect(replaces, apps) : (first ?? null)),
   );
   // Only the form its Reconnect opened takes its place, never another app's.
-  const [replacing, setReplacing] = useState(chosen !== null);
+  const [replacing, setReplacing] = useState(replaces !== undefined && chosen !== null);
 
   if (!chosen) {
     return <AppPicker apps={apps} onPick={setChosen} onBack={onBack} />;
@@ -91,13 +96,7 @@ function AppPicker({
   const [q, setQ] = useState("");
   const needle = q.trim().toLowerCase();
   const results = useMemo(
-    () =>
-      needle
-        ? apps.filter(
-            (a) =>
-              a.slug.includes(needle) || a.name.toLowerCase().includes(needle),
-          )
-        : apps,
+    () => (needle ? apps.filter((a) => appMatches(a, needle)) : apps),
     [apps, needle],
   );
 
@@ -145,42 +144,49 @@ function AppPicker({
           No apps match “{q.trim()}”.
         </p>
       ) : (
-        <div
-          className="grid gap-2"
-          style={{
-            gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))",
-          }}
-        >
-          {results.map((app) => (
-            <button
-              key={app.slug}
-              type="button"
-              data-testid={`byo-app-${app.slug}`}
-              onClick={() => onPick(app)}
-              className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150"
-              style={{
-                background: "transparent",
-                border: "1px solid var(--orchestr-line)",
-              }}
-              onMouseEnter={(e) =>
-                (e.currentTarget.style.borderColor =
-                  "var(--orchestr-line-strong)")
-              }
-              onMouseLeave={(e) =>
-                (e.currentTarget.style.borderColor = "var(--orchestr-line)")
-              }
-            >
-              <NodeIcon nodeType={`${app.slug}.connection`} size={24} />
-              <span
-                className="text-[11px] leading-tight text-center px-1 line-clamp-2"
-                style={{ color: "var(--orchestr-ink-muted)" }}
-              >
-                {app.name}
-              </span>
-            </button>
-          ))}
-        </div>
+        <ByoAppGrid apps={results} onPick={onPick} />
       )}
+    </div>
+  );
+}
+
+/** Tiles of apps that take the person's own credentials; one opens its form. */
+export function ByoAppGrid({ apps, onPick }: { apps: ByoApp[]; onPick: (a: ByoApp) => void }) {
+  return (
+    <div
+      className="grid gap-2"
+      style={{
+        gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))",
+      }}
+    >
+      {apps.map((app) => (
+        <button
+          key={app.slug}
+          type="button"
+          data-testid={`byo-app-${app.slug}`}
+          onClick={() => onPick(app)}
+          className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150"
+          style={{
+            background: "transparent",
+            border: "1px solid var(--orchestr-line)",
+          }}
+          onMouseEnter={(e) =>
+            (e.currentTarget.style.borderColor =
+              "var(--orchestr-line-strong)")
+          }
+          onMouseLeave={(e) =>
+            (e.currentTarget.style.borderColor = "var(--orchestr-line)")
+          }
+        >
+          <NodeIcon nodeType={`${app.slug}.connection`} size={24} />
+          <span
+            className="text-[11px] leading-tight text-center px-1 line-clamp-2"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
+            {app.name}
+          </span>
+        </button>
+      ))}
     </div>
   );
 }
@@ -236,6 +242,7 @@ function AppCredentialForm({
 }) {
   const { scheme } = app;
   const personalToken = personalTokenOf(app);
+  const keyHint = keyHintOf(app);
   const [displayName, setDisplayName] = useState(replaces?.display_name ?? "");
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
@@ -482,7 +489,7 @@ function AppCredentialForm({
               value={token}
               onChange={(e) => setToken(e.target.value)}
               placeholder={personalToken ? "Paste your token" : "Paste your key"}
-              aria-describedby={personalToken ? "byo-token-hint" : undefined}
+              aria-describedby={personalToken || keyHint ? "byo-token-hint" : undefined}
               autoComplete="off"
               data-testid="byo-token"
             />
@@ -493,7 +500,8 @@ function AppCredentialForm({
               that need a one-click account say so.
             </Hint>
           )}
-          {scheme.type === "apiKey" && (
+          {keyHint && <Hint id="byo-token-hint">{keyHint}</Hint>}
+          {scheme.type === "apiKey" && !keyHint && (
             <Hint>
               Sent as the <code>{scheme.name}</code>{" "}
               {scheme.in === "query" ? "query parameter" : "header"}

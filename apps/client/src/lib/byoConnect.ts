@@ -32,6 +32,31 @@ const PERSONAL_TOKENS: Record<string, PersonalToken> = {
   },
 };
 
+/** Where the key of an app is made, for one that asks what the key may do. */
+const KEY_HINTS: Record<string, string> = {
+  buffer:
+    "In Buffer: Settings → API → create a key with the permissions account:read and posts:write. For posts with a picture, assets:read and assets:write too.",
+};
+
+export function keyHintOf({ slug }: ByoApp): string | undefined {
+  return KEY_HINTS[slug];
+}
+
+/** What people look for when an app reaches it for them. */
+const FOUND_BY: Record<string, string> = {
+  buffer: "linkedin company page facebook page instagram threads bluesky mastodon twitter social media",
+};
+
+/** Whether an app is what `search` looks for: every word is in its name, or starts a word of what it reaches. */
+export function appMatches({ slug, name }: { slug: string; name: string }, search: string): boolean {
+  const named = `${slug} ${name}`.toLowerCase();
+  const reaches = ` ${FOUND_BY[slug] ?? ""}`;
+  return search
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => named.includes(word) || (word !== "" && reaches.includes(` ${word}`)));
+}
+
 /** The token an OAuth app takes in place of a sign-in, if it has one. */
 export function personalTokenOf({ slug, scheme }: ByoApp): PersonalToken | null {
   return scheme.type === "oauth2" ? (PERSONAL_TOKENS[slug] ?? null) : null;

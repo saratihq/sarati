@@ -49,6 +49,28 @@ describe("ByoConnectForm, basic auth", () => {
   });
 });
 
+describe("ByoConnectForm, an API key", () => {
+  const key = (slug: string, name: string): ByoApp => ({
+    slug,
+    name,
+    scheme: { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer " },
+  });
+
+  it("says where Buffer's is made and what it has to be allowed, with and without pictures", async () => {
+    await openForm(key("buffer", "Buffer"));
+    const field = screen.getByLabelText("API key");
+    expect(field).toHaveAccessibleDescription(/^In Buffer: Settings → API → .* account:read and posts:write\./);
+    expect(field).toHaveAccessibleDescription(/For posts with a picture, assets:read and assets:write too\.$/);
+    expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
+  });
+
+  it("says how it is sent where nothing more is known of it", async () => {
+    await openForm(key("acme", "Acme"));
+    expect(screen.getByLabelText("API key")).not.toHaveAttribute("aria-describedby");
+    expect(screen.getByText(/Sent as the/)).toBeInTheDocument();
+  });
+});
+
 describe("ByoConnectForm, a token made in the app", () => {
   const app = (slug: string, name: string): ByoApp => ({ slug, name, scheme: { type: "oauth2", scopes: [] } });
 
