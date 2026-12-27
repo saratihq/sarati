@@ -439,10 +439,15 @@ Right after it:
 
 #### A website can read that its form was taken
 
-This is about you if a page on a website sends to a webhook. From v0.2.45 on, a script on any page can read that Sarati
+This is about you if a page on a website sends to a webhook. From v0.2.47 on, a script on any page can read that Sarati
 took the call, and the ids of the runs it started, so your form can say thank you only when that is true. Until now the
 browser kept every answer from it. It still keeps refusals from it, and a page could always send. There is nothing to
 do. [A whole form to copy](/build/triggers/#a-form-on-your-website).
+
+#### *Read rows* says which sheet it read
+
+This is about you if a workflow reads a Google Sheet. The step's result now holds the sheet's id as well, as
+`spreadsheetId`, so that a later step can write to the same sheet. There is nothing to do.
 
 ### v0.2.46
 
