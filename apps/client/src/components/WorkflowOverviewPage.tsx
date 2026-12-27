@@ -13,6 +13,7 @@ import {
 } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/term";
+import { useNewKey } from "@/store/useNewKeys";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { sayBranchGone } from "@/lib/goneBranch";
 import { hasUnpublishedVersion, type ReleaseState } from "@/lib/release";
@@ -58,6 +59,8 @@ export default function WorkflowOverviewPage() {
   // Bumped after any mutation so the feed and the environments rail refetch.
   const [refreshKey, setRefreshKey] = useState(0);
   const [retries, setRetries] = useState(0);
+  const retry = useCallback(() => setRetries((n) => n + 1), []);
+  useNewKey(retry);
   const [tests, setTests] = useState(0);
   const handleChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
 
@@ -278,7 +281,7 @@ export default function WorkflowOverviewPage() {
             workflowId={workflowId}
             refreshKey={refreshKey}
             off={off}
-            onRetry={() => setRetries((n) => n + 1)}
+            onRetry={retry}
             onRequestPublish={() => setPublishOpen(true)}
             canPublish={canPublish}
           />

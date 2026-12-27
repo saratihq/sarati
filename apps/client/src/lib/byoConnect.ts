@@ -15,6 +15,9 @@ export interface ByoApp {
   scheme: AuthScheme;
 }
 
+/** An app with no form of its own here takes its key as it stands. */
+export const unlistedApp = (slug: string): ByoApp => ({ slug, name: appDisplayName(slug), scheme: { type: "custom" } });
+
 /** A token people make for their own account: what the app calls it, and where it is made. */
 export interface PersonalToken {
   label: string;

@@ -156,7 +156,7 @@ export type Ask = { is: "connect"; app: string } | { is: "account"; step: StepAc
 export function nextAsk(doc: Record<string, unknown> | null, accounts: Record<string, StepAccount | null>, blanks: TemplateSetupNote[]): Ask | null {
   for (const { id, node_type, parameters } of stepsOf(doc)) {
     const account = String(node_type).includes(".") ? own(accounts, String(id)) : null;
-    if (account?.state === "none") return { is: "connect", app: account.app };
+    if (account?.state === "none" && !account.refused_key) return { is: "connect", app: account.app };
     if (account?.message) return { is: "account", step: account };
     const blank = blanks.find((b) => b.node_id === id && isEmpty((parameters as StepNode | undefined)?.[b.field]));
     if (blank) return { is: "blank", blank };

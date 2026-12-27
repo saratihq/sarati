@@ -8,10 +8,12 @@ import {
   whoStops,
 } from '../connections/environment-account-texts';
 import type { EnvironmentPlace } from '../connections/environment-place';
+import type { KeyTrouble } from '../connections/refused-key';
 import {
   connectionIdOf,
   planRunAs,
   type RunAsAccounts,
+  type RunAsDecision,
   type SlotAccount,
   type SlotRefusalReason,
   type StepRunAs,
@@ -94,7 +96,7 @@ export function slotRefusalError(
 ): DomainError {
   const refused = [...triggers, ...steps];
   const present = REASONS.filter((reason) => withReason(refused, reason).length > 0);
-  const problems = present.map((reason) => problemOf(reason, withReason(refused, reason)));
+  const problems = present.flatMap((reason) => problemsOf(reason, withReason(refused, reason)));
   const who = whoStops(problems, refused.map(quotedName));
   const message = accountProblemText(place, problems, `${who} can't run there`);
   return new DomainError(instead ? `${message} ${instead}` : message, 428, {
@@ -106,7 +108,27 @@ export function slotRefusalError(
   });
 }
 
-function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem {
+const problemsOf = (reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem[] =>
+  reason === 'inactive_slot' ? endedProblems(steps) : [problemOf(reason, steps)];
+
+// Accounts that stopped working by themselves, then those whose pasted key is why.
+function endedProblems(steps: StepRunAs[]): AccountProblem[] {
+  return ENDED.flatMap(([kind, trouble]) => {
+    const apps = appsOf(steps.filter(({ decision }) => keyTroubleOf(decision) === trouble)).map(appName);
+    return apps.length > 0 ? [{ kind, apps }] : [];
+  });
+}
+
+const ENDED = [
+  ['ended', undefined],
+  ['key_refused', 'refused'],
+  ['key_unreadable', 'unreadable'],
+] as const;
+
+const keyTroubleOf = (decision: RunAsDecision): KeyTrouble | undefined =>
+  decision.kind === 'refused' ? decision.refusedKey?.trouble : undefined;
+
+function problemOf(reason: Exclude<SlotRefusalReason, 'inactive_slot'>, steps: StepRunAs[]): AccountProblem {
   const apps = appsOf(steps).map(appName);
   const runsOnly = steps.map(quotedName);
   switch (reason) {
@@ -118,8 +140,6 @@ function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProble
       return { kind: 'needs_one_click', apps, runsOnly };
     case 'needs_own_credentials_slot':
       return { kind: 'needs_own_credentials', apps, runsOnly };
-    case 'inactive_slot':
-      return { kind: 'ended', apps };
   }
 }
 
@@ -196,7 +216,7 @@ export function accountGapsOf({ place, steps, triggers }: EnvSlotGaps): AccountG
     const refused = withReason([...triggers, ...steps], reason);
     return appsOf(refused).map((app) => {
       const its = refused.filter((step) => step.app === app);
-      const problems = [problemOf(reason, its)];
+      const problems = problemsOf(reason, its);
       const who = whoStops(problems, its.map(quotedName));
       return { app, reason, why: accountProblemFact(place, problems, `${who} can't run there`) };
     });

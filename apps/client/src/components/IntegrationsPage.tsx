@@ -11,6 +11,7 @@ import NodeIcon from "@/components/NodeIcon";
 import { PageHeader } from "@/components/ui/page-header";
 import { activeConnections } from "@/lib/connections";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useNewKey } from "@/store/useNewKeys";
 import { useNodeIcons } from "@/store/useNodeIcons";
 
 /** Integrations surface: default connection pool, per-env slots and variables; `?picker=0` skips auto-open. */
@@ -68,6 +69,7 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
   useEffect(() => {
     load();
   }, [load, epoch]);
+  useNewKey(load);
 
   const apps = [...new Set((connections ?? []).map((c) => c.provider))];
   const shown = apps.slice(0, 6);
@@ -114,7 +116,7 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
             </span>
             <span className="text-[12px] flex-1" style={{ color: "var(--orchestr-ink-muted)" }}>
               {connections.length} account{connections.length === 1 ? "" : "s"} connected
-              {broken > 0 && <span style={{ color: "var(--orchestr-danger)" }}>{` · ${broken} need${broken === 1 ? "s" : ""} reconnecting`}</span>}
+              {broken > 0 && <span style={{ color: "var(--orchestr-danger)" }}>{` · ${broken} need${broken === 1 ? "s" : ""} attention`}</span>}
             </span>
           </>
         )}

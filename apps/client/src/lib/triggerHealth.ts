@@ -1,5 +1,6 @@
-import type { TriggerActivationHealth, TriggerTrouble } from "@/api/client";
+import type { RefusedKey, TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import { timeAgo } from "@/lib/format";
+import { refusedKeyText } from "@/lib/refusedKey";
 import { nextRunInWords, scheduleInWords } from "@/lib/schedule";
 import { toast } from "@/lib/toast";
 
@@ -18,13 +19,15 @@ export interface HealthView {
   schedules: Array<{ environment: string | null; words: string; next: string | null }>;
   /** The environments whose account holds the trigger back or holds it, and each one's reason, which names its fix. */
   heldBack: Array<{ environment: string; reason: string }>;
+  /** Your own keys it is in trouble for, each told in place of its reason, and where when there is more than one environment. */
+  refusedKeys: Array<{ environments: string[] | null; refused: RefusedKey }>;
   /** Where each trouble is. */
   troubles: Record<Trouble, Scope>;
   /** Where it starts nothing until a check works, until it can be set up at its app again, and until a version that can run is live. */
   untilChecked: Scope;
   untilSetUp: Scope;
   untilPublished: Scope;
-  /** Whether an account assigned to an environment would put any of it right. */
+  /** Whether an account assigned to an environment would put any of it right; a key's owner replaces the key instead. */
   wantsAccount: boolean;
   /** Where its last check left events for the next ones. */
   moreWaiting: Scope;
@@ -100,6 +103,19 @@ function troubleOf(h: TriggerActivationHealth): Pick<TriggerTrouble, "kind" | "f
   return h.held_back_by_slot ? { kind: "held", fix: null } : null;
 }
 
+// One key per notice, however many environments listen with it.
+function refusedKeysOf(active: TriggerActivationHealth[], multiEnv: boolean): HealthView["refusedKeys"] {
+  const byKey = new Map<string, { environments: string[]; refused: RefusedKey }>();
+  for (const { environment, refused_key: refused } of active) {
+    if (!refused) continue;
+    const key = JSON.stringify({ ...refused, key_revision: undefined });
+    const same = byKey.get(key);
+    if (same) same.environments.push(environment);
+    else byKey.set(key, { environments: [environment], refused });
+  }
+  return [...byKey.values()].map(({ environments, refused }) => ({ environments: multiEnv ? environments : null, refused }));
+}
+
 /** Runtime health across ACTIVE activations; null when there is none. */
 export function healthView(health: TriggerActivationHealth[] | null | undefined): HealthView | null {
   const active = (health ?? []).filter((h) => h.active);
@@ -108,7 +124,7 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
   const multiEnv = new Set(active.map((h) => h.environment)).size > 1;
   // A held or held-back activation's last_error is why, never a failed run.
   const running = active.filter((h) => !h.held_back_by_slot);
-  const failed = running.filter((h) => h.last_error);
+  const failed = running.filter((h) => h.last_error && !h.refused_key);
   const where = (is: (trouble: Pick<TriggerTrouble, "kind" | "fix">, h: TriggerActivationHealth) => boolean): Scope =>
     scopeOf(
       active.filter((h) => {
@@ -126,8 +142,9 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
     checked: lastSign(running),
     schedules: schedulesOf(active),
     heldBack: active
-      .filter((h) => h.held_back_by_slot)
+      .filter((h) => h.held_back_by_slot && !h.refused_key)
       .map((h) => ({ environment: h.environment, reason: h.last_error ?? "" })),
+    refusedKeys: refusedKeysOf(active, multiEnv),
     troubles: {
       not_listening: where(({ kind }) => kind === "not_listening"),
       held: where(({ kind }) => kind === "held"),
@@ -138,7 +155,10 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
     untilChecked: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && CHECKED_KINDS.has(h.kind)),
     untilSetUp: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && !CHECKED_KINDS.has(h.kind)),
     untilPublished: where(({ kind, fix }) => kind === "refusing" || (kind === "failing" && fix === "version")),
-    wantsAccount: active.some((h) => troubleOf(h)?.fix === "account"),
+    wantsAccount: active.some((h) => {
+      const fix = troubleOf(h)?.fix;
+      return fix === "account" || (fix === "key" && !h.refused_key);
+    }),
     moreWaiting: scopeOf(running.filter((h) => h.more_waiting), active),
     leftOut: each(running, (h) => h.left_out),
     waitingEvents: each(active, (h) => h.waiting_events),
@@ -164,7 +184,9 @@ export function warnOfTrigger(done: string, triggers: TriggerActivationHealth[] 
   const worst = worstOf(view);
   const words = worst && RELEASE_WORDS[worst];
   if (!view || !words) return false;
-  toast.warning(`${done}, ${words}`, view.heldBack[0]?.reason || view.errors[0]?.reason);
+  const [mine] = view.refusedKeys;
+  const why = mine ? `${refusedKeyText(mine.refused)} Replace it under Integrations.` : view.heldBack[0]?.reason || view.errors[0]?.reason;
+  toast.warning(`${done}, ${words}`, why);
   return true;
 }
 

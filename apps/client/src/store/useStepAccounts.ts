@@ -5,6 +5,7 @@ import { create } from "zustand";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
 import { isAppTriggerNode } from "@/lib/constants";
+import { onNewKey } from "@/store/useNewKeys";
 import { own } from "@/lib/own";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -140,6 +141,8 @@ export function reloadStepAccounts(): Promise<void> {
   return users > 0 ? ask() : Promise.resolve();
 }
 
+onNewKey(() => void reloadStepAccounts());
+
 function nodesOf(doc: Record<string, unknown> | null): CanvasNode[] {
   return Array.isArray(doc?.nodes) ? (doc.nodes as CanvasNode[]) : [];
 }
@@ -169,7 +172,7 @@ function composerConnectShows(
   if (own(state.appTriggers, nodeId)) return true;
   const step = current(state, nodeId);
   if (step === undefined) return state.error === null ? undefined : true;
-  return step?.state === "none";
+  return step?.state === "none" && !step.refused_key;
 }
 
 export interface StepAccounts {
@@ -216,14 +219,14 @@ export function useStepAccounts(enabled = true): StepAccounts {
   return { steps, connecting, error, pending, reload };
 }
 
-/** The apps some step of the open canvas has no account for, in its order. An AI Agent's model account isn't one: that is your own credentials, chosen on the agent itself. */
+/** The apps some step of the open canvas has no account for, in its order. One whose key was refused waits for a new key instead, and an AI Agent's model account is your own credentials, chosen on the agent itself. */
 export function useUnconnectedApps(): { apps: string[]; pending: boolean } {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const { steps, pending } = useStepAccounts();
   const apps = useMemo(() => {
     const waiting = nodesOf(workflowJson).flatMap(({ id, node_type }) => {
       const step = typeof id === "string" && typeof node_type === "string" && node_type.includes(".") ? steps[id] : null;
-      return step?.state === "none" ? [step.app] : [];
+      return step?.state === "none" && !step.refused_key ? [step.app] : [];
     });
     return [...new Set(waiting)];
   }, [workflowJson, steps]);

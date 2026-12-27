@@ -2,15 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import { type Principal, reachesOrg } from '../auth/principal';
+import { type Principal, principalScopes, reachesOrg } from '../auth/principal';
+import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { isRecord } from '../common/json-util';
 import { accountLabel, storedAccount } from '../connections/account-identity';
 import { appName } from '../connections/app-name';
-import { accountRemedy } from '../connections/environment-account-texts';
+import { type AccountProblem, accountRemedy, endedAccount } from '../connections/environment-account-texts';
 import { environmentPlace, type EnvironmentPlace } from '../connections/environment-place';
 import { checkable, neverChecked } from '../connections/key-check';
-import { providersServing } from '../connections/run-as-account';
+import { pastedKeyIn } from '../connections/refused-key';
+import { providersServing, stepsRunningAsAccounts } from '../connections/run-as-account';
 import { isIdShape } from '../database/ids';
 import { isUniqueViolation } from '../database/pg-errors';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -35,7 +38,7 @@ import { shownEmailSql } from '../accounts/deleted-user';
 export interface SlotView {
   app: string;
   connection_id: string;
-  /** The connection's display identity: its display name, else the account the provider named, else its provider. */
+  /** The connection's display identity: its display name and the account the provider named, whichever there is, else its provider. */
   account_label: string;
   owner_user_id: string;
   /** Whose account fills this slot — the owning user's email (human-readable). */
@@ -48,6 +51,8 @@ export interface SlotView {
   checkable: boolean;
   /** As the connection list's: true where a test could tell and none has been made. */
   never_checked: boolean;
+  /** Made with a pasted key, which its owner replaces where it is. */
+  pasted_key: boolean;
   connected_at: string | null;
 }
 
@@ -124,6 +129,12 @@ export interface FilledSlot {
 export interface ConnectionReferences {
   references: ConnectionReference[];
   /** How many more there are in workspaces the caller's key doesn't reach. */
+  unlisted: number;
+}
+
+/** What refers to a connection, with the workflows whose live version there has a step or trigger of its app; without them for a key that may not read workflows. */
+export interface ConnectionUse {
+  references: Array<ConnectionReference & { workflows?: Array<{ id: string; name: string }> }>;
   unlisted: number;
 }
 
@@ -213,6 +224,7 @@ export class EnvironmentsService {
         status_reason: s.status_reason,
         checkable: checkable(s.provider, s.auth_type),
         never_checked: neverChecked({ ...s, authType: s.auth_type, lastCheckedAt: s.last_checked_at }),
+        pasted_key: s.auth_type === 'token',
         connected_at: s.created_at?.toISOString() ?? null,
       });
       views.set(s.environment_id, its);
@@ -489,10 +501,15 @@ export class EnvironmentsService {
       display_name: string | null;
       account: unknown;
       provider: string;
+      auth_type: string;
+      status: string;
+      status_reason: string | null;
+      key_revision: number;
     }>(
       em,
       `SELECT a.workflow_id, w.name AS workflow_name, a.trigger_node_id, a.trigger_type, v.workflow_ir,
-              c.id AS connection_id, c.display_name, c.account, c.provider
+              c.id AS connection_id, c.display_name, c.account, c.provider, c.auth_type, c.status,
+              c.status_reason, c.key_revision
          FROM runtime_trigger_activations a
          JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = $2
          JOIN connections c ON c.id::text = COALESCE(s.value -> 'connection' ->> 'connectionId', a.connection_id::text)
@@ -513,7 +530,8 @@ export class EnvironmentsService {
       account_label: labelOf(r),
     }));
     const place = (await environmentPlace(em, env.id)) ?? { name: env.name, personal: false };
-    throw new DomainError(heldWebhooksMessage(place, held), 409, { held_webhooks: held });
+    const why = rows.map((r, i) => endedAccount(appName(held[i]!.app), pastedKeyIn(r)));
+    throw new DomainError(heldWebhooksMessage(place, held, why), 409, { held_webhooks: held });
   }
 
   private async assertUrlChangesConfirmed(
@@ -607,6 +625,39 @@ export class EnvironmentsService {
     return { references, unlisted: rows.length - references.length };
   }
 
+  /** {@link referencesOf} with the workflows that use the connection in each environment. */
+  async useOf(connectionId: string, principal: Principal): Promise<ConnectionUse> {
+    const { references, unlisted } = await this.referencesOf(connectionId, principal);
+    if (!scopeSatisfied(principalScopes(principal), 'workflow:read')) return { references, unlisted };
+    const live = await rawQuery<{
+      environment_id: string;
+      app: string;
+      id: string;
+      name: string;
+      workflow_ir: unknown;
+    }>(
+      this.dataSource.manager,
+      `SELECT ec.environment_id, ec.app, w.id, w.name, v.workflow_ir
+         FROM environment_connections ec
+         JOIN workflow_env_pointers p ON p.environment_id = ec.environment_id
+         JOIN workflows w ON w.id = p.workflow_id
+         JOIN workflow_versions v ON v.id = p.version_id
+        WHERE ec.connection_id = $1 AND ec.environment_id = ANY($2::uuid[])
+        ORDER BY w.name, w.id`,
+      [connectionId, references.map((reference) => reference.environment_id)],
+    );
+    const using = live.filter(({ workflow_ir, app }) => runsAs(workflow_ir, app));
+    return {
+      references: references.map((reference) => ({
+        ...reference,
+        workflows: using
+          .filter((w) => w.environment_id === reference.environment_id)
+          .map(({ id, name }) => ({ id, name })),
+      })),
+      unlisted,
+    };
+  }
+
   /** The org's env row by canonicalized NAME, or null; never creates one. `lock` holds it FOR SHARE until the caller commits. */
   findByNameForOrg(
     em: EntityManager,
@@ -641,15 +692,32 @@ export class EnvironmentsService {
   }
 }
 
+// The account stands beside a name of the person's own, which stays when a key of another account takes the place of the old one.
 function labelOf(connection: { display_name: string | null; account: unknown; provider: string }): string {
   const account = storedAccount(connection.account);
-  return connection.display_name ?? (account ? accountLabel(account) : connection.provider);
+  const label = account && accountLabel(account);
+  const name = connection.display_name;
+  return name && label && name !== label ? `${name} · ${label}` : (name ?? label ?? connection.provider);
 }
 
-function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[]): string {
-  return `${heldWebhooksFact(place.name, held)}. ${accountRemedy(place, [
-    { kind: 'ended', apps: [...new Set(held.map((w) => appName(w.app)))] },
-  ])} Then it can be renamed.`;
+function runsAs(document: unknown, app: string): boolean {
+  if (stepsRunningAsAccounts(document).some((step) => step.app === app)) return true;
+  const nodes = isRecord(document) && Array.isArray(document.nodes) ? document.nodes : [];
+  return nodes.some((node) => isRecord(node) && validatedAppSlug(String(node.node_type)) === app);
+}
+
+function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[], why: AccountProblem[]): string {
+  return `${heldWebhooksFact(place.name, held)}. ${accountRemedy(place, byKind(why))} Then it can be renamed.`;
+}
+
+// One problem of each kind, of every app that has it.
+function byKind(problems: AccountProblem[]): AccountProblem[] {
+  const kinds = new Map<string, AccountProblem>();
+  for (const problem of problems) {
+    const apps = [...(kinds.get(problem.kind)?.apps ?? []), ...problem.apps];
+    kinds.set(problem.kind, { ...problem, apps: [...new Set(apps)] });
+  }
+  return [...kinds.values()];
 }
 
 function heldWebhooksFact(environment: string, held: HeldWebhook[]): string {

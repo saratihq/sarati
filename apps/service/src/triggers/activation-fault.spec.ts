@@ -4,7 +4,7 @@ import { DomainError } from '../common/domain-error';
 import { ComposioRequestError } from '../connections/composio.provider';
 import { unfinishedDataFull } from '../entitlements/run-limits';
 import { ConnectionGoneError } from '../providers/sdk-trigger-auth';
-import { WebhookCredentialError } from '../providers/sdk-webhook.provider';
+import { WebhookAccountGoneError, WebhookCredentialError } from '../providers/sdk-webhook.provider';
 import { failureOf, VersionCannotRun } from './activation-failure';
 import {
   type ActivationFault,
@@ -189,6 +189,7 @@ describe('what a trigger failed for', () => {
     ['no room for its runs', FULL, 'no_room'],
     ['a connection that is gone', new ConnectionGoneError(), 'refused'],
     ['a webhook credential the app rejects', new WebhookCredentialError('no'), 'refused'],
+    ['a webhook whose account is gone', new WebhookAccountGoneError('gone'), 'refused'],
     ['an app that says no', answered(401), 'refused'],
     ['an app that may answer later', answered(503), 'passing'],
     ['an SDK error of no known kind', new ActionError({ message: 'what?', retryable: false }), 'passing'],

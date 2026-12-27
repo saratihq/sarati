@@ -141,7 +141,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
             {detail.error}
           </div>
         )}
-        {stoppedBy && <StoppedByARound step={stoppedBy} runId={runId} />}
+        {stoppedBy && <StoppedByARound step={stoppedBy} runId={runId} inEnvironment={Boolean(detail.environment)} />}
         {detail.steps.length === 0 ? (
           <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }}>
             No step log for this run.

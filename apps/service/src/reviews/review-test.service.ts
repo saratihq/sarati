@@ -5,7 +5,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { makerOf } from '../auth/made-by';
-import type { Principal } from '../auth/principal';
+import { type Principal, signedIn } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { whole } from '../common/whole-json';
@@ -110,19 +110,21 @@ export class ReviewTestService {
       },
       this.connections,
     );
-    const blocked = plan.flatMap((step): BlockedStep[] =>
-      step.decision.kind === 'refused'
-        ? [
-            {
-              node_id: step.node_id,
-              node_name: step.node_name,
-              app: step.app,
-              reason: step.decision.reason,
-              message: step.decision.message,
-            },
-          ]
-        : [],
+    const refused = plan.flatMap(({ decision, ...step }) =>
+      decision.kind === 'refused' ? [{ step, decision }] : [],
     );
+    const told = await this.connections.refusedKeysTold(
+      signedIn(scope.principal),
+      refused.map(({ decision }) => decision.refusedKey ?? null),
+    );
+    const blocked = refused.map(({ step, decision }, i): BlockedStep => ({
+      node_id: step.node_id,
+      node_name: step.node_name,
+      app: step.app,
+      reason: decision.reason,
+      message: decision.message,
+      refused_key: told[i] ?? null,
+    }));
     return { environment, blocked };
   }
 

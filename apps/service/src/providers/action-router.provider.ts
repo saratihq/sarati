@@ -15,6 +15,7 @@ import {
   resolveRunAs,
 } from '../connections/run-as-account';
 import { isComposioDirectApp } from '../connections/managed-app-rails';
+import { credentialRefusal } from '../connections/refused-key';
 import { accountRefText, isAccountRefField } from '../runtime/account-ref';
 import { holdsAccountsBack } from '../runtime/dry-run';
 import { accountProbeFor, type AccountTarget, identityFrom } from './account-probes';
@@ -35,6 +36,7 @@ import {
   validatedAppSlug,
 } from './sdk-actions.registry';
 import { SdkActionsProvider } from './sdk-actions.provider';
+import { refusedKeyError } from './sdk-auth';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
 import { stepIs } from '../tracing/load';
@@ -96,8 +98,10 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   /** Ask, and store the answer on the connection; a provider that errors stores nothing, so a good answer survives. */
   async refreshAccount(target: AccountTarget): Promise<AccountIdentity | null> {
     if (!accountProbeFor(target.provider)) return null;
+    const revisions = await this.connections.keyRevisionsOf([target.connectionId]);
     const account = await this.probeAccount(target);
-    await this.connections.recordAccount(target.connectionId, account);
+    const keyRevision = revisions.get(target.connectionId)?.key ?? 0;
+    await this.connections.recordAccount(target.connectionId, account, { keyRevision });
     return account;
   }
 
@@ -121,7 +125,9 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
         ownerUserId: input.externalUserId,
         provider: stored.provider,
         orgId: input.orgId ?? null,
-      }).catch((err: unknown) => {
+      }).catch(async (err: unknown) => {
+        const refused = await this.refusedKey(err, connectionId, input);
+        if (refused) throw refused;
         const limit = monthlyLimitOf(err);
         const tooLarge = refusalDetails(err, ANSWER_TOO_LARGE);
         const reason = tooLarge ? 'its answer is too large to read' : errorMessage(err);
@@ -289,6 +295,20 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   private async lost(lost: 'removed' | 'inactive', input: RunActionInput): Promise<DomainError> {
     const message = await lostAccountMessage(lost, actionStep(input), input, this.connections);
     return new DomainError(message, lost === 'removed' ? 404 : 422);
+  }
+
+  // Asked with the key the connection has now, as only a run after a replacement knows no account yet.
+  private async refusedKey(
+    err: unknown,
+    connectionId: string,
+    input: RunActionInput,
+  ): Promise<DomainError | null> {
+    const ref =
+      credentialRefusal(err) === null
+        ? null
+        : await this.connections.managedRef(input.externalUserId, connectionId);
+    const key = ref?.authType === 'token' ? { connectionId, revision: ref.keyRevision } : null;
+    return refusedKeyError(err, key, { step: actionStep(input), where: input }, this.connections);
   }
 
   /** The step/trigger connection's managed ref, or null (no/foreign connection). */

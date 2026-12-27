@@ -411,6 +411,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
       "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_domain_events_switched_off' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='workflows' AND column_name='switched_off_at')",
   },
   {
+    migration: '090_key_revision.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_run_steps' AND column_name='refused_key'",
+  },
+  {
     migration: '093_template_and_draft_chat.sql',
     probe:
       "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='uq_composer_threads_user_scratch' AND indexdef LIKE '%draft_id%' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='workflows' AND column_name='template_slug')",

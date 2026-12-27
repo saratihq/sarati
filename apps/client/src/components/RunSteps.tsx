@@ -29,6 +29,8 @@ import { own } from "@/lib/own";
 import { isActive } from "@/lib/runSoFar";
 import { statusMeta } from "@/lib/runStatus";
 import { useFoundRounds, useLoopRounds } from "@/lib/useLoopRounds";
+import OpenEnvironmentsLink from "./OpenEnvironmentsLink";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 import RunStepOutput from "./RunStepOutput";
 import { waitingLabel } from "./RunWaitingNote";
 import { Button } from "./ui/button";
@@ -88,7 +90,18 @@ function stepDuration(step: RunStepInfo): string | null {
   return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
 }
 
-function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
+/** Why a step failed, with what puts it right: its owner's new key, or whoever sets the environment's accounts. */
+function Reason({ step, inEnvironment }: { step: RunStepInfo; inEnvironment: boolean }) {
+  if (step.refused_key) return <RefusedKeyNotice refused={step.refused_key} />;
+  return (
+    <>
+      {step.error}
+      {inEnvironment && step.fix === "key" && <OpenEnvironmentsLink className="block w-fit mt-1" />}
+    </>
+  );
+}
+
+function StepRow({ step, runId, inEnvironment }: { step: RunStepInfo; runId: string; inEnvironment: boolean }) {
   const [open, setOpen] = useState(false);
   const mark = markOf(step);
   const failure = failureColor(mark !== "past" && mark !== "cancelled");
@@ -150,9 +163,9 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           </p>
         )}
         {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: failure }}>
-            {step.cancelled ? "Cancelled" : step.error}
-          </p>
+          <div className="text-[12px] mt-1 break-words" style={{ color: failure }}>
+            {step.cancelled ? "Cancelled" : <Reason step={step} inEnvironment={inEnvironment} />}
+          </div>
         )}
         {withheld && (
           <p
@@ -191,6 +204,8 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
 /** What every row of one opened run needs of it. */
 interface OpenedRun extends RunNow {
   id: string;
+  /** Whether it ran in an environment, as the accounts set there. */
+  inEnvironment: boolean;
   /** Its loops' names, by id. */
   names: Readonly<Record<string, string>>;
 }
@@ -200,6 +215,7 @@ export function RunSteps({ detail, runId }: { detail: RunDetail; runId: string }
   const items = useMemo(() => foldRounds(detail.steps), [detail.steps]);
   const run = {
     id: runId,
+    inEnvironment: Boolean(detail.environment),
     names: detail.loop_names ?? {},
     live: isActive(detail.status),
     busy: detail.steps.some((step) => !step.finished_at),
@@ -213,7 +229,7 @@ function Items({ items, run, className = "" }: { items: RunItem[]; run: OpenedRu
     <ul className={`list-none m-0 p-0 divide-y divide-white/5 ${className}`}>
       {items.map((item) =>
         item.kind === "step" ? (
-          <StepRow key={item.step.step_key} step={item.step} runId={run.id} />
+          <StepRow key={item.step.step_key} step={item.step} runId={run.id} inEnvironment={run.inEnvironment} />
         ) : (
           <LoopRow key={item.key} loop={item} run={run} />
         ),
@@ -425,9 +441,9 @@ function whereIn(step: RunStepInfo, within: string): string {
 }
 
 /** Above the step log: the step whose failure in a round ended the run, which round that was, and why. */
-export function StoppedByARound({ step, runId }: { step: RunStepInfo; runId: string }) {
+export function StoppedByARound({ step, runId, inEnvironment }: { step: RunStepInfo; runId: string; inEnvironment: boolean }) {
   return (
-    <p className="text-[12px] m-0 mt-2 break-words" style={{ color: "var(--orchestr-danger)" }} data-testid="run-stopped-by">
+    <div className="text-[12px] mt-2 break-words" style={{ color: "var(--orchestr-danger)" }} data-testid="run-stopped-by">
       <strong className="font-semibold">
         {`${step.name || step.node_id} failed in `}
         {roundsAround(step).map((at, i) => (
@@ -438,8 +454,8 @@ export function StoppedByARound({ step, runId }: { step: RunStepInfo; runId: str
         ))}
         .
       </strong>{" "}
-      {step.error}
-    </p>
+      <Reason step={step} inEnvironment={inEnvironment} />
+    </div>
   );
 }
 

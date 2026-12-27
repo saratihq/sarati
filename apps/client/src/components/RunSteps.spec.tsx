@@ -282,7 +282,7 @@ describe("a run that a round ended", () => {
   });
 
   it("names the step, each round it was in with its word, and the whole reason", async () => {
-    render(<StoppedByARound runId="r-1" step={failed("each#811/line#1/check", "Check the stock", "Sold out.")} />);
+    render(<StoppedByARound runId="r-1" step={failed("each#811/line#1/check", "Check the stock", "Sold out.")} inEnvironment={false} />);
     await waitFor(() =>
       expect(screen.getByTestId("run-stopped-by").textContent).toBe(
         "Check the stock failed in round 812, c811@example.com, and there in round 2, c1@example.com. Sold out.",

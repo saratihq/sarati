@@ -20,6 +20,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   connectionAccount: vi.fn(),
   loadNodeTypeOptions: vi.fn(),
   listTriggerCatalog: vi.fn(),
+  testStep: vi.fn(),
 }));
 vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -32,6 +33,7 @@ const listConnections = vi.mocked(api.listConnections);
 const runAsAccounts = vi.mocked(api.runAsAccounts);
 const connectionAccount = vi.mocked(api.connectionAccount);
 const loadNodeTypeOptions = vi.mocked(api.loadNodeTypeOptions);
+const testStep = vi.mocked(api.testStep);
 
 const gmail = (id: string, email: string): Connection => ({
   id,
@@ -313,6 +315,28 @@ describe("the step's account, as the run would decide it", () => {
     expect(select.selectedOptions[0]!.textContent).toBe("The Gmail account chosen here (not active)");
     expect(screen.queryByTestId("connection-account-line")).not.toBeInTheDocument();
     expect(useWorkflow.getState().dirty).toBe(false);
+  });
+
+  it("asks for a new key where your own was refused, and offers no second account", async () => {
+    const refused_key: api.RefusedKey = { connection_id: mine.id, app: "Gmail", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    runAsAccounts.mockResolvedValue({ steps: [{ ...none, refused_key }] });
+    openStep({});
+    expect(await screen.findByTestId("refused-key")).toHaveTextContent("Gmail refused the key of you@e2e.local. Replace key");
+    expect(screen.queryByTestId("connection-run-as")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("connect-app-gmail")).not.toBeInTheDocument();
+    expect(screen.getByTestId("test-step-connection-block")).toHaveTextContent("Replace the Gmail key above first.");
+    expect(screen.getByTestId("test-step-button")).toBeDisabled();
+  });
+
+  it("a test its app refuses the key of leads to a new one", async () => {
+    runAsAccounts.mockResolvedValue({ steps: [answer({})] });
+    openStep({ to: "me@e2e.local" });
+    const refused_key: api.RefusedKey = { connection_id: mine.id, app: "Gmail", account: "you@e2e.local", trouble: "refused", replaced: false, note: "HTTP 401" };
+    const said = 'Step "Email me the report" runs as a Gmail account whose key Gmail refused (HTTP 401) — replace the key under Integrations';
+    testStep.mockRejectedValue(new api.ApiError(said, 422, undefined, { detail: said, refused_key }));
+    await waitFor(() => expect(screen.getByTestId("test-step-button")).toBeEnabled());
+    await userEvent.click(screen.getByTestId("test-step-button"));
+    expect(await screen.findByTestId("test-step-error")).toHaveTextContent("Gmail refused the key of you@e2e.local. Replace keyHTTP 401");
   });
 
   it("a step only one-click accounts run says so wherever it counts them", async () => {

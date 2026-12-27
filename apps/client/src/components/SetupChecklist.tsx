@@ -37,10 +37,14 @@ function Item({ done, title, children }: { done: boolean; title: string; childre
   );
 }
 
-// The apps a step on the canvas waits on you to connect, by the rule the canvas's own Connect banner uses.
+// By the rule the canvas's own Connect banner uses: one whose key was refused waits for a new key instead.
+const waitsForConnect = (step: StepAccount, appStepIds: ReadonlySet<string>): boolean =>
+  step.state === "none" && !step.refused_key && appStepIds.has(step.node_id);
+
+// The apps a step on the canvas waits on you to connect.
 function appsToConnect(steps: Record<string, StepAccount | null>, appStepIds: ReadonlySet<string>): string[] {
   const apps = Object.values(steps).flatMap((step) =>
-    step && step.state === "none" && appStepIds.has(step.node_id) ? [step.app] : [],
+    step && waitsForConnect(step, appStepIds) ? [step.app] : [],
   );
   return [...new Set(apps)].map(appDisplayName);
 }
@@ -52,7 +56,7 @@ function YourAccounts() {
   const appStepIds = new Set(nodes.filter((n) => n.node_type.includes(".")).map((n) => n.id));
   const connect = appsToConnect(steps, appStepIds);
   const otherwise = Object.values(steps).flatMap((step) =>
-    step && step.message !== null && !(step.state === "none" && appStepIds.has(step.node_id)) ? [step.message] : [],
+    step && step.message !== null && !waitsForConnect(step, appStepIds) ? [step.message] : [],
   );
   const done = !pending && error === null && connect.length === 0 && otherwise.length === 0;
 

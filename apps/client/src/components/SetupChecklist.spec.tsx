@@ -258,6 +258,24 @@ describe("SetupChecklist — Publish", () => {
 describe("SetupChecklist — your accounts for a test run", () => {
   beforeEach(() => vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null)));
 
+  it("repeats what a step with a refused key says, and never asks to connect its app again", async () => {
+    const message = 'Step "post" has no GitHub account to run as, because GitHub refused the key of yours — replace it under Integrations';
+    accounts = {
+      steps: {
+        post: {
+          ...step("post", "github", "none", message),
+          refused_key: { connection_id: "c1", app: "GitHub", account: "ana", trouble: "refused", replaced: false, note: null },
+        },
+      },
+      error: null,
+      pending: false,
+    };
+    checklist();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/Connect GitHub/)).toBeNull();
+  });
+
   it("says it is checking until every step has an answer, and never shows done meanwhile", async () => {
     accounts = { steps: {}, error: null, pending: true };
     checklist();

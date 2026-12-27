@@ -71,6 +71,7 @@ const managedRef: ManagedConnectionRef = {
   authType: 'managed',
   status: 'active',
   connectedAccountId: 'ca__test',
+  keyRevision: 0,
 };
 
 const GMAIL_PROFILE = {
@@ -129,7 +130,7 @@ describe('SdkActionsProvider', () => {
     });
     const provider = new SdkActionsProvider(
       connections({
-        ref: { id: 'conn-2', authType: 'oauth2', status: 'active', connectedAccountId: null },
+        ref: { id: 'conn-2', authType: 'oauth2', status: 'active', connectedAccountId: null, keyRevision: 0 },
         credential: { access_token: 'tok_direct' },
       }),
       impl,
@@ -233,7 +234,7 @@ describe('SdkActionsProvider', () => {
     const { impl, calls } = fakeFetch(() => ({ status: 200, body: {} }));
     const provider = new SdkActionsProvider(
       connections({
-        ref: { id: 'conn-x', authType: 'token', status: 'active', connectedAccountId: null },
+        ref: { id: 'conn-x', authType: 'token', status: 'active', connectedAccountId: null, keyRevision: 0 },
         credential,
       }),
       impl,
@@ -277,7 +278,13 @@ describe('SdkActionsProvider', () => {
       }));
       const provider = new SdkActionsProvider(
         connections({
-          ref: { id: 'conn-b', authType: 'token', status: 'active', connectedAccountId: null },
+          ref: {
+            id: 'conn-b',
+            authType: 'token',
+            status: 'active',
+            connectedAccountId: null,
+            keyRevision: 0,
+          },
           credential: { username, password: 'tok' },
         }),
         impl,

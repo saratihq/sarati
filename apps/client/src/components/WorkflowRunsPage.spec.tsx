@@ -630,6 +630,27 @@ describe("WorkflowRunsPage", () => {
   });
 
   // The markers are a dry run's own, as a live instance recorded them.
+  it("a step your own refused key ended leads to a new one, and to anyone else reads as it was recorded", async () => {
+    const error = "GitHub refused the key of the account for production, so \"Post\" can't run there. The owner of the GitHub key replaces it under Integrations.";
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
+    listRuns.mockResolvedValue({ runs: [run({ status: "error", error })] });
+    const step = { step_key: "post", node_id: "post", status: "error", error } as api.RunStepInfo;
+    for (const [told, environment] of [[refused_key, "production"], [null, "production"], [null, null]] as const) {
+      getRun.mockResolvedValue({ ...run({ status: "error", error }), environment, steps: [{ ...step, refused_key: told, fix: "key" }] });
+      const { unmount } = render(<WorkflowRunsPage />);
+      await userEvent.setup().click(await screen.findByRole("button", { expanded: false }));
+      if (told) expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of me@example.com. Replace key");
+      else {
+        await waitFor(() => expect(screen.getAllByText(error).length).toBeGreaterThan(1));
+        expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
+      }
+      const link = screen.queryByRole("link", { name: "Open Environments" });
+      if (told || !environment) expect(link).not.toBeInTheDocument();
+      else expect(link).toHaveAttribute("href", "/integrations?picker=0");
+      unmount();
+    }
+  });
+
   it("an opened dry run says what it did with each step it did not carry out", async () => {
     listRuns.mockResolvedValue({ runs: [run({ run_id: "r-dry", dry_run: true })] });
     getRun.mockResolvedValue({
@@ -1075,7 +1096,7 @@ describe("WorkflowRunsPage", () => {
       await later();
       expect(asked).toHaveLength(2);
       await act(async () => asked[1]!.answer(cancelled("a", { status: "error", cancelled: true, error: "Cancelled before it finished" })));
-      expect(screen.getByText("Cancelled", { selector: "p" })).toBeInTheDocument();
+      expect(screen.getByText("Cancelled", { selector: "div" })).toBeInTheDocument();
       await later();
       expect(asked).toHaveLength(2);
 

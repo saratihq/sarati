@@ -88,6 +88,14 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`; `admin` is
   kept for team workspaces), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
   did — in `domain_events`. The trim and the daily count find the first four by name.
+- The event `connection.key_replaced` (`app`, `environments`, `same_account`) and its subject type `connection` — in
+  `domain_events` of every workspace whose environments used the connection.
+- The mark of a refused key (`connection_id`, `key_revision`, `trouble` `refused` or `unreadable`, `note`) and its name
+  `refused_key` — in `runtime_run_steps`, in an activation's `fault` and in the recorded refusal of a step of every
+  in-flight run: who is told whose key it was is decided from it at each reading.
+- The columns `connections.key_revision` and `account_revision`, `runtime_trigger_activations.key_revision` and
+  `trigger_retired_webhooks.refused_key_revision` — counts compared with one another: setting one back leaves a
+  webhook on a key that is gone, or starts a trigger's events anew.
 - The scope names of a team workspace's keys and agents (`workflow:view`, `workflow:propose`,
   `workflow:call`, `run:preview`, `connection:list`, `connection:use`) — in `api_keys.scopes` and
   `agent_grants.scopes` of each. A release before them must know none of the names, so that such a key can do

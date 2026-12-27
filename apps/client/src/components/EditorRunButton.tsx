@@ -8,11 +8,13 @@ import { useWorkspace } from "@/store/useOrgs";
 import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 import { givenEvent, runPinsFor, useStepSamples } from "@/store/useStepSamples";
 import { Button } from "@/components/ui/button";
+import RefusedKeyNotice from "@/components/RefusedKeyNotice";
 import RunWaitingNote, { waitingLabel } from "@/components/RunWaitingNote";
 import { newId } from "@/lib/newId";
 import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
 import { getIrNodes } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
+import { refusedKeyOf } from "@/lib/refusedKey";
 import { roundsThatFailed } from "@/lib/runRounds";
 import { runStartOf, type RunStart } from "@/lib/runStart";
 import { findTriggerNode } from "@/lib/triggerKind";
@@ -43,6 +45,8 @@ interface RunView {
   /** The rounds of its loops that failed though the run completed, in words. */
   roundsFailed?: string | null;
   error?: string | null;
+  /** The person's own key it failed for. */
+  refused?: api.RefusedKey | null;
 }
 
 interface StartedRun {
@@ -146,6 +150,7 @@ export default function EditorRunButton({
             outputs: d.outputs ?? undefined,
             steps: d.steps,
             error: d.error ?? "The run failed.",
+            refused: refusedKeyOf(d.steps),
           });
         }
       } catch {
@@ -247,8 +252,13 @@ export default function EditorRunButton({
       });
     } catch (e) {
       const failed = failedView(e, dry);
-      const record = tells && failed.recorded ? await recordOf(failed.recorded) : null;
-      settle(started, { ...failed, steps: record?.steps });
+      // One told in words waits for its steps.
+      if (!tells) settle(started, failed);
+      // Only the run itself tells the key's owner which one was refused.
+      const ran = failed.recorded ? await recordOf(failed.recorded, { stepOutputs: tells }) : null;
+      const known = { ...failed, steps: ran?.steps, refused: ran && refusedKeyOf(ran.steps) };
+      if (tells) settle(started, known);
+      else setView((now) => (now === failed ? known : now));
     }
   };
 
@@ -395,7 +405,13 @@ export default function EditorRunButton({
                   </button>
                 </p>
               )}
-              {told ? reasonAlone(withoutType(view.error, failedType)) : withoutType(view.error, failedType)}
+              {view.refused ? (
+                <RefusedKeyNotice refused={view.refused} />
+              ) : told ? (
+                reasonAlone(withoutType(view.error, failedType))
+              ) : (
+                withoutType(view.error, failedType)
+              )}
             </div>
           )}
 
@@ -473,7 +489,7 @@ function metaOf(view: RunView): { label: string; color: string } {
 }
 
 /** A run that ended, as its history has it; null where that can't be asked. */
-const recordOf = (runId: string): Promise<api.RunDetail | null> => api.getRun(runId).catch(() => null);
+const recordOf = (runId: string, opts?: { stepOutputs: boolean }): Promise<api.RunDetail | null> => api.getRun(runId, opts).catch(() => null);
 
 /** What a run returned: a press away where it is told in words. */
 function Outputs({ outputs, folded }: { outputs: Record<string, unknown>; folded: boolean }) {

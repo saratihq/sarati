@@ -2,14 +2,7 @@ import { setTimeout as after } from 'node:timers/promises';
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import {
-  ActionError,
-  type AuthScheme,
-  checkKey,
-  type DirectCredential,
-  type FetchLike,
-  type KeyVerdict,
-} from '@sarati/actions-sdk';
+import { ActionError, type FetchLike } from '@sarati/actions-sdk';
 import { ILike, In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 
@@ -24,8 +17,17 @@ import { rawMutateReturning, rawQuery } from '../database/raw-query';
 import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
 import { environmentPlace, type EnvironmentPlace } from './environment-place';
-import { checkable, keyCheckOf, neverChecked } from './key-check';
+import { askAboutKey, checkable, type KeyAnswer, keyCheckOf, neverChecked } from './key-check';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
+import {
+  pastedKeyIn,
+  REASON_KEY_REFUSED,
+  REASON_KEY_UNREADABLE,
+  type RefusedKey,
+  type RefusedKeyMark,
+  refusedKeyMark,
+  refusedKeysToldTo,
+} from './refused-key';
 import {
   AccountInactiveError,
   type OwnAccount,
@@ -36,8 +38,6 @@ import {
 } from './run-as-account';
 import { lockConnectionsForDelete, lockOrgForWrite } from '../orgs/org-row-lock';
 import type { PlatformKeyScope } from '../platform/platform-keys.service';
-import { toDirectCredential } from '../providers/direct-credential';
-import { sdkAuthScheme } from '../providers/sdk-actions.registry';
 import { isAppSlug } from '../runtime/app-slug';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import {
@@ -64,15 +64,13 @@ const REASON_BROKEN = 'This connection stopped working — reconnect this accoun
 const REASON_UNREADABLE =
   'The stored credential can no longer be read — remove this connection and connect again.';
 
-const REASON_KEY_REFUSED = 'The app refuses this key — connect again with a new one.';
-
 /** What an active connection says of a key its app didn't confirm. */
-const NOTE_KEY_UNCHECKED =
+export const NOTE_KEY_UNCHECKED =
   "This key couldn't be checked, because the app gave no clear answer — test it again later.";
 /** What a test says of a key whose app has no read to ask about it. */
-const NOTE_KEY_NOT_ASKED = "We can't check this key. The first run will show whether it works.";
+export const NOTE_KEY_NOT_ASKED = "We can't check this key. The first run will show whether it works.";
 
-const noteKeyLimited = (provider: string): string => {
+export const noteKeyLimited = (provider: string): string => {
   const reads = keyCheckOf(provider)?.reads ?? 'the account it belongs to';
   return `The app knows this key, but it may not read ${reads} — steps that need a right it lacks will fail.`;
 };
@@ -84,6 +82,12 @@ export const KEY_CHECK_FETCH = Symbol('KEY_CHECK_FETCH');
 export const MANAGED_TOKEN_PREFIX = '__ORCHESTR_MANAGED__:';
 
 /** Public (secret-free) view of a connection. */
+/** Which of a connection's pasted keys it has now, and since which it is the account it is; 0 is the one it was made with. */
+export interface KeyRevisions {
+  key: number;
+  account: number;
+}
+
 export interface ConnectionSummary {
   id: string;
   provider: string;
@@ -179,6 +183,8 @@ export interface ManagedConnectionRef {
   status: string;
   /** Composio connected-account id; null for non-managed rows. */
   connectedAccountId: string | null;
+  /** Which of its keys the connection has now; 0 of one never replaced. */
+  keyRevision: number;
 }
 
 /** Connections a transaction deleted, with what to run once it commits. */
@@ -290,6 +296,7 @@ export class ConnectionsService implements RunAsAccounts {
       authType: row.authType,
       status: row.status,
       connectedAccountId: row.authType === 'managed' ? this.connectedAccountIdOf(row) : null,
+      keyRevision: row.keyRevision,
     };
   }
 
@@ -314,11 +321,42 @@ export class ConnectionsService implements RunAsAccounts {
        RETURNING old.status AS before`,
       [id, status, reason, asked ?? now(), asked, credential, now()],
     );
-    if (written && written.before !== status) {
-      const em = this.dataSource.manager;
-      await this.reconcileTriggers(await this.listenersOf(em, [id], await this.slotEnvironmentsOf(em, [id])));
-    }
+    if (written && written.before !== status) await this.reconcileTriggers(await this.listeningAs(id));
     return written !== undefined;
+  }
+
+  /** Which of its keys each of `ids` has now, and since which it is the account it is; a gone one is left out. */
+  async keyRevisionsOf(ids: readonly string[]): Promise<Map<string, KeyRevisions>> {
+    if (ids.length === 0) return new Map();
+    const rows = await rawQuery<{ id: string; key_revision: number; account_revision: number }>(
+      this.dataSource.manager,
+      `SELECT id, key_revision, account_revision FROM connections WHERE id = ANY($1::uuid[])`,
+      [[...new Set(ids)]],
+    );
+    return new Map(rows.map((row) => [row.id, { key: row.key_revision, account: row.account_revision }]));
+  }
+
+  /** The mark of the pasted key connection `id` has now, with what its app answered to it; null of an account made by signing in, or a gone one. */
+  async markRefused(id: string, answer: string): Promise<(RefusedKeyMark & { provider: string }) | null> {
+    const row = await this.dataSource.manager.findOne(ConnectionEntity, {
+      where: { id, authType: 'token' },
+      select: { id: true, provider: true, keyRevision: true },
+    });
+    return row && { ...refusedKeyMark(row.id, row.keyRevision, 'refused', answer), provider: row.provider };
+  }
+
+  /** Each of `marks` as `viewer` is told of it (see {@link refusedKeysToldTo}). */
+  refusedKeysTold(
+    viewer: string | null,
+    marks: ReadonlyArray<RefusedKeyMark | null>,
+  ): Promise<Array<RefusedKey | null>> {
+    return refusedKeysToldTo(this.dataSource.manager, viewer, marks);
+  }
+
+  /** Every workflow a change to connection `id` can move the triggers of. */
+  async listeningAs(id: string): Promise<string[]> {
+    const em = this.dataSource.manager;
+    return this.listenersOf(em, [id], await this.slotEnvironmentsOf(em, [id]));
   }
 
   private async slotEnvironmentsOf(em: EntityManager, connectionIds: readonly string[]): Promise<string[]> {
@@ -377,7 +415,7 @@ export class ConnectionsService implements RunAsAccounts {
     return ownAccounts(this.dataSource.manager, userId, ids);
   }
 
-  /** The user's active personal accounts serving any of `apps`, newest first, in one read. */
+  /** The user's personal accounts serving any of `apps`, newest first, in one read. */
   accountsServing(userId: string, apps: readonly string[]): Promise<ServingAccount[]> {
     return servingAccounts(this.dataSource.manager, userId, apps);
   }
@@ -451,11 +489,15 @@ export class ConnectionsService implements RunAsAccounts {
     return { provider: row.provider, account: storedAccount(row.account), checkedAt: row.accountCheckedAt };
   }
 
-  /** Store what the provider said; null records that it was asked and named no account. */
-  async recordAccount(id: string, account: AccountIdentity | null): Promise<void> {
+  /** Store what the provider said, null recording that it was asked and named no account; only while the key it was asked with is still the stored one. */
+  async recordAccount(
+    id: string,
+    account: AccountIdentity | null,
+    askedWith: { credential: string } | { keyRevision: number },
+  ): Promise<void> {
     await this.dataSource.manager.update(
       ConnectionEntity,
-      { id },
+      { id, ...askedWith },
       { account: whole(account), accountCheckedAt: now() },
     );
   }
@@ -995,23 +1037,16 @@ export class ConnectionsService implements RunAsAccounts {
 
   /** token/API-key rows: the app is asked where it has a read for that, else shape only. Honest about the depth. */
   private async probeStored(row: ConnectionEntity, asked: Date): Promise<ConnectionTestResult | null> {
-    let credential: unknown;
-    try {
-      const decrypted = this.encryption.decryptToken(row.credential);
-      if (!decrypted) throw new Error('empty credential');
-      credential = parsedCredential(decrypted);
-    } catch {
-      return this.found(row, asked, 'failed', REASON_UNREADABLE);
-    }
-    const scheme = sdkAuthScheme(row.provider);
-    const key = scheme && toDirectCredential(scheme, credential);
-    const verdict = key ? await this.askApp(row, scheme, key) : null;
-
-    if (verdict === null) return this.notAsked(row, asked, NOTE_KEY_NOT_ASKED);
+    const credential = this.storedKey(row);
+    if (credential === undefined) return this.found(row, asked, 'failed', REASON_KEY_UNREADABLE);
+    const answer = await this.askApp(row, credential);
+    if (answer === null) return this.notAsked(row, asked, NOTE_KEY_NOT_ASKED);
+    const { verdict, account } = answer;
+    if (account) await this.recordAccount(row.id, account, { credential: row.credential });
     if (verdict === 'refused') return this.found(row, asked, 'failed', REASON_KEY_REFUSED);
     if (verdict === 'limited') return this.found(row, asked, 'active', noteKeyLimited(row.provider));
     if (verdict === 'unknown') {
-      await this.noteUnchecked(row.id, asked);
+      await this.noteUnchecked(row, asked);
       const standing = await this.standing(row.id);
       return standing && { ok: false, status: standing.status, detail: NOTE_KEY_UNCHECKED };
     }
@@ -1024,23 +1059,32 @@ export class ConnectionsService implements RunAsAccounts {
     asked: Date,
     detail: string,
   ): Promise<ConnectionTestResult | null> {
-    if (row.status !== 'active') await this.setStatus(row.id, 'active', null, { asked });
+    if (row.status !== 'active') {
+      await this.setStatus(row.id, 'active', null, { asked, credential: row.credential });
+    }
     const standing = await this.standing(row.id);
     return standing && { unchecked: true, ok: false, status: standing.status, detail };
   }
 
-  private async askApp(
-    row: ConnectionEntity,
-    scheme: AuthScheme,
-    key: DirectCredential,
-  ): Promise<KeyVerdict | null> {
+  /** The pasted key a row holds; undefined when it can no longer be read. */
+  storedKey(row: ConnectionEntity): unknown {
     try {
-      return await checkKey(scheme, key, { fetchImpl: this.keyCheckFetch });
+      const decrypted = this.encryption.decryptToken(row.credential);
+      return decrypted ? parsedCredential(decrypted) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What `row`'s app says of `credential`, stored on it or not; null where it can't be asked. */
+  async askApp(row: ConnectionEntity, credential: unknown): Promise<KeyAnswer | null> {
+    try {
+      return await askAboutKey(row.provider, credential, this.keyCheckFetch);
     } catch (err) {
       // Its name only: what broke may quote the key.
       const what = err instanceof Error ? err.name : typeof err;
       this.logger.warn(`Connection ${row.id} (${row.provider}): the check of its key broke off with ${what}`);
-      return 'unknown';
+      return { verdict: 'unknown', account: null };
     }
   }
 
@@ -1052,7 +1096,7 @@ export class ConnectionsService implements RunAsAccounts {
     reason: string | null,
     detail = reason ?? '',
   ): Promise<ConnectionTestResult | null> {
-    if (await this.setStatus(row.id, status, reason, { asked })) {
+    if (await this.setStatus(row.id, status, reason, { asked, credential: row.credential })) {
       return { ok: status === 'active' && reason === null, status, detail };
     }
     return this.standing(row.id);
@@ -1067,13 +1111,13 @@ export class ConnectionsService implements RunAsAccounts {
   }
 
   // Nothing was learned, so an active connection only says that, unless its last check left something to say or one that asked later has written; any other keeps its status and reason.
-  private async noteUnchecked(id: string, asked: Date): Promise<void> {
+  private async noteUnchecked({ id, credential }: ConnectionEntity, asked: Date): Promise<void> {
     await rawQuery(
       this.dataSource.manager,
       `UPDATE connections SET status_reason = $2
-        WHERE id = $1 AND status = 'active' AND status_reason IS NULL
+        WHERE id = $1 AND status = 'active' AND status_reason IS NULL AND credential = $5
           AND (last_checked_at IS NULL OR last_checked_at <= $3 OR last_checked_at > $4)`,
-      [id, NOTE_KEY_UNCHECKED, asked, now()],
+      [id, NOTE_KEY_UNCHECKED, asked, now(), credential],
     );
   }
 }
@@ -1111,7 +1155,8 @@ function withoutSecret(byo: ByoOAuthClient | null): Partial<OwnOAuthApp> {
   };
 }
 
-function toSummary(e: ConnectionEntity): ConnectionSummary {
+/** A connection as its owner is told of it. */
+export function toSummary(e: ConnectionEntity): ConnectionSummary {
   return {
     id: e.id,
     provider: e.provider,
@@ -1127,29 +1172,45 @@ function toSummary(e: ConnectionEntity): ConnectionSummary {
   };
 }
 
+const ACCOUNT_COLUMNS = 'c.id, c.user_id, c.status, c.status_reason, c.provider, c.auth_type, c.key_revision';
+
+interface AccountRow {
+  id: string;
+  user_id: string;
+  status: string;
+  status_reason: string | null;
+  provider: string;
+  auth_type: string;
+  key_revision: number;
+}
+
+function accountIn(row: AccountRow): OwnAccount {
+  const key = pastedKeyIn(row);
+  return {
+    provider: row.provider,
+    status: row.status,
+    managed: row.auth_type === 'managed',
+    ...(key ? { key } : {}),
+  };
+}
+
+const slotAccountIn = (row: AccountRow | undefined): SlotAccount | null =>
+  row ? { id: row.id, ownerUserId: row.user_id, ...accountIn(row) } : null;
+
 async function slotAccount(
   em: EntityManager,
   environmentId: string,
   app: string,
 ): Promise<SlotAccount | null> {
-  const rows: Array<{ id: string; user_id: string; status: string; provider: string; auth_type: string }> =
-    await em.query(
-      `SELECT c.id, c.user_id, c.status, c.provider, c.auth_type
-         FROM environment_connections ec
-         JOIN connections c ON c.id = ec.connection_id
-        WHERE ec.environment_id = $1 AND ec.app = $2`,
-      [environmentId, app],
-    );
-  const row = rows[0];
-  return row
-    ? {
-        id: row.id,
-        ownerUserId: row.user_id,
-        status: row.status,
-        provider: row.provider,
-        managed: row.auth_type === 'managed',
-      }
-    : null;
+  const rows = await rawQuery<AccountRow>(
+    em,
+    `SELECT ${ACCOUNT_COLUMNS}
+       FROM environment_connections ec
+       JOIN connections c ON c.id = ec.connection_id
+      WHERE ec.environment_id = $1 AND ec.app = $2`,
+    [environmentId, app],
+  );
+  return slotAccountIn(rows[0]);
 }
 
 async function clusterAccount(
@@ -1158,19 +1219,13 @@ async function clusterAccount(
   environment: string,
   provider: string,
 ): Promise<SlotAccount | null> {
-  const row = await em.findOne(ConnectionEntity, {
-    where: { orgId, environment, provider },
-    select: { id: true, userId: true, status: true, provider: true, authType: true },
-  });
-  return row
-    ? {
-        id: row.id,
-        ownerUserId: row.userId,
-        status: row.status,
-        provider: row.provider,
-        managed: row.authType === 'managed',
-      }
-    : null;
+  const rows = await rawQuery<AccountRow>(
+    em,
+    `SELECT ${ACCOUNT_COLUMNS} FROM connections c
+      WHERE c.org_id = $1 AND c.environment = $2 AND c.provider = $3 LIMIT 1`,
+    [orgId, environment, provider],
+  );
+  return slotAccountIn(rows[0]);
 }
 
 async function ownAccounts(
@@ -1180,16 +1235,12 @@ async function ownAccounts(
 ): Promise<Map<string, OwnAccount>> {
   const shaped = ids.filter(isIdShape);
   if (shaped.length === 0) return new Map();
-  const rows: Array<{ id: string; provider: string; status: string; auth_type: string }> = await em.query(
-    `SELECT id, provider, status, auth_type FROM connections WHERE user_id = $1 AND id = ANY($2::uuid[])`,
+  const rows = await rawQuery<AccountRow>(
+    em,
+    `SELECT ${ACCOUNT_COLUMNS} FROM connections c WHERE c.user_id = $1 AND c.id = ANY($2::uuid[])`,
     [userId, shaped],
   );
-  const byId = new Map(
-    rows.map((row) => [
-      row.id.toLowerCase(),
-      { provider: row.provider, status: row.status, managed: row.auth_type === 'managed' },
-    ]),
-  );
+  const byId = new Map(rows.map((row) => [row.id.toLowerCase(), accountIn(row)]));
   return new Map(
     shaped.flatMap((id) => {
       const own = byId.get(id.toLowerCase());
@@ -1205,10 +1256,16 @@ async function servingAccounts(
 ): Promise<ServingAccount[]> {
   const providers = [...new Set(apps.flatMap(providersServing))];
   if (providers.length === 0) return [];
-  const rows = await em.find(ConnectionEntity, {
-    where: { userId, orgId: IsNull(), status: 'active', provider: In(providers) },
-    select: { id: true, provider: true, authType: true },
-    order: { createdAt: 'DESC', id: 'DESC' },
+  const rows = await rawQuery<AccountRow>(
+    em,
+    `SELECT ${ACCOUNT_COLUMNS} FROM connections c
+      WHERE c.user_id = $1 AND c.org_id IS NULL AND c.provider = ANY($2::text[])
+        AND (c.status = 'active' OR c.auth_type = 'token')
+      ORDER BY c.created_at DESC, c.id DESC`,
+    [userId, providers],
+  );
+  return rows.map((row) => {
+    const { provider, managed, key } = accountIn(row);
+    return { id: row.id, provider, managed, ...(key ? { key } : {}) };
   });
-  return rows.map((row) => ({ id: row.id, provider: row.provider, managed: row.authType === 'managed' }));
 }

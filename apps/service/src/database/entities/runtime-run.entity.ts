@@ -1,5 +1,6 @@
 import { Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
+import type { RefusedKeyMark } from '../../connections/refused-key';
 import type { VariableValue } from '../../runtime/variable-rules';
 import type { MakerKind } from './made-by';
 
@@ -145,6 +146,10 @@ export class RuntimeRunStepEntity {
 
   @Column({ type: 'text', nullable: true })
   error!: string | null;
+
+  /** The pasted key it failed for, told to the key's owner only. */
+  @Column({ name: 'refused_key', type: 'jsonb', nullable: true })
+  refusedKey!: RefusedKeyMark | null;
 
   /** True pinning: this step replayed a pinned sample, so no side effect fired. */
   @Column({ type: 'boolean', default: false })

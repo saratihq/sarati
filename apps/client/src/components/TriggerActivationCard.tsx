@@ -10,6 +10,8 @@ import { formatCount, formatDateTime } from "@/lib/format";
 import { scheduleInWords, scheduleOf } from "@/lib/schedule";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
+import OpenEnvironmentsLink from "./OpenEnvironmentsLink";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 
 type OffView = Pick<WorkflowSwitchView, "off_since" | "off_by" | "off_made_by">;
 
@@ -218,15 +220,16 @@ export default function TriggerActivationCard({
               {h.reason}
             </span>
           ))}
-          {runtime.wantsAccount && (
-            <Link
-              href="/integrations?picker=0"
-              className="text-[11px] self-start underline underline-offset-2"
-              style={{ color: "var(--orchestr-ink)" }}
+          {runtime.refusedKeys.map(({ environments, refused }) => (
+            <div
+              key={`${refused.connection_id}-${refused.note}`}
+              className="text-[11px] leading-snug"
+              style={{ color: "var(--orchestr-danger)" }}
             >
-              Open Environments
-            </Link>
-          )}
+              <RefusedKeyNotice refused={refused} where={environments?.join(", ")} />
+            </div>
+          ))}
+          {runtime.wantsAccount && <OpenEnvironmentsLink className="text-[11px] self-start" />}
           {runtime.checked && (
             <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {runtime.checked}

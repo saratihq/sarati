@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TriggerActivationHealth, TriggerTrouble } from "@/api/client";
+import type { RefusedKey, TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import TriggerActivationCard from "@/components/TriggerActivationCard";
 
 let query = "";
@@ -85,6 +85,24 @@ describe("TriggerActivationCard", () => {
     expect(screen.queryByText(/^Live/)).toBeNull();
     expect(screen.queryByText(/Trigger error/)).toBeNull();
     expect(screen.queryByText("Not checked yet")).toBeNull();
+  });
+
+  it("asks its owner for a new key where theirs was refused, once for every environment, and sends anyone else to the accounts", () => {
+    const reason = "GitHub refused the key of the account for production. The owner of the GitHub key replaces it under Integrations.";
+    const refused_key: RefusedKey = { connection_id: "c1", app: "GitHub", account: "ana@example.com", trouble: "refused", replaced: false, note: "This trigger starts no runs." };
+    const held = { held_back_by_slot: true, listening: false, status: "error" as const, last_error: reason, trouble: trouble("not_listening", "key") };
+    const mine = card([activation({ ...held, refused_key }), activation({ ...held, environment: "staging", environment_id: "e2", refused_key })]);
+    expect(screen.getByTestId("refused-key")).toHaveTextContent(
+      "production, staging: GitHub refused the key of ana@example.com. Replace keyThis trigger starts no runs.",
+    );
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open Environments" })).toBeNull();
+    mine.unmount();
+
+    card([activation({ ...held, refused_key: null })]);
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Replace key" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/integrations?picker=0");
   });
 
   it("names the environment it is held back in while it listens in another", () => {

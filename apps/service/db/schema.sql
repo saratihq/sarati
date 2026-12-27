@@ -180,7 +180,9 @@ CREATE TABLE public.connections (
     last_checked_at timestamp with time zone,
     oauth_client text,
     account jsonb,
-    account_checked_at timestamp with time zone
+    account_checked_at timestamp with time zone,
+    key_revision integer DEFAULT 0 NOT NULL,
+    account_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -428,7 +430,8 @@ CREATE TABLE public.runtime_run_steps (
     given_up boolean DEFAULT false NOT NULL,
     failed_tries integer DEFAULT 0 NOT NULL,
     next_try_at timestamp with time zone,
-    handed_on json
+    handed_on json,
+    refused_key jsonb
 );
 
 
@@ -502,7 +505,8 @@ CREATE TABLE public.runtime_trigger_activations (
     materialized jsonb,
     webhook_url text,
     held boolean DEFAULT false NOT NULL,
-    fault jsonb
+    fault jsonb,
+    key_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -2007,6 +2011,7 @@ CREATE TABLE public.trigger_retired_webhooks (
     last_error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    refused_key_revision integer,
     CONSTRAINT trigger_retired_webhooks_pkey PRIMARY KEY (id)
 );
 

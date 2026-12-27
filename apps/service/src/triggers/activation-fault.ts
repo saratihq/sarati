@@ -1,6 +1,7 @@
 import type { RuntimeTriggerActivationEntity } from '../database/entities/runtime-trigger-activation.entity';
 import { now } from '../database/ids';
 import { recordedWorkspaceRunLimit } from '../entitlements/run-limits';
+import type { RefusedKeyMark } from '../connections/refused-key';
 
 /** What was under way when a trigger failed (persisted); `pause` is Composio having paused it. */
 export type FaultMoment = 'slot' | 'set_up' | 'check' | 'call' | 'event' | 'delete' | 'pause';
@@ -22,6 +23,8 @@ export interface ActivationFault {
   failing_ms: number;
   /** The same, of the tries since one last failed for something that may pass. */
   refused_ms: number;
+  /** The pasted key it failed for, told to the key's owner only. */
+  refused_key?: RefusedKeyMark;
 }
 
 /** One failure, as it is recorded. */
@@ -29,6 +32,8 @@ export interface Failure {
   during: FaultMoment;
   cause: FaultCause;
   reason: string;
+  /** The pasted key whose replacement puts it right. */
+  refusedKey?: RefusedKeyMark;
 }
 
 type FailingRow = Pick<RuntimeTriggerActivationEntity, 'lastError' | 'fault' | 'lastPolledAt' | 'updatedAt'>;
@@ -54,7 +59,7 @@ export function hasUnknownError(row: Pick<FailingRow, 'lastError' | 'fault'>): b
 
 /** What an activation holds once it failed at `at`: the error, and what it is of, since when. */
 export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): ActivationOutcome {
-  const { during, cause, reason } = failure;
+  const { during, cause, reason, refusedKey } = failure;
   const known = faultOf(row);
   const before = known && startsNothing(known) && startsNothing(failure) ? known : null;
   // Not of one that failed for an earlier release: what lies before it was first seen doesn't count.
@@ -71,6 +76,7 @@ export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): A
     tried_at: at.toISOString(),
     failing_ms: (before?.failing_ms ?? 0) + gap,
     refused_ms: mayPass(cause) || !before || mayPass(before.cause) ? 0 : before.refused_ms + gap,
+    ...(refusedKey ? { refused_key: refusedKey } : {}),
   };
   return { lastError: reason, fault };
 }

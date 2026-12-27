@@ -2069,6 +2069,8 @@ export interface BlockedStep {
   reason: "empty_slot" | "wrong_app_slot" | "needs_managed_slot" | "inactive_slot" | StepAccountRefusal;
   /** What the run would fail with. */
   message: string;
+  /** Your pasted key whose replacement puts it right; absent from a service that doesn't say. */
+  refused_key?: RefusedKey | null;
 }
 
 /** What "Test this branch" already knows before it runs, for you and the chosen environment. */
@@ -2400,6 +2402,10 @@ export interface RunStepInfo {
   /** What a dry run recorded in place of an output, for a step it did not carry out. */
   withheld?: DryRunMarker | null;
   error?: string | null;
+  /** The pasted key it failed for, told to that key's owner only. */
+  refused_key?: RefusedKey | null;
+  /** What puts it right: `key` a new one from its owner, whoever reads this; absent from a service that doesn't say. */
+  fix?: "key" | null;
   /** Non-fatal honesty warnings: inputs the action ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[] | null;
   /** Set while this step is parked — a run can wait on several steps at once. */
@@ -2836,10 +2842,28 @@ export async function listConnections(app?: string): Promise<{
 export type StepAccountRefusal = "none" | "several" | "stale" | "inactive" | "wrong_app" | "needs_managed";
 
 /** How a step gets its account on a Default run, or why it has none. */
+/** A pasted key of yours that its app refused, or that can no longer be read. */
+export interface RefusedKey {
+  connection_id: string;
+  /** Which of the connection's keys it was, by how often that was replaced; absent from a service that doesn't say. */
+  key_revision?: number;
+  /** The app's name, as people read it. */
+  app: string;
+  /** What you know the account by; null when nothing names it, and once the key was replaced. */
+  account: string | null;
+  trouble: "refused" | "unreadable";
+  /** Whether the connection has had a new key since. */
+  replaced: boolean;
+  /** What the app answered, or what a trigger does meanwhile. */
+  note: string | null;
+}
+
 export type StepAccountState = "chosen" | "only" | StepAccountRefusal;
 
 /** One step's account on a Default run, as the run would decide it. */
 export interface StepAccount {
+  /** Your pasted key whose replacement puts it right; absent from a service that doesn't say. */
+  refused_key?: RefusedKey | null;
   node_id: string;
   node_name: string;
   app: string;
@@ -2902,6 +2926,57 @@ export async function renameConnection(
   return request(`/connections/${id}`, {
     method: "PATCH",
     body: JSON.stringify({ display_name: displayName ?? "" }),
+  });
+}
+
+/** What a person has to say yes to before a key is replaced: the 409 of {@link replaceKey}. */
+export interface KeyQuestion {
+  code: "KEY_UNCHECKED" | "CONFIRM_ACCOUNT" | "KEY_MODE" | "ACCOUNT_UNKNOWN";
+  /** Sent back as `confirmed`, it answers this question and no other. */
+  confirm: string;
+  /** Whose the new key is, and the old one; null where nobody could say. */
+  account: AccountIdentity | null;
+  was: AccountIdentity | null;
+  /** Set where one key is for an app's test data and the other for its live data. */
+  mode: { was: "test" | "live"; now: "test" | "live" } | null;
+}
+
+/** A webhook that starts no runs with a new key; `reason` is null while it is still being set up. */
+export interface WebhookAfterKey {
+  workflow_id: string;
+  workflow_name: string;
+  environment: string;
+  reason: string | null;
+}
+
+/** POST /connections/:id/key: the connection with its new key, and what became of its triggers. */
+export interface KeyReplaced {
+  connection: Connection;
+  /** Which of the connection's keys the new one is: a {@link RefusedKey} of a lower one is over. */
+  key_revision: number;
+  /** What the check of the new key left open; null when the app accepts it. */
+  detail: string | null;
+  same_account: boolean;
+  /** Its triggers' events: those since the old key stopped working come in now, or what waited is dropped and they start from now. */
+  events: "catching_up" | "from_now" | null;
+  /** The `unlisted` ones are in workflows this person can't open. */
+  webhooks: {
+    listening: number;
+    failed: WebhookAfterKey[];
+    failed_unlisted: number;
+    setting_up: WebhookAfterKey[];
+    setting_up_unlisted: number;
+  };
+}
+
+/** Put a new pasted key in the place of a connection's old one; `confirmed` is the {@link KeyQuestion.confirm} a person said yes to. */
+export async function replaceKey(
+  id: string,
+  body: { credential: unknown; confirmed?: string },
+): Promise<KeyReplaced> {
+  return request(`/connections/${encodeURIComponent(id)}/key`, {
+    method: "POST",
+    body: JSON.stringify(body),
   });
 }
 
@@ -3023,7 +3098,7 @@ export interface TriggerTrouble {
   /** It takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
   kind: "not_listening" | "held" | "failing" | "refusing" | "waiting";
   /** What puts it right; null when nobody has to do anything, or it isn't known yet. */
-  fix: "account" | "version" | "trigger" | null;
+  fix: "account" | "key" | "version" | "trigger" | null;
   since: string | null;
   since_at_least: boolean;
   lasting: boolean;
@@ -3068,6 +3143,8 @@ export interface TriggerActivationHealth {
   } | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;
+  /** The pasted key it is in trouble for, told to that key's owner only. */
+  refused_key?: RefusedKey | null;
 }
 
 export async function listTriggerActivations(

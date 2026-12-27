@@ -243,6 +243,34 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
 
+  it("tells the owner of a refused key whose it is, with the way to a new one beside the way to another account", async () => {
+    getReviewTestReadiness.mockResolvedValue({
+      environment: null,
+      blocked: [
+        blocked({
+          app: "github",
+          reason: "inactive",
+          message: 'Step "Email me the report" runs as a GitHub account whose key GitHub refused',
+          refused_key: {
+            connection_id: "c1",
+            app: "GitHub",
+            account: "ana@example.com",
+            trouble: "refused",
+            replaced: false,
+            note: null,
+          },
+        }),
+      ],
+    });
+    renderRunnable();
+    expect(await screen.findByTestId("refused-key")).toHaveTextContent(
+      "Email me the report: GitHub refused the key of ana@example.com. Replace key",
+    );
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
+  });
+
   it("asks again for the picked environment, names its empty slot, and holds the run", async () => {
     renderRunnable();
     await screen.findByRole("button", { name: "Test this branch" });
