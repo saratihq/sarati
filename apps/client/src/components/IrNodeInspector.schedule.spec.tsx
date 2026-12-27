@@ -32,11 +32,19 @@ describe("IrNodeInspector: a schedule without writing a cron", () => {
     open({ interval_minutes: 15 });
 
     expect(within(repeats()).getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "Every N minutes",
+      "Every few minutes",
       "Every day at",
       "Every week on",
       "On a cron schedule",
     ]);
+  });
+
+  it("says that a time is kept when the clocks change only where they do", async () => {
+    open({ cron: "0 9 * * *", timezone: "Asia/Dubai" });
+    expect(screen.queryByText(/clocks change/)).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Timezone"), "Europe/London");
+    expect(screen.getByText("Keeps this time when the clocks change.")).toBeInTheDocument();
+    expect(screen.getByText("It runs by itself once this version is live.")).toBeInTheDocument();
   });
 
   it("writes a cron for every day at a time, in the browser's zone", async () => {
@@ -110,7 +118,7 @@ describe("IrNodeInspector: a schedule without writing a cron", () => {
     fireEvent.change(time(), { target: { value: "" } });
     expect(saved()).toEqual({ cron: "0 9 * * *", timezone: "UTC" });
 
-    await userEvent.selectOptions(repeats(), "Every N minutes");
+    await userEvent.selectOptions(repeats(), "Every few minutes");
     expect(saved()).toEqual({ interval_minutes: 20 });
   });
 });

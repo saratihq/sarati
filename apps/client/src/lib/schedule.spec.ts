@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cronOf, dayTimeOf, nextRunInWords, scheduleInWords } from "@/lib/schedule";
+import { clocksChange, cronOf, dayTimeOf, nextRunInWords, scheduleInWords, scheduleOnCard } from "@/lib/schedule";
 
 const cron = (cron: string, timezone = "Asia/Dubai") => ({ cron, interval_minutes: null, timezone });
 const every = (interval_minutes: number) => ({ cron: null, interval_minutes, timezone: "UTC" });
@@ -41,12 +41,14 @@ describe("a time on days written as a cron", () => {
 
 describe("a schedule in words", () => {
   it.each([
-    [cron("0 9 * * *"), "Every day at 09:00, Asia/Dubai"],
-    [cron("0 9 * * 0-6"), "Every day at 09:00, Asia/Dubai"],
-    [cron("30 7 * * 1", "UTC"), "Every Monday at 07:30, UTC"],
-    [cron("0 9 * * 1-5"), "Monday to Friday at 09:00, Asia/Dubai"],
-    [cron("0 9 * * 6,0"), "Saturday and Sunday at 09:00, Asia/Dubai"],
-    [cron("0 9 * * 1,3,5-7"), "Monday, Wednesday and Friday to Sunday at 09:00, Asia/Dubai"],
+    [cron("0 9 * * *"), "Every day at 9:00 AM, Asia/Dubai"],
+    [cron("0 9 * * 0-6"), "Every day at 9:00 AM, Asia/Dubai"],
+    [cron("30 7 * * 1", "UTC"), "Every Monday at 7:30 AM, UTC"],
+    [cron("0 9 * * 1-5"), "Every Monday to Friday at 9:00 AM, Asia/Dubai"],
+    [cron("0 9 * * 6,0"), "Every Saturday and Sunday at 9:00 AM, Asia/Dubai"],
+    [cron("0 9 * * 1,3,5-7"), "Every Monday, Wednesday and Friday to Sunday at 9:00 AM, Asia/Dubai"],
+    [cron("0 0 * * *"), "Every day at 12:00 AM, Asia/Dubai"],
+    [cron("8 13 * * *"), "Every day at 1:08 PM, Asia/Dubai"],
     [cron("0 9 1 * *"), "On the cron schedule 0 9 1 * *, Asia/Dubai"],
     [every(1), "Every minute"],
     [every(15), "Every 15 minutes"],
@@ -56,6 +58,31 @@ describe("a schedule in words", () => {
   ])("%j", (schedule, words) => {
     expect(scheduleInWords(schedule)).toBe(words);
   });
+});
+
+describe("a schedule on its step's card", () => {
+  it.each([
+    [{ cron: "0 9 * * *", timezone: "Asia/Dubai" }, "Every day at 9:00 AM"],
+    [{ cron: "0 9 * * 1-5" }, "Every Monday to Friday at 9:00 AM"],
+    [{ cron: "0 9 1 * *" }, "On a cron schedule"],
+    [{ cron: "" }, "On a cron schedule"],
+    [{ interval_minutes: 5 }, "Every 5 minutes"],
+    [{}, "Every 15 minutes"],
+  ])("%j", (parameters, words) => {
+    expect(scheduleOnCard(parameters)).toBe(words);
+  });
+});
+
+it.each([
+  ["Europe/London", true],
+  ["America/New_York", true],
+  ["Africa/Cairo", true],
+  ["Asia/Dubai", false],
+  ["Asia/Kolkata", false],
+  ["UTC", false],
+  ["Nowhere/Known", false],
+])("the clocks of %s change: %s", (timezone, change) => {
+  expect(clocksChange(timezone)).toBe(change);
 });
 
 // The suite's own clock is UTC.

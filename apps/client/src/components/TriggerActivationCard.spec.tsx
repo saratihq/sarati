@@ -295,26 +295,26 @@ describe("TriggerActivationCard", () => {
     it("says when it repeats and when it runs next", () => {
       card([schedule()]);
 
-      expect(screen.getByText("Every day at 09:00, Asia/Dubai")).toBeInTheDocument();
+      expect(screen.getByText("Every day at 9:00 AM, Asia/Dubai")).toBeInTheDocument();
       expect(screen.getByText("Next run Dec 28, 5:00 AM, your time")).toBeInTheDocument();
     });
 
     it("names no next run while its trouble keeps it from starting one", () => {
       card([schedule({ schedule: { ...daily, next_run_at: null }, status: "error", last_error: "why", trouble: trouble("failing", "trigger") })]);
 
-      expect(screen.getByText("Every day at 09:00, Asia/Dubai")).toBeInTheDocument();
+      expect(screen.getByText("Every day at 9:00 AM, Asia/Dubai")).toBeInTheDocument();
       expect(screen.queryByText(/Next run/)).toBeNull();
     });
 
     it("says it once for environments that agree, and names each where they don't", () => {
       const { unmount } = card([schedule(), schedule({ environment: "staging" })]);
-      expect(screen.getAllByText(/Every day/).map((line) => line.firstChild!.textContent)).toEqual(["Every day at 09:00, Asia/Dubai"]);
+      expect(screen.getAllByText(/Every day/).map((line) => line.firstChild!.textContent)).toEqual(["Every day at 9:00 AM, Asia/Dubai"]);
       unmount();
 
       card([schedule(), schedule({ environment: "staging", schedule: { ...daily, cron: "0 9 * * 1" } })]);
-      expect(screen.getAllByText(/ at 09:00/).map((line) => line.firstChild!.textContent)).toEqual([
-        "production: Every day at 09:00, Asia/Dubai",
-        "staging: Every Monday at 09:00, Asia/Dubai",
+      expect(screen.getAllByText(/ at 9:00 AM/).map((line) => line.firstChild!.textContent)).toEqual([
+        "production: Every day at 9:00 AM, Asia/Dubai",
+        "staging: Every Monday at 9:00 AM, Asia/Dubai",
       ]);
     });
   });

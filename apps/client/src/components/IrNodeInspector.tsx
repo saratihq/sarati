@@ -23,7 +23,7 @@ import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepFiel
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
-import { cronOf, dayName, dayTimeOf, WEEK } from "@/lib/schedule";
+import { clocksChange, cronOf, dayName, dayTimeOf, WEEK } from "@/lib/schedule";
 import { stepCallability } from "@/lib/stepCallability";
 import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
 import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
@@ -2811,6 +2811,7 @@ function ScheduleTriggerConfig({
   });
 
   const zones = useMemo(() => timezoneChoices(), []);
+  const movesItsClocks = useMemo(() => clocksChange(timezone), [timezone]);
   const malformed = cronLooksMalformed(cronValue);
 
   const setCron = (cron: string) => setParams({ cron, timezone });
@@ -2843,7 +2844,7 @@ function ScheduleTriggerConfig({
           style={SCHEDULE_FIELD_STYLE}
           data-testid="schedule-mode-select"
         >
-          <option value="interval">Every N minutes</option>
+          <option value="interval">Every few minutes</option>
           <option value="daily">Every day at</option>
           <option value="weekly">Every week on</option>
           <option value="cron">On a cron schedule</option>
@@ -2908,7 +2909,7 @@ function ScheduleTriggerConfig({
               : (
                   <>
                     5 fields: minute hour day-of-month month day-of-week —{" "}
-                    <span className="font-mono">0 9 * * 1-5</span>{" "}is weekdays at 09:00.
+                    <span className="font-mono">0 9 * * 1-5</span>{" "}is weekdays at 9:00 AM.
                   </>
                 )}
           </FieldNote>
@@ -2931,14 +2932,16 @@ function ScheduleTriggerConfig({
               </option>
             ))}
           </FieldSelect>
-          <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            It stays at this time there when the clocks change.
-          </FieldNote>
+          {movesItsClocks && (
+            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              Keeps this time when the clocks change.
+            </FieldNote>
+          )}
         </StepField>
       )}
 
       <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        Fires on this schedule once a version with this trigger is promoted live.
+        It runs by itself once this version is live.
       </p>
     </div>
   );

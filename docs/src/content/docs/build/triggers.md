@@ -212,7 +212,7 @@ Under **Repeats**, choose how a schedule comes round:
 
 | Repeats | Runs |
 |---|---|
-| Every N minutes | At that distance, day and night. |
+| Every few minutes | At the distance you set, day and night. |
 | Every day at | Once a day, at the time you set. |
 | Every week on | At the time you set, on the days you pick. |
 | On a cron schedule | Whenever the [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) says, for anything else, such as the first of each month. |
@@ -221,7 +221,7 @@ A time holds in the timezone you choose, and goes on holding there when the cloc
 forward, a time that is skipped runs an hour later: 02:30 runs at 03:30. On the day they go back, a time that
 comes twice runs once, the first time.
 
-Once it is live, the workflow's overview says when it runs, for example *Every day at 09:00, Asia/Dubai*, and
+Once it is live, the workflow's overview says when it runs, for example *Every day at 9:00 AM, Asia/Dubai*, and
 when its next run is, by your own clock.
 
 ## Schedules and polled app triggers

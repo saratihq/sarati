@@ -36,6 +36,11 @@ export function formatDateTime(iso: string | null | undefined, timeZone?: string
   return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone });
 }
 
+/** "9:00 AM" — a time of day kept as "09:00", in the format every moment here is told in. */
+export function formatTimeOfDay(time: string): string {
+  return new Date(`2000-01-01T${time}Z`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+}
+
 /** "25,000" */
 export function formatCount(n: number): string {
   return n.toLocaleString("en-US");

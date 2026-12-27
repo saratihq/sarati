@@ -1,4 +1,4 @@
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatTimeOfDay } from "@/lib/format";
 
 /** A cron that says one time of day, every day or on some days of the week. */
 export interface DayTime {
@@ -74,11 +74,12 @@ export function cronOf({ time, days }: DayTime): string {
 
 function daysInWords(days: number[] | null): string {
   if (!days || days.length === WEEK.length) return "Every day";
-  if (days.length === 1) return `Every ${dayName(days[0])}`;
   const parts = inRows(days, WEEK, dayName, (first, last) => `${dayName(first)} to ${dayName(last)}`);
   const last = parts.pop();
-  return parts.length > 0 ? `${parts.join(", ")} and ${last}` : `${last}`;
+  return parts.length > 0 ? `Every ${parts.join(", ")} and ${last}` : `Every ${last}`;
 }
+
+const dayTimeInWords = ({ days, time }: DayTime): string => `${daysInWords(days)} at ${formatTimeOfDay(time)}`;
 
 function intervalInWords(minutes: number): string {
   if (minutes === 1) return "Every minute";
@@ -93,11 +94,29 @@ export interface Schedule {
   timezone: string;
 }
 
-/** "Every day at 09:00, Asia/Dubai", "Every 15 minutes", or the cron itself where only it says it. */
+/** "Every day at 9:00 AM, Asia/Dubai", "Every 15 minutes", or the cron itself where only it says it. */
 export function scheduleInWords({ cron, interval_minutes, timezone }: Schedule): string {
   if (cron === null) return intervalInWords(interval_minutes ?? 0);
   const dayTime = dayTimeOf(cron);
-  return dayTime ? `${daysInWords(dayTime.days)} at ${dayTime.time}, ${timezone}` : `On the cron schedule ${cron}, ${timezone}`;
+  return dayTime ? `${dayTimeInWords(dayTime)}, ${timezone}` : `On the cron schedule ${cron}, ${timezone}`;
+}
+
+/** The same for a schedule step's card, which has no room for a zone or a cron. */
+export function scheduleOnCard({ cron, interval_minutes }: Record<string, unknown>): string {
+  if (typeof cron !== "string") return intervalInWords(Number(interval_minutes ?? 15));
+  const dayTime = dayTimeOf(cron);
+  return dayTime ? dayTimeInWords(dayTime) : "On a cron schedule";
+}
+
+/** Whether the clocks of `timezone` change within a year from now. */
+export function clocksChange(timezone: string): boolean {
+  try {
+    const clock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "longOffset" });
+    const offsetAt = (at: number) => clock.formatToParts(at).find(({ type }) => type === "timeZoneName")?.value;
+    return new Set(Array.from({ length: 12 }, (_, i) => offsetAt(Date.now() + i * 30 * 86_400_000))).size > 1;
+  } catch {
+    return false; // a zone this browser doesn't know
+  }
 }
 
 /** "Next run Dec 28, 9:00 AM", which names whose time that is where the schedule's zone reads another. */
