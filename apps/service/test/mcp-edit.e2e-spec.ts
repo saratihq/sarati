@@ -285,10 +285,41 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
 
     expect(result.isError).toBe(true);
     expect(String(result.structuredContent?.error)).toMatch(
-      /ops\[2\] add_node "dragon": unknown action type "slack\.summon_dragon"/,
+      /ops\[2\] add_node "dragon": unknown type "slack\.summon_dragon"/,
     );
     // Atomic: nothing from the earlier ops comes back.
     expect(result.structuredContent?.workflow_ir).toBeUndefined();
+  });
+
+  it('a workflow started by a webhook is built and saved in one go, with the type the search gave', async () => {
+    const found = await call('orchestr_search_actions', { query: 'webhook', kind: 'trigger' });
+    const types = (found.structuredContent?.results as { type: string }[]).map((entry) => entry.type);
+    expect(types).toContain('orchestr:webhook');
+
+    const built = await call('orchestr_edit_workflow', {
+      workflow_ir: { nodes: [], edges: [] },
+      ops: [
+        { op: 'add_node', node: { id: 'form', name: 'Website form', node_type: 'orchestr:webhook' } },
+        {
+          op: 'add_node',
+          node: { id: 'tell', node_type: SLACK, parameters: { channel: '#leads', text: '{{trigger.name}}' } },
+        },
+        { op: 'connect', source_node_id: 'form', target_node_id: 'tell' },
+      ],
+    });
+    expect(built.isError).toBeFalsy();
+    expect(built.structuredContent).toMatchObject({ errors: [], warnings: [] });
+
+    const saved = await call('orchestr_create_workflow', {
+      name: 'Leads',
+      workflow_ir: built.structuredContent?.workflow_ir,
+    });
+    expect(saved.isError).toBeFalsy();
+    const { rows } = await db.query<{ type: string }>(
+      `SELECT workflow_ir->'nodes'->0->>'node_type' AS type FROM workflow_versions WHERE workflow_id = $1`,
+      [saved.structuredContent?.workflow_id],
+    );
+    expect(rows).toEqual([{ type: 'orchestr:webhook' }]);
   });
 
   it('an unknown node id names the ids that do exist', async () => {
