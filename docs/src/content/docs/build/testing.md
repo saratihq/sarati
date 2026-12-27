@@ -51,6 +51,12 @@ proves less the more of a workflow hangs on its writes.
 starts with an empty event, as it always did before. The trigger can also hold the event of your last run,
 which may be a customer's: only **Test this step** uses that one, until you press **Use for Run** beside it.
 
+**From v0.2.46 on**, a workflow you start from a template on the dashboard asks first, the first time you press
+**Run**. A window says what the run will do, for example add a row to a sheet and send a message to a channel. It
+asks for what is still missing, one thing after another: an app to connect, the sheet, the channel. What you pick
+is written into the step, and stays there when you close the window. Nothing runs until you press **Run now**. If
+a field is empty that the window doesn't ask for, **Run** stays grey, and the line beside **Save** names it.
+
 A run that completes although a round of a [loop](/build/steps/#a-loops-list) failed says how many did, for
 example *Completed, but 1 round of "Each order" failed*.
 

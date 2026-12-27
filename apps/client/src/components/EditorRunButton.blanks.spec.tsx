@@ -196,6 +196,17 @@ describe("the first real Run of a template that leaves blanks", () => {
     expect(button("Run").title).toMatch(/^Fill \d required fields? before running$/);
   });
 
+  it("leaves Run grey for a blank that is typed, though the template names it", async () => {
+    await opened();
+    act(() => {
+      come({ ...TEMPLATE, setup: [...TEMPLATE.setup, { node_id: "post", field: "text", note: "What your team reads.", blocks_save: true }] });
+      useWorkflow.getState().updateIrNode("post", { parameters: { channel: "", text: "" } });
+    });
+    await waitFor(() => expect(button("Run")).toBeDisabled());
+    await act(async () => {});
+    expect(button("Run")).toBeDisabled();
+  });
+
   it("says that a list is empty, and looks again once you come back", async () => {
     loadOptions.mockResolvedValue({ options: [], disabled: false });
     await opened();
