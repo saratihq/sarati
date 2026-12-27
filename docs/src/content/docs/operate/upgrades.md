@@ -446,6 +446,11 @@ encrypted copy every night, keeps the newest seven, and emails you when somethin
 
 It is off until you set it up. Without the settings, nothing is copied and nothing leaves your server.
 
+#### Passwords with accented letters, set from the server
+
+`sarati-set-password`, typed into a terminal, saved a password with a letter like *ü* or *é* wrongly, so signing in with
+it failed. **If you set such a password with it, set it once more.** Passwords people chose in the browser are fine.
+
 ### v0.2.45
 
 There is nothing to do for this upgrade. What scripts and agents that use the API notice stands at the end of each part.
