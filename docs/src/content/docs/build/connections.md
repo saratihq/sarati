@@ -140,6 +140,10 @@ LinkedIn's one-click account can't post as a company page. [Buffer](https://buff
 there, make a key under **Settings → API** in Buffer, and paste it in Sarati. Searching the apps for *LinkedIn
 page* finds it too. The same step posts to every other network you connected in Buffer.
 
+The key needs the permissions `account:read` and `posts:write`, and for posts with a picture `assets:read` and
+`assets:write` as well. Buffer ends a key when the time you pick for it is over, and from then on the step fails.
+So pick the longest, and connect a new key before that day.
+
 **Create post** puts the text in the next free slot of the channel's queue, unless you choose another time under
 **When**. Two kinds of channel can't be posted to by an app: a personal Instagram profile and a Facebook group.
 Buffer then reminds you to post it yourself, and the channel list says *reminder only*.

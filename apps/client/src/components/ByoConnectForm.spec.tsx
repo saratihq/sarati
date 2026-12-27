@@ -59,8 +59,9 @@ describe("ByoConnectForm, an API key", () => {
   it("says where Buffer's is made and what it has to be allowed, with and without pictures", async () => {
     await openForm(key("buffer", "Buffer"));
     const field = screen.getByLabelText("API key");
-    expect(field).toHaveAccessibleDescription(/^In Buffer: Settings → API → .* account:read and posts:write\./);
-    expect(field).toHaveAccessibleDescription(/For posts with a picture, assets:read and assets:write too\.$/);
+    expect(field).toHaveAccessibleDescription(
+      "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures.",
+    );
     expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
   });
 

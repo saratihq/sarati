@@ -35,7 +35,7 @@ const PERSONAL_TOKENS: Record<string, PersonalToken> = {
 /** Where the key of an app is made, for one that asks what the key may do. */
 const KEY_HINTS: Record<string, string> = {
   buffer:
-    "In Buffer: Settings → API → create a key with the permissions account:read and posts:write. For posts with a picture, assets:read and assets:write too.",
+    "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures.",
 };
 
 export function keyHintOf({ slug }: ByoApp): string | undefined {
