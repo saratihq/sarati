@@ -81,12 +81,20 @@ function saidByCanvas(template: TemplateDetail, doc: Record<string, unknown>, st
   return { says: `${quoted(step)} runs ${once}`, did: { says: `${quoted(step)} ran ${once}` } };
 }
 
+/** `sentence` of the step `here`, naming the place in its own field once that was changed: the template looks it up in another step, which it was filled from. */
+function placedByStep<S extends TemplateSentence>(sentence: S, brought: StepNode, here: StepNode): S {
+  const { where } = sentence;
+  if (!where?.node_id) return sentence;
+  const [was, is] = [brought, here].map((n) => (n.parameters as StepNode | undefined)?.[where.field]);
+  return was === is ? sentence : { ...sentence, where: { ...where, node_id: undefined } };
+}
+
 /** What the template says comes next in `now`: its button goes with its step, and once the field it is about was changed. */
-function stillNext({ says, opens }: NonNullable<TemplateFirstRun["next"]>, brought: StepNode[], now: StepNode[]): FirstRun["next"] {
+function stillNext({ opens, ...told }: NonNullable<TemplateFirstRun["next"]>, brought: StepNode[], now: StepNode[]): FirstRun["next"] {
   const step = opens && brought.find((n) => n.id === opens.node_id);
   const here = step && now.find((n) => same(n, step));
   const [was, is] = [step, here].map((n) => (opens?.field ? (n?.parameters as StepNode | undefined)?.[opens.field] : undefined));
-  return { says, opens: here && was === is ? opens : undefined };
+  return { ...told, opens: here && was === is ? opens : undefined };
 }
 
 /** What a Run of `doc` says and starts with, given its template and the steps that are pinned; null when the template says nothing of it. */
@@ -106,7 +114,9 @@ export function firstRunOf(
     const here = step && now.find((n) => same(n, step));
     if (!here) return [];
     const says = saidByCanvas(template, doc!, here, pinned);
-    return says ? [{ node_id: line.node_id, ...says }] : [line];
+    if (says) return [{ node_id: line.node_id, ...says }];
+    const placed = placedByStep(line, step, here);
+    return [line.did ? { ...placed, did: placedByStep(line.did, step, here) } : placed];
   });
   const { result, next } = said;
   return {

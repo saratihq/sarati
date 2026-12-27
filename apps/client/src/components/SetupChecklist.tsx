@@ -144,7 +144,6 @@ export default function SetupChecklist({
   onDismiss: () => void;
 }) {
   const [template, setTemplate] = useState<TemplateDetail | null>(null);
-  const next = useWorkflow((s) => firstRunOf(template, s.workflowJson)?.next?.says);
   // The version Publish releases is the one Production was judged on, captured when the person clicked.
   const [publishing, setPublishing] = useState<EnvironmentReadiness | null>(null);
   const dirty = useWorkflow((s) => s.dirty);
@@ -173,6 +172,7 @@ export default function SetupChecklist({
   const needsVariables = answer !== null && answer.variables_missing.length > 0;
   const productionReady = current && answer.refusal === null && !needsVariables;
   const isLive = current && liveVersion === answer.version_number;
+  const next = useWorkflow((s) => firstRunOf(template, s.workflowJson)?.next?.[isLive ? "live" : "says"]);
   const publishBlocked = publishBlockedBy(readiness, current, dirty);
 
   let production: React.ReactNode;

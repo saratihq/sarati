@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
 import * as api from "@/api/client";
 import type { TemplateSetupNote } from "@/api/templates";
 
@@ -14,12 +15,21 @@ export type MadeSheet =
   /** Nobody can tell whether there is one; `looked` once the person went to see. */
   | { is: "unclear"; why?: string; looked: boolean };
 
-/** By the field and the account it was made for, for as long as this tab is open: one press makes one sheet, whatever window it was pressed in. */
-export const useMadeSheets = create<Record<string, MadeSheet>>(() => ({}));
+// The page that waited for its answer is gone.
+const unanswered = (sheet: MadeSheet): MadeSheet => (sheet.is === "making" ? { is: "unclear", looked: false } : sheet);
+
+/** By the field and the account it was made for, for as long as this tab is open: one press makes one sheet, whatever window it was pressed in, and a reload forgets none. */
+export const useMadeSheets = create<Record<string, MadeSheet>>()(
+  persist(() => ({}), {
+    name: "sarati:made-sheets",
+    storage: createJSONStorage(() => window.sessionStorage),
+    merge: (kept) => Object.fromEntries(Object.entries((kept ?? {}) as Record<string, MadeSheet>).map(([key, sheet]) => [key, unanswered(sheet)])),
+  }),
+);
 
 export const sheetKey = (scope: string, nodeId: string, field: string, connectionId: string | undefined): string => JSON.stringify([scope, nodeId, field, connectionId]);
 
-const note = (key: string, sheet: MadeSheet): void => useMadeSheets.setState({ [key]: sheet });
+const note = (key: string, sheet: MadeSheet): void => void useMadeSheets.setState({ [key]: sheet });
 
 /** The person opened their Drive to see whether the sheet is there. */
 export function lookedForSheet(key: string): void {
@@ -27,8 +37,14 @@ export function lookedForSheet(key: string): void {
   if (sheet?.is === "unclear") note(key, { ...sheet, looked: true });
 }
 
-// Turned down before anything was made: by a limit, or by the app itself. Any other failure can have come after.
+// Turned down before anything was made: by the service, a limit or the app itself. Any other failure can have come after.
 const TURNED_DOWN = new Set([400, 401, 403, 404, 429]);
+
+function turnedDown(e: unknown): boolean {
+  if (!(e instanceof api.ApiError)) return false;
+  const { app_status } = (e.body ?? {}) as { app_status?: number };
+  return TURNED_DOWN.has(app_status ?? e.status);
+}
 
 const act = async (action: string, parameters: Record<string, unknown>) =>
   (await api.testStep({ id: "sheet", node_type: `sheets.${action}`, parameters })).outputs.sheet as Record<string, unknown> | undefined;
@@ -43,7 +59,7 @@ export async function makeSheet(key: string, { title, columns, rows = [] }: NonN
     made = await act("create_spreadsheet", { title, connectionId });
   } catch (e) {
     const why = e instanceof Error ? e.message.replace(/^sheets\.\w+ failed: /, "") : "";
-    note(key, e instanceof api.ApiError && TURNED_DOWN.has(e.status) ? { is: "refused", why } : { is: "unclear", why, looked: false });
+    note(key, turnedDown(e) ? { is: "refused", why } : { is: "unclear", why, looked: false });
     return null;
   }
   const id = made?.spreadsheetId;
