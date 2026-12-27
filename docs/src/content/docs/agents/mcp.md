@@ -23,9 +23,14 @@ claude mcp add --transport http --scope user sarati http://localhost:8080/mcp
 claude mcp login sarati
 ```
 
-The first line only saves the address, the second opens a Sarati page in your browser. Inside Claude
-Code, `/mcp` signs you in as well. Sign in if you need to, choose what the assistant may do, and approve. Like a key, the assistant acts as you in your personal
-workspace, and only there. It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
+The first line only saves the address, the second opens a Sarati page in your browser. If no browser
+opens, type `/mcp` in Claude Code and pick **sarati**. Sign in if you need to, choose what the assistant
+may do, and approve. Then start a new Claude Code session and ask it to show your Sarati workflows.
+
+Already added Sarati at another address? Run `claude mcp remove sarati` first, or the first line leaves
+the old address in place.
+
+Like a key, the assistant acts as you in your personal workspace, and only there. It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
 API. Approving needs you to have confirmed it's you in the last 10 minutes, as making a key does.
 
 The page shows the name the assistant gives itself, which Sarati cannot check, and the address it sends
