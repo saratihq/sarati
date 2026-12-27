@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useReducer, useSyncExternalStore } from "react";
 import { deleteChatsLeft, deleteDraftChat, draftChats } from "@/lib/draftChats";
-import { chatOfDraft, draftIdOf, dropDraft, endDraft, isSameDraft, loadDrafts, newWorkflowDrafts, type NewWorkflowDraft } from "@/lib/drafts";
+import { chatOfDraft, deleteNewDraft, draftIdOf, newWorkflowDrafts, type NewWorkflowDraft } from "@/lib/drafts";
 import { useSessionUserId } from "@/lib/useSessionUserId";
 
 function subscribe(changed: () => void) {
@@ -24,13 +24,10 @@ export function useNewWorkflowDrafts(): { drafts: NewWorkflowDraft[]; remove: (d
   useEffect(() => void deleteChatsLeft(userId), [userId]);
 
   const remove = (draft: NewWorkflowDraft) => {
-    const id = draftIdOf(draft);
-    // Only what the line stands for: another tab can have left the same draft in another state.
-    for (const d of loadDrafts(userId, null)) if (isSameDraft(d, draft)) dropDraft(userId, d.key);
-    if (!loadDrafts(userId, null).some((d) => draftIdOf(d) === id)) endDraft(userId, id, new Date().toISOString());
+    deleteNewDraft(userId, draft);
     reread();
     // Drafts from an earlier release share one chat, so it goes with the last of them.
-    const chat = chatOfDraft(id);
+    const chat = chatOfDraft(draftIdOf(draft));
     if (!draftChats(userId).has(chat)) void deleteDraftChat(userId, chat);
   };
 

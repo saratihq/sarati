@@ -44,6 +44,8 @@ function tab(title = "First") {
       vi.advanceTimersByTime(800);
     },
     close: () => view.unmount(),
+    /** What a save of `title` from this tab does with the draft, once it is answered. */
+    saved: (title: string, as: string) => act(() => view.result.current.savedAs(as, docOf(title), new Date().toISOString())),
   };
 }
 const dashboard = () => renderHook(useNewWorkflowDrafts);
@@ -123,6 +125,71 @@ describe("one draft open in two tabs", () => {
     again.change("Third");
     again.close();
     expect(stored()).toEqual(["Third"]);
+  });
+
+  it.each([["closed", true], ["still open", false]])("stays with what another tab, %s, added when the older state is saved", (_, closed) => {
+    keep();
+    const older = tab();
+    const newer = tab();
+    newer.change("Five more steps");
+    if (closed) newer.close();
+    vi.advanceTimersByTime(1000);
+    older.saved("First", "wf-9");
+    older.close();
+    expect(stored()).toEqual(["Five more steps"]);
+    if (!closed) newer.close();
+    const { result } = dashboard();
+    expect(result.current.drafts.map(stepOf)).toEqual(["Five more steps"]);
+  });
+
+  it("stays with what each of two tabs added when the newer of the two is saved", () => {
+    keep();
+    const [one, two] = [tab(), tab()];
+    one.change("Slack");
+    two.change("Sheets");
+    one.close();
+    two.saved("Sheets", "wf-9");
+    two.close();
+    expect(stored()).toEqual(["Slack"]);
+  });
+
+  it("is no draft any more in a tab that opened it halfway to what was saved, or came to the same by itself", () => {
+    keep();
+    const saving = tab();
+    saving.change("Halfway");
+    const looking = tab("Halfway");
+    const same = tab("Halfway");
+    same.change("Saved");
+    saving.change("Saved");
+    saving.saved("Saved", "wf-9");
+    for (const each of [saving, looking, same]) each.close();
+    expect(stored()).toEqual([]);
+  });
+
+  it("doesn't come back from an open tab in the state its line was deleted in, and keeps its other line", () => {
+    keep();
+    const older = tab();
+    const newer = tab();
+    newer.change("Second");
+    older.change("Third");
+    const { result } = dashboard();
+    expect(result.current.drafts.map(stepOf)).toEqual(["Third", "Second"]);
+    act(() => result.current.remove(result.current.drafts[0]!));
+    older.close();
+    expect(stored()).toEqual(["Second"]);
+    newer.close();
+    expect(stored()).toEqual(["Second"]);
+  });
+
+  it("doesn't come back as it was before from an older tab once its only line is deleted", () => {
+    keep();
+    const older = tab();
+    const newer = tab();
+    newer.change("Second");
+    const { result } = dashboard();
+    act(() => result.current.remove(result.current.drafts[0]!));
+    for (const each of [older, newer]) each.close();
+    expect(stored()).toEqual([]);
   });
 
   it("isn't written back by a tab that still shows it once it is deleted", () => {

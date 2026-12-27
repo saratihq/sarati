@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
-import { draftKeyOf, dropDraft, endDraft, hasEnded, loadDrafts, saveDraft, watchSignOut, type DraftBase, type StoredDraft } from "@/lib/drafts";
+import { changesIn, draftKeyOf, dropDraft, endSavedDraft, hasEnded, loadDrafts, saveDraft, watchSignOut, type DraftBase, type StoredDraft, type WorkflowDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
 import { toast } from "@/lib/toast";
 
@@ -32,7 +32,7 @@ export interface OwnDraft {
   adopt: (draft: StoredDraft) => void;
   /** Forget it; given the document a save took, only while it still holds just that. */
   drop: (saved?: unknown) => void;
-  /** A new workflow was saved as `workflowId`, by a save sent at `sentAt` that took `saved`: its draft ends in every tab. */
+  /** A new workflow was saved as `workflowId`, by a save sent at `sentAt` that took `saved`: its draft ends in every tab but one that changed it on its own. */
   savedAs: (workflowId: string, saved: unknown, sentAt: string) => void;
   /** Go on from the version a save sent at `sentAt` made; a draft kept before it may lack what it saved, so that one stays. */
   rebase: (onto: DraftBase, sentAt: string) => void;
@@ -58,19 +58,20 @@ function warnOnce(refused: boolean): void {
 
 function ownDraft(userId: string | null | undefined, workflowId: string | null) {
   // Each opening of an editor is its own, so none touches a draft it hasn't asked about.
-  const key = userId ? draftKeyOf(userId, workflowId, Math.random().toString(36).slice(2, 10)) : null;
+  const editor = Math.random().toString(36).slice(2, 10);
+  const key = userId ? draftKeyOf(userId, workflowId, editor) : null;
   const stored = () => loadDrafts(userId, workflowId).find((d) => d.key === key);
   let latest: AutosaveParams | null = null;
   let refused = false;
   // What a new workflow's draft last held here, and since when: another tab can have taken over what is stored.
-  let held: Pick<StoredDraft, "ir" | "name" | "savedAt"> | null = null;
+  let held: Pick<WorkflowDraft, "ir" | "name" | "savedAt" | "made"> | null = null;
   const signedOut = watchSignOut(userId);
   // A saved workflow's draft tells by its time what a save took, so only a new one's is the time of its last change.
-  const changedAt = (ir: Record<string, unknown>, name: string): string => {
-    const now = new Date().toISOString();
-    if (workflowId !== null) return now;
-    if (held?.name !== name || irContentKey(held.ir) !== irContentKey(ir)) held = { ir, name, savedAt: now };
-    return held.savedAt;
+  const changed = (ir: Record<string, unknown>, name: string): Pick<WorkflowDraft, "savedAt" | "made"> => {
+    const savedAt = new Date().toISOString();
+    if (workflowId !== null) return { savedAt };
+    if (held?.name !== name || irContentKey(held.ir) !== irContentKey(ir)) held = { ir, name, savedAt, made: { ...held?.made, [editor]: savedAt } };
+    return { savedAt: held.savedAt, made: held.made };
   };
   const own: OwnDraft & { update: (params: AutosaveParams) => void } = {
     update: (params) => {
@@ -80,12 +81,13 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       if (!key || !latest?.enabled || !latest.ir) return false;
       if (signedOut()) return false;
       const { ir, name, id, template, base } = latest;
-      const savedAt = changedAt(ir, name);
-      if (id && hasEnded(userId, id, savedAt)) return false;
+      const { savedAt, made } = changed(ir, name);
+      if (id && made && hasEnded(userId, id, made)) return false;
       refused = !saveDraft(userId, key, {
         ir,
         name,
         savedAt,
+        ...(made ? { made } : {}),
         ...(id ? { id } : {}),
         ...(template ? { template } : {}),
         ...(base ? { base } : {}),
@@ -93,9 +95,11 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       warnOnce(refused);
       return !refused;
     },
-    adopt: ({ key: from, ...draft }) => {
+    adopt: (from) => {
+      const { key: old, ...draft } = from;
+      if (workflowId === null) draft.made = changesIn(from);
       held = draft;
-      if (key && saveDraft(userId, key, draft) && from !== key) dropDraft(userId, from);
+      if (key && saveDraft(userId, key, draft) && old !== key) dropDraft(userId, old);
     },
     drop: (saved) => {
       if (!key) return;
@@ -104,7 +108,7 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
     },
     savedAs: (created, saved, sentAt) => {
       own.drop(saved);
-      if (latest?.id) endDraft(userId, latest.id, sentAt, created);
+      if (latest?.id) endSavedDraft(userId, latest.id, { made: { ...held?.made, [editor]: sentAt }, ir: saved }, created);
     },
     rebase: (onto, sentAt) => {
       const kept = stored();

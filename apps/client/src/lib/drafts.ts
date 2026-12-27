@@ -12,6 +12,9 @@ export interface DraftBase {
   ir: Record<string, unknown>;
 }
 
+/** When each editor last changed a draft, by the editor. */
+export type DraftChanges = Record<string, string>;
+
 /** A resumable editor draft; `savedAt` is an ISO timestamp so it feeds `timeAgo` directly. */
 export interface WorkflowDraft {
   ir: Record<string, unknown>;
@@ -19,6 +22,8 @@ export interface WorkflowDraft {
   savedAt: string;
   /** What names a new workflow's draft in its address, and its chat with the composer. */
   id?: string;
+  /** The changes that went into a new workflow's draft: they tell another tab's own work from what this one grew from. */
+  made?: DraftChanges;
   /** The template a new workflow's draft started from, so resuming it still saves a draft. */
   template?: string;
   /** Resuming on it makes a version saved since a merge, instead of something the draft undoes. */
@@ -36,6 +41,12 @@ export const nameOfDraft = ({ name, ir }: WorkflowDraft): string =>
 
 const editorOf = (draft: StoredDraft): string => /:~([^:]+):/.exec(draft.key)?.[1] || "scratch";
 
+/** The changes that went into `draft`; one from an earlier release tells only when it was kept. */
+export const changesIn = (draft: StoredDraft): DraftChanges => draft.made ?? { [editorOf(draft)]: draft.savedAt };
+
+/** Whether what holds `whole` grew from what holds `part`, or is the same. */
+const wentInto = (part: DraftChanges, whole: DraftChanges): boolean => Object.entries(part).every(([editor, at]) => at <= (whole[editor] ?? ""));
+
 /** The name a new workflow's draft goes by; one from an earlier release has only its key's. */
 export const draftIdOf = (draft: StoredDraft): string => draft.id ?? editorOf(draft);
 
@@ -43,6 +54,8 @@ export const draftIdOf = (draft: StoredDraft): string => draft.id ?? editorOf(dr
 export const chatOfDraft = (draftId: string): string | undefined => (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(draftId) ? draftId : undefined);
 
 const isDocument = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+const isChanges = (value: unknown): value is DraftChanges => isDocument(value) && Object.values(value).every((at) => typeof at === "string");
 
 const accountPrefix = (userId: string) => `orchestr:draft:${userId}:`;
 
@@ -106,6 +119,7 @@ function parseDraft(key: string, raw: string | null): StoredDraft | null {
       name: typeof d.name === "string" ? d.name : "",
       savedAt: d.savedAt,
       ...(typeof d.id === "string" && d.id ? { id: d.id } : {}),
+      ...(isChanges(d.made) && Object.keys(d.made).length > 0 ? { made: d.made } : {}),
       ...(typeof d.template === "string" && d.template ? { template: d.template } : {}),
       ...(isDocument(d.base) && typeof d.base.versionId === "string" && isDocument(d.base.ir) ? { base: d.base } : {}),
     };
@@ -156,10 +170,14 @@ export function draftToOpen(userId: string | null | undefined, draftId: string, 
   return loadDrafts(userId, null).find((d) => (copy ? editorOf(d) === copy : draftIdOf(d) === draftId)) ?? null;
 }
 
-/** How a draft ended: when, and as which workflow if it was saved. */
+/** What of a new workflow's draft has ended, last at `at`, and as which workflow if it was saved. */
 interface EndedDraft {
   at: string;
   workflowId?: string;
+  /** Whatever grew no further than these changes. */
+  upTo: DraftChanges;
+  /** States deleted one by one, while another of the draft stayed. */
+  deleted: DraftChanges[];
 }
 
 const A_MONTH_MS = 30 * 24 * 60 * 60_000;
@@ -171,21 +189,38 @@ const endedPrefix = (userId: string) => `orchestr:draft-ended:${userId}:`;
 function endedIn(store: Storage, key: string): EndedDraft | null {
   try {
     const ended = JSON.parse(store.getItem(key) ?? "null") as Partial<EndedDraft> | null;
-    return typeof ended?.at === "string" ? { at: ended.at, ...(typeof ended.workflowId === "string" ? { workflowId: ended.workflowId } : {}) } : null;
+    if (typeof ended?.at !== "string") return null;
+    return {
+      at: ended.at,
+      ...(typeof ended.workflowId === "string" ? { workflowId: ended.workflowId } : {}),
+      upTo: isChanges(ended.upTo) ? ended.upTo : {},
+      deleted: Array.isArray(ended.deleted) ? ended.deleted.filter(isChanges) : [],
+    };
   } catch {
     return null;
   }
 }
 
-/** Ends a new workflow's draft, saved as `workflowId` or deleted: every copy last changed by `at` goes, and no open tab writes its own back. */
-export function endDraft(userId: string | null | undefined, draftId: string, at: string, workflowId?: string): void {
+const copiesOf = (userId: string | null | undefined, draftId: string) => loadDrafts(userId, null).filter((d) => draftIdOf(d) === draftId);
+
+/** Drops `copies` of a new workflow's draft, and notes it for the open tabs that hold the same. */
+function end(userId: string | null | undefined, draftId: string, copies: StoredDraft[], how: Partial<Pick<EndedDraft, "workflowId" | "deleted">> & { upTo?: DraftChanges[] }): void {
   const store = storage(userId);
   if (!store) return;
-  for (const draft of loadDrafts(userId, null)) if (draftIdOf(draft) === draftId && draft.savedAt <= at) dropDraft(userId, draft.key);
+  for (const { key } of copies) dropDraft(userId, key);
   const prefix = endedPrefix(userId!);
   for (const key of keysUnder(store, prefix)) if (isPast(endedIn(store, key)?.at ?? "")) dropDraft(userId, key);
+  const before = endedIn(store, prefix + draftId);
+  const upTo = { ...before?.upTo };
+  for (const [editor, at] of (how.upTo ?? []).flatMap((made) => Object.entries(made))) if (at > (upTo[editor] ?? "")) upTo[editor] = at;
+  const ended: EndedDraft = {
+    at: new Date().toISOString(),
+    workflowId: how.workflowId ?? before?.workflowId,
+    upTo,
+    deleted: [...(before?.deleted ?? []), ...(how.deleted ?? [])],
+  };
   try {
-    store.setItem(prefix + draftId, JSON.stringify({ at, workflowId } satisfies EndedDraft));
+    store.setItem(prefix + draftId, JSON.stringify(ended));
   } catch {
     /* ignore */
   }
@@ -193,11 +228,27 @@ export function endDraft(userId: string | null | undefined, draftId: string, at:
   window.dispatchEvent(new StorageEvent("storage", { key: prefix + draftId }));
 }
 
-/** Whether that draft was saved or deleted, in any tab, after it was last changed in this one. */
-export function hasEnded(userId: string | null | undefined, draftId: string, changedAt: string): boolean {
+/** Ends a new workflow's draft saved as `workflowId`: each copy that went into what was `saved` or says the same goes, in open tabs too. Another tab's own work stays. */
+export function endSavedDraft(userId: string | null | undefined, draftId: string, saved: { made: DraftChanges; ir: unknown }, workflowId: string): void {
+  const doc = irContentKey(saved.ir);
+  const isSaved = (d: StoredDraft) => wentInto(changesIn(d), saved.made) || irContentKey({ ...d.ir, name: nameOfDraft(d) }) === doc;
+  const copies = copiesOf(userId, draftId).filter(isSaved);
+  end(userId, draftId, copies, { workflowId, upTo: [saved.made, ...copies.map(changesIn)] });
+}
+
+/** Deletes a new workflow's draft in the state `draft` has, in open tabs too; with the last one, also what it grew from. */
+export function deleteNewDraft(userId: string | null | undefined, draft: StoredDraft): void {
+  const all = copiesOf(userId, draftIdOf(draft));
+  const copies = all.filter((d) => isSameDraft(d, draft));
+  const states = copies.map(changesIn);
+  end(userId, draftIdOf(draft), copies, copies.length === all.length ? { upTo: states } : { deleted: states });
+}
+
+/** Whether a new workflow's draft with the changes `made` was saved or deleted, in any tab. */
+export function hasEnded(userId: string | null | undefined, draftId: string, made: DraftChanges): boolean {
   const store = storage(userId);
   const ended = store && endedIn(store, endedPrefix(userId!) + draftId);
-  return !!ended && changedAt <= ended.at;
+  return !!ended && (wentInto(made, ended.upTo) || ended.deleted.some((state) => wentInto(made, state) && wentInto(state, made)));
 }
 
 /** The draft that workflow was saved from in this browser, whose chat may still go by it. */
