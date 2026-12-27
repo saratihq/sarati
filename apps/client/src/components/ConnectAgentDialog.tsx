@@ -413,7 +413,7 @@ interface ConnectAgentDialogProps {
   signInResource?: string | null;
 }
 
-/** Connect your AI assistant: the one line that lets an agent sign in, or this Sarati's MCP address and a key made for what the agent may do, shown once inside each client's ready setup. */
+/** Connect your AI assistant: the lines that let an agent sign in, or this Sarati's MCP address and a key made for what the agent may do, shown once inside each client's ready setup. */
 export function ConnectAgentDialog(props: ConnectAgentDialogProps) {
   if (!props.open) return null;
   return <ConnectAgentBody {...props} />;
@@ -546,7 +546,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
           <section>
             <StepHeading n={2}>Approve it in your browser</StepHeading>
             <p className="text-[11px] leading-4 m-0" style={MUTED}>
-              When it first connects, your assistant opens Sarati in your browser. Choose what it may do, then approve.
+              Your assistant opens Sarati there. Choose what it may do, then approve.
             </p>
           </section>
           <p className="text-[11px] leading-4 m-0" style={MUTED}>

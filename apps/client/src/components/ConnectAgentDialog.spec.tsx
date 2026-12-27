@@ -821,15 +821,15 @@ describe("Connect your AI assistant: letting the agent sign in", () => {
     return connect();
   }
 
-  it("opens on the one line that adds Sarati, with no key, and makes none", async () => {
+  it("opens on the lines that add Sarati and sign in, with no key, and makes none", async () => {
     const user = setup();
     const dialog = await openSigningIn(user);
 
-    expect(command()).toHaveTextContent(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
+    expect(command()).toHaveTextContent(`claude mcp add --transport http --scope user sarati ${RESOURCE} claude mcp login sarati`);
     expect(command()).not.toHaveTextContent("ork_");
-    expect(within(dialog).getByText(/opens Sarati in your browser\. Choose what it may do, then approve\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(/opens Sarati there\. Choose what it may do, then approve\./)).toBeInTheDocument();
     await user.click(commandCopy());
-    expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
+    expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}\nclaude mcp login sarati`);
 
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog", { name: "Connect your AI assistant" })).not.toBeInTheDocument();
