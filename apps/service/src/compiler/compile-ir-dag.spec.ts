@@ -498,6 +498,29 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
       expect(compileForCall(drawings['with a step']!(100), undefined).nodes).toHaveLength(1);
     });
 
+    it.each([
+      ['first of 2', 2, 0],
+      ['last of 2', 2, 1],
+      ['first of 70', 70, 0],
+      ['last of 70', 70, 69],
+    ])(
+      'runs what a failure in the %s loops leads to once a round, wherever else a failure leads to it',
+      (_, count, failing) => {
+        const all = Array.from({ length: count }, (_, i) => i);
+        const nodes = all.flatMap((i) => [loopNode(`l${i}`), act(`in${i}`)]);
+        const wires = all.map((i) => edge(`l${i}`, `in${i}`));
+        const plan = compileWorkflowIrDag(
+          ir(
+            [...nodes, act('other'), act('handler')],
+            [...wires, errEdge('other', 'handler'), errEdge(`in${failing}`, 'handler')],
+          ),
+        );
+        expect(plan.nodes.map(({ id }) => id)).not.toContain('handler');
+        const { body } = forEachById(plan, `l${failing}`);
+        expect(body.nodes.map(({ id }) => id)).toEqual([`in${failing}`, 'handler']);
+      },
+    );
+
     it("follows a failure in the flow around them, and none that leaves a loop's body, whichever loop it is", () => {
       const plan = compileWorkflowIrDag(
         ir(
@@ -1090,6 +1113,12 @@ describe('an error output compiled as a path', () => {
     ];
     expect(guardsOf([...drawn, loopNode('each'), act('x'), act('done')], wired)).toMatchObject({
       loop: [],
+      done: ['loop:1', 'beside#error:0'],
+    });
+    const seeded = [errEdge('seed', 'loop'), ...wired.filter((e) => e.source_node_id !== 't')];
+    const alone = [act('seed'), act('beside'), loopNode('loop'), loopNode('each'), act('x'), act('done')];
+    expect(guardsOf(alone, seeded)).toMatchObject({
+      loop: ['seed#error:0'],
       done: ['loop:1', 'beside#error:0'],
     });
   });

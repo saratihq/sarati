@@ -447,8 +447,11 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect(row).toMatchObject({ environments: [{ environment: 'production', unavailable: 'cannot_run' }] });
     }, 30_000);
 
-    it('is still tested by its AI step alone', async () => {
-      const test = post('/api/runs/test-agent', { workflow_ir: large, node_id: 'a0' });
+    it.each([
+      ['', () => large],
+      [', also past what a called one may come to', () => sharedPath(400, 400)],
+    ])('is still tested by its AI step alone%s', async (_, doc) => {
+      const test = post('/api/runs/test-agent', { workflow_ir: doc(), node_id: 'a0' });
       expect((await test.expect(400)).body.detail).toBe('"a0" isn\'t an AI Agent node in this workflow');
     });
 
@@ -493,6 +496,11 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       const ran = await post('/api/runs/from-ir', { workflow_ir: nested(65), workflow_id: id }).expect(201);
       expect(JSON.stringify(ran.body.outputs)).toContain('"in"');
     }, 30_000);
+
+    it('is still tested by its AI step alone', async () => {
+      const test = post('/api/runs/test-agent', { workflow_ir: nested(66), node_id: 'in' });
+      expect((await test.expect(400)).body.detail).toBe('"in" isn\'t an AI Agent node in this workflow');
+    });
 
     it('saved before, opens but no longer goes live; a run of it fails at once with the reason', async () => {
       const { id } = await stored(nested(66));

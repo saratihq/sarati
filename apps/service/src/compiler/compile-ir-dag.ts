@@ -449,51 +449,37 @@ interface Lane {
   wires: number;
 }
 
-/** Some loops of a scope, a bit each, so that all of them are followed through it at once and not one after the other. */
-type Loops = bigint;
+/** Some loops for each step of a scope, a bit each: a word per step for the first 32 loops, then one per step for the next 32. */
+type LoopsAt = Uint32Array;
 
-/** The steps `succ` leads to from `starts`, each before those it leads to unless they form a cycle. */
-function inOrder(starts: Iterable<string>, succ: Map<string, string[]>): string[] {
-  const seen = new Set<string>();
-  const done: string[] = [];
-  for (const start of starts) {
-    if (seen.has(start)) continue;
-    seen.add(start);
-    const way = [{ id: start, tried: 0 }];
-    for (let at = way.at(-1); at; at = way.at(-1)) {
-      const next = succ.get(at.id)?.[at.tried++];
-      if (next === undefined) {
-        done.push(at.id);
-        way.pop();
-      } else if (!seen.has(next)) {
-        seen.add(next);
-        way.push({ id: next, tried: 0 });
+/** For each step the loops of `from` that lead to it, each going no further at a step that stops it. */
+function follow(from: LoopsAt, next: ReadonlyArray<readonly number[]>, stops: LoopsAt): LoopsAt {
+  const size = next.length;
+  const at = new Uint32Array(from.length);
+  // A ring in which a step waits again only for loops that are new to it: each loop goes along each wire once at most.
+  const waiting = new Uint32Array(size);
+  for (let word = 0; word < from.length; word += size) {
+    const closed = stops.slice(word, word + size);
+    const open = from.slice(word, word + size).map((loops, step) => loops & ~closed[step]!);
+    let [first, count] = [0, 0];
+    for (let step = 0; step < size; step++) if (open[step] !== 0) waiting[count++] = step;
+    while (count > 0) {
+      const step = waiting[first]!;
+      const loops = open[step]!;
+      first = (first + 1) % size;
+      count--;
+      open[step] = 0;
+      closed[step] = closed[step]! | loops;
+      at[word + step] = at[word + step]! | loops;
+      for (const to of next[step]!) {
+        const more = loops & ~closed[to]!;
+        if (more === 0) continue;
+        if (open[to] === 0) waiting[(first + count++) % size] = to;
+        open[to] = open[to]! | more;
       }
     }
   }
-  return done.reverse();
-}
-
-/** For each step the loops of `from` that lead to it, each going no further at a step that stops it. */
-function loopsAt(
-  from: Map<string, Loops>,
-  succ: Map<string, string[]>,
-  stoppedAt: (id: string) => Loops,
-): (id: string) => Loops {
-  const at = new Map<string, Loops>();
-  const order = inOrder(from.keys(), succ);
-  const open = new Map(from);
-  while (open.size > 0) {
-    for (const id of order) {
-      const known = at.get(id) ?? 0n;
-      const more = (open.get(id) ?? 0n) & ~(known | stoppedAt(id));
-      open.delete(id);
-      if (more === 0n) continue;
-      at.set(id, known | more);
-      for (const next of succ.get(id) ?? []) open.set(next, (open.get(next) ?? 0n) | more);
-    }
-  }
-  return (id) => at.get(id) ?? 0n;
+  return at;
 }
 
 /** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none, nor is one from there back to the loop where a run comes to it without them: the next item comes anyway. */
@@ -507,32 +493,61 @@ function withinTheirLoops(
   entries: readonly string[],
 ): IREdge[] {
   if (scopeErr.length === 0 || bodyStartsByLoop.size === 0) return scopeErr;
+  const size = nodes.length;
+  const steps = new Map(nodes.map(({ id }, i) => [id, i]));
+  const loops = new Map([...bodyStartsByLoop.keys()].map((id, i) => [id, i]));
+  const words = Array.from({ length: Math.ceil(loops.size / 32) }, (_, i) => i * size);
+  const none = (): LoopsAt => new Uint32Array(words.length * size);
+  const add = (to: LoopsAt, id: string, loop: number): void => {
+    const at = (loop >> 5) * size + steps.get(id)!;
+    to[at] = to[at]! | (1 << (loop & 31));
+  };
+  const has = (loopsAt: LoopsAt, id: string, loop: number): boolean =>
+    ((loopsAt[(loop >> 5) * size + steps.get(id)!]! >>> (loop & 31)) & 1) === 1;
+  const withAllAt = (loopsAt: LoopsAt, ids: Iterable<string>): LoopsAt => {
+    const more = loopsAt.slice();
+    for (const id of ids) {
+      const step = steps.get(id);
+      if (step !== undefined) for (const word of words) more[word + step] = ~0;
+    }
+    return more;
+  };
+  const nextBy = (edges: IREdge[]): number[][] => {
+    const next = nodes.map((): number[] => []);
+    for (const e of edges) next[steps.get(e.source_node_id)!]!.push(steps.get(e.target_node_id)!);
+    return next;
+  };
+
   const starts = new Set([...bodyStartsByLoop.values()].flat());
-  const succWith = (errors: IREdge[]) => successorsOf([...scopeMain, ...errors, ...scopeTool]);
   const rootsWith = (errors: IREdge[]): string[] => {
     const led = new Set([...mainOnly, ...errors].map((e) => e.target_node_id));
     return nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
   };
-  const loops = new Map([...bodyStartsByLoop.keys()].map((id, i) => [id, 1n << BigInt(i)]));
-  const all = (1n << BigInt(loops.size)) - 1n;
-  const intoBodies = new Map<string, Loops>();
-  for (const [loopId, first] of bodyStartsByLoop) {
-    for (const id of first) intoBodies.set(id, (intoBodies.get(id) ?? 0n) | loops.get(loopId)!);
+  const itself = none();
+  const intoBodies = none();
+  for (const [id, loop] of loops) {
+    add(itself, id, loop);
+    for (const first of bodyStartsByLoop.get(id)!) add(intoBodies, first, loop);
   }
-  const mainSucc = successorsOf(mainOnly);
-  const past = loopsAt(loops, mainSucc, () => 0n);
+  const past = follow(itself, nextBy(mainOnly), none());
 
-  const fullSucc = succWith(scopeErr);
-  const inside = loopsAt(intoBodies, fullSucc, past);
-  const begun = [...entries, ...rootsWith(scopeErr)];
-  const before = loopsAt(new Map(begun.map((id) => [id, all])), fullSucc, inside);
-  const isIdle = ({ source_node_id: from, target_node_id: to }: IREdge): boolean =>
-    ((loops.get(to) ?? 0n) & before(to) & inside(from)) !== 0n;
+  const fullNext = nextBy([...scopeMain, ...scopeErr, ...scopeTool]);
+  const inside = follow(intoBodies, fullNext, past);
+  const before = follow(withAllAt(none(), [...entries, ...rootsWith(scopeErr)]), fullNext, inside);
+  const isIdle = ({ source_node_id: from, target_node_id: to }: IREdge): boolean => {
+    const loop = loops.get(to);
+    return loop !== undefined && has(before, to, loop) && has(inside, from, loop);
+  };
   const followed = scopeErr.filter((e) => !isIdle(e));
 
-  const outside = reachable(rootsWith(followed), mainSucc);
-  const around = loopsAt(intoBodies, succWith(followed), (id) => (outside.has(id) ? all : past(id)));
-  const within = new Set(followed.filter((e) => around(e.source_node_id) === around(e.target_node_id)));
+  const outside = reachable(rootsWith(followed), successorsOf(mainOnly));
+  const followedNext = nextBy([...scopeMain, ...followed, ...scopeTool]);
+  const around = follow(intoBodies, followedNext, withAllAt(past, outside));
+  const isWithin = ({ source_node_id, target_node_id }: IREdge): boolean => {
+    const [from, to] = [steps.get(source_node_id)!, steps.get(target_node_id)!];
+    return words.every((word) => around[word + from] === around[word + to]);
+  };
+  const within = new Set(followed.filter(isWithin));
   // Where none is left that leads to a step, all stay: such a drawing is refused, and its step never starts by itself.
   const ledStill = [...mainOnly, ...within, ...scopeTool].map((e) => e.target_node_id);
   const still = new Set([...entries, ...starts, ...ledStill]);
