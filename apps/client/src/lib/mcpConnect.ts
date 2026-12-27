@@ -60,7 +60,7 @@ export function clientSetup(client: AgentClient, baseUrl: string, key: string): 
 
 /** The setup `client` takes to sign in to `resource` from the agent, with no key: the commands docs/agents/mcp.md gives. */
 export function signInSetup(client: AgentClient, resource: string): string {
-  if (client === "claude-code") return `claude mcp add --transport http --scope user sarati ${resource}`;
+  if (client === "claude-code") return `claude mcp add --transport http --scope user sarati ${resource}\nclaude mcp login sarati`;
   if (client === "cursor") {
     return `{
   "mcpServers": {
