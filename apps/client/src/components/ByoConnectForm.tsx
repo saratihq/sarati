@@ -20,6 +20,7 @@ import { pointAt, retireReplaced } from "@/lib/replaceConnection";
 import { toast, type ToastKind } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import LinkedText from "./LinkedText";
 import NodeIcon from "./NodeIcon";
 
 /** Bring-your-own-credentials connect surface: app picker, then a form off its `authScheme`. */
@@ -500,7 +501,11 @@ function AppCredentialForm({
               that need a one-click account say so.
             </Hint>
           )}
-          {keyHint && <Hint id="byo-token-hint">{keyHint}</Hint>}
+          {keyHint && (
+            <Hint id="byo-token-hint">
+              <LinkedText text={keyHint} />
+            </Hint>
+          )}
           {scheme.type === "apiKey" && !keyHint && (
             <Hint>
               Sent as the <code>{scheme.name}</code>{" "}
