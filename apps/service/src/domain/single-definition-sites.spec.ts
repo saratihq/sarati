@@ -746,13 +746,13 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(judging).toEqual(['auth/local/sign-in-failures.ts']);
   });
 
-  /** Constitution #31: an emailed code is minted, stored and judged only by `EmailChallenges`; only it, and the deletion that takes an account's, read or write challenge rows. */
   /** Constitution #30: `startFromNow` signs out everybody and ends every key, agent and run, so only a restore may ask for it, of the database it has just made. */
   it('everything of an install is ended at once only by a restore', () => {
     const callers = sources().filter((f) => callsTo(f.text, 'startFromNow') > 0);
     expect(callers.map((f) => f.rel)).toEqual(['backup/restore.ts']);
   });
 
+  /** Constitution #31: an emailed code is minted, stored and judged only by `EmailChallenges`; only it, and the deletion that takes an account's, read or write challenge rows. */
   it('emailed codes are minted and judged only by EmailChallenges', () => {
     const minting = sources()
       .filter((f) => callsTo(f.text, 'randomInt') > 0)

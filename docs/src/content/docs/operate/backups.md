@@ -194,6 +194,7 @@ The command can refuse, when the person had put something in order before they l
 
   ```sql
   DELETE FROM environment_connections x USING connections c, environments e WHERE c.id = x.connection_id AND e.id = x.environment_id AND c.user_id = '<id>' AND e.org_id = '<workspace>';
+  UPDATE connections SET org_id = NULL WHERE user_id = '<id>' AND org_id = '<workspace>';
   ```
 
 ### By hand
