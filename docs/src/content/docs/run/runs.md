@@ -160,7 +160,7 @@ run error  : http.send_request failed: HTTP 500
 step boom  : error — http.send_request failed: HTTP 500
 ```
 
-**From v0.2.44 on**, [**Run again**](#running-a-failed-run-again) goes on from the step that failed. To need it less
+**From v0.2.45 on**, [**Run again**](#running-a-failed-run-again) goes on from the step that failed. To need it less
 often, decide beforehand what a failure does:
 
 - **Per step** — set *Retry on failure* attempts above 1 in the step's inspector. An **AI Agent** asks
@@ -175,7 +175,7 @@ often, decide beforehand what a failure does:
 
 ## Running a failed run again
 
-**From v0.2.44 on**, open a failed run and press **Run again**. A new run goes on from the step that failed: what the
+**From v0.2.45 on**, open a failed run and press **Run again**. A new run goes on from the step that failed: what the
 earlier one finished isn't done again, and the steps behind it get its results. The two runs link to each other. A
 cancelled run in which a step had failed can be run again too, once no step of it is still working.
 

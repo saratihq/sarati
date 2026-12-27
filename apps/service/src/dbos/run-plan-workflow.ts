@@ -4,7 +4,7 @@ export const RUN_PLAN_WORKFLOW = 'orchestr.runPlan';
 /** The sequenced engine's DBOS workflow name, which a run that takes nothing over starts on; a persisted identifier too. */
 export const RUN_PLAN_V2_WORKFLOW = 'orchestr.runPlan.v2';
 
-/** The same engine's name for a run that takes over what an earlier one did, which a release before v0.2.44 would do again; a persisted identifier too. */
+/** The same engine's name for a run that takes over what an earlier one did, which a release before v0.2.45 would do again; a persisted identifier too. */
 export const RUN_PLAN_V3_WORKFLOW = 'orchestr.runPlan.v3';
 
 /** The names the sequenced engine runs under. */
