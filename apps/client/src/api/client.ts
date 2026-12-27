@@ -1326,6 +1326,8 @@ export interface WorkflowSummary {
   environments?: string[];
   /** How its triggers stand, one entry for each environment that has one. */
   triggers?: TriggerActivationHealth[];
+  /** Since when it is switched off; null while it is on. */
+  off_since?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -1345,7 +1347,19 @@ export interface EnvPointer {
   version_number: number;
 }
 
-export interface WorkflowDetailResponse {
+/** How a workflow's one on/off switch, for all its environments, stands. */
+export interface WorkflowSwitchView {
+  /** Null while it is on. */
+  off_since: string | null;
+  /** Who switched it off, and the key or assistant that did it for them. */
+  off_by: string | null;
+  off_made_by: MadeBy | null;
+  /** Whether there is anything to switch: no when running it by hand is its only live start. */
+  can_switch: boolean;
+}
+
+/** Absent switch fields mean a service from before the switch: it is on, with nothing to switch. */
+export interface WorkflowDetailResponse extends Partial<WorkflowSwitchView> {
   id: string;
   name: string;
   description?: string;
@@ -1515,7 +1529,7 @@ export async function listCallableWorkflows(options?: { workspace?: string | nul
 }
 
 /** Why a step calling a workflow fails in one environment. */
-export type UncallableReason = "not_live" | "not_callable" | "cannot_run" | "waits_for_event";
+export type UncallableReason = "switched_off" | "not_live" | "not_callable" | "cannot_run" | "waits_for_event";
 
 export interface StepCallableEnvironment {
   environment: string;
@@ -1540,6 +1554,28 @@ export async function listWorkflowsCallableBySteps(): Promise<{ workflows: StepC
 
 export async function getWorkflow(id: string): Promise<WorkflowDetailResponse> {
   return request(`/workflows/${id}`);
+}
+
+/** What switching a workflow off now would leave running, how many waiting events it would throw away, and which workflows that are on call it. */
+export async function getSwitchOffEffects(id: string): Promise<{
+  runs_under_way: number;
+  waiting_events: number;
+  callers: Array<{ workflow_id: string; workflow_name: string }>;
+}> {
+  return request(`/workflows/${id}/switch`);
+}
+
+/** Switches a workflow on or off in every environment. Idempotent: one that already stands so keeps since when and by whom. */
+export async function switchWorkflow(
+  id: string,
+  on: boolean,
+): Promise<
+  WorkflowSwitchView & {
+    /** How its triggers stand now: empty when off or without one to set up, null while that goes on. */
+    triggers: TriggerActivationHealth[] | null;
+  }
+> {
+  return request(`/workflows/${id}/switch`, { method: "PUT", body: JSON.stringify({ on }) });
 }
 
 export async function updateWorkflow(
@@ -2339,8 +2375,14 @@ export interface RunStepInfo {
   /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
+  /** Whether a test run replayed its pinned output instead of carrying it out. */
+  pinned?: boolean;
   /** Whether the run went on after its error. */
   continued?: boolean;
+  /** Whether a cancel stopped it, so it didn't fail though its status is `error`. */
+  cancelled?: boolean;
+  /** Whether a restart cut it off and the run, started over, ended without it; `continued` too, though it didn't fail. */
+  cut_off?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */
@@ -2458,6 +2500,11 @@ export async function getStepOutput(runId: string, stepKey: string): Promise<Ste
   return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
 }
 
+/** Cancels a run, so no further step starts; the answer is how it ended, which for one that had ended already is not `cancelled`. */
+export async function cancelRun(runId: string): Promise<{ status: RunStatus }> {
+  return request(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+}
+
 /** Waits parked on a wait-for-event step (approvals inbox), oldest first. */
 export async function listWaitingRuns(
   workflowId?: string,
@@ -2524,6 +2571,8 @@ export async function publishWorkflow(
   status: string;
   workflow_id: string;
   live_version: number;
+  /** The workflow is switched off, and publishing leaves it so. */
+  switched_off?: boolean;
   warnings?: SaveWarning[];
   /** How production's trigger stands now: empty without one to set up, null while that goes on. */
   triggers?: TriggerActivationHealth[] | null;
@@ -2549,6 +2598,8 @@ export async function promoteToEnvironment(
   version_number: number;
   /** What the env ran before this call (equals version_number on a re-promote). */
   previous_version_number: number | null;
+  /** The workflow is switched off, and promoting leaves it so. */
+  switched_off?: boolean;
   warnings?: SaveWarning[];
   /** How the environment's trigger stands now: empty without one to set up, null while that goes on. */
   triggers?: TriggerActivationHealth[] | null;
@@ -2948,6 +2999,14 @@ export interface TriggerActivationHealth {
   /** The last change of the trigger, or of its account, that threw waiting events away. */
   thrown_away?: { at: string; count: number } | null;
   updated_at: string | null;
+  /** When a schedule runs, and next; null for any other kind, and absent from a service that doesn't say yet. */
+  schedule?: {
+    cron: string | null;
+    interval_minutes: number | null;
+    timezone: string;
+    /** Null while nothing says it will start a run. */
+    next_run_at: string | null;
+  } | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;
 }

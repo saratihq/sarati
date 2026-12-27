@@ -467,13 +467,16 @@ export class RunsController {
     return { status: 'sent', step_key: decided };
   }
 
-  /** Cancel a run at its next step boundary, on either rail. Idempotent when already terminal. */
+  /** Cancel a run at its next step boundary, on either rail, for whoever may edit where it ran. Idempotent when already terminal. */
   @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @HttpCode(200)
   @Scope('run:execute')
   @Post(':runId/cancel')
   async cancel(@Req() req: Request, @Param('runId') runId: string): Promise<{ status: string }> {
-    const result = await this.runs.cancelRun(runId, await this.access(req));
+    const principal = requirePrincipal(req);
+    const result = await this.runs.cancelRun(runId, await this.access(req), (ranIn) =>
+      this.policy.can(principal, 'write', ranIn),
+    );
     return { status: result.status };
   }
 

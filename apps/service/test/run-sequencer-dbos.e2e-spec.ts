@@ -266,6 +266,7 @@ const NO_HISTORY: RunRecorder = {
   runStarted: () => Promise.resolve(),
   stepStarted: () => Promise.resolve(),
   stepFinished: () => Promise.resolve(),
+  stepInterrupted: () => Promise.resolve(),
   stepContinued: () => Promise.resolve(),
   stepAttempts: () => Promise.resolve(),
   stepTryFailed: () => Promise.resolve(),

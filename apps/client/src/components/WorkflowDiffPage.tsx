@@ -16,13 +16,19 @@ import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { DIFF_COLORS } from "@/lib/constants";
 import { isNarrowScreen } from "@/lib/addedStepView";
+import { goneBranches, sayBranchGone } from "@/lib/goneBranch";
 import { buildNodeDiffDetail, buildUnifiedGraph, firstChange, summarizeDiff, type NodeDiffDetail } from "@/lib/diffHelpers";
+
+/** The branch a version of `listed`'s list is on: the one it was cut from can have been deleted since. */
+function branchOf(version: WorkflowVersionSummary, listed: string): string {
+  return version.branch_name ?? (version.is_fork_point ? "deleted branch" : listed);
+}
 
 function VersionLabel({ version, branchName }: { version: WorkflowVersionSummary; branchName: string }) {
   return (
     <div className="hidden lg:flex items-center gap-2 min-w-0">
       <span className="text-[12px] font-mono truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        {version.branch_name ?? branchName}
+        {branchOf(version, branchName)}
       </span>
       <span className="text-[14px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
         v{version.version_number}
@@ -50,8 +56,10 @@ function VersionPicker({
   branch: string;
   onPick: (version: WorkflowVersionSummary) => void;
 }) {
-  const nameOf = (v: WorkflowVersionSummary) =>
-    `${v.branch_name && v.branch_name !== branch ? `${v.branch_name} ` : ""}v${v.version_number}`;
+  const nameOf = (v: WorkflowVersionSummary) => {
+    const on = branchOf(v, branch);
+    return `${on === branch ? "" : `${on} `}v${v.version_number}`;
+  };
   return (
     <div className="flex items-center gap-2 min-w-0">
       <span className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -180,6 +188,7 @@ export default function WorkflowDiffPage() {
   const loadVersions = async () => {
     if (!workflowId) return;
     const ask = ++askedVersions.current;
+    let opensAnother = false;
     try {
       const listed = api.listVersions(workflowId, baseBranch);
       const [bv, hv] = await Promise.all([listed, isCrossBranch ? api.listVersions(workflowId, headBranch) : listed]);
@@ -224,10 +233,19 @@ export default function WorkflowDiffPage() {
         setParams(next);
       }
     } catch (e) {
+      const gone = await goneBranches(e, workflowId, [headBranch, baseBranch]);
       if (ask !== askedVersions.current) return;
-      setFailure({ message: e instanceof Error ? e.message : "Failed to load", of: "versions" });
+      if (gone.length === 0) {
+        setFailure({ message: e instanceof Error ? e.message : "Failed to load", of: "versions" });
+        return;
+      }
+      // Without the branch it was compared with, a branch is still there to look at.
+      const open = gone.includes(headBranch) ? "main" : headBranch;
+      sayBranchGone(gone[0], open);
+      opensAnother = true;
+      setParams(new URLSearchParams(open === "main" ? "" : { branch: open }));
     } finally {
-      if (ask === askedVersions.current) setLoading(false);
+      if (ask === askedVersions.current && !opensAnother) setLoading(false);
     }
   };
   useEffect(() => {

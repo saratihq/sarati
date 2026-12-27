@@ -46,4 +46,27 @@ describe('a workflow too large for a run', () => {
     expect(whole.nodes).toHaveLength(10_001);
     expect(planRefusal(plan)).toEqual(planRefusal(whole));
   });
+
+  it('does so too when its loops are nested too deeply', () => {
+    const loops = Array.from({ length: 66 }, (_, i) => ({
+      ...step(`l${i}`, 'x'),
+      node_type: 'orchestr:loop',
+      parameters: { items: '{{trigger.rows}}' },
+    }));
+    const nested = workflow(...loops, step('in', 'x'));
+    const edges = nested.nodes.slice(1).map(({ id }, i) => ({
+      id: `to-${id}`,
+      source_node_id: nested.nodes[i]!.id,
+      source_port: 0,
+      target_node_id: id,
+      target_port: 0,
+      port_type: 'main',
+    }));
+    const plan = compiler.compile({ ...nested, edges });
+    expect(plan).toEqual({ id: 'w', nodes: [], tooLarge: '200 levels' });
+    expect(planRefusal(plan)).toMatchObject({
+      message: 'This data is nested too deeply: more than 200 levels.',
+      details: { code: 'data_too_deep' },
+    });
+  });
 });

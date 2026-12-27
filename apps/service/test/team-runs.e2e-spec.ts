@@ -298,6 +298,48 @@ describe('a team workspace’s runs, listed and opened (e2e, isolated DB, real s
     }
   }, 30_000);
 
+  it('cancelling takes the right to edit: a viewer reads a waiting run but cancels none there, their own included, until that right is theirs', async () => {
+    const roleOfBo = (role: string) =>
+      db.query(`UPDATE org_members SET role = $1 WHERE org_id = $2 AND user_id = $3`, [role, team, bo.id]);
+    const parked = [
+      start(inTeam(ada), 'ada-waits', workflowId, { workflow_ir: asking }).then((r) => r),
+      start(inTeam(bo), 'bo-waits', workflowId, { workflow_ir: asking }).then((r) => r),
+    ];
+    const ids = [`${ada.id}:ada-waits`, `${bo.id}:bo-waits`];
+    const cancel = (id: string) => as(inTeam(bo), http().post(`/api/runs/${encodeURIComponent(id)}/cancel`));
+    const statuses = async (): Promise<string[]> =>
+      (
+        await db.query<{ status: string }>(
+          `SELECT status FROM runtime_runs WHERE id = ANY($1) ORDER BY run_id`,
+          [ids],
+        )
+      ).rows.map(({ status }) => status);
+    try {
+      for (let i = 0; i < 100 && (await statuses()).join() !== 'waiting,waiting'; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await roleOfBo('viewer');
+      for (const id of ids) {
+        expect(await opens(inTeam(bo), id)).toBe(true);
+        const refused = await cancel(id).expect(403);
+        expect(refused.body).toMatchObject({
+          code: 'may_not_cancel',
+          detail: expect.stringMatching(/^You can see this run but not cancel it/),
+        });
+      }
+      expect(await statuses()).toEqual(['waiting', 'waiting']);
+      await cancel(`${cy.id}:never`).expect(404);
+
+      await roleOfBo('member');
+      for (const id of ids) expect((await cancel(id).expect(200)).body).toEqual({ status: 'cancelled' });
+      expect(await statuses()).toEqual(['cancelled', 'cancelled']);
+      expect((await Promise.all(parked)).map((r) => r.status)).toEqual([409, 409]);
+    } finally {
+      await roleOfBo('member');
+      for (const id of ids) await as(inTeam(ada), http().post(`/api/runs/${encodeURIComponent(id)}/cancel`));
+    }
+  }, 30_000);
+
   it('a member’s sample data stays their own run’s, never a teammate’s newer one', async () => {
     const sample = await as(inTeam(bo), http().get(`/api/runs/samples?workflow_id=${workflowId}`)).expect(
       200,

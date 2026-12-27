@@ -8,7 +8,7 @@ import type { TraceEntry } from '../runtime/run-plan';
 import { stepNameIn, truncatedValueOf } from '../runtime/run-recorder.service';
 import { extractChatReply, visitorReply } from '../runtime/terminal-output';
 import type { TeamKeyReach } from './run-access';
-import { type FailedStep, failedNodeIdSql, NOT_RESUMED_STEP_ERROR, toldRunError } from './run-failure';
+import { type FailedStep, failedNodeIdSql, STOPPED_WITH_ITS_RUN, toldRunError } from './run-failure';
 
 /** What stands in for the steps and links of a run a key or agent of a team workspace is not shown whole. */
 export interface TeamRunTold {
@@ -97,7 +97,7 @@ async function failuresOf(
             EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = r.id) AS took_a_step,
             ${failedNodeIdSql('r.id', '$2')} AS failed_node_id
        FROM runtime_runs r WHERE r.id = ANY($1)`,
-    [ids, NOT_RESUMED_STEP_ERROR],
+    [ids, STOPPED_WITH_ITS_RUN],
   );
   return new Map(
     runs

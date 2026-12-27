@@ -5,6 +5,7 @@ import * as api from "@/api/client";
 import WorkflowDiffPage from "@/components/WorkflowDiffPage";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import type { UnifiedNode } from "@/lib/diffHelpers";
+import { toast } from "@/lib/toast";
 
 const nav = vi.hoisted(() => ({ search: "", router: { push: vi.fn(), replace: vi.fn() } }));
 vi.mock("next/navigation", () => ({
@@ -197,6 +198,49 @@ describe("WorkflowDiffPage", () => {
     await waitFor(() => expect(row).toHaveTextContent("No changes"));
     expect(below.parentElement).toHaveClass("max-lg:wrap-anywhere", "max-lg:flex-wrap");
     expect(below.parentElement!.parentElement).toHaveClass("max-lg:min-w-0");
+  });
+});
+
+describe("WorkflowDiffPage on a branch that is gone", () => {
+  const there = (...names: string[]) => ({ workflow_id: "wf-1", branches: names.map((name) => ({ id: name, name, is_default: name === "main", is_protected: false })) });
+  const said = () => vi.spyOn(toast, "info").mockClear();
+  beforeEach(() => {
+    vi.mocked(api.listBranches).mockResolvedValue(there("main", "lane"));
+    vi.mocked(api.listVersions).mockImplementation(async (_, branch) => {
+      if (!["main", "lane"].includes(branch!)) throw new api.ApiError(`Branch not found: ${branch}`, 404);
+      return { workflow_id: "wf-1", versions: [version(1), version(2)] };
+    });
+  });
+
+  it.each([
+    ["branch=second&base=1&head=2", "/workflows/wf-1/compare", "“second” is gone; this is main"],
+    ["branch=second&from_branch=main&to_branch=second&base=1&head=1", "/workflows/wf-1/compare", "“second” is gone; this is main"],
+    ["branch=second&from_branch=first&to_branch=second&base=1&head=1", "/workflows/wf-1/compare", "“second” is gone; this is main"],
+    ["branch=lane&from_branch=first&to_branch=lane&base=1&head=1", "/workflows/wf-1/compare?branch=lane", "“first” is gone; this is lane"],
+  ])("opens what is left of %s and says so, with only the loader until then", async (address, opened, words) => {
+    const info = said();
+    nav.search = address;
+    const added = alertsAdded();
+    const { rerender } = render(<WorkflowDiffPage />);
+    await waitFor(() => expect(nav.router.replace).toHaveBeenCalledExactlyOnceWith(opened));
+    expect(info).toHaveBeenCalledExactlyOnceWith(words);
+    expect(added).toEqual([]);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+    nav.search = `${opened.split("?")[1] ?? ""}&base=1&head=2`;
+    rerender(<WorkflowDiffPage />);
+    expect(await screen.findAllByRole("list", { name: "canvas" })).toHaveLength(2);
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what failed when nobody can tell which branches there are", async () => {
+    const info = said();
+    nav.search = "branch=second";
+    vi.mocked(api.listBranches).mockRejectedValue(new Error("offline"));
+    render(<WorkflowDiffPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Branch not found: second");
+    expect(nav.router.replace).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
   });
 });
 
@@ -398,6 +442,17 @@ describe("WorkflowDiffPage on a branch", () => {
       const names = within(await picker(side)).getAllByRole("option").map((o) => o.textContent);
       expect(names).toEqual(["v2 — Save 2", "v1 — Save 1", "main v2 — On main"]);
     }
+  });
+
+  it("doesn't take the version it was cut from for one of its own once the branch that one was on is deleted", async () => {
+    nav.search = "branch=lane&base=main-1&head=1";
+    laneHolds(own(1), { ...forkedFrom(1), branch_name: null, fork_source_branch: null });
+    render(<WorkflowDiffPage />);
+
+    const base = await picker("Base");
+    expect(within(base).getAllByRole("option").map((o) => o.textContent)).toEqual(["v1 — Save 1", "deleted branch v1"]);
+    expect(base.nextElementSibling).toHaveTextContent("deleted branchv1");
+    expect((await picker("Head")).nextElementSibling).toHaveTextContent("lanev1Save 1");
   });
 
   it.each([

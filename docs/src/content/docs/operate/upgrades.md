@@ -72,6 +72,10 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
+- **To v0.2.44 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
+  environment: on the version that is live, **Promote**, then **Remove from production**. The dashboard's **Off** filter
+  lists them. An earlier version doesn't know the switch and starts them again. Once you come back they are off as
+  before.
 - **To v0.2.41 or earlier**, change four drawings in your live workflows that can't start there: an error output
   that leads to a step of the normal path, one that leads back to the loop its step is in, a step that handles a
   failure and has an error output of its own, and an **AI Agent** on an error output that shares a tool with
@@ -440,6 +444,69 @@ encrypted copy every night, keeps the newest seven, and emails you when somethin
 [Nightly backups](/operate/backups/).
 
 It is off until you set it up. Without the settings, nothing is copied and nothing leaves your server.
+
+### v0.2.45
+
+There is nothing to do for this upgrade. What scripts and agents that use the API notice stands at the end of each part.
+
+#### A workflow can be switched off
+
+This is about everyone. A workflow's page has an on/off switch, for owners and admins. While it is off, nothing starts
+the workflow, and publishing leaves it off. Runs under way finish, unless you
+[cancel them](#you-can-cancel-a-run-on-its-page). [What it does](/version-control/save-version-publish/#switching-a-workflow-off).
+
+- **Every workflow is on after the upgrade.**
+- **The dashboard's Paused is now called Not live yet.** It never meant that somebody had stopped the workflow, only that
+  no version was published. **Off** is a filter of its own, and **Active** leaves out what is switched off.
+- **Scripts:** a webhook or chat of a workflow that is off answers `404`, and calling it over the API answers `409`, each
+  with the code `workflow_off`. A workflow's `active` still says whether a version is live; `off_since` says whether it is
+  switched off. Publishing and promoting answer `switched_off` as well.
+
+#### You can cancel a run on its page
+
+This is about everyone, too. A running or waiting run has a **Cancel** button in the workflow's **Runs**, whether the
+workflow is on or off. It asks first, and says what the run has already done, which stays done. Until now only
+`POST /api/runs/<run-id>/cancel` did it. [What cancelling does](/run/runs/#cancelling).
+
+- **Cancelling now takes the right to edit workflows in the workspace.** Until now anyone who could see a run could
+  cancel it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the
+  code `may_not_cancel`, for a run of their own too.
+- **Scripts and assistants:** each step of `GET /api/runs/<run-id>` and of `orchestr_get_run` has `cancelled`, `true` for
+  one a cancel stopped. Its status is still `error`, but `failed_node_id` no longer names it, neither there nor in the
+  `409` with the code `run_cancelled`.
+
+#### A failure the run went on from is no longer red
+
+A step that failed and didn't end its run, because of its error output or *Continue*, now reads *Failed, and the run went
+on.* in grey in **Runs**. Until now it looked like one that ended the run.
+
+- **Scripts:** each step of `GET /api/runs/<run-id>` has `cut_off`, `true` for one a restart cut off in a run that then
+  started over and ended without it. Such a step has `continued` as well, though it didn't fail.
+
+#### Schedules say when they run
+
+This is about you if a workflow runs on a schedule. Its overview now says when it runs and when its next run is, instead
+of when it was last checked. *Every day at* and *Every week on* are new choices for a schedule, so that few need a cron
+expression. [How to set one](/build/triggers/#setting-a-schedule).
+
+- **A cron that says a time each day, or on days of the week, opens as one of the new choices.** It stays as it is until
+  you change it.
+- **Every schedule runs as before, but for the days the clocks change.** Where they go forward at midnight, as in Cairo,
+  Santiago, Beirut, Havana and the Azores, a daily or weekly time in the hour that is skipped didn't run at all. Now it
+  runs an hour later. On Lord Howe Island, where they go back by half an hour, a schedule could run every minute for a
+  while; now it runs once.
+- **Scripts:** `GET /api/triggers/activations` answers `schedule` as well, with `next_run_at`.
+
+#### A failed step of a one-click app says why
+
+Some of these failures read only *the managed action reported failure*. When the app's answer holds a reason, the step
+now shows it, up to 1,000 characters of it.
+
+#### Asking for the versions of a branch that is gone
+
+This is about scripts that call `GET /api/workflows/<id>/versions?branch=<name>`. For a branch the workflow doesn't have,
+such as one deleted by its merge, the answer is now `404`. Until now it gave the versions of every branch. Without
+`branch` it still does.
 
 ### v0.2.43
 

@@ -85,6 +85,22 @@ const sharedPath = (sharing: number, path: number): Doc => {
   );
 };
 
+const NESTED_TOO_DEEPLY = 'This data is nested too deeply: more than 200 levels.';
+/** A trigger and `count` loops inside one another, each with one item, a step in the innermost. */
+const nested = (count: number): Doc => {
+  const loops = Array.from({ length: count }, (_, i) =>
+    irNode(`l${i}`, 'orchestr:loop', { items: '["one"]' }),
+  );
+  const nodes = [TRIGGER, ...loops, step('in')].map((node, i) => ({
+    ...node,
+    position: { x: 300 * i, y: 0 },
+  }));
+  return ir(
+    nodes,
+    nodes.slice(1).map((node, i) => irEdge(nodes[i]!.id, node.id)),
+  );
+};
+
 /** How large a workflow may be: every way of saving refuses more, and one already larger keeps working (isolated DB, real HTTP and MCP). */
 describe('the maximum size of a workflow (e2e, isolated DB)', () => {
   let app: INestApplication;
@@ -389,6 +405,13 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect(run.body).toMatchObject({ outputs: { call: expect.stringMatching(/^a\d+$/) } });
     }, 30_000);
 
+    it('saved before, so does one whose loops are nested too deeply for a run of its own', async () => {
+      const { id } = await stored(callable(nested(70)));
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) }).expect(201);
+      expect(JSON.stringify(run.body.outputs.call)).toContain('"in"');
+    }, 30_000);
+
     it('saved before, one others call may come to 20 MB, and its runs still name their steps', async () => {
       const text = 'x'.repeat(400);
       const nodes = (large.nodes as Step[]).map((node) => {
@@ -424,8 +447,11 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect(row).toMatchObject({ environments: [{ environment: 'production', unavailable: 'cannot_run' }] });
     }, 30_000);
 
-    it('is still tested by its AI step alone', async () => {
-      const test = post('/api/runs/test-agent', { workflow_ir: large, node_id: 'a0' });
+    it.each([
+      ['', () => large],
+      [', also past what a called one may come to', () => sharedPath(400, 400)],
+    ])('is still tested by its AI step alone%s', async (_, doc) => {
+      const test = post('/api/runs/test-agent', { workflow_ir: doc(), node_id: 'a0' });
       expect((await test.expect(400)).body.detail).toBe('"a0" isn\'t an AI Agent node in this workflow');
     });
 
@@ -439,6 +465,55 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect([run.status, run.body.code]).toEqual([400, 'plan_too_large']);
       expect(run.body.detail).toContain('come to more than 4 MB');
       await http().get('/api/health').expect(200);
+    }, 30_000);
+  });
+
+  describe('a workflow whose loops are nested too deeply for a run', () => {
+    const refusal = { detail: NESTED_TOO_DEEPLY, code: 'data_too_deep' };
+
+    it('is not saved, by any way of saving, and one with a loop less is, and runs', async () => {
+      const large = nested(66);
+      const { id, v1 } = await stored(row(2));
+      const before = [await rows('workflows'), await rows('workflow_versions')];
+      for (const live of [true, false]) {
+        const res = await post('/api/deploy', { workflow_json: large, live }).expect(422);
+        expect(res.body).toMatchObject(refusal);
+      }
+      expect((await commit(id, large, v1).expect(422)).body).toMatchObject(refusal);
+      const byAgent = await tool('orchestr_create_workflow', { name: 'deep', workflow_ir: large });
+      expect([byAgent.isError, byAgent.text]).toEqual([true, expect.stringContaining(NESTED_TOO_DEEPLY)]);
+      const said = { errors: [{ code: 'data_too_deep', message: NESTED_TOO_DEEPLY }] };
+      const checked = await tool('orchestr_validate', { workflow_ir: large });
+      expect(checked.structured).toMatchObject({ valid: false, ...said });
+      const rename = { op: 'update_node', node_id: 'in', name: 'Innermost' };
+      const edited = await tool('orchestr_edit_workflow', { workflow_ir: large, ops: [rename] });
+      expect(edited.structured).toMatchObject(said);
+      const run = await post('/api/runs/from-ir', { workflow_ir: large }).expect(400);
+      expect(run.body).toMatchObject(refusal);
+      expect([await rows('workflows'), await rows('workflow_versions')]).toEqual(before);
+
+      await commit(id, nested(65), v1).expect(201);
+      const ran = await post('/api/runs/from-ir', { workflow_ir: nested(65), workflow_id: id }).expect(201);
+      expect(JSON.stringify(ran.body.outputs)).toContain('"in"');
+    }, 30_000);
+
+    it('is still tested by its AI step alone', async () => {
+      const test = post('/api/runs/test-agent', { workflow_ir: nested(66), node_id: 'in' });
+      expect((await test.expect(400)).body.detail).toBe('"in" isn\'t an AI Agent node in this workflow');
+    });
+
+    it('saved before, opens but no longer goes live; a run of it fails at once with the reason', async () => {
+      const { id } = await stored(nested(66));
+      const opened = await as(http().get(`/api/workflows/${id}/versions/1`)).expect(200);
+      expect(opened.body.workflow_ir.nodes).toHaveLength(68);
+      const refused = await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(422);
+      expect(refused.body).toMatchObject({ ...refusal, detail: `Version 1 can't run: ${NESTED_TOO_DEEPLY}` });
+      const run = await post('/api/runs/from-ir', { workflow_ir: nested(66), workflow_id: id }).expect(400);
+      expect(run.body).toMatchObject(refusal);
+      const kept = await db.query(`SELECT status, error FROM runtime_runs WHERE workflow_id = $1`, [id]);
+      expect(kept.rows).toEqual([
+        { status: 'error', error: `Workflow can't run: it could not be started: ${NESTED_TOO_DEEPLY}` },
+      ]);
     }, 30_000);
   });
 

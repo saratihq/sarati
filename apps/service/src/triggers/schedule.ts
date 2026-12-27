@@ -1,4 +1,4 @@
-import { CronExpressionParser } from 'cron-parser';
+import { CronDate, CronExpressionParser } from 'cron-parser';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -57,17 +57,58 @@ export function parseScheduleProps(props: Record<string, unknown> | null): Parse
 }
 
 /**
- * The first occurrence STRICTLY after `lastFire`. Cron is evaluated in the schedule's timezone,
- * which keeps wall-clock times stable across DST shifts.
+ * The first occurrence STRICTLY after `lastFire`. A cron holds on the clock of the schedule's
+ * timezone, also over the days its clocks change ({@link momentsOf}).
  */
 export function nextDueAt(schedule: ParsedSchedule, lastFire: Date): Date {
   if (schedule.cron === null) {
     // Each minute has one check, at any second of it: counted from the second, a check a little earlier than the last would skip its turn.
     return new Date((Math.floor(lastFire.getTime() / 60_000) + schedule.intervalMinutes) * 60_000);
   }
-  return CronExpressionParser.parse(schedule.cron, { currentDate: lastFire, tz: schedule.timezone })
-    .next()
-    .toDate();
+  return new Date(nextByClock(schedule.cron, schedule.timezone, lastFire.getTime()));
+}
+
+const DAY = 86_400_000;
+
+// The library skips or repeats runs where clocks change at midnight or by half an hour, so it reads the cron on a clock that never changes: the zone's own, written as if it were UTC.
+function nextByClock(cron: string, timezone: string, after: number): number {
+  const from = after + offsetAt(after, timezone) - shiftAround(after, timezone);
+  const clock = CronExpressionParser.parse(cron, { currentDate: new Date(from), tz: 'UTC' });
+  const everyHour = clock.fields.hour.values.length === 24;
+  let next = Infinity;
+  let until = Infinity;
+  // Around a change, a later time on the clock can be the earlier moment, by as much as the clocks move.
+  for (let time = clock.next().getTime(); time <= until; time = clock.next().getTime()) {
+    const moments = momentsOf(time, timezone, everyHour).filter((at) => at > after);
+    if (moments.length === 0) continue;
+    next = Math.min(next, ...moments);
+    until = Math.min(until, time + shiftAround(time, timezone));
+  }
+  return next;
+}
+
+/**
+ * When the clock of `timezone` shows `time`. Skipped as the clocks go forward: as much later as they
+ * move. Twice as they go back: the first time, or both for a cron that runs in every hour.
+ */
+function momentsOf(time: number, timezone: string, everyHour: boolean): number[] {
+  const [before, after] = [-DAY, DAY].map((side) => time - offsetAt(time + side, timezone)) as [
+    number,
+    number,
+  ];
+  const shown = [before, after].filter((at) => at + offsetAt(at, timezone) === time);
+  if (shown.length === 0) return [before];
+  return everyHour ? shown : shown.slice(0, 1);
+}
+
+/** How far the clocks of `timezone` move within a day of `at`, in ms. */
+function shiftAround(at: number, timezone: string): number {
+  return Math.abs(offsetAt(at + DAY, timezone) - offsetAt(at - DAY, timezone));
+}
+
+/** How far the clock of `timezone` is ahead of UTC at `at`, in ms. */
+function offsetAt(at: number, timezone: string): number {
+  return new CronDate(new Date(at), timezone).getUTCOffset() * 60_000;
 }
 
 /**
@@ -77,6 +118,39 @@ export function nextDueAt(schedule: ParsedSchedule, lastFire: Date): Date {
 export function dueAt(schedule: ParsedSchedule, lastFire: Date, now: Date): Date | null {
   const next = nextDueAt(schedule, lastFire);
   return next.getTime() <= now.getTime() ? next : null;
+}
+
+/** What a schedule counts its next occurrence from: its last fire, or when it was set up. */
+export function countedFrom(cursor: string | null | undefined, setUpAt: Date): Date {
+  return cursor ? new Date(cursor) : setUpAt;
+}
+
+/** A schedule as its trigger's health tells it: the live version's props, and when it next starts a run. */
+export interface ScheduleHealth {
+  cron: string | null;
+  interval_minutes: number | null;
+  timezone: string;
+  /** Null while nothing says it will start one: paused, or in a trouble. Past for the moment until the check that starts it. */
+  next_run_at: string | null;
+}
+
+/** {@link ScheduleHealth}, its next run being {@link nextDueAt}, which the check itself goes by; null for props no check can read, whose reason is the trigger's `last_error`. */
+export function scheduleHealth(
+  props: Record<string, unknown> | null,
+  lastFire: Date,
+  starts: boolean,
+): ScheduleHealth | null {
+  try {
+    const schedule = parseScheduleProps(props);
+    return {
+      cron: schedule.cron,
+      interval_minutes: schedule.intervalMinutes,
+      timezone: schedule.timezone,
+      next_run_at: starts ? nextDueAt(schedule, lastFire).toISOString() : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Non-empty-string coercion: null/undefined/'' → null; any other non-string is a 400. */

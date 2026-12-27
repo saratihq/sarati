@@ -3,6 +3,10 @@ import type { StepCallableEnvironment, UncallableReason } from "@/api/client";
 type FailingReason = Exclude<UncallableReason, "not_live">;
 
 const REASONS: Record<FailingReason, { short: string; because: (there: string) => string }> = {
+  switched_off: {
+    short: "it is switched off",
+    because: () => "that workflow is switched off. Switch it on to call it.",
+  },
   waits_for_event: {
     short: "it waits for an event",
     because: (there) => `that workflow's live version${there} has a Wait for event step, and a called workflow can't pause for an approval or an event.`,

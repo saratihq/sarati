@@ -153,6 +153,23 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
     ]);
   });
 
+  it('names the reason in the data when a failed tool gives no error text', async () => {
+    executeResponse = {
+      status: 200,
+      body: { successful: false, data: { message: '403 Forbidden' }, error: null },
+    };
+    await expect(
+      provider.execute({
+        scope: SCOPE,
+        appSlug: 'slack',
+        actionName: 'send_channel_message',
+        props: { channel: 'C123', text: 'x' },
+        connectedAccountId: 'ca__stub',
+        userId: 'user-1',
+      }),
+    ).rejects.toThrow('403 Forbidden');
+  });
+
   it('turns a ran-but-failed tool into a structured step error (not a 500)', async () => {
     executeResponse = {
       status: 200,

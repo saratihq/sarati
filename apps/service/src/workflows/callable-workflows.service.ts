@@ -22,7 +22,7 @@ export interface WorkflowTool {
 }
 
 /** Why a step that calls a workflow fails in one environment. */
-export type Uncallable = 'not_live' | 'not_callable' | 'cannot_run' | 'waits_for_event';
+export type Uncallable = 'switched_off' | 'not_live' | 'not_callable' | 'cannot_run' | 'waits_for_event';
 
 /** One workflow a step can call somewhere, and what its live version makes of the call in production, then in each other environment that runs anything. */
 export interface StepCallable extends WorkflowTool {
@@ -45,7 +45,7 @@ interface PublishedRow {
   document: Record<string, unknown> | null;
 }
 
-/** Which of an org's workflows can be called: those whose live version has an `orchestr:tool_trigger` with a description and a usable tool name — in production for MCP ({@link listFor}), which also drops a name two of them share, and in each environment for a step ({@link listForSteps}), which runs what is live in its own run's. */
+/** Which of an org's workflows can be called: those whose live version has an `orchestr:tool_trigger` with a description and a usable tool name — in production for MCP ({@link listFor}), which leaves out one that is switched off and drops a name two of them share, and in each environment for a step ({@link listForSteps}), which runs what is live in its own run's. */
 @Injectable()
 export class CallableWorkflowsService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
@@ -61,7 +61,7 @@ export class CallableWorkflowsService {
          JOIN environments e ON e.org_id = w.org_id AND e.is_prod = true
          JOIN workflow_env_pointers p ON p.workflow_id = w.id AND p.environment_id = e.id
          JOIN workflow_versions v ON v.id = p.version_id
-        WHERE w.org_id = $1
+        WHERE w.org_id = $1 AND w.switched_off_at IS NULL
         ORDER BY w.name`,
       [orgId],
     );
@@ -80,7 +80,7 @@ export class CallableWorkflowsService {
     return [...byWorkflow].flatMap(([workflowId, rows]) => {
       const calls = rows.map((row) => ({
         environment: row.environment,
-        ...((row.versionId && verdicts.get(row.versionId)) || NOT_LIVE),
+        ...verdictOn(row, verdicts),
       }));
       const declared = calls.filter((call) => call.contract !== null);
       const offered = declared.find((call) => call.unavailable === null) ?? declared[0];
@@ -117,6 +117,12 @@ export class CallableWorkflowsService {
     const contract = contractOfDocument(row.document, row.workflow_name);
     return contract ? { workflowId: row.workflow_id, ...contract } : null;
   }
+}
+
+// A switched-off workflow keeps the contract its live version declares, so the picker still names it.
+function verdictOn(row: LiveVersion, verdicts: ReadonlyMap<string, CallVerdict>): CallVerdict {
+  const verdict = (row.versionId && verdicts.get(row.versionId)) || NOT_LIVE;
+  return row.switchedOff ? { ...verdict, unavailable: 'switched_off' } : verdict;
 }
 
 // In the order `SubWorkflowRunnerService` refuses a call.

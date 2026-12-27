@@ -23,10 +23,10 @@ vi.mock("@/api/client", async (importOriginal) => ({
 
 const runAsAccounts = vi.mocked(api.runAsAccounts);
 
-function renderNode(id: string, nodeType: string, category: string) {
+function renderNode(id: string, nodeType: string, category: string, parameters: Record<string, unknown> = {}) {
   const props = {
     id,
-    data: { label: id, color: "", category, nodeType, parameters: {}, staticEntrance: true },
+    data: { label: id, color: "", category, nodeType, parameters, staticEntrance: true },
     selected: false,
   } as unknown as NodeProps;
   return render(
@@ -36,6 +36,16 @@ function renderNode(id: string, nodeType: string, category: string) {
     </ReactFlowProvider>,
   );
 }
+
+it("says on a schedule's card when it runs, and on another trigger's what starts it", () => {
+  vi.mocked(agent.composerStatus).mockResolvedValue({ available: false });
+  const { unmount } = renderNode("Bread", "orchestr:schedule", "trigger", { cron: "0 9 * * *", timezone: "Asia/Dubai" });
+  expect(screen.getByText("Every day 9:00 AM Dubai")).toHaveAttribute("title", "Every day at 9:00 AM, Asia/Dubai");
+  unmount();
+
+  renderNode("Orders", "orchestr:webhook", "trigger");
+  expect(screen.getByText("Webhook")).toHaveAttribute("title", "Webhook");
+});
 
 describe("what the editor and the composer hold on a step", () => {
   const show = (inDiffMode: boolean) => {

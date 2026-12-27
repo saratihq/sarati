@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import { dueAt, nextDueAt, parseScheduleProps } from './schedule';
+import { dueAt, nextDueAt, parseScheduleProps, scheduleHealth } from './schedule';
 
 describe('parseScheduleProps (create-time validation)', () => {
   it('accepts a plain interval; timezone defaults to UTC', () => {
@@ -96,6 +96,91 @@ describe('due evaluation (one sweep tick)', () => {
     expect(onGapDay.toISOString()).toBe('2026-03-08T07:30:00.000Z');
     // The day after resumes the normal wall-clock time (02:30 EDT = 06:30Z).
     expect(nextDueAt(schedule, onGapDay).toISOString()).toBe('2026-03-09T06:30:00.000Z');
+  });
+
+  it('cron DST edge: a time that comes twice when the clocks go back fires once, at the first', () => {
+    const schedule = parseScheduleProps({ cron: '30 2 * * *', timezone: 'Europe/Berlin' });
+    const first = nextDueAt(schedule, at('2026-10-24T12:00:00Z'));
+    expect(first.toISOString()).toBe('2026-10-25T00:30:00.000Z');
+    expect(dueAt(schedule, at('2026-10-25T00:30:06Z'), at('2026-10-25T01:30:06Z'))).toBeNull();
+    expect(nextDueAt(schedule, at('2026-10-25T00:30:06Z')).toISOString()).toBe('2026-10-26T01:30:00.000Z');
+  });
+
+  // The next occurrences of `cron` in `timezone`, each counted from a check six seconds after the last.
+  const occurrences = (cron: string, timezone: string, from: string, count: number): string[] => {
+    const schedule = parseScheduleProps({ cron, timezone });
+    const found: string[] = [];
+    let last = at(from);
+    while (found.length < count) {
+      const next = nextDueAt(schedule, last);
+      found.push(next.toISOString().slice(0, 16));
+      last = new Date(next.getTime() + 6_000);
+    }
+    return found;
+  };
+
+  it.each([
+    ['Africa/Cairo', '0 0 * * *', '2026-04-22T22:00:06Z', ['2026-04-23T22:00', '2026-04-24T21:00']],
+    ['America/Santiago', '30 0 * * *', '2026-09-05T04:30:06Z', ['2026-09-06T04:30', '2026-09-07T03:30']],
+    ['America/Santiago', '30 0 * * 0', '2026-08-30T04:30:06Z', ['2026-09-06T04:30', '2026-09-13T03:30']],
+    ['Antarctica/Troll', '30 1 * * *', '2026-03-28T01:30:06Z', ['2026-03-29T01:30', '2026-03-29T23:30']],
+    ['Australia/Lord_Howe', '0 2 * * *', '2026-10-02T15:30:06Z', ['2026-10-03T15:30', '2026-10-04T15:00']],
+  ])(
+    'cron DST edge: %s skips the time of "%s", which fires as much later as its clocks move',
+    (timezone, cron, from, fires) => {
+      expect(occurrences(cron, timezone, from, 2)).toEqual(fires);
+    },
+  );
+
+  it('cron DST edge: a skipped time and one that comes before it by then fire in their order, none lost', () => {
+    // Lord Howe's clocks go from 02:00 to 02:30: 02:20 fires at 02:50, after 02:40.
+    expect(occurrences('20,40 2 * * *', 'Australia/Lord_Howe', '2026-09-28T00:00:00Z', 14).slice(10)).toEqual(
+      ['2026-10-03T15:40', '2026-10-03T15:50', '2026-10-04T15:20', '2026-10-04T15:40'],
+    );
+  });
+
+  it('cron DST edge: clocks that go back by half an hour make a daily time fire once a day, not at every check', () => {
+    const schedule = parseScheduleProps({ cron: '0 9 * * *', timezone: 'Australia/Lord_Howe' });
+    let lastFire = at('2026-04-02T22:00:06Z');
+    const fired: string[] = [];
+    for (let now = lastFire.getTime() + 60_000; fired.length < 3; now += 60_000) {
+      if (!dueAt(schedule, lastFire, new Date(now))) continue;
+      lastFire = new Date(now);
+      fired.push(lastFire.toISOString());
+    }
+    expect(fired).toEqual([
+      '2026-04-03T22:00:06.000Z',
+      '2026-04-04T22:30:06.000Z',
+      '2026-04-05T22:30:06.000Z',
+    ]);
+  });
+
+  it('cron DST edge: a cron of every hour goes on through the hour that comes twice', () => {
+    expect(occurrences('*/30 * * * *', 'America/New_York', '2026-11-01T04:30:06Z', 5)).toEqual([
+      '2026-11-01T05:00',
+      '2026-11-01T05:30',
+      '2026-11-01T06:00',
+      '2026-11-01T06:30',
+      '2026-11-01T07:00',
+    ]);
+  });
+
+  it('tells its props and next run, no next run while it starts none, and nothing of props no check can read', () => {
+    const lastFire = at('2026-07-10T09:00:06Z');
+    const daily = { cron: '0 9 * * *', timezone: 'Asia/Dubai' };
+    const told = { cron: '0 9 * * *', interval_minutes: null, timezone: 'Asia/Dubai' };
+    expect(scheduleHealth(daily, lastFire, true)).toEqual({
+      ...told,
+      next_run_at: '2026-07-11T05:00:00.000Z',
+    });
+    expect(scheduleHealth(daily, lastFire, false)).toEqual({ ...told, next_run_at: null });
+    expect(scheduleHealth({ interval_minutes: 15 }, lastFire, true)).toEqual({
+      cron: null,
+      interval_minutes: 15,
+      timezone: 'UTC',
+      next_run_at: '2026-07-10T09:15:00.000Z',
+    });
+    expect(scheduleHealth({ cron: 'at nine' }, lastFire, true)).toBeNull();
   });
 
   it('missed windows collapse: N overdue occurrences fire ONCE, stamped with the earliest', () => {

@@ -144,6 +144,15 @@ describe("WorkflowEditPage opened by a new workflow's first Save", () => {
   });
 });
 
+it("says in the header that the workflow is off, and what comes back once it is on", async () => {
+  vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1, off_since: "2026-12-25T11:52:00.000Z" } as Awaited<
+    ReturnType<typeof api.getWorkflow>
+  >);
+  render(<WorkflowEditPage />);
+  expect(await screen.findByText("Editing main · v1 comes back when the workflow is switched on, on the Overview page")).toBeInTheDocument();
+  expect(screen.getByTitle("Nothing starts this workflow until it is switched on, on its Overview page")).toHaveTextContent("Off");
+});
+
 describe("WorkflowEditPage when the workflow doesn't open", () => {
   const nothingClaimed = () => {
     expect(screen.queryByText(/Editing|Continuing from|is protected/)).not.toBeInTheDocument();
@@ -308,6 +317,7 @@ describe("WorkflowEditPage on a branch that is gone", () => {
   it.each(["?branch=second", "?branch=second&v=2"])("opens main in its place, for %s, and says so", async (address) => {
     const info = said();
     search = address;
+    vi.mocked(api.listVersions).mockRejectedValueOnce(new api.ApiError("Branch not found: second", 404));
     const { rerender } = render(<WorkflowEditPage />);
     await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith("/workflows/wf-1/edit"));
     expect(info).toHaveBeenCalledExactlyOnceWith("“second” is gone; this is main");

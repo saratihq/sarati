@@ -11,6 +11,8 @@ export interface LiveVersion {
   environment: string;
   environmentId: string;
   versionId: string | null;
+  /** Whether the workflow is switched off, in every environment. */
+  switchedOff: boolean;
 }
 
 /** What every environment of a workspace runs of every workflow in it, by the rule `EnvPointersService.resolveVersionIdForEnv` answers for one, production first. */
@@ -19,6 +21,7 @@ export async function liveVersionsOf(em: EntityManager, orgId: string): Promise<
     workflow_id: string;
     workflow_name: string;
     active_version_id: string | null;
+    switched_off: boolean;
     environment: string;
     environment_id: string;
     is_prod: boolean;
@@ -26,6 +29,7 @@ export async function liveVersionsOf(em: EntityManager, orgId: string): Promise<
   }>(
     em,
     `SELECT w.id AS workflow_id, w.name AS workflow_name, w.active_version_id,
+            w.switched_off_at IS NOT NULL AS switched_off,
             e.name AS environment, e.id AS environment_id, e.is_prod,
             (${envPointerSql('w.id', 'e.id', 'e.name')}) AS version_id
        FROM workflows w
@@ -41,7 +45,26 @@ export async function liveVersionsOf(em: EntityManager, orgId: string): Promise<
     environmentId: row.environment_id,
     versionId:
       row.version_id ?? prodAlias({ isProd: row.is_prod, name: row.environment }, row.active_version_id),
+    switchedOff: row.switched_off,
   }));
+}
+
+/** Which versions of `live` use `text` as `uses` finds in their documents; one that uses it has it in its text, so only those are read whole. */
+export async function versionsThatUse<Doc>(
+  em: EntityManager,
+  live: LiveVersion[],
+  text: string,
+  uses: (document: Doc) => boolean,
+): Promise<ReadonlySet<string | null>> {
+  const ids = [...new Set(live.flatMap((row) => row.versionId ?? []))];
+  if (ids.length === 0) return new Set();
+  const rows = await rawQuery<{ id: string; document: Doc }>(
+    em,
+    `SELECT id, COALESCE(workflow_ir, workflow_json) AS document FROM workflow_versions
+      WHERE id = ANY($1) AND strpos(COALESCE(workflow_ir, workflow_json)::text, $2) > 0`,
+    [ids, text],
+  );
+  return new Set(rows.filter(({ document }) => uses(document)).map(({ id }) => id));
 }
 
 /** A workflow's pointer for an environment row, over SQL expressions: the one carrying the row's id, else one that carries only its name. */

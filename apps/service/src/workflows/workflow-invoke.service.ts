@@ -14,6 +14,7 @@ import { cannotPollNote, mayReadRuns } from '../runs/run-read-access';
 import { RunsService } from '../runs/runs.service';
 import type { RunOutcome } from '../runtime/run-plan';
 import { extractChatReply, visitorReply, withoutAgentSteps } from '../runtime/terminal-output';
+import { switchedOff } from '../runtime/workflow-switch';
 import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
 import { EnvPointersService, PROD_ENV } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
@@ -75,6 +76,7 @@ export class WorkflowInvokeService {
   ): Promise<InvokeResult> {
     const em = this.dataSource.manager;
     const wf = await this.reachableWorkflow(principal, workflowId);
+    if (wf.switchedOffAt) throw switchedOff(wf.name);
     const target = await this.productionTarget(em, wf);
     const ir = await this.invocableIr(em, wf, target);
 
