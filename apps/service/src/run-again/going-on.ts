@@ -167,10 +167,12 @@ function behind(layout: Layout, id: string): Set<string> {
   return found;
 }
 
-const handlesFailure = ({ node, scope }: Place): boolean =>
-  ('onError' in node && node.onError === 'continue') ||
+const hasErrorOutput = ({ node, scope }: Place): boolean =>
   ('onErrorBranch' in node && node.onErrorBranch !== undefined) ||
   scope.nodes.some(({ guards }) => guards.some(({ source }) => failureOf(source) === node.id));
+
+const handlesFailure = (at: Place): boolean =>
+  ('onError' in at.node && at.node.onError === 'continue') || hasErrorOutput(at);
 
 /** Judges what `now` can take over of what a run of `before` did. */
 class Judge {
@@ -221,9 +223,8 @@ class Judge {
       if (!now) continue;
       if (isOver(step)) {
         if (!now.places.has(placeOf(key))) return { why: 'moved', step: nodeId, rounds: null };
-        // Its failure would end the new run too, before anything runs.
-        const unhandled = step.state === 'handled' && !handlesFailure(now);
-        if (now.node.kind !== step.kind || unhandled) return { why: 'changed', step: nodeId, rounds: null };
+        const astray = step.state === 'handled' && this.failureChanged(nodeId, now);
+        if (now.node.kind !== step.kind || astray) return { why: 'changed', step: nodeId, rounds: null };
       } else if (Object.keys(ops).some((op) => op.startsWith(`${key}#`))) {
         // An AI Agent's earlier turns would go on under other instructions.
         if (this.changes.steps.has(nodeId)) return { why: 'changed', step: nodeId, rounds: null };
@@ -249,6 +250,13 @@ class Judge {
       ([id]) => isIn(id) && this.then.get(id)?.inside !== this.since.get(id)?.inside,
     );
     return moved || this.changes.wires.some((ends) => ends.some(isIn));
+  }
+
+  // A failure that nothing handles now would end the new run before anything runs; one that leads another way would skip what is done.
+  private failureChanged(id: string, now: Place): boolean {
+    if (!handlesFailure(now)) return true;
+    const then = this.then.get(id);
+    return then !== undefined && hasErrorOutput(then) !== hasErrorOutput(now) && this.hasDoneBehind(id);
   }
 
   private routerChanged(id: string): boolean {

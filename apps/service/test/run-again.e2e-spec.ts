@@ -547,6 +547,31 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect(model.asked.at(-1)!.messages.filter(({ role }) => role === 'tool')).toHaveLength(4);
   }, 60_000);
 
+  it('goes on with no version in which a failure leads past steps that are done', async () => {
+    const pay = send('past', 'pay');
+    const nodes = [
+      hook,
+      { ...pay, parameters: { ...pay.parameters, onError: 'continue' } },
+      send('past', 'sent'),
+      send('past', 'mail'),
+    ];
+    const wires = chain(['trigger', 'pay', 'sent', 'mail']);
+    const workflow = await deploy(doc(nodes, wires));
+    told.says.set('/past/pay', 422).set('/past/mail', 422);
+    const run = await failed(workflow);
+    await publish(
+      workflow,
+      doc([...nodes, send('past', 'told')], [...wires, edgeOn('pay', 'told', 0, 'error')]),
+    );
+    const [live, before] = (await offered(run)).versions;
+    expect(live).toMatchObject({ goes_on: null, in_the_way: { why: 'changed', step: 'pay' } });
+    await press(run, live!.version_id).expect(409);
+    told.says.delete('/past/mail');
+    await press(run, before!.version_id).expect(201);
+    await reaches(workflow, 'completed', 1);
+    expect(['pay', 'sent', 'told', 'mail'].map((id) => told.count(`/past/${id}`))).toEqual([1, 1, 0, 2]);
+  }, 60_000);
+
   it('says which steps of a called workflow happen twice, for that one starts over', async () => {
     const tool = irNode('trigger', 'orchestr:tool_trigger', {
       tool_name: 'receipt',

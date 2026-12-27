@@ -201,9 +201,9 @@ What is live now counts:
 
 - **The live version** goes on. A step that was changed since and is done keeps its old result; an added one runs.
   An approval is asked again when a step behind it was changed, or uses a variable that has another value now. Where the
-  live version can't go on from there, for example because the loop or the AI Agent it stopped in was changed, the dialog
-  says why and offers the version the run had. Choosing that one, when it isn't live any more, takes the right to promote
-  to the environment.
+  live version can't go on from there, for example because the loop or the AI Agent it stopped in was changed, or because
+  a step that failed would now lead another way, past steps that are done, the dialog says why and offers the version
+  the run had. Choosing that one, when it isn't live any more, takes the right to promote to the environment.
 - **Variables** have the value of today in the steps still to run, and the dialog names those that were changed. A loop
   that had begun goes on over the same list. An **AI Agent** that had begun can't go on once a variable it uses was
   changed. What a called workflow reads is compared once the first run had called it. Before that, it reads its

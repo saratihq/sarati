@@ -142,6 +142,22 @@ describe('what another version takes over of a run', () => {
       expect(on(before, goesOnAnyway, walked)).toHaveProperty('takenOver');
     });
 
+    it('nothing where it leads another way now, and a step it led to is done', () => {
+      const wires = [wire('trigger', 'a'), wire('a', 'sent')];
+      const more = [wire('a', 'told', 0, 'error')];
+      const goesOn = drawn([hook, node('a', { onError: 'continue' }), node('sent')], wires);
+      const byError = drawn(
+        [hook, node('a', { onError: 'continue' }), node('sent'), node('told')],
+        [...wires, ...more],
+      );
+      const changed = { why: 'changed', step: 'a', rounds: null };
+      const [one, other] = [versionOf(goesOn), versionOf(byError)];
+      expect(told(on(one, byError, ran(one, { a: 'handled', sent: 'done' })))).toEqual(changed);
+      expect(told(on(other, goesOn, ran(other, { a: 'handled', told: 'done' })))).toEqual(changed);
+      expect(on(one, byError, ran(one, { a: 'handled', sent: 'open' }))).toHaveProperty('takenOver');
+      expect(on(one, byError, ran(one, { a: 'done', sent: 'done' }))).toHaveProperty('takenOver');
+    });
+
     it('nothing where it would end the run now', () => {
       expect(told(on(before, lane(wire('a', 'caught')), walked))).toEqual({
         why: 'changed',
