@@ -32,20 +32,20 @@ describe("mcpConnect: each client's setup is the docs' own", () => {
   });
 
   it("gives Cursor and other clients only the address to sign in to", () => {
-    expect(JSON.parse(signInSetup("cursor", "https://try.sarati.io/mcp"))).toEqual({
-      mcpServers: { sarati: { url: "https://try.sarati.io/mcp" } },
+    expect(JSON.parse(signInSetup("cursor", "https://app.sarati.io/mcp"))).toEqual({
+      mcpServers: { sarati: { url: "https://app.sarati.io/mcp" } },
     });
-    expect(signInSetup("other", "https://try.sarati.io/mcp")).toBe("https://try.sarati.io/mcp");
+    expect(signInSetup("other", "https://app.sarati.io/mcp")).toBe("https://app.sarati.io/mcp");
   });
 
   it("writes a real key and address into JSON that parses to what each client reads", () => {
     const key = "ork_AbC-12_xyz";
-    expect(JSON.parse(clientSetup("cursor", "https://try.sarati.io", key))).toEqual({
-      mcpServers: { sarati: { url: "https://try.sarati.io/mcp", headers: { Authorization: `Bearer ${key}` } } },
+    expect(JSON.parse(clientSetup("cursor", "https://app.sarati.io", key))).toEqual({
+      mcpServers: { sarati: { url: "https://app.sarati.io/mcp", headers: { Authorization: `Bearer ${key}` } } },
     });
-    expect(JSON.parse(clientSetup("other", "https://try.sarati.io", key))).toEqual({
+    expect(JSON.parse(clientSetup("other", "https://app.sarati.io", key))).toEqual({
       mcpServers: {
-        sarati: { command: "npx", args: ["-y", "sarati-mcp"], env: { SARATI_BASE_URL: "https://try.sarati.io", SARATI_API_KEY: key } },
+        sarati: { command: "npx", args: ["-y", "sarati-mcp"], env: { SARATI_BASE_URL: "https://app.sarati.io", SARATI_API_KEY: key } },
       },
     });
   });
