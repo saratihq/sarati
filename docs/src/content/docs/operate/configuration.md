@@ -579,8 +579,8 @@ On a five-container install the service is `service` instead of `sarati`.
 
 ## Backups
 
-The `SARATI_BACKUP_` settings make an encrypted copy every night, in a storage of your own. They are for
-the one-container install, and [Nightly backups](/operate/backups/) explains each.
+**From v0.2.46 on**, the `SARATI_BACKUP_` settings make an encrypted copy every night, in a storage of your
+own. They are for the one-container install, and [Nightly backups](/operate/backups/) explains each.
 
 ## Integrations and auth
 

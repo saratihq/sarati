@@ -431,6 +431,16 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
+### v0.2.46
+
+#### Sarati can back itself up every night
+
+This is about the one-container install with its own database. Give it a bucket and a passphrase, and it makes an
+encrypted copy every night, keeps the newest seven, and emails you when something is wrong:
+[Nightly backups](/operate/backups/).
+
+It is off until you set it up. Without the settings, nothing is copied and nothing leaves your server.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails
@@ -2915,7 +2925,7 @@ one-click triggers.** Turn the first off before the copy starts, or give the cop
 
 ### One container
 
-Sarati can do this by itself, every night, into a storage of your own:
+**From v0.2.46 on**, Sarati can do this by itself, every night, into a storage of your own:
 [Nightly backups](/operate/backups/). By hand it goes like this.
 
 Everything lives in one volume, so the complete backup is that volume. Stop it first: a database

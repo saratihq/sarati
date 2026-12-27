@@ -3,8 +3,8 @@ title: Nightly backups
 description: Have Sarati copy its database every night into a storage of your own, and tell you when it can't.
 ---
 
-Give Sarati a bucket, and it makes an encrypted copy of itself there every night. It checks each copy, tries
-one out every week, and emails you when something is wrong.
+**From v0.2.46 on.** Give Sarati a bucket, and it makes an encrypted copy of itself there every night. It
+checks each copy, tries one out every week, and emails you when something is wrong.
 
 This works for the one-container install with its own database. For five containers or
 [your own Postgres](/start/install/#your-own-postgres), see [Back up](/operate/upgrades/#back-up).
