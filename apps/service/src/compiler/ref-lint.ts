@@ -1,4 +1,4 @@
-import { cut, nameSaid } from '../common/said';
+import { cut } from '../common/said';
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
 import {
   ID_SHAPE,
@@ -13,7 +13,7 @@ import { referencesIn } from '../runtime/reference-scan';
 import { itemVarOf, namesOfAnyLoop, TRIGGER_NAME } from '../runtime/run-names';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { isTriggerNode } from './compile-ir';
-import { valuesFilledIn } from './compile-ir-dag';
+import { calledSaid, type FilledIn, valuesFilledIn } from './compile-ir-dag';
 import { varsLeftAsText } from './vars-used';
 
 /**
@@ -41,7 +41,7 @@ interface LintNode {
   filled: unknown[];
 }
 
-function lintableNodes(irDoc: Record<string, unknown>, steps: ReturnType<typeof valuesFilledIn>): LintNode[] {
+function lintableNodes(irDoc: Record<string, unknown>, steps: FilledIn[]): LintNode[] {
   const nodes = irDoc.nodes;
   if (!Array.isArray(nodes)) return [];
   const filled = new Map<unknown, unknown[]>(steps.map(({ node, values }) => [node, values]));
@@ -57,7 +57,7 @@ function lintableNodes(irDoc: Record<string, unknown>, steps: ReturnType<typeof 
     )
     .map((n) => ({
       ...n,
-      name: nameSaid(typeof n.name === 'string' && n.name ? n.name : n.id),
+      name: calledSaid({ id: n.id, name: n.name }),
       filled: filled.get(n) ?? [],
     }));
 }
@@ -75,16 +75,16 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
   return bindings;
 }
 
-/** Lint one IR document's data refs into human sentences; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here. */
+/** Lint one IR document's data refs into human sentences; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here; `steps` is what {@link valuesFilledIn} answers for it. */
 export function lintDataRefs(
   irDoc: Record<string, unknown>,
   accountRefsWarnedElsewhere: (node: LintNode) => boolean = () => false,
+  steps: FilledIn[] = valuesFilledIn(irDoc),
 ): string[] {
-  const steps = valuesFilledIn(irDoc);
   const nodes = lintableNodes(irDoc, steps);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const loopBindings = collectLoopBindings(nodes);
-  const leftAsText = varsLeftAsText(irDoc);
+  const leftAsText = varsLeftAsText(steps);
   const warnings: string[] = [];
   const seen = new Set<string>();
   const isKnown = (root: string): boolean =>
@@ -166,10 +166,10 @@ export function writtenIn(values: unknown, read = readingOf): Array<Reading & { 
 }
 
 /** The references whose `??` no run can read, where one fills them in. */
-function lintUnreadable(steps: ReturnType<typeof valuesFilledIn>): string[] {
+function lintUnreadable(steps: FilledIn[]): string[] {
   return steps.flatMap(({ node, values }) => {
     const found = writtenIn(values).flatMap(({ content, unreadable }) =>
-      unreadable ? [unreadableText(nameSaid(node.name || node.id), content, unreadable)] : [],
+      unreadable ? [unreadableText(calledSaid(node), content, unreadable)] : [],
     );
     return [...new Set(found)];
   });

@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import { compileForRun } from '../compiler/compile-for-run';
+import * as stepKeyId from '../compiler/step-key-id';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagPlan } from '../runtime/dag-plan';
@@ -2612,6 +2613,128 @@ describe('what a report says of a large document', () => {
       FACTS,
     );
     expect(ref_warnings).toHaveLength(1);
+  });
+});
+
+describe('how often a document is compiled', () => {
+  const step = (id: string, parameters: object = {}, node_type = 'text.concat') =>
+    node({ id, name: id, node_type, parameters });
+  const wire = (source: string, target: string, port_type = 'main') => ({
+    id: `${source}-${port_type}-${target}`,
+    source_node_id: source,
+    source_port: 0,
+    target_node_id: target,
+    target_port: 0,
+    port_type,
+  });
+  const drawn = (edges: unknown[], start = 'orchestr:webhook', last: object = {}) =>
+    doc({
+      nodes: [
+        step('start', { tool_name: 'order', description: 'Takes an order', inputs: [] }, start),
+        step('pay', { texts: ['{{$vars.channel}} {{ship.text}} {{start.x ?? }}'] }),
+        step('ship', { texts: ['{{$vars.gone}}'] }),
+        { ...step('fix', { texts: ['{{gone.x}}'] }), ...last },
+      ],
+      edges,
+    });
+  const good = [wire('start', 'pay'), wire('pay', 'ship'), wire('pay', 'fix', 'error')];
+  const circle = [...good, wire('ship', 'pay')];
+  const compilesOf = (judge: () => unknown): number => {
+    const checked = jest.spyOn(stepKeyId, 'assertStepKeyId');
+    judge();
+    const compiles = checked.mock.calls.filter(([id]) => id === 'ship').length;
+    checked.mockRestore();
+    return compiles;
+  };
+
+  it('is once when it is saved, whatever is said of it, and once more for each rule that refuses it', () => {
+    const [saved, refused] = [validateForSave(drawn(good), FACTS), validateForSave(drawn(circle), FACTS)];
+    expect([saved.valid, saved.ref_warnings.length, refused.valid]).toEqual([true, 4, false]);
+    expect(compilesOf(() => validateForSave(drawn(good), FACTS))).toBe(1);
+    expect(compilesOf(() => validateForSave(drawn(circle), FACTS))).toBe(2);
+    expect(compilesOf(() => validateForSave(drawn(circle), FACTS, 'w1'))).toBe(2);
+  });
+
+  it('is twice when it is edited, before and after', () => {
+    const edited = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+      compilesOf(() => verdictSince(warnedOf(before, FACTS), after, FACTS));
+    expect(edited(drawn(good), drawn(good, 'orchestr:chat'))).toBe(2);
+    expect(edited(drawn(circle), drawn(circle, 'orchestr:chat'))).toBe(4);
+  });
+
+  it('is once when a run starts, and once more where others call it, whose room is another', () => {
+    expect(compilesOf(() => compileForRun(drawn(good) as unknown as WorkflowIR))).toBe(1);
+    expect(compilesOf(() => liveVerdict(drawn(good)))).toBe(1);
+    expect(compilesOf(() => liveVerdict(drawn(good, 'orchestr:tool_trigger')))).toBe(2);
+  });
+
+  it('is once when only what a step says is refused, for its references too', () => {
+    const says = drawn(good, 'orchestr:webhook', { parameters: { texts: ['{{$vars}}'] } });
+    expect(validateForSave(says, FACTS).errors).toMatchObject([
+      { code: 'names_no_variable', node_id: 'fix' },
+    ]);
+    expect(compilesOf(() => refWarningsOf(says, FACTS))).toBe(1);
+  });
+
+  it("is refused for what stands first, a step that says what can't be or one that can't be built", () => {
+    const says = step('says', { texts: ['{{$vars}}'] });
+    const odd = step('odd', { mode: 'odd' }, 'orchestr:loop');
+    const refusedOf = (first: { id?: unknown }, next: { id?: unknown }) =>
+      validateForSave(
+        doc({
+          nodes: [step('start', {}, 'orchestr:webhook'), first, next],
+          edges: [wire('start', String(first.id)), wire(String(first.id), String(next.id))],
+        }),
+        FACTS,
+      ).errors.map(({ message }) => message);
+    expect(refusedOf(says, odd)).toEqual([expect.stringContaining('names no variable')]);
+    expect(refusedOf(odd, says)).toEqual([expect.stringContaining('unknown mode')]);
+  });
+
+  it('is refused where an agent has the workflow itself as a tool', () => {
+    const ir = doc({
+      nodes: [
+        step('start', {}, 'orchestr:webhook'),
+        step('ai', { prompt: 'Help' }, 'orchestr:agent'),
+        step('me', { workflow_id: 'w1' }, 'orchestr:call_workflow'),
+      ],
+      edges: [wire('start', 'ai'), wire('ai', 'me', 'tool')],
+    });
+    const errorsOf = (id: string) => validateForSave(ir, FACTS, id).errors.map(({ message }) => message);
+    expect(errorsOf('w2')).toEqual([]);
+    expect(errorsOf('w1')).toEqual([expect.stringContaining("can't call its own workflow")]);
+  });
+
+  it('leaves what is said of each step to that step, one without settings and an entry that is none included', () => {
+    const before = drawn(good, 'orchestr:webhook', { parameters: undefined });
+    for (const nodes of [before.nodes as unknown[], [null, ...(before.nodes as unknown[]), 'text']]) {
+      const same = verdictSince(warnedOf({ ...before, nodes }, FACTS), { ...before, nodes }, FACTS);
+      expect([same.warnings, same.ref_warnings]).toEqual([[], []]);
+      const { ref_warnings } = validateForSave({ ...before, nodes }, FACTS);
+      expect(ref_warnings).toEqual(validateForSave(before, FACTS).ref_warnings);
+      expect(same.older_warnings).toBe(ref_warnings.length);
+    }
+  });
+
+  it.each([
+    ['a variable', { parameters: { texts: ['{{$vars.gone}}'] } }],
+    ['a ?? nothing can read', { parameters: { texts: ['{{start.x ?? }}'] } }],
+    ['no settings', { parameters: undefined }],
+  ])('says in words that a name is no text, of a step with %s too', (_, settings) => {
+    const { errors } = validateForSave(drawn(good, 'orchestr:webhook', { name: 5, ...settings }), FACTS);
+    expect(errors[0]).toMatchObject({ code: 'invalid_node_name', node_id: 'fix' });
+    expect(errors.map(({ message }) => message).join()).not.toContain('is not a function');
+  });
+
+  it('calls a step whose name is no text by its id in what is said of a live version', () => {
+    const rejoined = drawn([...good, wire('fix', 'ship')]);
+    const nodes = (rejoined.nodes as Record<string, unknown>[]).map((one) =>
+      one.id === 'ship' ? { ...one, name: 5, parameters: { texts: ['{{pay.text}}'] } } : one,
+    );
+    const { problem, warnings } = liveVerdict({ ...rejoined, nodes });
+    expect(problem).toBeNull();
+    expect(warnings).toMatchObject([{ code: 'reads_failed_step', node_id: 'ship' }]);
+    expect(warnings[0]!.message).toContain('"ship"');
   });
 });
 

@@ -10,19 +10,48 @@ import {
 } from '../runtime/plan-size';
 import type { VariableUse } from '../runtime/variable-rules';
 import { codeMentionsVars, handVarsToCode } from './code-vars';
-import { compileWorkflowIrDag, type ErrorOutputs } from './compile-ir-dag';
-import { varsUsedBy } from './vars-used';
+import {
+  type CompiledOnce,
+  compileOnce,
+  type FilledIn,
+  filledOneByOne,
+  valuesFilledIn,
+} from './compile-ir-dag';
+import { varsUsedIn } from './vars-used';
 
-/** The plan a run of `ir` starts on, which a save judges too; `workflowId` arms the self-reference guard. One that comes to more than a run may is refused as {@link compileWorkflowIrDag} does. */
+/** The plan a run of `ir` starts on, which a save judges too; `workflowId` arms the self-reference guard. One that comes to more than a run may is refused as {@link compileOnce} does. */
 export function compileForRun(ir: WorkflowIR, workflowId?: string): DagPlan {
-  return compiledEitherWay(ir, workflowId, () => new PlanRoom(), planRefusal);
+  return planOf(compiledEitherWay(ir, workflowId, ofARun, planRefusal));
 }
 
 /** {@link compileForRun} where another workflow calls `ir`, which may be larger than one that is started: past {@link OF_A_CALLED_RUN} it is refused. */
 export function compileForCall(ir: WorkflowIR, workflowId: string | undefined): DagPlan {
-  const plan = compiledEitherWay(ir, workflowId, () => new PlanRoom(OF_A_CALLED_RUN), calledPlanRefusal);
-  const refusal = calledPlanRefusal(plan);
-  if (refusal) throw refusal;
+  return planOf(readForCall(ir, workflowId));
+}
+
+/** A document's plan, or why it has none, and what {@link valuesFilledIn} answers for it, so that nobody has to compile it again. */
+export type Read = Pick<CompiledOnce, 'plan' | 'refusal'> & { filled: FilledIn[] };
+
+/** {@link compileForRun}, with all it read. */
+export function readForRun(ir: WorkflowIR, workflowId?: string): Read {
+  const { plan, refusal, filled, tooLarge } = compiledEitherWay(ir, workflowId, ofARun, planRefusal);
+  return { plan, refusal, filled: filled ?? filledOneByOne(ir, tooLarge) };
+}
+
+/** {@link compileForCall}, with all it read. */
+export function readForCall(ir: WorkflowIR, workflowId: string | undefined): Read {
+  const room = (): PlanRoom => new PlanRoom(OF_A_CALLED_RUN);
+  // What its steps fill in is said as of a run, whose room is smaller.
+  const filled = valuesFilledIn(ir);
+  const { plan, refusal } = compiledEitherWay(ir, workflowId, room, calledPlanRefusal, filled);
+  const tooLarge = plan && calledPlanRefusal(plan);
+  return tooLarge ? { plan: null, refusal: tooLarge, filled } : { plan, refusal, filled };
+}
+
+const ofARun = (): PlanRoom => new PlanRoom();
+
+function planOf({ plan, refusal }: Pick<CompiledOnce, 'plan' | 'refusal'>): DagPlan {
+  if (!plan) throw refusal;
   return plan;
 }
 
@@ -31,52 +60,40 @@ const keptAsLanes = new WeakMap<DagPlan, unknown>();
 /** Why the error outputs of the version `plan` is of can't be paths, so that each ends the run once it has handled a failure; undefined where they are. */
 export const whyNotAsPaths = (plan: DagPlan): unknown => keptAsLanes.get(plan);
 
-/** Constitution row 12: a version whose error outputs can't all be made into paths keeps the rule before that one, whole. */
+/** Constitution row 12: a version whose error outputs can't all be made into paths keeps the rule before that one, whole. `known` is what its steps fill in, where that isn't to be read on the way. */
 function compiledEitherWay(
   ir: WorkflowIR,
   workflowId: string | undefined,
   room: () => PlanRoom,
   refusalOf: (plan: DagPlan) => DomainError | null,
-): DagPlan {
-  const compiled = (errorOutputs: ErrorOutputs): DagPlan =>
-    withVars(ir, compileWorkflowIrDag(ir, workflowId, room(), errorOutputs));
-  let refusal: unknown;
-  try {
-    const plan = compiled('paths');
-    refusal = refusalOf(plan);
-    if (!refusal) return plan;
-  } catch (err) {
-    refusal = err;
+  known: FilledIn[] | null = null,
+): CompiledOnce {
+  const paths = compileOnce(ir, workflowId, room(), 'paths');
+  let filled = known ?? paths.filled;
+  let refusal = paths.refusal;
+  if (paths.plan) {
+    refusal = refusalOf(withVars(paths.plan, filled!));
+    if (!refusal) return { ...paths, filled };
   }
-  try {
-    const plan = asLanes(compiled, refusalOf);
-    keptAsLanes.set(plan, refusal);
-    return plan;
-  } catch (err) {
+  const lanes = compileOnce(ir, workflowId, room(), 'lanes');
+  filled ??= lanes.filled;
+  if (!lanes.plan) {
     // What is refused either way is refused in the words of the rule there is now, but for its size, which a start is recorded with.
-    throw err instanceof PlanTooLarge ? err : refusal;
+    return { ...lanes, refusal: lanes.refusal instanceof PlanTooLarge ? lanes.refusal : refusal, filled };
   }
+  let plan = withVars(lanes.plan, filled!);
+  if (!refusalOf(plan)) {
+    // With each handler kept to its own step's failure. Fail-open: what starts without that still starts.
+    const own = compileOnce(ir, workflowId, room(), 'ownLanes').plan;
+    if (own && !refusalOf(withVars(own, filled!))) plan = own;
+  }
+  keptAsLanes.set(plan, refusal);
+  return { ...lanes, plan, filled };
 }
 
-/** The rule before, which says alone what is refused, with each handler kept to its own step's failure. */
-function asLanes(
-  compiled: (errorOutputs: ErrorOutputs) => DagPlan,
-  refusalOf: (plan: DagPlan) => DomainError | null,
-): DagPlan {
-  const plan = compiled('lanes');
-  if (refusalOf(plan)) return plan;
-  try {
-    const own = compiled('ownLanes');
-    return refusalOf(own) ? plan : own;
-  } catch {
-    // Fail-open: what starts today still starts, as it does today.
-    return plan;
-  }
-}
-
-function withVars(ir: WorkflowIR, plan: DagPlan): DagPlan {
+function withVars(plan: DagPlan, filled: FilledIn[]): DagPlan {
   const first = new Map<string, VariableUse>();
-  for (const use of varsUsedBy(ir)) if (!first.has(use.name)) first.set(use.name, use);
+  for (const use of varsUsedIn(filled)) if (!first.has(use.name)) first.set(use.name, use);
   if (first.size > 0) plan.vars = [...first.values()];
   if (codeMentionsVars(plan)) plan.allVars = true;
   if (plan.vars || plan.allVars) handVarsToCode(plan);
