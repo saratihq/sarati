@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -94,6 +94,18 @@ describe('a turn of the nightly backup (e2e)', () => {
     return state;
   }
 
+  /** Runs `work` with `script` in restic's place. */
+  async function withRestic(script: string, work: () => Promise<void>): Promise<void> {
+    const path = process.env.PATH;
+    await writeFile(join(dir, 'restic'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    try {
+      await work();
+    } finally {
+      process.env.PATH = path;
+    }
+  }
+
   it('fails for a database that has lost its accounts, but not for one that never had any', async () => {
     await db.query('DELETE FROM users');
     await turn(at(10));
@@ -116,11 +128,7 @@ describe('a turn of the nightly backup (e2e)', () => {
   });
 
   it('ends its try once a start has ended its connection, even when restic does not notice', async () => {
-    const path = process.env.PATH;
-    const stuck = '#!/bin/sh\ncase " $* " in *" --stdin-from-command "*) exec sleep 600 ;; esac\n';
-    await writeFile(join(dir, 'restic'), stuck, { mode: 0o755 });
-    process.env.PATH = `${dir}${delimiter}${path}`;
-    try {
+    await withRestic('case " $* " in *" --stdin-from-command "*) exec sleep 600 ;; esac', async () => {
       const ending = turn(at(10));
       const ended = async (): Promise<boolean> => {
         const { rowCount } = await db.query(
@@ -132,9 +140,7 @@ describe('a turn of the nightly backup (e2e)', () => {
       };
       while (!(await ended())) await new Promise((resolve) => setTimeout(resolve, 20));
       await ending;
-    } finally {
-      process.env.PATH = path;
-    }
+    });
     expect(logged).toEqual([
       expect.stringMatching(/^try 1 .* failed: the database connection was ended: Sarati started/),
     ]);
@@ -160,6 +166,30 @@ describe('a turn of the nightly backup (e2e)', () => {
     await installed(10, false);
     await turn(at(10, 4));
     expect(mail.messages[0]!.text).toContain('the bucket no longer lists it');
+  });
+
+  it('writes the name of a night into it, and calls one bad at once that was made under another name', async () => {
+    const kept = join(dir, 'kept.json');
+    const script = `case " $* " in
+      *" --stdin-filename keys.json "*) cat > '${kept}' ;;
+      *" --stdin-from-command "*) exit 1 ;;
+      *" /checked.json "*) echo '{}' ;;
+      *" /keys.json "*) cat '${kept}' ;;
+    esac`;
+    await withRestic(script, async () => {
+      const { install } = await installed(9);
+      await turn(at(10));
+      expect(JSON.parse(await readFile(kept, 'utf8'))).toMatchObject({ folder: folderOf(install, at(10)) });
+
+      const later = await installed(12, false);
+      const listedAs = store(later.install, 12, GB);
+      mail.messages.length = 0;
+      await turn(at(12, 4));
+      expect(subjects()).toEqual(['A Sarati backup could not be opened']);
+      expect(mail.messages[0]!.text.replace(/\s+/g, ' ')).toContain(
+        `the bucket lists it as ${listedAs}, but it was made as ${folderOf(install, at(10))}: somebody with the key of the bucket has renamed it.`,
+      );
+    });
   });
 
   it('counts a deleted night once when it makes room', async () => {

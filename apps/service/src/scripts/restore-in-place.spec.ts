@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -12,8 +12,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const SCRIPT = join(__dirname, '../../../../docker/all-in-one/restore.sh');
+
+// macOS has no flock.
+const FLOCK = `perl -e 'use Fcntl ":flock"; open(my $fd, "<&=", $ARGV[1]) or die $!; exit(flock($fd, LOCK_EX | LOCK_NB) ? 0 : 1)' -- "$@"`;
 
 /** docker/all-in-one/restore.sh with stand-ins for what needs root: `stat` says whose folder it is from a list, and the restore itself is a script. */
 describe("the one-container image's restore, before anything else starts", () => {
@@ -29,6 +33,7 @@ describe("the one-container image's restore, before anything else starts", () =>
     dir = mkdtempSync(join(tmpdir(), 'sarati-in-place-'));
     for (const folder of ['bin', 'data']) mkdirSync(at(folder));
     program('chown', ':');
+    program('flock', FLOCK);
     program('stat', `[ -e "$3" ] && cat "${at('owner')}"`);
     writeFileSync(at('owner'), 'backup');
     program(
@@ -38,15 +43,32 @@ describe("the one-container image's restore, before anything else starts", () =>
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  const opts = (env: Record<string, string>): { cwd: string; env: Record<string, string> } => ({
+    cwd: dir,
+    env: { PATH: `${at('bin')}${delimiter}${process.env.PATH}`, ...env },
+  });
+  // A start that goes on says so, and whether it still holds the lock then.
+  const scriptOf = (before = ''): string[] => {
+    const call = `restore_if_asked "${at('data')}" "${at('data/postgres')}" "${at('data/secrets.env')}"`;
+    const on = 'if (: <&9) 2>/dev/null; then echo LOCKED; else echo ON; fi';
+    return ['-c', `set -e; . "${SCRIPT}"; ${before} ${call}; ${on}`];
+  };
   /** A start: what it printed, and whether it went on. */
   const start = (env: Record<string, string> = {}, before = ''): { on: boolean; said: string } => {
-    const call = `restore_if_asked "${at('data')}" "${at('data/postgres')}" "${at('data/secrets.env')}"`;
-    const run = spawnSync('/bin/sh', ['-c', `set -e; . "${SCRIPT}"; ${before} ${call}; echo ON`], {
-      env: { PATH: `${at('bin')}${delimiter}${process.env.PATH}`, ...env },
-      encoding: 'utf8',
-    });
+    const run = spawnSync('/bin/sh', scriptOf(before), { ...opts(env), encoding: 'utf8' });
     return { on: run.stdout.endsWith('ON\n'), said: run.stdout };
   };
+  /** A start that is left running, in a process group of its own, once `file` is there. */
+  async function startUntil(file: string): Promise<ChildProcess> {
+    const child = spawn('/bin/sh', scriptOf(), { ...opts(ASKED), detached: true, stdio: 'ignore' });
+    for (let i = 0; !existsSync(at(file)); i += 1) {
+      if (i > 200) throw new Error(`${file} does not come`);
+      await sleep(25);
+    }
+    return child;
+  }
+  const endOf = (child: ChildProcess): Promise<unknown> =>
+    new Promise((resolve) => child.once('close', (code) => resolve(code)));
   const ASKED = { SARATI_RESTORE: 'latest' };
 
   /** Everything a finished restore leaves in its folder. */
@@ -103,6 +125,50 @@ describe("the one-container image's restore, before anything else starts", () =>
     expect(read('data/.restore/downloads.json')).toBe('1\n');
     expect(start(ASKED).on).toBe(false);
     expect(readdirSync(at('data'))).toEqual(['.restore']);
+  });
+
+  const GETS_READY = `mkdir -p "$1/new/db"; echo 16 > "$1/new/db/PG_VERSION"; echo KEYS > "$1/new/secrets.env"; echo STATE > "$1/new/state.json"; echo RECORD > "$1/ready.json"`;
+
+  it('lets no other start near the volume while one brings a copy back, asked to or not', async () => {
+    writeFileSync(
+      at('restore'),
+      `mkdir -p "$1/new"; echo mine > "$1/new/half"; while [ ! -e "${at('go')}" ]; do sleep 0.05; done; ${GETS_READY}`,
+    );
+    const first = await startUntil('data/.restore/new/half');
+    const ended = endOf(first);
+    try {
+      for (const env of [ASKED, {}]) {
+        expect(start(env)).toEqual({
+          on: false,
+          said: expect.stringContaining('another start is bringing a copy back on this volume right now'),
+        });
+      }
+      expect([read('calls'), read('data/.restore/new/half')]).toEqual(['asked\n', 'mine\n']);
+    } finally {
+      writeFileSync(at('go'), '');
+    }
+    expect(await ended).toBe(0);
+    expect(read('data/restored.json')).toBe('RECORD\n');
+  });
+
+  it('begins again after a start that was killed halfway, even when something that one had started runs on', async () => {
+    const leaves = `const { pid } = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+      require('node:fs').writeFileSync('${at('left')}', String(pid)); setInterval(() => {}, 1000);`;
+    writeFileSync(at('killed.js'), leaves);
+    writeFileSync(at('restore'), `exec "${process.execPath}" "${at('killed.js')}"`);
+    const killed = await startUntil('left');
+    const ended = endOf(killed);
+    try {
+      expect(start(ASKED).on).toBe(false);
+      process.kill(-killed.pid!, 'SIGKILL');
+      await ended;
+      writeFileSync(at('restore'), GETS_READY);
+      expect(start(ASKED).on).toBe(true);
+      expect(read('data/restored.json')).toBe('RECORD\n');
+      expect(() => process.kill(Number(read('left')), 0)).not.toThrow();
+    } finally {
+      process.kill(Number(read('left')), 'SIGKILL');
+    }
   });
 
   it.each(['db', 'secrets.env', 'state.json'])('finishes a move that was cut off after %s', (last) => {

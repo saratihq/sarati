@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
-import { prepareRestore, type Volume } from '../src/backup/restore';
+import { ago, prepareRestore, type Volume } from '../src/backup/restore';
 import { MadeUpBucket } from './support/made-up-bucket';
 
 const FERNET_KEY = Buffer.alloc(32, 7).toString('base64url') + '=';
@@ -59,7 +59,7 @@ describe('getting a nightly copy ready (e2e)', () => {
   /** What the stand-in restic reads from the night. */
   async function holds(over: { keys?: object; checked?: object }): Promise<void> {
     const newestMigration = (await readdir(join(__dirname, '../db/migrations'))).sort().at(-1);
-    const keys = { SECRET_KEY: 's', FERNET_KEY, version: '9.9.9', newestMigration, install, ...over.keys };
+    const keys = { SECRET_KEY: 's', FERNET_KEY, version: '9.9.9', newestMigration, folder, ...over.keys };
     const checked = { accounts: 1, databaseBytes: 1e6, encoding: 'UTF8', ...over.checked };
     await writeFile(join(dir, 'keys.json'), JSON.stringify(keys));
     await writeFile(join(dir, 'checked.json'), JSON.stringify(checked));
@@ -110,13 +110,28 @@ esac
     expect(await readdir(volume.work)).toEqual([]);
   });
 
+  it.each(['20261220T030000Z', 'another install'])(
+    'refuses a copy put under the name of another one, made as %s, whether it is the newest or named by hand',
+    async (made) => {
+      const other = made === 'another install' ? `${randomUUID()}/20270108T030000Z` : `${install}/${made}`;
+      await holds({ keys: { folder: other } });
+      for (const asked of ['latest', folder]) {
+        await expect(prepare({ SARATI_RESTORE: asked })).rejects.toThrow(
+          `${folder} is not what it seems: the bucket lists it as ${folder}, but it was made as ${other}: somebody with the key of the bucket has renamed it. Name another copy.`,
+        );
+      }
+      expect([logged, await readdir(volume.work)]).toEqual([[], []]);
+    },
+  );
+
   it('downloads one night three times at most, and leaves nothing but that count', async () => {
     for (let i = 0; i < 3; i += 1) {
       await expect(prepare({ FERNET_KEY })).rejects.toThrow(`${folder} could not be brought back: `);
       expect(await readdir(volume.work)).toEqual(['downloads.json']);
     }
-    expect(logged.slice(0, 2)).toEqual([
-      `bringing back the copy from Friday 8 January, 03:00 UTC (${folder}). This takes a few minutes.`,
+    expect(logged.slice(0, 3)).toEqual([
+      `bringing back the copy from Friday 8 January, 03:00 UTC (${folder}), made ${ago(new Date('2027-01-08T03:00:00Z'))}. This takes a few minutes.`,
+      expect.stringMatching(/^If there should be a newer one, end this start/),
       expect.stringMatching(/^Stop the other Sarati first/),
     ]);
     await expect(prepare()).rejects.toThrow(
@@ -136,5 +151,10 @@ esac
     expect(logged).toEqual([
       `${folder} is in place already. Remove SARATI_RESTORE and SARATI_ORIGINAL_IS_GONE.`,
     ]);
+  });
+
+  it('believes no note about a night brought back before once the volume holds nothing any more', async () => {
+    await writeFile(volume.record, JSON.stringify({ asked: 'latest', folder, restoredAt: 'then' }));
+    await expect(prepare()).rejects.toThrow(`${folder} could not be brought back: initdb`);
   });
 });

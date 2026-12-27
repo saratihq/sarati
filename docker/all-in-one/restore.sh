@@ -2,6 +2,15 @@
 
 # restore_if_asked <data> <database> <secrets file>: brings back the copy SARATI_RESTORE names before anything else starts, and first finishes a restore whose move was cut off.
 restore_if_asked() {
+  if [ -z "${SARATI_RESTORE:-}" ] && [ ! -e "$1/.restore" ] && [ ! -L "$1/.restore" ]; then return 0; fi
+  # One start at a time. This shell and node hold the lock, but nothing node starts does: a Postgres left over from a killed start knows only a folder the next one deletes.
+  exec 9< "$1"
+  flock -n 9 || { echo "sarati restore: another start is bringing a copy back on this volume right now, so this one ends and touches nothing."; return 1; }
+  bring_back "$@"
+  exec 9<&-
+}
+
+bring_back() {
   work=$1/.restore
   # Whoever runs as node owns /data, but can make nothing there that belongs to backup.
   if [ -L "$work" ] || [ "$(stat -c %U "$work" 2>/dev/null)" != backup ]; then rm -rf "$work"; fi

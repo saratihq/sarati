@@ -30,9 +30,15 @@ export interface Copy {
   keys: NightKeys;
 }
 
+/** Read the two small files of a night; throws {@link BadCopy} when the night was made under another name than the bucket lists it by. */
 export async function readCopy(restic: Restic): Promise<Copy> {
   const checked = JSON.parse(await restic.read(NIGHT_FILES.checked)) as NightChecked;
   const keys = JSON.parse(await restic.read(NIGHT_FILES.keys)) as NightKeys;
+  if (keys.folder !== restic.folder) {
+    throw new BadCopy(
+      `the bucket lists it as ${restic.folder}, but it was made as ${keys.folder}: somebody with the key of the bucket has renamed it`,
+    );
+  }
   return { checked, keys };
 }
 
@@ -75,6 +81,14 @@ function assertSame(found: Counts, checked: Counts): void {
 
 const env = (): Record<string, string> => ({ PATH: process.env.PATH ?? '' });
 
+/** What boot.sh's own initdb goes by, so that a database made here sorts and tells capitals from small letters as a new one does. */
+const localeOf = (): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(process.env).flatMap(([name, value]) =>
+      value && /^(LANG|LC_[A-Z]+|TZ)$/.test(name) ? [[name, value]] : [],
+    ),
+  );
+
 /** Throw why a program ended badly, if it did. */
 export function assertWell(what: string, { code, stderr }: Ended): void {
   if (code !== 0) throw new Error(firstError(stderr) ?? `${what} ended with ${code ?? 'a signal'}`);
@@ -90,8 +104,8 @@ export async function withCluster<T>(
   work: (urlOf: (database: string) => string) => Promise<T>,
 ): Promise<T> {
   const data = dataIn(dir);
-  const initdb = ['-D', data, '-U', USER, '-A', 'trust', '-E', encoding, '--locale=C', '--no-sync'];
-  assertWell('initdb', await runProgram('initdb', initdb, { env: env(), limit }));
+  const initdb = ['-D', data, '-U', USER, '-A', 'trust', '-E', encoding, '--no-sync'];
+  assertWell('initdb', await runProgram('initdb', initdb, { env: { ...env(), ...localeOf() }, limit }));
   const settings = {
     listen_addresses: '',
     unix_socket_directories: dir,

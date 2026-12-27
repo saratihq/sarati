@@ -18,7 +18,7 @@ import { BackupStorage } from './backup-storage';
 import { BadCopy } from './copy';
 import { type Counts, countsOf, lossOf, openDatabase, schemaIsStill } from './database';
 import { sendDue, senderOf } from './emails';
-import { makeNight, type NightKeys } from './night';
+import { makeNight, type NightWork } from './night';
 import { bytesOf, type Night, nightsIn } from './nights';
 import { Restic, ResticFailed } from './restic';
 import { type BackupSettings, readSettings } from './settings';
@@ -141,7 +141,7 @@ async function tryTonight(
       state.tries = before;
       return;
     }
-    const work = { state, settings, db, databaseUrl, keys: keysOf(env, state), log };
+    const work = { state, settings, db, databaseUrl, keys: keysOf(env), log };
     const made = await within('the try', TRY_LIMIT_MS, (timeUp) => {
       const limit = AbortSignal.any([timeUp, lost]);
       const storage = new BackupStorage(settings.to, settings.keyId, settings.key, limit);
@@ -166,12 +166,12 @@ function itWorked(state: BackupState, made: Night): void {
   delete state.problems.failing;
 }
 
-function keysOf(env: Env, state: BackupState): NightKeys {
+function keysOf(env: Env): NightWork['keys'] {
   const { SECRET_KEY, FERNET_KEY } = env;
   if (!SECRET_KEY || !FERNET_KEY) throw new Error('SECRET_KEY or FERNET_KEY is not set');
   const newestMigration = readdirSync(MIGRATIONS).sort().at(-1) ?? '';
   const version = env.SARATI_IMAGE_VERSION || 'unknown';
-  return { SECRET_KEY, FERNET_KEY, version, newestMigration, install: state.install };
+  return { SECRET_KEY, FERNET_KEY, version, newestMigration };
 }
 
 /** The newest complete night of this install, and what the bucket holds in all. */

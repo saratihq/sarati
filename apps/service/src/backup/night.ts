@@ -35,7 +35,8 @@ export interface NightKeys {
   FERNET_KEY: string;
   version: string;
   newestMigration: string;
-  install: string;
+  /** The folder it was made in: whoever has only the bucket's key can rename a night, but not change this. */
+  folder: string;
 }
 
 /** What a night's `checked.json` holds, counted in the same moment as the dump. */
@@ -51,7 +52,7 @@ export interface NightWork {
   storage: BackupStorage;
   db: Client;
   databaseUrl: string;
-  keys: NightKeys;
+  keys: Omit<NightKeys, 'folder'>;
   limit: AbortSignal;
   log: (line: string) => void;
 }
@@ -79,7 +80,8 @@ export async function makeNight(work: NightWork, startedAt: Date): Promise<Night
 
 async function upload({ db, databaseUrl, keys }: NightWork, restic: Restic): Promise<void> {
   await restic.init();
-  await restic.save(NIGHT_FILES.keys, JSON.stringify(keys));
+  const kept: NightKeys = { ...keys, folder: restic.folder };
+  await restic.save(NIGHT_FILES.keys, JSON.stringify(kept));
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const { rows } = await db.query<{ snapshot: string }>('SELECT pg_export_snapshot() AS snapshot');
   const counts = await countsOf(db);

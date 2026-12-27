@@ -23,7 +23,7 @@ export class ResticFailed extends Error {
 export class Restic {
   constructor(
     private readonly settings: BackupSettings,
-    private readonly folder: string,
+    readonly folder: string,
     private readonly limit?: AbortSignal,
   ) {}
 

@@ -9,7 +9,7 @@ import { RuntimeRunStepEntity } from '../database/entities/runtime-run.entity';
 import { sizeOf as inWords } from '../mail/templates/backup';
 import { moment } from '../mail/templates/workflow-failed';
 import { BackupStorage } from './backup-storage';
-import { type Copy, dataIn, hasRoom, loadCopy, readCopy, withCluster } from './copy';
+import { BadCopy, type Copy, dataIn, hasRoom, loadCopy, readCopy, withCluster } from './copy';
 import { openDatabase } from './database';
 import { type FromNow, startFromNow } from './from-now';
 import { type Night, nightsIn } from './nights';
@@ -59,7 +59,7 @@ export interface Volume {
 export async function prepareRestore(env: Env, volume: Volume, log: Log): Promise<boolean> {
   const asked = env.SARATI_RESTORE?.trim() ?? '';
   const before = await readJson<Restored>(volume.record);
-  if (before?.asked === asked) {
+  if (before?.asked === asked && volume.holds) {
     log(`${before.folder} is in place already. Remove SARATI_RESTORE and SARATI_ORIGINAL_IS_GONE.`);
     return false;
   }
@@ -76,7 +76,14 @@ export async function prepareRestore(env: Env, volume: Volume, log: Log): Promis
   }
   await countDownload(volume.work, asked, night);
 
-  log(`bringing back the copy from ${moment(night.startedAt)} (${night.folder}). This takes a few minutes.`);
+  log(
+    `bringing back the copy from ${moment(night.startedAt)} (${night.folder}), made ${ago(night.startedAt)}. This takes a few minutes.`,
+  );
+  if (asked === 'latest') {
+    log(
+      'If there should be a newer one, end this start and look in the bucket: whoever has its key can delete copies.',
+    );
+  }
   log(STOP_THE_OTHER);
   const fresh = join(volume.work, 'new');
   await rm(fresh, { recursive: true, force: true });
@@ -167,6 +174,9 @@ async function opened(restic: Restic, night: Night): Promise<Copy> {
     if (err instanceof ResticFailed && err.wrongPassphrase) {
       throw new Refused(`SARATI_BACKUP_PASSPHRASE does not open ${night.folder}.`);
     }
+    if (err instanceof BadCopy) {
+      throw new Refused(`${night.folder} is not what it seems: ${err.message}. Name another copy.`);
+    }
     throw new Refused(`${night.folder} can't be read: ${errorMessage(err)}.`);
   }
 }
@@ -239,6 +249,15 @@ async function migrate(url: string, limit: AbortSignal): Promise<void> {
 }
 
 const many = (count: number, one: string, more = `${one}s`): string => `${count} ${count === 1 ? one : more}`;
+
+const HOUR_MS = 60 * 60_000;
+
+/** How long before `now` something was made, in hours for two days and in days after that. */
+export function ago(at: Date, now = new Date()): string {
+  const hours = Math.floor(Math.max(0, now.getTime() - at.getTime()) / HOUR_MS);
+  if (hours === 0) return 'less than an hour ago';
+  return hours < 48 ? `${many(hours, 'hour')} ago` : `${many(Math.floor(hours / 24), 'day')} ago`;
+}
 
 /** What the log says of the step "from now". It names runs and workflows by their ids alone. */
 export function told(done: FromNow): string[] {

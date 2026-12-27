@@ -1,5 +1,5 @@
 import type { Night } from './nights';
-import { nightAsked, told } from './restore';
+import { ago, nightAsked, told } from './restore';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -51,6 +51,18 @@ describe('the night SARATI_RESTORE names', () => {
 });
 
 describe('what the log says of the step "from now"', () => {
+  it.each([
+    [-5, 'less than an hour ago'],
+    [0.9, 'less than an hour ago'],
+    [1, '1 hour ago'],
+    [47.9, '47 hours ago'],
+    [48, '2 days ago'],
+    [191, '7 days ago'],
+  ])('says of a copy made %s hours before that it was made %s', (hours, said) => {
+    const now = new Date('2027-01-08T12:00:00Z');
+    expect(ago(new Date(now.getTime() - hours * 60 * 60_000), now)).toBe(said);
+  });
+
   it('counts what ended, and names the runs whose decision is lost', () => {
     const since = new Date('2027-01-08T01:02:00Z');
     const lines = told({
