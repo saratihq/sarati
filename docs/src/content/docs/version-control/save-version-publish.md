@@ -63,6 +63,10 @@ until you move it.
 Nothing is copied and the version does not change — an environment is a pointer at a version. See
 [Runs](/run/runs/) for what happens to work already in flight.
 
+**From v0.2.43 on**, publishing also names each step that can't run there: one the environment's
+[one-click account](/run/environments/#connections-belong-to-the-environment) can't carry out, or a loop without a list
+to go through. The version is live all the same.
+
 Its trigger is set up at the same time. If the trigger can't listen, the message says so and why; the
 version is live all the same. See [Changing a live app trigger](/build/triggers/#changing-a-live-app-trigger).
 
@@ -75,8 +79,8 @@ under way, and how many events are thrown away.
 While a workflow is off:
 
 - **Nothing starts it.** Its schedule and its app triggers start no runs, and what comes in isn't run. A webhook
-  and a chat answer `404` with *This workflow is switched off.* A **Call workflow** step, an agent and the API are told
-  the same.
+  and a chat answer `404` with *This workflow is switched off.* A **Call workflow** step, your AI assistant and the API are
+  told the same.
 - **Runs under way finish,** and so do the calls they had already made to other workflows. Events that
   [wait for room](/build/triggers/#events-that-wait-for-room) are thrown away.
 - **You can still work on it.** Running it by hand, dry runs, testing a branch, saving and publishing go on as before.

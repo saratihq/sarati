@@ -56,7 +56,8 @@ the selector. A protected branch is never deleted: Merge into main keeps it, and
 for it to be unprotected.
 
 Either way its reviews are deleted with it and its versions drop out of the feed. An environment
-already running one of them keeps running it.
+already running one of them keeps running it. If you come back to the branch in the editor or on the
+overview, as Back does after a merge, main opens instead and says so.
 
 Once main has everything on a branch that was kept, the branch offers no review and no merge until you
 save a change on it.

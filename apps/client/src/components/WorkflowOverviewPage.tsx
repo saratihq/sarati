@@ -182,6 +182,7 @@ export default function WorkflowOverviewPage() {
           currentBranch={branch}
           onBranchChange={setBranch}
           onBranchesChanged={handleChanged}
+          refreshKey={refreshKey}
         />
         <div className="contents sm:ml-auto sm:flex sm:items-center sm:gap-2">
           {hasUnpublished &&

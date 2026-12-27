@@ -547,12 +547,17 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
 
       it('a variable it reads has no value any more: it is used up as a failed run that names it', async () => {
         const live = await deploy(await newWorkspace(), kind);
-        const { body } = await inOrg(
-          live.at,
-          http().post('/api/variables').send({ name: 'greeting', type: 'text', default_value: 'hello' }),
+        const { rows } = await db.query<{ id: string }>(
+          `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
+          [live.at.org],
         );
-        expect(body).toMatchObject({ name: 'greeting' });
-        await publish(live, docOf(kind, 'a', '{{vars.greeting}}'));
+        await inOrg(
+          live.at,
+          http()
+            .post('/api/variables')
+            .send({ name: 'greeting', type: 'text', values: { [rows[0]!.id]: 'hello' } }),
+        ).expect(201);
+        await publish(live, docOf(kind, 'a', '{{$vars.greeting}}'));
         await fill(live.at);
         await kind.send(live, `one-${live.activation}`, 'one');
         expect(await waitingOf(live)).toHaveLength(1);
@@ -561,7 +566,10 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
         await check();
         expect(await waitingOf(live)).toEqual([]);
         const [run] = await ran(live);
-        expect(run).toMatchObject({ status: 'error', error: expect.stringContaining('greeting') as string });
+        expect(run).toMatchObject({
+          status: 'error',
+          error: expect.stringContaining('production has no value for the variable "greeting"') as string,
+        });
       });
 
       it('its environment gets another name: it runs under that one', async () => {

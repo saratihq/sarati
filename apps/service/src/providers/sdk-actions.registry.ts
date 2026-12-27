@@ -41,6 +41,8 @@ export function sdkAuthScheme(app: string): AuthScheme | undefined {
 
 /** What an SDK action declares of one field, as far as filling it in before a run goes. */
 export interface DeclaredProp {
+  /** The field's own name, as the editor shows it. */
+  label: string;
   required: boolean;
   /** Takes text as typed, so blank text is a value; in any other field it is an emptied one. */
   freeText: boolean;
@@ -58,7 +60,12 @@ export function declaredProps(type: string): ReadonlyMap<string, DeclaredProp> {
     declared = new Map(
       Object.entries(REGISTRY.get(type)?.toManifest().props ?? {}).map(([name, prop]) => [
         name,
-        { required: prop.required, freeText: FREE_TEXT_KINDS.has(prop.type), default: prop.defaultValue },
+        {
+          label: prop.displayName,
+          required: prop.required,
+          freeText: FREE_TEXT_KINDS.has(prop.type),
+          default: prop.defaultValue,
+        },
       ]),
     );
     declaredPropsCache.set(type, declared);
@@ -109,7 +116,8 @@ function manifestToCatalogEntry(manifest: ManifestEntry, scheme: AuthScheme): Ca
   for (const [name, prop] of Object.entries(manifest.props)) {
     parameters[name] = {
       type: prop.type,
-      description: prop.description ?? prop.displayName ?? '',
+      label: prop.displayName,
+      description: prop.description ?? prop.displayName,
       required: prop.required,
       ...(prop.defaultValue !== undefined ? { defaultValue: prop.defaultValue } : {}),
       ...(prop.options ? { options: prop.options } : {}),

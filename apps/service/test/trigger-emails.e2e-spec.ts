@@ -236,7 +236,8 @@ describe('trigger emails (e2e)', () => {
         'You get this email because you made the workflow. It comes at most once a day.',
       );
       expect(mail!.text).toContain(`${FRONTEND_URL}/workflows/${id}/runs?focus=failure-emails`);
-      expect(`${mail!.text}${mail!.html}`).not.toMatch(/MARKED|404/);
+      // Without the workflow's random id, which may hold a 404 of its own.
+      expect(`${mail!.text}${mail!.html}`.replaceAll(id, '')).not.toMatch(/MARKED|404/);
 
       status = 200;
       await checkAll();

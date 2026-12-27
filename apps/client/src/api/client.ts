@@ -1351,7 +1351,7 @@ export interface EnvPointer {
 export interface WorkflowSwitchView {
   /** Null while it is on. */
   off_since: string | null;
-  /** Who switched it off, and the key or agent that did it for them. */
+  /** Who switched it off, and the key or assistant that did it for them. */
   off_by: string | null;
   off_made_by: MadeBy | null;
   /** Whether there is anything to switch: no when running it by hand is its only live start. */
@@ -1365,7 +1365,7 @@ export interface WorkflowDetailResponse extends Partial<WorkflowSwitchView> {
   description?: string;
   /** The workspace the workflow belongs to, which need not be the active one; null for one made before workspaces. */
   org_id?: string | null;
-  /** How it came to be; `example` for the one "Open the example" makes. */
+  /** How it came to be; `example` for the one saving the example makes. */
   source?: string;
   active: boolean;
   nodes: Record<string, unknown>[];

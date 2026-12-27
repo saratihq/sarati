@@ -229,6 +229,12 @@ export function fieldLabel(key: string): string {
   );
 }
 
+/** What the editor calls the field behind `key`, a prop of the step or an argument of its tool: its own name where `declared` has one. */
+export function fieldName(key: string, declared: ReadonlyMap<string, DeclaredProp>): string {
+  const alike = [...declared.keys()].find((name) => normalizeArgName(name) === normalizeArgName(key));
+  return (declared.get(key) ?? declared.get(alike ?? ''))?.label ?? fieldLabel(key);
+}
+
 /** `props` as the SDK rail would run them: an emptied field is unset, and an unset one takes its declared default. `emptied` names the required ones left with nothing. */
 export function fillDeclared(
   props: Record<string, unknown>,

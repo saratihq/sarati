@@ -3,7 +3,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import { openExample } from "@/api/templates";
 import Layout from "@/components/Layout";
 import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
@@ -12,10 +11,6 @@ import { useOrgs } from "@/store/useOrgs";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
-vi.mock("@/api/templates", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/api/templates")>()),
-  openExample: vi.fn(),
-}));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listOrgs: vi.fn(),
@@ -262,10 +257,10 @@ describe("Layout: the header's links", () => {
     return screen.getByRole("banner");
   };
 
-  it("puts Connect an agent, then Star on GitHub, then Help, before the account menu", () => {
+  it("puts Connect your AI assistant, then Star on GitHub, then Help, before the account menu", () => {
     const banner = header();
     const order = [
-      within(banner).getByRole("button", { name: "Connect an agent" }),
+      within(banner).getByRole("button", { name: "Connect your AI assistant" }),
       within(banner).getByRole("link", { name: /Star on GitHub/ }),
       within(banner).getByRole("button", { name: "Help" }),
       within(banner).getByRole("button", { name: "User menu" }),
@@ -304,32 +299,21 @@ describe("Layout: the header's links", () => {
     expect(help).toHaveFocus();
   });
 
-  it("opens the example from Help, which says so until it is there", async () => {
-    const answer = Promise.withResolvers<{ workflow_id: string }>();
-    vi.mocked(openExample).mockReturnValue(answer.promise);
+  it("opens the example from Help on the unsaved canvas", async () => {
     const user = userEvent.setup();
-    const help = within(header()).getByRole("button", { name: "Help" });
-    act(() => help.focus());
-    await user.keyboard("{Enter}");
-    await user.keyboard("{Enter}");
-
-    expect(help).toHaveAttribute("aria-busy", "true");
-    await user.click(help);
+    await user.click(within(header()).getByRole("button", { name: "Help" }));
     await user.click(await screen.findByRole("menuitem", { name: "Open the example" }));
-    expect(openExample).toHaveBeenCalledTimes(1);
-    await act(async () => answer.resolve({ workflow_id: "wf-example" }));
-    expect(push.mock.calls).toEqual([["/workflows/wf-example/edit"]]);
-    expect(help).toHaveAttribute("aria-busy", "false");
+    expect(push.mock.calls).toEqual([["/workflows/compose?template=example"]]);
   });
 
-  it("opens Connect an agent by keyboard, outside the blurred header that would hold its overlay, and hands focus back to it on Escape", async () => {
+  it("opens Connect your AI assistant by keyboard, outside the blurred header that would hold its overlay, and hands focus back to it on Escape", async () => {
     vi.mocked(api.listCallableWorkflows).mockResolvedValue({ workflows: [] });
     const user = userEvent.setup();
-    const connect = within(header()).getByRole("button", { name: "Connect an agent" });
+    const connect = within(header()).getByRole("button", { name: "Connect your AI assistant" });
     act(() => connect.focus());
     await user.keyboard("{Enter}");
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect your AI assistant" });
     expect(dialog.closest("header")).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
