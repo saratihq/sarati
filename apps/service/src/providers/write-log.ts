@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { subscribe } from 'node:diagnostics_channel';
+import { type ChannelListener, subscribe, unsubscribe } from 'node:diagnostics_channel';
 
 import { ActionError, type FetchLike, guardedFetch, type Transport } from '@sarati/actions-sdk';
 
@@ -17,10 +17,12 @@ interface Write {
   sent: boolean;
   /** Whether an answer began to arrive, from the app or from what stands before it. */
   answered: boolean;
+  /** Whether the answer to its last request came whole. */
+  whole: boolean;
   seeElsewhere: boolean;
   signal: AbortSignal | null | undefined;
-  /** Set once it is over; `whole` when that was with a whole answer. */
-  over?: { sent: Sent | undefined; whole: boolean };
+  /** Set once it is over: with an answer, which may still be on its way, or cut off. */
+  over?: { status: number } | { sent: Sent | undefined };
 }
 
 const writes = new AsyncLocalStorage<Write>();
@@ -33,34 +35,65 @@ interface NetworkEvent {
 
 const writeOf = (event: unknown): Write | undefined => requests.get((event as NetworkEvent).request);
 
-subscribe('undici:request:create', (event) => {
-  const { request } = event as NetworkEvent;
-  const write = writes.getStore();
-  // A proxy's tunnel carries nothing of the write yet.
-  if (!write || request.method === 'CONNECT') return;
-  write.taken = true;
-  requests.set(request, write);
-});
-subscribe('undici:client:sendHeaders', (event) => {
-  const write = writeOf(event);
-  if (write) write.sent = true;
-});
-subscribe('undici:request:headers', (event) => {
-  const write = writeOf(event);
-  if (!write) return;
-  write.answered = true;
-  if (SEE_ELSEWHERE.has((event as NetworkEvent).response!.statusCode)) write.seeElsewhere = true;
-});
+const listeners: ReadonlyArray<[channel: string, listener: ChannelListener]> = [
+  [
+    'undici:request:create',
+    (event) => {
+      const { request } = event as NetworkEvent;
+      const write = writes.getStore();
+      // A proxy's tunnel carries nothing of the write yet.
+      if (!write || request.method === 'CONNECT') return;
+      write.taken = true;
+      write.whole = false;
+      requests.set(request, write);
+    },
+  ],
+  [
+    'undici:client:sendHeaders',
+    (event) => {
+      const write = writeOf(event);
+      if (write) write.sent = true;
+    },
+  ],
+  [
+    'undici:request:headers',
+    (event) => {
+      const write = writeOf(event);
+      if (!write) return;
+      write.answered = true;
+      if (SEE_ELSEWHERE.has((event as NetworkEvent).response!.statusCode)) write.seeElsewhere = true;
+    },
+  ],
+  [
+    'undici:request:trailers',
+    (event) => {
+      const write = writeOf(event);
+      if (write) write.whole = true;
+    },
+  ],
+];
 
-/** Follows every write one try of a step sends, as the network has it: what an error says can hide that an earlier one worked. */
+// The channels are the whole process's and hold on to whoever listens, so nobody does while no step runs.
+let logsOpen = 0;
+
+/** Follows every write one try of a step sends, until closed, as the network has it: what an error says can hide that an earlier one worked. */
 export class WriteLog {
   private readonly sent: Write[] = [];
+
+  constructor() {
+    if (logsOpen++ === 0) for (const [channel, listener] of listeners) subscribe(channel, listener);
+  }
+
+  /** Called once, when the try is over. */
+  close(): void {
+    if (--logsOpen === 0) for (const [channel, listener] of listeners) unsubscribe(channel, listener);
+  }
 
   /** What the writes of a step that failed with `err` were together. */
   sentBefore(err: unknown): Sent | undefined {
     const last = this.sent.length - 1;
     return this.sent
-      .map((write, i) => (i === last && write.over?.whole && appSaidNo(err) ? 'refused' : sentOf(write)))
+      .map((write, i) => (i === last && answeredWhole(write) && appSaidNo(err) ? 'refused' : sentOf(write)))
       .reduce(bothSent, 'nothing');
   }
 
@@ -84,15 +117,21 @@ export class WriteLog {
     send: () => Promise<T>,
   ): Promise<T> {
     if (READS.has(method.toUpperCase())) return send();
-    const write: Write = { taken: false, sent: false, answered: false, seeElsewhere: false, signal };
+    const write: Write = {
+      taken: false,
+      sent: false,
+      answered: false,
+      whole: false,
+      seeElsewhere: false,
+      signal,
+    };
     this.sent.push(write);
     try {
       const answer = await writes.run(write, send);
-      const refused = !write.seeElsewhere && saidNo(answer.status);
-      write.over = { sent: refused ? 'refused' : undefined, whole: true };
+      write.over = { status: answer.status };
       return answer;
     } catch (err) {
-      write.over = { sent: cutOff(write, write.sent || mayBeLost(write, err)), whole: false };
+      write.over = { sent: cutOff(write, write.sent || mayBeLost(write, err)) };
       throw err;
     }
   }
@@ -116,8 +155,15 @@ const cutOff = ({ answered }: Write, went: boolean): Sent | undefined => {
   return answered ? undefined : 'unanswered';
 };
 
+// An answer the network doesn't show is taken as whole.
+const answeredWhole = ({ over, taken, whole }: Write): boolean =>
+  over !== undefined && 'status' in over && (whole || !taken);
+
 // One still open when its step has failed was cut off by a time limit, or goes on beside what failed.
 const sentOf = (write: Write): Sent | undefined => {
-  if (write.over) return write.over.sent;
+  const { over, seeElsewhere } = write;
+  if (over && 'status' in over)
+    return answeredWhole(write) && !seeElsewhere && saidNo(over.status) ? 'refused' : undefined;
+  if (over) return over.sent;
   return write.signal?.aborted ? cutOff(write, write.sent) : undefined;
 };
