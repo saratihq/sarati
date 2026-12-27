@@ -14,6 +14,8 @@ const DAY_MS = 24 * 60 * 60_000;
 const CLOCK_SLACK_MS = 60 * 60_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 60_000;
+/** The lock's answer; a wrong key or a wrong clock is a 403 too, under another name. */
+const DENIED = '403 AccessDenied';
 
 /** One stored version of a file, hidden ones and delete markers included. */
 export interface StoredVersion {
@@ -26,11 +28,12 @@ export interface StoredVersion {
   deleteMarker: boolean;
 }
 
-/** What became of a delete: gone, kept by a lock that may still run, or refused for another reason. */
+/** What became of a delete: gone, kept by a lock that may still run, or refused for another reason; and what the storage answered to the refused ones, each answer once. */
 export interface Removal {
   deleted: StoredVersion[];
   locked: StoredVersion[];
   refused: StoredVersion[];
+  answers: string[];
 }
 
 /** The region in an S3 address; every storage without one there accepts us-east-1. */
@@ -107,24 +110,28 @@ export class BackupStorage {
   /** Delete these versions for good, one after the other. Only the lock's own answer counts as locked, and only while a lock of LOCK_DAYS can still run on the version. */
   async remove(versions: StoredVersion[], now = new Date()): Promise<Removal> {
     const lockedSince = now.getTime() - LOCK_DAYS * DAY_MS - CLOCK_SLACK_MS;
-    const removal: Removal = { deleted: [], locked: [], refused: [] };
+    const removal: Removal = { deleted: [], locked: [], refused: [], answers: [] };
     for (const version of versions) {
       const answer = await this.removeOne(version);
-      if (answer === 'denied' && version.storedAt.getTime() > lockedSince) removal.locked.push(version);
-      else removal[answer === 'deleted' ? 'deleted' : 'refused'].push(version);
+      if (answer === null) removal.deleted.push(version);
+      else if (answer === DENIED && version.storedAt.getTime() > lockedSince) removal.locked.push(version);
+      else {
+        removal.refused.push(version);
+        if (!removal.answers.includes(answer)) removal.answers.push(answer);
+      }
     }
     return removal;
   }
 
-  private async removeOne({ key, versionId }: StoredVersion): Promise<'deleted' | 'denied' | 'refused'> {
+  /** What the storage answered instead of deleting it, or null once it is gone. */
+  private async removeOne({ key, versionId }: StoredVersion): Promise<string | null> {
     try {
       await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }));
-      return 'deleted';
+      return null;
     } catch (err) {
       const status = statusOf(err);
-      if (status === 404) return 'deleted';
-      if (status === 403) return 'denied';
-      if (status >= 400 && status < 500) return 'refused';
+      if (status === 404) return null;
+      if (status >= 400 && status < 500) return `${status} ${(err as S3ServiceException).name}`;
       throw plainError(err);
     }
   }

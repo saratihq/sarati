@@ -150,12 +150,13 @@ async function clearAway({ storage, log }: NightWork, night: Night, now: Date): 
   try {
     const removal = await removeNight(storage, night, now);
     if (removal.locked.length > 0) log(`${night.folder} is still locked and goes later.`);
-    else if (removal.refused.length > 0) log(`the storage refused to delete ${night.folder}.`);
+    else if (removal.refused.length > 0)
+      log(`the storage refused to delete ${night.folder}: ${removal.answers.join(', ')}.`);
     else log(`${night.folder} is no longer kept and was deleted.`);
     return removal;
   } catch (err) {
     log(`${night.folder} could not be deleted this time: ${errorMessage(err)}.`);
-    return { deleted: [], locked: [], refused: [] };
+    return { deleted: [], locked: [], refused: [], answers: [] };
   }
 }
 
@@ -170,5 +171,6 @@ async function removeNight(storage: BackupStorage, night: Night, now: Date): Pro
     deleted: [...first.deleted, ...rest.deleted],
     locked: [...first.locked, ...rest.locked],
     refused: [...first.refused, ...rest.refused],
+    answers: [...new Set([...first.answers, ...rest.answers])],
   };
 }

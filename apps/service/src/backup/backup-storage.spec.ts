@@ -75,19 +75,22 @@ describe('BackupStorage', () => {
       'DELETE young': error(403, 'AccessDenied'),
       'DELETE old': error(403, 'AccessDenied'),
       'DELETE odd': error(400, 'InvalidRequest'),
+      'DELETE skewed': error(403, 'RequestTimeTooSkewed'),
       'DELETE gone': error(404, 'NoSuchVersion'),
     };
-    const [ok, young, old, odd, gone] = [
+    const [ok, young, old, odd, skewed, gone] = [
       stored('ok'),
       stored('young'),
       stored('old', OLD),
       stored('odd'),
+      stored('skewed'),
       stored('gone'),
     ];
-    expect(await storage.remove([ok, young, old, odd, gone], NOW)).toEqual({
+    expect(await storage.remove([ok, young, old, odd, skewed, gone], NOW)).toEqual({
       deleted: [ok, gone],
       locked: [young],
-      refused: [old, odd],
+      refused: [old, odd, skewed],
+      answers: ['403 AccessDenied', '400 InvalidRequest', '403 RequestTimeTooSkewed'],
     });
     expect(asked[0]).toBe('DELETE /copies/f/ok ok');
   });
