@@ -23,7 +23,7 @@
     {
       "node_id": "tell_team",
       "field": "channel",
-      "note": "The channel where your team should hear of a new lead. Invite the Slack app to it first.",
+      "note": "The channel where your team should hear of a new lead.",
       "blocks_save": true
     }
   ],
