@@ -528,6 +528,17 @@ function FlowCanvasInner({
     else fitView(FRAME);
   }, [opensOnPhone, hasSize, parsed, opensOn, fitView, setViewport, rfStoreApi]);
 
+  // An editor's canvas keeps its middle as its width changes, such as when the composer beside it goes.
+  const width = useStore((s) => s.width);
+  const widthBefore = useRef(0);
+  useLayoutEffect(() => {
+    const before = widthBefore.current;
+    widthBefore.current = width;
+    if (!editable || opensOnPhone || !before || !width || before === width) return;
+    const { x, ...view } = getViewport();
+    void setViewport({ ...view, x: x + (width - before) / 2 });
+  }, [width, editable, opensOnPhone, getViewport, setViewport]);
+
   // The "add step" affordances layer on top of `parsed`, leaving the node cache above untouched.
   const handleInsert = useCallback(
     (source: string, target: string) => onInsertBetween?.(source, target),
