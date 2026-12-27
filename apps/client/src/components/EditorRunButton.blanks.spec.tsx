@@ -24,7 +24,7 @@ const loadOptions = vi.mocked(api.loadNodeTypeOptions);
 const getTemplate = vi.mocked(templatesApi.getTemplate);
 
 const SHEET_NOTE = "The sheet your leads go to. Name its first four columns Name, Email, Message and Page.";
-const CHANNEL_NOTE = "The channel where your team should hear of a new lead. Invite the Slack app to it first.";
+const CHANNEL_NOTE = "The channel where your team should hear of a new lead.";
 const START = { name: "Sara Khan" };
 const LATER = "Real leads come in once you publish.";
 const BLANK = {
@@ -162,6 +162,13 @@ describe("the first real Run of a template that leaves blanks", () => {
 
   describe("until Run is pressed", () => {
     const blueRun = () => button("Run").getAttribute("data-variant") === "ai";
+    const fillAll = async () => {
+      act(() => {
+        useWorkflow.getState().updateIrNode("row", { parameters: { spreadsheetId: "s-1", range: "A:D" } });
+        useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C012", text: "Hi" } });
+      });
+      await waitFor(() => expect(button("Dry run")).toBeEnabled());
+    };
 
     it("is the one blue button of the template's draft, and as anywhere else from then on", async () => {
       await opened();
@@ -181,11 +188,7 @@ describe("the first real Run of a template that leaves blanks", () => {
 
     it("stays blue after a dry run, which is no Run", async () => {
       await opened();
-      act(() => {
-        useWorkflow.getState().updateIrNode("row", { parameters: { spreadsheetId: "s-1", range: "A:D" } });
-        useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C012", text: "Hi" } });
-      });
-      await waitFor(() => expect(button("Dry run")).toBeEnabled());
+      await fillAll();
       await userEvent.click(button("Dry run"));
       await waitFor(() => expect(runWorkflowIr).toHaveBeenCalled());
       await waitFor(() => expect(blueRun()).toBe(true));
@@ -196,8 +199,11 @@ describe("the first real Run of a template that leaves blanks", () => {
       ["that is saved", { workflowId: "wf-1" }],
     ])("isn't blue in a workflow %s", async (_, over) => {
       await opened();
+      await fillAll();
+      expect(blueRun()).toBe(true);
       act(() => useWorkflow.setState(over));
-      await waitFor(() => expect(blueRun()).toBe(false));
+      expect(button("Run")).toBeEnabled();
+      expect(blueRun()).toBe(false);
     });
   });
 
