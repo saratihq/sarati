@@ -35,7 +35,7 @@ const question = () => screen.findByRole("dialog", { name: "Switch off Daily bre
 const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name });
 
 beforeEach(() => {
-  vi.mocked(api.getSwitchOffEffects).mockReset().mockResolvedValue({ runs_under_way: 0, waiting_events: 0 });
+  vi.mocked(api.getSwitchOffEffects).mockReset().mockResolvedValue({ runs_under_way: 0, waiting_events: 0, callers: [] });
   vi.mocked(api.switchWorkflow).mockReset().mockResolvedValue(OFF);
 });
 
@@ -46,9 +46,9 @@ describe("WorkflowSwitch", () => {
     await userEvent.click(control());
     const dialog = await question();
     expect(dialog).toHaveTextContent(
-      "Nothing starts it until you switch it on again, and what comes in while it's off isn't run. You can still run it by hand.",
+      "Nothing starts it until you switch it on again. What it misses isn't run later. You can still run it by hand.",
     );
-    expect(dialog).not.toHaveTextContent(/under way|waiting/);
+    expect(dialog).not.toHaveTextContent(/under way|waiting|call/);
     expect(button(dialog, "Cancel")).toHaveFocus();
 
     await userEvent.click(button(dialog, "Cancel"));
@@ -78,13 +78,25 @@ describe("WorkflowSwitch", () => {
       "2 runs are under way and will finish.",
     ],
   ])("counts what it leaves running and what it throws away: %o", async (effects, waiting, running) => {
-    vi.mocked(api.getSwitchOffEffects).mockResolvedValue(effects);
+    vi.mocked(api.getSwitchOffEffects).mockResolvedValue({ ...effects, callers: [] });
     render(<Header />);
     await userEvent.click(control());
     const dialog = await question();
     expect(dialog).toHaveTextContent(waiting);
     expect(dialog).toHaveTextContent(running);
     expect(within(dialog).getByRole("link", { name: "See runs" })).toHaveAttribute("href", "/workflows/wf-1/runs");
+  });
+
+  it.each([
+    [["Order paid"], `"Order paid" calls this workflow and fails there while it's off.`],
+    [["Order paid", "Monthly clients"], `"Order paid" and "Monthly clients" call this workflow and fail there while it's off.`],
+    [["Order paid", "Monthly clients", "c", "d", "e"], `"Order paid", "Monthly clients" and 3 more call this workflow and fail there while it's off.`],
+  ])("names the workflows that call it: %j", async (names, sentence) => {
+    const callers = names.map((workflow_name) => ({ workflow_id: workflow_name, workflow_name }));
+    vi.mocked(api.getSwitchOffEffects).mockResolvedValue({ runs_under_way: 0, waiting_events: 0, callers });
+    render(<Header />);
+    await userEvent.click(control());
+    expect(within(await question()).getByText(sentence)).toBeInTheDocument();
   });
 
   it("holds the question open with the reason when it can't be switched off, or when what it leaves can't be counted", async () => {

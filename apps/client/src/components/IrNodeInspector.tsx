@@ -2817,9 +2817,10 @@ function ScheduleTriggerConfig({
   const timezone = typeof params.timezone === "string" && params.timezone ? params.timezone : "UTC";
   const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   // The other mode's last values, remembered in the handler (never during render).
-  const [remembered, setRemembered] = useState<{ interval: number; cron: string }>({
+  const [remembered, setRemembered] = useState<{ interval: number; cron: string; days: number[] }>({
     interval: 15,
     cron: "",
+    days: [1],
   });
 
   const zones = useMemo(() => timezoneChoices(), []);
@@ -2838,10 +2839,11 @@ function ScheduleTriggerConfig({
     if (fromInterval) setRemembered((r) => ({ ...r, interval: intervalMinutes }));
     const cron = fromInterval ? remembered.cron : cronValue;
     const { time, days } = dayTimeOf(cron) ?? { time: "09:00", days: null };
+    if (days) setRemembered((r) => ({ ...r, days }));
     const written: Record<typeof next, string> = {
       cron,
       daily: cronOf({ time, days: null }),
-      weekly: cronOf({ time, days: days ?? [1] }),
+      weekly: cronOf({ time, days: days ?? remembered.days }),
     };
     setParams({ cron: written[next], timezone: fromInterval ? browserZone : timezone });
   };

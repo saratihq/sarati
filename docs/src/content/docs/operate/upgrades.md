@@ -488,8 +488,12 @@ This is about you if a workflow runs on a schedule. From v0.2.44 on, its overvie
 run is, instead of when it was last checked. *Every day at* and *Every week on* are new choices for a schedule, so that
 few need a cron expression. [How to set one](/build/triggers/#setting-a-schedule).
 
-- **There is nothing to do.** Every schedule runs as before. A cron that says a time each day, or on days of the week,
-  opens as one of the new choices, and stays as it is until you change it.
+- **There is nothing to do.** A cron that says a time each day, or on days of the week, opens as one of the new choices,
+  and stays as it is until you change it.
+- **Every schedule runs as before, but for the days the clocks change.** Where they go forward at midnight, as in Cairo,
+  Santiago, Beirut, Havana and the Azores, a daily or weekly time in the hour that is skipped didn't run at all. Now it
+  runs an hour later. On Lord Howe Island, where they go back by half an hour, a schedule could run every minute for a
+  while; now it runs once.
 - **Scripts:** `GET /api/triggers/activations` answers `schedule` as well, with `next_run_at`.
 
 ### v0.2.43

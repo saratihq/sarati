@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clocksChange, cronOf, dayTimeOf, nextRunInWords, scheduleInWords, scheduleOnCard } from "@/lib/schedule";
+import { clocksChange, cronOf, dayTimeOf, nextRunInWords, scheduleInWords, scheduleOf, scheduleOnCard } from "@/lib/schedule";
 
 const cron = (cron: string, timezone = "Asia/Dubai") => ({ cron, interval_minutes: null, timezone });
 const every = (interval_minutes: number) => ({ cron: null, interval_minutes, timezone: "UTC" });
@@ -62,14 +62,29 @@ describe("a schedule in words", () => {
 
 describe("a schedule on its step's card", () => {
   it.each([
-    [{ cron: "0 9 * * *", timezone: "Asia/Dubai" }, "Every day at 9:00 AM"],
-    [{ cron: "0 9 * * 1-5" }, "Every Monday to Friday at 9:00 AM"],
-    [{ cron: "0 9 1 * *" }, "On a cron schedule"],
+    [{ cron: "0 9 * * *" }, "Every day at 9:00 AM"],
+    [{ cron: "0 9 * * *", timezone: "UTC" }, "Every day at 9:00 AM"],
+    [{ cron: "0 9 * * *", timezone: "Africa/Abidjan" }, "Every day at 9:00 AM"],
+    [{ cron: "0 9 * * *", timezone: "Europe/London" }, "Every day 9:00 AM London"],
+    [{ cron: "0 9 * * 1-5", timezone: "America/New_York" }, "Weekdays 9:00 AM New York"],
+    [{ cron: "0 9 * * *", timezone: "Nowhere/Known" }, "Every day 9:00 AM Known"],
+    [{ cron: "0 9 * * 1-5" }, "Weekdays at 9:00 AM"],
+    [{ cron: "0 9 * * 3" }, "Wednesdays at 9:00 AM"],
+    [{ cron: "0 9 * * 1,3,5" }, "Mon, Wed, Fri at 9:00 AM"],
+    [{ cron: "0 9 * * 0,6" }, "Sat, Sun at 9:00 AM"],
+    [{ cron: "0 9 * * 1-4" }, "Mon to Thu at 9:00 AM"],
+    [{ cron: "0 9 1 * *", timezone: "Asia/Dubai" }, "On a cron schedule"],
     [{ cron: "" }, "On a cron schedule"],
-    [{ interval_minutes: 5 }, "Every 5 minutes"],
+    [{ interval_minutes: 5, timezone: "Asia/Dubai" }, "Every 5 minutes"],
     [{}, "Every 15 minutes"],
   ])("%j", (parameters, words) => {
-    expect(scheduleOnCard(parameters)).toBe(words);
+    expect(scheduleOnCard(scheduleOf(parameters))).toBe(words);
+  });
+
+  it("names a zone whose clocks are the same today and not in summer", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-27T12:00:00Z") });
+    expect(scheduleOnCard(scheduleOf({ cron: "0 9 * * *", timezone: "Europe/Lisbon" }))).toBe("Every day 9:00 AM Lisbon");
+    vi.useRealTimers();
   });
 });
 

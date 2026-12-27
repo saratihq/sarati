@@ -7,6 +7,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { TriggerActivationHealth, WorkflowSwitchView } from "@/api/client";
 import ActedThrough from "@/components/ActedThrough";
 import { formatCount, formatDateTime } from "@/lib/format";
+import { scheduleInWords, scheduleOf } from "@/lib/schedule";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
 
@@ -139,6 +140,11 @@ export default function TriggerActivationCard({
   const runtime = manual || switched?.off_since ? null : healthView(health ?? null);
   // Save ≠ Live: manual never auto-fires; anything else is live only once a version carrying it is published.
   const status = statusOf(manual, liveVersion, hasUnpublished, runtime, switched);
+  // Off, nothing is set up to tell its schedule: the newest version does, while that is the live one.
+  const kept =
+    switched?.off_since && nodeType === "orchestr:schedule" && liveVersion != null && !hasUnpublished
+      ? scheduleInWords(scheduleOf((trigger.parameters ?? {}) as Record<string, unknown>))
+      : null;
 
   return (
     <section
@@ -184,6 +190,12 @@ export default function TriggerActivationCard({
           {status.text}
         </span>
       </div>
+
+      {kept && (
+        <p className="m-0 mt-1.5 text-[11px] leading-snug" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {kept}
+        </p>
+      )}
 
       {runtime && (
         <div className="mt-1.5 flex flex-col gap-1 empty:hidden">

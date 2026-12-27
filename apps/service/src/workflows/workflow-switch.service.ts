@@ -6,10 +6,12 @@ import { madeByView } from '../auth/made-by';
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { isTriggerNode } from '../compiler/compile-ir';
+import { callsWorkflow } from '../compiler/compile-ir-dag';
 import type { MakerKind } from '../database/entities/made-by';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { now } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
+import { liveVersionsOf, versionsThatUse } from '../environments/live-versions';
 import { EventsService } from '../events/events.service';
 import type { WorkflowIR } from '../ir/models';
 import type { ActivationHealth } from '../triggers/activation-health';
@@ -35,6 +37,8 @@ export type SwitchOffEffects = {
   runs_under_way: number;
   /** Events its triggers hold until there is room, which are thrown away. */
   waiting_events: number;
+  /** The other workflows that are on and whose live version calls it, by name; those calls fail. */
+  callers: Array<{ workflow_id: string; workflow_name: string }>;
 };
 
 /** A workflow's one on/off switch, for every environment at once; `runtime/workflow-switch.ts` is what it holds back (constitution row 37). */
@@ -86,8 +90,8 @@ export class WorkflowSwitchService {
   }
 
   /** What switching it off now would leave running and throw away. */
-  async effectsOfOff(workflowId: string): Promise<SwitchOffEffects> {
-    const [counted] = await rawQuery<SwitchOffEffects>(
+  async effectsOfOff({ id: workflowId, orgId }: WorkflowEntity): Promise<SwitchOffEffects> {
+    const [counted] = await rawQuery<Omit<SwitchOffEffects, 'callers'>>(
       this.dataSource.manager,
       `SELECT (SELECT count(*)::int FROM runtime_runs
                 WHERE workflow_id = $1 AND status IN ('running', 'waiting') AND NOT dry_run) AS runs_under_way,
@@ -96,7 +100,8 @@ export class WorkflowSwitchService {
                 WHERE a.workflow_id = $1 AND e.starting_at IS NULL) AS waiting_events`,
       [workflowId],
     );
-    return counted ?? { runs_under_way: 0, waiting_events: 0 };
+    const callers = orgId ? await callersOf(this.dataSource.manager, orgId, workflowId) : [];
+    return { ...(counted ?? { runs_under_way: 0, waiting_events: 0 }), callers };
   }
 
   async viewOf(wf: WorkflowEntity): Promise<SwitchView> {
@@ -151,6 +156,23 @@ async function startsWithoutAPerson(em: EntityManager, workflowId: string): Prom
   return live.some(({ document }) =>
     (document?.nodes ?? []).some((node) => isTriggerNode(node) && node.node_type !== MANUAL_TRIGGER),
   );
+}
+
+async function callersOf(
+  em: EntityManager,
+  orgId: string,
+  workflowId: string,
+): Promise<SwitchOffEffects['callers']> {
+  const live = (await liveVersionsOf(em, orgId)).filter(
+    (row) => !row.switchedOff && row.workflowId !== workflowId,
+  );
+  const calling = await versionsThatUse(em, live, workflowId, (document: Partial<WorkflowIR> | null) =>
+    callsWorkflow(document, workflowId),
+  );
+  const names = new Map(
+    live.filter((row) => calling.has(row.versionId)).map((row) => [row.workflowId, row.workflowName]),
+  );
+  return [...names].map(([workflow_id, workflow_name]) => ({ workflow_id, workflow_name }));
 }
 
 // Every intake passes over a paused trigger at once, before the reconcile takes it down at its app; what it held for room would start late, or end as failed.

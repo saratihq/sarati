@@ -73,8 +73,8 @@ version is live all the same. See [Changing a live app trigger](/build/triggers/
 ## Switching a workflow off
 
 The **On** switch at the top of a workflow's page stops it without taking anything back. It is one switch for all
-environments, and the versions that are live stay where they are. A question comes first: it says how many runs are
-under way, and how many events are thrown away.
+environments, and the versions that are live stay where they are. A question comes first: it names the workflows
+that are on and call this one, and says how many runs are under way and how many events are thrown away.
 
 While a workflow is off:
 
@@ -97,7 +97,7 @@ Over the API, the first call says what switching off would do, and the second do
 
 ```
 GET /api/workflows/<id>/switch
-{"runs_under_way":1,"waiting_events":0}
+{"runs_under_way":1,"waiting_events":0,"callers":[{"workflow_id":"…","workflow_name":"Order paid"}]}
 
 PUT /api/workflows/<id>/switch
 {"on":false}

@@ -319,6 +319,40 @@ describe("TriggerActivationCard", () => {
     });
   });
 
+  describe("a schedule that is off", () => {
+    const off = { off_since: "2026-12-25T15:52:00.000Z", off_by: "Nina Vale", off_made_by: null };
+    const timer = (parameters?: Record<string, unknown>) => [{ id: "at", node_type: "orchestr:schedule", metadata: { trigger: true }, parameters }];
+    const offCard = (over: Partial<React.ComponentProps<typeof TriggerActivationCard>> = {}) =>
+      render(
+        <TriggerActivationCard
+          workflowId="wf-1"
+          nodes={timer({ cron: "0 9 * * 1-5", timezone: "Asia/Dubai" })}
+          liveVersion={1}
+          hasUnpublished={false}
+          switched={off}
+          health={[]}
+          {...over}
+        />,
+      );
+
+    it("keeps saying when it repeats, without a next run", () => {
+      offCard();
+      expect(screen.getByText(/^Off since/)).toBeInTheDocument();
+      expect(screen.getByText("Every Monday to Friday at 9:00 AM, Asia/Dubai")).toBeInTheDocument();
+      expect(screen.queryByText(/Next run/)).toBeNull();
+    });
+
+    it.each([
+      ["the newest version, which it reads, isn't the live one", { hasUnpublished: true }],
+      ["none is live", { liveVersion: null }],
+      ["it is on, and its health tells it", { switched: null }],
+      ["it isn't started by a schedule", { nodes: [{ ...timer({ cron: "0 9 * * *" })[0], node_type: "orchestr:webhook" }] }],
+    ])("doesn't where %s", (_, over) => {
+      offCard(over);
+      expect(screen.queryByText(/ at 9:00 AM/)).toBeNull();
+    });
+  });
+
   describe("a webhook whose live version can't run", () => {
     const REASON = "Workflow can't run: Duplicate node id: send";
     const refused = (over: Partial<TriggerActivationHealth> = {}) =>

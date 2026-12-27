@@ -71,6 +71,19 @@ describe("IrNodeInspector: a schedule without writing a cron", () => {
     expect(saved()).toEqual({ cron: "30 7 * * *", timezone: "Asia/Dubai" });
   });
 
+  it("keeps the days of a week on the way through every day and every few minutes", async () => {
+    open({ cron: "0 9 * * 1,3,5", timezone: "Asia/Dubai" });
+    await userEvent.selectOptions(repeats(), "Every day at");
+    expect(saved()).toEqual({ cron: "0 9 * * *", timezone: "Asia/Dubai" });
+    await userEvent.selectOptions(repeats(), "Every week on");
+    expect(saved()).toEqual({ cron: "0 9 * * 1,3,5", timezone: "Asia/Dubai" });
+
+    await userEvent.selectOptions(repeats(), "Every few minutes");
+    await userEvent.selectOptions(repeats(), "Every day at");
+    await userEvent.selectOptions(repeats(), "Every week on");
+    expect(saved()).toMatchObject({ cron: "0 9 * * 1,3,5" });
+  });
+
   it("always keeps one day, and stays a week with all seven", async () => {
     open({ cron: "0 9 * * 1", timezone: "UTC" });
     await userEvent.click(day("Monday"));
