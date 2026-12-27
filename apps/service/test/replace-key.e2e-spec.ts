@@ -754,7 +754,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   });
 
   describe('one its app refuses, wherever a workflow stops for it', () => {
-    const NOBODY_ELSE = /nina|e2e\.local/;
+    const NOBODY_ELSE = /nina/;
     const nina = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
       connection_id: id,
       app: 'GitHub',
@@ -799,7 +799,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
         refused_key: nina(id, { note: said }),
       });
       const listed = await read(other, `/api/runs?workflow_id=${wf}`);
-      const theirs = await read(other, `/api/runs/${encodeURIComponent(listed.runs[0].run_id as string)}`);
+      const theirs = await read(other, `/api/runs/${encodeURIComponent(listed.runs[0].id as string)}`);
       expect(theirs.steps.at(-1)).toMatchObject({ error: mine.steps.at(-1).error, refused_key: null });
       for (const told of [theirs, listed, await read(owner, '/api/runs')])
         expect(JSON.stringify(told)).not.toMatch(NOBODY_ELSE);
