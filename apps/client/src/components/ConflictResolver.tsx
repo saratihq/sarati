@@ -8,7 +8,6 @@ import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
 import { rememberOpener } from "@/lib/focusReturn";
-import { keysOfPath } from "@/lib/keysOfPath";
 import { stepNameProblem } from "@/lib/stepName";
 import { fieldInWords, typeInWords } from "@/lib/stepType";
 import { useDialogKeys } from "@/lib/useDialogKeys";
@@ -39,14 +38,8 @@ interface Decision {
   error: string | null;
 }
 
-// "parameters.messages.0.text" → "messages › 0 › text"; the prefix is on every field, so it's noise.
 function fieldLabel({ field_path: path, ancestor_value, source_value, target_value }: ConflictInfo): string {
-  if (!path) return "value";
-  const named = fieldInWords(path, ancestor_value, source_value, target_value);
-  if (named !== path) return named;
-  const parts = keysOfPath(path) ?? [path];
-  if (parts[0] === "parameters") parts.shift();
-  return parts.length ? parts.join(" › ") : path;
+  return path ? fieldInWords(path, ancestor_value, source_value, target_value) : "value";
 }
 
 // Round-tripping through JSON is what keeps the custom value's type.

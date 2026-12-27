@@ -54,7 +54,7 @@ function ChangeRow({ change }: { change: NodeParamChange }) {
         <span className="text-[10px] font-semibold" style={{ color: accent }}>
           {symbol}
         </span>
-        <span className="font-mono text-[11px]" style={{ color: "var(--orchestr-ink)" }}>
+        <span className="font-mono text-[11px]" style={{ color: "var(--orchestr-ink)" }} title={change.path}>
           {fieldInWords(change.path, change.oldValue, change.newValue)}
         </span>
         {kind === "part" && change.kind === "removed" && (

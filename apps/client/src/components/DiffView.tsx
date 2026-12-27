@@ -222,7 +222,7 @@ export default function DiffView({
                 {changes.filter((e) => !isConnection(e)).map((entry, i) => (
                   <div key={i} className="py-1 text-[11px]">
                     {entry.path && (
-                      <span className="mr-2 font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                      <span className="mr-2 font-mono" style={{ color: "var(--orchestr-ink-subtle)" }} title={entry.path}>
                         {fieldInWords(entry.path, entry.old_value, entry.new_value)}
                       </span>
                     )}
