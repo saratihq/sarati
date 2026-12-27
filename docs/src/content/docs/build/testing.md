@@ -57,6 +57,13 @@ asks for what is still missing, one thing after another: an app to connect, the 
 is written into the step, and stays there when you close the window. Nothing runs until you press **Run now**. If
 a field is empty that the window doesn't ask for, **Run** stays grey, and the line beside **Save** names it.
 
+Some templates can make the sheet they need: **Make a sheet for me** puts one in your own Google Drive, with its
+headings, and chooses it. That happens when you press it, before the run. With a one-click Google connection it uses
+two actions.
+
+When such a run has ended, sentences say what it did, for example *Added a row to Website leads*, and what comes next.
+If a step failed, they say which one and why, and what was done before it. **What each step returned** opens the data.
+
 A run that completes although a round of a [loop](/build/steps/#a-loops-list) failed says how many did, for
 example *Completed, but 1 round of "Each order" failed*.
 

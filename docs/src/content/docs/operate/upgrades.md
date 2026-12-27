@@ -514,6 +514,8 @@ There is nothing to do. Clear the sample if a run should start with an empty eve
 - A run that completed although a round of a loop failed says so beside the canvas.
 - A warning that comes while you type in a step's field waits until you leave the field.
 - With the last step deleted, **Undo** and **+ Add step** stay.
+- **Connect** for an app that takes a key, such as Claude, opens a small form for the key right there. Until now it said
+  that the app can't be connected, and you had to find **Integrations** yourself.
 
 ### v0.2.45
 
