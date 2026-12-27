@@ -16,7 +16,7 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
 import {
-  ArrayUnique,
+  ArrayMaxSize,
   IsArray,
   IsIn,
   IsInt,
@@ -112,6 +112,9 @@ class ProtectionDto {
   is_protected!: boolean;
 }
 
+/** The most accounts a release sets, one for each app its version uses. */
+const MOST_ACCOUNTS_SET = 200;
+
 /** An account the release sets in its environment, with it or not at all. */
 class AccountToSetDto {
   @IsString()
@@ -130,6 +133,11 @@ class AccountToSetDto {
 }
 
 function slotChanges(accounts: AccountToSetDto[] | null | undefined): SlotChange[] {
+  const seen = new Set<string>();
+  for (const { app } of accounts ?? []) {
+    if (seen.has(app)) throw new DomainError(`accounts names ${app} twice`, 400);
+    seen.add(app);
+  }
   return (accounts ?? []).map(({ app, connection_id: connectionId, replaces }) => ({
     app,
     connectionId: connectionId.toLowerCase(),
@@ -146,7 +154,7 @@ class PublishDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayUnique((account: AccountToSetDto) => account?.app)
+  @ArrayMaxSize(MOST_ACCOUNTS_SET)
   @ValidateNested({ each: true })
   @Type(() => AccountToSetDto)
   accounts?: AccountToSetDto[] | null;
@@ -181,7 +189,7 @@ class PromoteDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayUnique((account: AccountToSetDto) => account?.app)
+  @ArrayMaxSize(MOST_ACCOUNTS_SET)
   @ValidateNested({ each: true })
   @Type(() => AccountToSetDto)
   accounts?: AccountToSetDto[] | null;

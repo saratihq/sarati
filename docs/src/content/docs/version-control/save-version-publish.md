@@ -70,6 +70,10 @@ to go through. The version is live all the same.
 Its trigger is set up at the same time. If the trigger can't listen, the message says so and why; the
 version is live all the same. See [Changing a live app trigger](/build/triggers/#changing-a-live-app-trigger).
 
+**From v0.2.46 on**, the **Publish** and **Promote** windows also
+[set the accounts](/run/environments/#connections-belong-to-the-environment) the version needs and the environment
+doesn't have yet.
+
 ## Switching a workflow off
 
 The **On** switch at the top of a workflow's page stops it without taking anything back. It is one switch for all

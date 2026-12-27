@@ -69,7 +69,8 @@ trigger, which asks Gmail every minute, is not offered on such an instance.
 A step that needs an account runs as one, decided when it runs:
 
 - **Under an environment** — a promoted run, or a test you point at one — it runs as the account
-  assigned to that environment for the app, whatever the step names.
+  assigned to that environment for the app, whatever the step names. **From v0.2.46 on**, you
+  [set it where you publish](/run/environments/#connections-belong-to-the-environment).
 - **Otherwise** — building, testing, a review test on Default — it runs as the account you picked on
   the step, or, with none picked, as your only active account for that app (only one-click accounts
   count for a one-click-only step). A `zoho` account serves `zoho-crm` steps, and a `facebook` one

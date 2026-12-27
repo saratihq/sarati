@@ -96,8 +96,11 @@ needs an account for, and the account it will run as there:
 - With one account of yours that fits, it is chosen already. With several you pick one, and with none **Connect**
   is right there.
 - An account the environment already has is shown and stays, because other workflows there may use it. Change it
-  under Integrations → Environments. Only one that can't run this version can be replaced, and the window says
-  how many other workflows use it.
+  under Integrations → Environments.
+- An account that no longer works is replaced: the window names both, and how many other workflows run on the new
+  one too.
+- An account that works, but can't run this version, is replaced only if no other workflow in the environment uses
+  it. If others do, publishing waits until you change it under Integrations → Environments.
 - The environment has one account per app. If the steps of a workflow name different ones, you choose which.
 
 The accounts and the version go live together, or neither does. In a workspace with several people, everybody's
@@ -150,8 +153,9 @@ says whether you may set them. To do so, send them with `POST …/publish` or `P
 ```
 
 `replaces` is the `connection_id` you saw in `slot`, or `null` for none. If the environment has another by then,
-the answer is `409` with the code `environment_account_changed`, and nothing has changed. An API key needs
-`connection:write` for it, besides `workflow:deploy`.
+the answer is `409` with the code `environment_account_changed`, and nothing has changed. `409` with
+`environment_account_in_use` means the account there still works and other workflows use it, which counts those
+that are switched off; `other_workflows` says how many, as in `accounts`, and `choices` is empty then. An API key needs `connection:write` for it, besides `workflow:deploy`.
 
 ### Triggers listen as the environment's account
 

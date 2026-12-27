@@ -5,15 +5,18 @@ import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import request from 'supertest';
+import { EntityManager } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
 import { OrgManagementService } from '../src/orgs/org-management.service';
+import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
 import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { lockProbes, orAfter, reached } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -30,6 +33,12 @@ const post = (id = 'post', connectionId?: string): Step => ({
   type: 'slack.send_channel_message',
   parameters: { channel: 'C1', text: 'x', ...(connectionId ? { connectionId } : {}) },
 });
+// Runs only on a one-click account, as the trigger of `listening` runs only on one with its own credentials.
+const remind: Step = {
+  id: 'remind',
+  type: 'slack.create_a_reminder',
+  parameters: { text: 'Standup', time: 'in 5 minutes' },
+};
 const ask: Step = { id: 'ask', type: 'claude.generate_text', parameters: { prompt: 'Say hi' } };
 
 function workflow(...steps: Step[]): Record<string, unknown> {
@@ -58,6 +67,13 @@ function workflow(...steps: Step[]): Record<string, unknown> {
     settings: { execution_order: 'v1', extra: {} },
     metadata: {},
   };
+}
+
+function listening(name: string): Record<string, unknown> {
+  const doc = workflow({ id: 'say', type: 'text.concat', parameters: { texts: ['hi'], separator: '' } });
+  const [trigger, ...steps] = doc.nodes as Array<Record<string, unknown>>;
+  const watch = { ...trigger, node_type: 'slack.new_channel', metadata: { trigger: true } };
+  return { ...doc, name, nodes: [watch, ...steps] };
 }
 
 /** Publish and promote set the accounts they bring with the version, or neither (constitution #11, #20, #21). */
@@ -108,6 +124,10 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
   const statusOf = (connectionId: string, status: string) =>
     db.query(`UPDATE connections SET status = $2 WHERE id = $1`, [connectionId, status]);
   const signals = () => jest.spyOn(app.get(TriggerSignalsService), 'enqueue');
+  const locks = lockProbes(
+    () => app,
+    () => db,
+  );
 
   beforeAll(async () => {
     e2eUrl = await createE2eDatabase(ADMIN_URL);
@@ -133,6 +153,8 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(SDK_POLLING_FETCH)
+      .useValue(() => Promise.resolve(Response.json({ ok: true, channels: [] })))
       .overrideProvider(ThrottlerStorage)
       .useValue({
         increment: () =>
@@ -180,6 +202,7 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
     jest.restoreAllMocks();
     await db.query(`DELETE FROM environment_connections`);
     await db.query(`DELETE FROM workflow_env_pointers`);
+    await db.query(`UPDATE workflows SET active_version_id = NULL`);
     await db.query(`UPDATE connections SET status = 'active'`);
   });
 
@@ -246,7 +269,11 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
       [productionId, adminSlack],
     );
     const refused = await publish(owner, wf, [set('slack', slack)]).expect(409);
-    expect(refused.body).toMatchObject({ code: 'environment_account_changed', app: 'slack' });
+    expect(refused.body).toMatchObject({
+      code: 'environment_account_changed',
+      app: 'slack',
+      detail: 'Somebody just changed the Slack account. Look again, then publish.',
+    });
     expect(await slotsOf()).toEqual({ slack: adminSlack });
     expect(await liveOf(wf)).toBeNull();
   });
@@ -274,6 +301,235 @@ describe('a release that brings its accounts (e2e, isolated DB)', () => {
     await publish(owner, wf, [set('slack', slackToo, slack)]).expect(201);
     expect(await slotsOf()).toEqual({ slack: slackToo });
     expect(enqueued.mock.calls.map(([id]) => id)).toContain(other);
+  });
+
+  describe('in the place of one that works, but can’t run the version', () => {
+    let oneClick = '';
+    const setNow = () =>
+      db.query(
+        `INSERT INTO environment_connections (environment_id, app, connection_id) VALUES ($1, 'slack', $2)`,
+        [productionId, slack],
+      );
+    const answered = (r: request.Test): Promise<request.Response> => r.then((res) => res);
+
+    beforeEach(async () => {
+      const connections = app.get(ConnectionsService);
+      oneClick = (await connections.createManaged(ownerId, 'slack', `ca_release_${randomUUID()}`)).id;
+      await connections.setStatus(oneClick, 'active');
+      await setNow();
+    });
+
+    afterEach(() => db.query(`DELETE FROM connections WHERE id = $1`, [oneClick]));
+
+    it('sets the one that can where no other workflow there runs on it', async () => {
+      const elsewhere = await draft(workflow(post()));
+      const { version_id } = await readinessOf(owner, elsewhere, stagingId);
+      await as(owner, http().post(`/api/workflows/${elsewhere}/promote`))
+        .send({ environment_id: stagingId, version_id, accounts: [set('slack', slack)] })
+        .expect(201);
+
+      const wf = await draft(workflow(remind));
+      expect((await readinessOf(owner, wf)).accounts).toMatchObject([
+        {
+          slot: { connection_id: slack, status: 'active' },
+          choices: [{ id: oneClick }],
+          chosen: oneClick,
+          other_workflows: 0,
+        },
+      ]);
+      await publish(owner, wf, [set('slack', oneClick, slack)]).expect(201);
+      expect(await slotsOf()).toEqual({ slack: oneClick });
+      expect(await slotsOf(stagingId)).toEqual({ slack });
+    });
+
+    it('doesn’t count the version of its own that is live there now', async () => {
+      const wf = await draft(workflow(post()));
+      await publish(owner, wf).expect(201);
+      await as(owner, http().post(`/api/workflows/${wf}/commit`))
+        .send({ workflow_json: workflow(remind) })
+        .expect(201);
+      expect((await readinessOf(owner, wf)).accounts).toMatchObject([
+        { chosen: oneClick, other_workflows: 0 },
+      ]);
+      await publish(owner, wf, [set('slack', oneClick, slack)]).expect(201);
+      expect(await slotsOf()).toEqual({ slack: oneClick });
+    });
+
+    it.each([
+      ['runs on it', false],
+      ['is switched off, and runs on it once it is on again', true],
+    ])('offers and takes none where another workflow there %s', async (_, off) => {
+      const other = await draft(workflow(post()));
+      await publish(owner, other).expect(201);
+      if (off) await db.query(`UPDATE workflows SET switched_off_at = now() WHERE id = $1`, [other]);
+      const wf = await draft(workflow(remind));
+      expect((await readinessOf(owner, wf)).accounts).toMatchObject([
+        { slot: { connection_id: slack }, choices: [], chosen: null, other_workflows: 1 },
+      ]);
+      const refused = await publish(owner, wf, [set('slack', oneClick, slack)]).expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'environment_account_in_use',
+        app: 'slack',
+        other_workflows: 1,
+        detail:
+          '1 other workflow runs on the Slack account production has now, so nothing was changed. Change it under Integrations → Environments',
+      });
+      expect(await slotsOf()).toEqual({ slack });
+      expect(await liveOf(wf)).toBeNull();
+    });
+
+    it('sets it where the one before no longer works, whoever else ran on it', async () => {
+      await publish(owner, await draft(listening('New channels'))).expect(201);
+      await statusOf(slack, 'error');
+      const wf = await draft(workflow(remind));
+      expect((await readinessOf(owner, wf)).accounts).toMatchObject([
+        { chosen: oneClick, other_workflows: 1 },
+      ]);
+      await publish(owner, wf, [set('slack', oneClick, slack)]).expect(201);
+      expect(await slotsOf()).toEqual({ slack: oneClick });
+    });
+
+    it('waits for a workflow going live on the one before, and counts it', async () => {
+      const [theirs, mine] = [await draft(listening('New channels')), await draft(workflow(remind))];
+      const gate = locks.gateEmits('workflow.published');
+      try {
+        const first = answered(publish(admin, theirs));
+        await gate.arrived(0);
+        const second = answered(publish(owner, mine, [set('slack', oneClick, slack)]));
+        await locks.lockWaiters(1, { until: second });
+        gate.restore();
+        expect((await first).status).toBe(201);
+        expect((await second).body).toMatchObject({ code: 'environment_account_in_use', other_workflows: 1 });
+      } finally {
+        gate.restore();
+      }
+      expect(await slotsOf()).toEqual({ slack });
+      expect(await liveOf(mine)).toBeNull();
+    });
+
+    it('makes a workflow going live there meanwhile wait, which is then judged on the new one', async () => {
+      const [theirs, mine] = [await draft(listening('New channels')), await draft(workflow(remind))];
+      const gate = locks.gateEmits('workflow.published');
+      try {
+        const first = answered(publish(owner, mine, [set('slack', oneClick, slack)]));
+        await gate.arrived(0);
+        const second = answered(publish(admin, theirs));
+        await locks.lockWaiters(1, { until: second });
+        gate.restore();
+        expect((await first).status).toBe(201);
+        expect((await second).status).toBe(428);
+      } finally {
+        gate.restore();
+      }
+      expect(await slotsOf()).toEqual({ slack: oneClick });
+      expect(await liveOf(theirs)).toBeNull();
+    });
+
+    it('lets a release that only fills an empty slot go ahead beside another', async () => {
+      const [theirs, mine] = [await draft(workflow(post())), await draft(workflow(ask))];
+      const gate = locks.gateEmits('workflow.published');
+      try {
+        const first = answered(publish(admin, theirs));
+        await gate.arrived(0);
+        gate.release(1);
+        const second = answered(publish(owner, mine, [set('claude', claude)]));
+        expect(await orAfter(second, 5_000, null)).toMatchObject({ status: 201 });
+        gate.restore();
+        expect((await first).status).toBe(201);
+      } finally {
+        gate.restore();
+      }
+    });
+  });
+
+  describe.each<[string, (wf: string) => request.Test]>([
+    ['publish', (wf) => publish(admin, wf, [set('slack', adminSlack)])],
+    [
+      'assign',
+      () =>
+        as(admin, http().put(`/api/environments/${productionId}/slots/slack`)).send({
+          connection_id: adminSlack,
+        }),
+    ],
+  ])('somebody whose %s brings their account as they leave its workspace', (_, press) => {
+    const theirs = (): string => `/api/orgs/${orgId}/members/${adminId}`;
+
+    afterEach(async () => {
+      await db.query(`DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [orgId, adminId]);
+      await db.query(
+        `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'admin', now())`,
+        [orgId, adminId],
+      );
+    });
+
+    it.each<[string, () => request.Test]>([
+      ['removed', () => http().delete(theirs())],
+      ['made a member', () => http().patch(theirs()).send({ role: 'member' })],
+    ])('is not %s while it is on its way, since production then runs on it', async (__, leave) => {
+      const wf = await draft(workflow(post()));
+      const hold = locks.holdQuery(/INSERT INTO environment_connections/);
+      try {
+        const pressed = press(wf).then((res) => res);
+        await reached(hold.arrived, 'the account');
+        const left = as(owner, leave()).then((res) => res);
+        await locks.lockWaiters(1, { until: left });
+        hold.release();
+        expect((await pressed).status).toBeLessThan(300);
+        expect((await left).status).toBe(409);
+      } finally {
+        hold.restore();
+      }
+      expect(await slotsOf()).toEqual({ slack: adminSlack });
+    });
+
+    it('is refused once they are out of it', async () => {
+      const wf = await draft(workflow(post()));
+      const gate = locks.gateEmits('org.member_removed');
+      try {
+        const left = as(owner, http().delete(theirs())).then((res) => res);
+        await gate.arrived(0);
+        const pressed = press(wf).then((res) => res);
+        await locks.lockWaiters(1, { until: pressed });
+        gate.restore();
+        expect((await left).status).toBeLessThan(300);
+        expect((await pressed).status).toBe(403);
+      } finally {
+        gate.restore();
+      }
+      expect(await slotsOf()).toEqual({});
+      expect(await liveOf(wf)).toBeNull();
+    });
+  });
+
+  it('answers for a release that happened though the triggers of the others can’t be looked up, its own set up first', async () => {
+    const wf = await draft(workflow(post()));
+    const settled = jest.spyOn(app.get(TriggerSignalsService), 'settle');
+    const query = EntityManager.prototype.query;
+    let settledBefore: unknown[] | null = null;
+    jest.spyOn(EntityManager.prototype, 'query').mockImplementation(function (
+      this: EntityManager,
+      text: string,
+      params?: Parameters<EntityManager['query']>[1],
+    ) {
+      if (!text.includes('SELECT DISTINCT workflow_id FROM workflow_env_pointers'))
+        return query.call(this, text, params);
+      settledBefore = settled.mock.calls.map(([id]) => id);
+      return Promise.reject(new Error('Connection terminated unexpectedly'));
+    });
+    const done = await publish(owner, wf, [set('slack', slack)]).expect(201);
+    expect(done.body).toMatchObject({ status: 'published', live_version: 1 });
+    expect(settledBefore).toEqual([wf]);
+    expect(await slotsOf()).toEqual({ slack });
+  });
+
+  it('refuses a list longer than any version needs, and compares no entry with every other to find one that comes twice', async () => {
+    const wf = await draft(workflow(post()));
+    const full = Array.from({ length: 201 }, (_, i) => set(`a${i}`, slack));
+    await publish(owner, wf, full.slice(1)).expect(422);
+    await publish(owner, wf, full).expect(400);
+    // The one pass over a list of admitted length says so, not a validator that runs whatever the length.
+    const twice = await publish(owner, wf, [set('slack', slack), set('slack', slackToo)]).expect(400);
+    expect(twice.body.detail).toBe('accounts names slack twice');
   });
 
   it('sets up anew the triggers of the workflows there whose account was taken away, once a release fills it', async () => {

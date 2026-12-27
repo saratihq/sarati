@@ -49,13 +49,29 @@ export async function liveVersionsOf(em: EntityManager, orgId: string): Promise<
   }));
 }
 
+const versionIdsOf = (live: LiveVersion[]) => [...new Set(live.flatMap((row) => row.versionId ?? []))];
+
+/** The documents of `live`, each version once. */
+export async function documentsOf(
+  em: EntityManager,
+  live: LiveVersion[],
+): Promise<Array<{ id: string; document: unknown }>> {
+  const ids = versionIdsOf(live);
+  if (ids.length === 0) return [];
+  return rawQuery(
+    em,
+    `SELECT id, COALESCE(workflow_ir, workflow_json) AS document FROM workflow_versions WHERE id = ANY($1)`,
+    [ids],
+  );
+}
+
 /** The versions of `live` that have `text` in their documents, each once: only those are read whole. */
 export async function documentsHolding<Doc>(
   em: EntityManager,
   live: LiveVersion[],
   text: string,
 ): Promise<Array<{ id: string; document: Doc }>> {
-  const ids = [...new Set(live.flatMap((row) => row.versionId ?? []))];
+  const ids = versionIdsOf(live);
   if (ids.length === 0) return [];
   return rawQuery(
     em,

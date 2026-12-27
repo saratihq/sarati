@@ -583,9 +583,9 @@ export class VersionsWriteService {
 
       // Moving an org workflow's PROD pointer is owner/admin-only — the SAME gate promote enforces.
       // Gate the OPERATION (before the idempotency check) so a member is denied consistently.
+      await this.envPointers.holdOrgForAccounts(em, wf, opts.accounts, actor);
       await this.envPointers.assertMayPromote(em, wf.orgId, PROD_ENV, actor);
-      await this.envPointers.holdOrgForAccounts(em, wf, opts.accounts);
-      const production = await this.envPointers.productionFor(em, wf.orgId);
+      const production = await this.envPointers.productionFor(em, wf.orgId, opts.accounts);
       const reassigned = await this.envPointers.setAccounts(em, production, target, opts.accounts, actor);
       // Publish IS promote-to-prod: it refuses an environment that cannot run the version too.
       const warnings = await this.envPointers.assertEnvCanRun(em, production, target, oneClick);

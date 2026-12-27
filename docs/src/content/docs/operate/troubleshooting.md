@@ -245,8 +245,9 @@ The environment's account for that app can't serve a trigger or step of the vers
 is for another app, it no longer works, or it is of the wrong kind — one that uses its own credentials where
 only a one-click account runs the trigger or step, or a one-click one for a trigger that signs in
 with its own. A trigger listens as the environment's account even when it names one of its own, so
-picking an account on the trigger does not help. Pick a working account under
-**Integrations → Environments** and promote again. **Reconnect** under Integrations connects a new
+picking an account on the trigger does not help. **From v0.2.46 on**, the **Publish** and **Promote** windows
+[set the account](/run/environments/#connections-belong-to-the-environment) where there is none or it no longer
+works. Otherwise pick a working account under **Integrations → Environments** and promote again. **Reconnect** under Integrations connects a new
 account, which the environment uses only once an owner or admin picks it there.
 
 "This trigger starts no runs" on the workflow overview, under **Not listening**, means the trigger

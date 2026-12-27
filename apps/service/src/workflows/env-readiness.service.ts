@@ -23,6 +23,7 @@ import {
 } from '../environments/env-slot-preflight';
 import { EnvironmentsService, type SlotView } from '../environments/environments.service';
 import type { MissingVariable } from '../environments/run-values';
+import { othersUsing } from '../environments/shared-accounts';
 import { EnvPointersService } from './env-pointers.service';
 import { WorkflowsReadService } from './workflows-read.service';
 
@@ -33,7 +34,7 @@ export interface VersionAccount {
   slot: SlotView | null;
   /** Why the version can't run there on that; null where it can. */
   why: string | null;
-  /** The caller's own active accounts that serve every step and trigger of the app; none where the slot does, or where they may not set one. */
+  /** The caller's own active accounts that serve every step and trigger of the app; none where the slot does, where other workflows use one that works, or where they may not set one. */
   choices: ConnectionSummary[];
   /** The one of them to start with: the one the steps name, else the only one; null where that is the caller's to say. */
   chosen: string | null;
@@ -124,23 +125,26 @@ export class EnvReadinessService {
     const slots = (await this.environments.slotsOf(em, env.orgId)).get(env.id) ?? [];
     const open = new Set(missing.map((gap) => gap.app));
     const serving = assigner ? await this.servingAccounts(em, assigner, document, env, [...open]) : [];
-    const replaced = slots.filter((slot) => open.has(slot.app)).map((slot) => slot.app);
-    const used = await this.usesElsewhere(em, env.id, workflowId, replaced);
+    const replaced = slots.filter((slot) => open.has(slot.app));
+    const users = replaced.length > 0 ? await othersUsing(em, env, workflowId) : null;
     return needs.map((need) => {
       const { app, named, ownCredentials } = need;
-      const choices = open.has(app)
+      const slot = slots.find((held) => held.app === app) ?? null;
+      const others = (open.has(app) && slot && users?.get(app)) || 0;
+      const free = open.has(app) && !(slot?.status === 'active' && others > 0);
+      const choices = free
         ? serving.filter(({ serves }) => serves.has(app)).map(({ account }) => account)
         : [];
       const why = missing.filter((gap) => gap.app === app).map((gap) => gap.why);
       return {
         app,
-        slot: slots.find((slot) => slot.app === app) ?? null,
+        slot,
         why: why.length > 0 ? why.join(' ') : null,
         choices,
         chosen: startWith(need, choices),
         steps_differ: named.length > 1,
         own_credentials: ownCredentials,
-        other_workflows: used.get(app) ?? 0,
+        other_workflows: others,
       };
     });
   }
@@ -164,31 +168,6 @@ export class EnvReadinessService {
         return { account, serves: new Set(apps.filter((app) => !refused.has(app))) };
       }),
     );
-  }
-
-  // How many workflows besides this one the environment runs that use each of `apps`.
-  private async usesElsewhere(
-    em: EntityManager,
-    environmentId: string,
-    workflowId: string,
-    apps: readonly string[],
-  ): Promise<Map<string, number>> {
-    const uses = new Map(apps.map((app) => [app, 0]));
-    if (apps.length === 0) return uses;
-    const others = await rawQuery<{ document: unknown }>(
-      em,
-      `SELECT COALESCE(v.workflow_ir, v.workflow_json) AS document
-         FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id
-        WHERE p.environment_id = $1 AND p.workflow_id <> $2`,
-      [environmentId, workflowId],
-    );
-    for (const { document } of others) {
-      for (const { app } of await appNeedsOf(document)) {
-        const count = uses.get(app);
-        if (count !== undefined) uses.set(app, count + 1);
-      }
-    }
-    return uses;
   }
 
   private async versionOf(

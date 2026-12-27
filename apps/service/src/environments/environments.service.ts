@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { type Principal, reachesOrg } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
+import { errorMessage } from '../common/error-message';
 import { accountLabel, storedAccount } from '../connections/account-identity';
 import { appName } from '../connections/app-name';
 import { accountRemedy } from '../connections/environment-account-texts';
@@ -16,7 +17,7 @@ import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
 import { ConnectionEntity } from '../database/entities/connection.entity';
 import { EnvironmentEntity } from '../database/entities/environment.entity';
 import { EventsService } from '../events/events.service';
-import { lockOrgForWrite } from '../orgs/org-row-lock';
+import { holdMember, lockOrgForWrite } from '../orgs/org-row-lock';
 import { validatedAppSlug } from '../providers/sdk-actions.registry';
 import { WEBHOOK_REGISTRATION_KEY } from '../providers/sdk-webhook.provider';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
@@ -25,8 +26,9 @@ import { runBounded } from '../common/bounded';
 import { chatPathFor, webhookPathFor } from '../triggers/canvas/webhook-url';
 import { INCOMING_CHAT_PUBLIC, INCOMING_WEBHOOK_PUBLIC } from '../triggers/trigger-catalog.service';
 import type { WorkflowIR } from '../ir/models';
-import { findEnvironmentByName } from './env-lookup';
+import { type EnvironmentLock, findEnvironmentByName } from './env-lookup';
 import { admitEnvName, PROD_ENV, UAT_ENV } from './env-name';
+import { assertManages } from './workspace-caller';
 import { shownEmailSql } from '../accounts/deleted-user';
 
 /** One slot as the environments surface renders it. */
@@ -112,6 +114,12 @@ export interface SlotChange {
   replaces: string | null;
 }
 
+/** A slot a release changed; `took_working` where the account it held before still worked. */
+export interface FilledSlot {
+  app: string;
+  took_working: boolean;
+}
+
 /** What refers to a connection, as far as the caller may know it. */
 export interface ConnectionReferences {
   references: ConnectionReference[];
@@ -125,6 +133,8 @@ export interface ConnectionReferences {
  */
 @Injectable()
 export class EnvironmentsService {
+  private readonly logger = new Logger(EnvironmentsService.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly events: EventsService,
@@ -368,6 +378,7 @@ export class EnvironmentsService {
   ): Promise<{ replaced_connection_id: string | null; also_in_environments: string[] }> {
     const result = await this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
+      assertManages(await holdMember(em, orgId, callerUserId), 'environments');
       const env = await this.byIdForOrg(em, orgId, envId, 'for_key_share');
       const conn = await this.ownAccountFor(em, app, connectionId, callerUserId);
 
@@ -398,29 +409,30 @@ export class EnvironmentsService {
     return result;
   }
 
-  /** Sets the accounts a release brings, in its transaction, which holds the org and `env` (#20): each fills an empty slot, or one in `replaceable` that still holds what it `replaces`; one set as asked already stays, and any other refuses them all (409). Answers whether a slot changed. */
+  /** Sets the accounts a release brings, in its transaction, which holds the org and `env` (#20): each fills an empty slot, or one in `replaceable` that still holds what it `replaces`; one set as asked already stays, and any other refuses them all (409). Answers the slots that changed, and whether what each held still worked. */
   async fillSlots(
     em: EntityManager,
     env: EnvironmentEntity,
     changes: readonly SlotChange[],
     callerUserId: string,
     replaceable: ReadonlySet<string>,
-  ): Promise<boolean> {
+  ): Promise<FilledSlot[]> {
     for (const { app, connectionId } of inOrder(changes, (change) => change.connectionId)) {
       await this.ownAccountFor(em, app, connectionId, callerUserId);
     }
-    let changed = false;
+    const filled: FilledSlot[] = [];
     for (const change of inOrder(changes, ({ app }) => app)) {
-      if (replaceable.has(change.app) && (await fillSlot(em, env.id, change))) changed = true;
+      const slot = replaceable.has(change.app) ? await fillSlot(em, env.id, change) : null;
+      if (slot) filled.push(slot);
       else if ((await heldBy(em, env.id, change.app)) !== change.connectionId) {
         throw new DomainError(
-          `The ${appName(change.app)} account for ${env.name} was changed a moment ago. Look at it again before you go on.`,
+          `Somebody just changed the ${appName(change.app)} account. Look again, then ${env.isProd ? 'publish' : 'promote'}.`,
           409,
           { code: 'environment_account_changed', app: change.app },
         );
       }
     }
-    return changed;
+    return filled;
   }
 
   // The caller's own connection for `app`, held FOR KEY SHARE until commit, so its delete waits.
@@ -559,14 +571,18 @@ export class EnvironmentsService {
     );
   }
 
-  /** Enqueue a trigger-activation reconcile for every workflow promoted to this env. */
+  /** Enqueue a trigger-activation reconcile for every workflow promoted to this env. Never throws: what it follows is committed. */
   async enqueueEnvWorkflows(envId: string): Promise<void> {
-    const rows = await rawQuery<{ workflow_id: string }>(
-      this.dataSource.manager,
-      `SELECT DISTINCT workflow_id FROM workflow_env_pointers WHERE environment_id = $1`,
-      [envId],
-    );
-    for (const { workflow_id } of rows) await this.triggerSignals.enqueue(workflow_id);
+    try {
+      const rows = await rawQuery<{ workflow_id: string }>(
+        this.dataSource.manager,
+        `SELECT DISTINCT workflow_id FROM workflow_env_pointers WHERE environment_id = $1`,
+        [envId],
+      );
+      for (const { workflow_id } of rows) await this.triggerSignals.enqueue(workflow_id);
+    } catch (err) {
+      this.logger.error(`the triggers of environment ${envId} were not set up anew: ${errorMessage(err)}`);
+    }
   }
 
   /** Every environment whose slots reference this connection (delete warning), by name only where `principal` reaches its workspace. */
@@ -598,7 +614,7 @@ export class EnvironmentsService {
     rawName: string,
     lock = false,
   ): Promise<EnvironmentEntity | null> {
-    return findEnvironmentByName(em, orgId, rawName, lock);
+    return findEnvironmentByName(em, orgId, rawName, lock ? 'pessimistic_read' : undefined);
   }
 
   /** The org's env row by id — a foreign/unknown/malformed id is an indistinguishable 404. */
@@ -606,7 +622,7 @@ export class EnvironmentsService {
     em: EntityManager,
     orgId: string,
     envId: string,
-    lock?: 'for_no_key_update' | 'pessimistic_read' | 'for_key_share',
+    lock?: EnvironmentLock,
   ): Promise<EnvironmentEntity> {
     const notFound = new DomainError('Environment not found', 404);
     if (!isIdShape(envId)) throw notFound;
@@ -658,26 +674,27 @@ function inOrder<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
 }
 
 // False where the slot no longer holds what the change replaces: another release or assignment came first.
-async function fillSlot(em: EntityManager, envId: string, change: SlotChange): Promise<boolean> {
+async function fillSlot(em: EntityManager, envId: string, change: SlotChange): Promise<FilledSlot | null> {
   const { app, connectionId, replaces } = change;
-  const written =
+  const [written] =
     replaces === null
-      ? await rawQuery(
+      ? await rawQuery<FilledSlot>(
           em,
           `INSERT INTO environment_connections (environment_id, app, connection_id)
            VALUES ($1, $2, $3)
            ON CONFLICT (environment_id, app) DO NOTHING
-           RETURNING app`,
+           RETURNING app, false AS took_working`,
           [envId, app, connectionId],
         )
-      : await rawMutateReturning(
+      : await rawMutateReturning<FilledSlot>(
           em,
-          `UPDATE environment_connections SET connection_id = $3, created_at = now()
-            WHERE environment_id = $1 AND app = $2 AND connection_id = $4
-           RETURNING app`,
+          `UPDATE environment_connections ec SET connection_id = $3, created_at = now()
+             FROM connections before
+            WHERE ec.environment_id = $1 AND ec.app = $2 AND ec.connection_id = $4 AND before.id = ec.connection_id
+           RETURNING ec.app, before.status = 'active' AS took_working`,
           [envId, app, connectionId, replaces],
         );
-  return written.length > 0;
+  return written ?? null;
 }
 
 async function heldBy(em: EntityManager, envId: string, app: string): Promise<string | null> {
