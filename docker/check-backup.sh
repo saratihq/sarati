@@ -345,6 +345,21 @@ wait_for_rest
 silent 'try [0-9]' 'there was a fourth try after the container was killed'
 told 'The last one said: nothing, it was cut off' 'the container killed in its third try'
 before=$(complete)
+# Kills the service and nothing else, and counts the seconds until it answers again.
+crash_service() {
+  began=$(cut -d. -f1 /proc/uptime)
+  crashed=$(docker exec -u node backup-one sh -c 'for p in $(pgrep -f "^node dist/main.js"); do
+    [ "$(readlink "/proc/$p/cwd")" != /opt/sarati/service ] || { echo "$p"; kill -9 "$p"; }; done')
+  [ -n "$crashed" ] || fail 'the service was not found, so it did not restart'
+  until curl -fsS "$base/api/ready" >/dev/null 2>&1; do
+    back=$(($(cut -d. -f1 /proc/uptime) - began))
+    [ "$back" -le 120 ] || fail 'the service does not come back after a crash'
+    sleep 1
+  done
+  back=$(($(cut -d. -f1 /proc/uptime) - began))
+}
+crash_service
+alone=$back
 storage_mode 'hold 3'
 held=$(docker logs backup-doubles 2>&1 | grep -c holding)
 move_clock '+1 day'
@@ -352,20 +367,16 @@ begin_turn
 wait_until_held "$held"
 locks=$(sql "SELECT count(*) FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'sarati-backup' AND relation = 'users'::regclass")
 [ "$locks" -ge 1 ] || fail 'the dump holds no lock while its upload is held, so a restart proves nothing'
-crashed=$(docker exec -u node backup-one sh -c 'for p in $(pgrep -f "^node dist/main.js"); do
-  [ "$(readlink "/proc/$p/cwd")" != /opt/sarati/service ] || { echo "$p"; kill -9 "$p"; }; done')
-[ -n "$crashed" ] || fail 'the service was not found, so it did not restart'
-i=0
-until curl -fsS "$base/api/ready" >/dev/null 2>&1; do
-  i=$((i + 1))
-  [ "$i" -le 60 ] || fail 'the service is not back a minute after it crashed beside a backup'
-  sleep 1
-done
+crash_service
+if [ "$back" -gt "$((alone + 10))" ]; then
+  docker logs -t backup-one 2>&1 | tail -n "+$((logged + 1))" | grep -v ' applied ' | cut -c1-260 | head -150
+  fail "beside a backup the service comes back after $back s, without one after $alone s"
+fi
 wait_for_rest "$was"
 said 'A backup was under way and was ended' 'a start beside a backup'
 said 'try 1 .* failed: restic could not save sarati.dump: pg_dump: error: ' 'a backup ended by a start'
 nothing_runs 'after a start beside a backup'
-echo "ok: the service comes back within $i s beside a backup whose upload is held, and that try ends"
+echo "ok: a crashed service is back after $back s beside a backup whose upload is held ($alone s without one), and that try ends"
 storage_mode ''
 move_clock '+1 hour'
 turn

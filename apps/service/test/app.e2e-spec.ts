@@ -41,21 +41,23 @@ describe('app frame (e2e)', () => {
     expect(res.body).toEqual({ status: 'ok' });
   });
 
-  it('GET /api/health/backup — whether the last nightly backup is recent, and nothing else', async () => {
+  it('GET /api/health/backup — whether the last nightly backup is recent and opens, and nothing else', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sarati-backup-health-'));
     process.env.BACKUP_STATE_DIR = dir;
     const ask = () => request(app.getHttpServer()).get('/api/health/backup');
-    const lastGood = (hoursAgo: number): void =>
+    const lastGood = (hoursAgo: number, opens = true): void =>
       writeFileSync(
         join(dir, 'status.json'),
-        JSON.stringify({ last_good: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() }),
+        JSON.stringify({ last_good: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), opens }),
       );
     try {
       expect((await ask().expect(404)).body).toEqual({ status: 'off' });
       lastGood(35);
       expect((await ask().expect(200)).body).toEqual({ status: 'ok' });
       lastGood(37);
-      expect((await ask().expect(503)).body).toEqual({ status: 'late' });
+      expect((await ask().expect(503)).body).toEqual({ status: 'failing' });
+      lastGood(1, false);
+      expect((await ask().expect(503)).body).toEqual({ status: 'failing' });
     } finally {
       delete process.env.BACKUP_STATE_DIR;
       rmSync(dir, { recursive: true, force: true });

@@ -91,7 +91,7 @@ export async function runProgram(
 }
 
 const withoutMiddle = (text: string): string =>
-  text.length <= 2 * KEPT_STDERR ? text : `${text.slice(0, KEPT_STDERR)}\n${text.slice(-KEPT_STDERR)}`;
+  text.length <= 2 * KEPT_STDERR ? text : `${cutText(text, KEPT_STDERR)}\n${text.slice(-KEPT_STDERR)}`;
 
 /** The first error one of Postgres' programs named, or null. What follows it can quote a row, and so can the words of a failed COPY. */
 export function firstError(stderr: string): string | null {
