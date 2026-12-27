@@ -80,7 +80,7 @@ export default defineConfig({
         {
           label: 'Agents & API',
           items: [
-            { label: 'MCP for agents', slug: 'agents/mcp' },
+            { label: 'Connect your AI assistant', slug: 'agents/mcp' },
             { label: 'The AI composer', slug: 'agents/ai-composer' },
             { label: 'API keys', slug: 'agents/api-keys' },
           ],

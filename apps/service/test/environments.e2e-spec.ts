@@ -826,6 +826,58 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     expect(toolCalls).toHaveLength(0); // nothing executed anywhere
   }, 30_000);
 
+  it("a version that goes live names the steps its environment's one-click account can't run, by every door, and none where the account uses its own credentials", async () => {
+    const org = await newOrg('Bakery');
+    const { wf } = await deployIn(org, 'Party booking');
+    const [trigger, echo] = webhookIr('').nodes as object[];
+    const look = {
+      ...echo,
+      name: 'Look up',
+      node_type: 'calendar.google_calendar_get_event_by_id',
+      parameters: { calendarId: 'primary', eventId: 'e1' },
+    };
+    const workflow_ir = { ...webhookIr('Party booking'), nodes: [trigger, look] };
+    const at = (path: string, body: object): request.Test =>
+      asA(http().post(`/api/workflows/${wf}/${path}`).set('X-Org-Id', org).send(body));
+    const v2 = (await at('commit', { workflow_ir, commit_message: 'look it up' }).expect(201)).body
+      .id as string;
+
+    const connections = app.get(ConnectionsService);
+    const oneClick = (await connections.createManaged(userA, 'calendar', 'ca_env_calendar')).id;
+    await connections.setStatus(oneClick, 'active');
+    const own = await asA(
+      http().post('/api/connections').send({ provider: 'calendar', credential: 'own-token' }),
+    ).expect(201);
+    const envs = await envsIn(org);
+    const accountOf = (name: string, connection_id: string): request.Test =>
+      asA(
+        http()
+          .put(`/api/environments/${envs.find((e) => e.name === name)!.id}/slots/calendar`)
+          .set('X-Org-Id', org)
+          .send({ connection_id }),
+      );
+    await accountOf('production', oneClick).expect(200);
+    await accountOf('staging', own.body.id as string).expect(200);
+
+    const told = [
+      expect.objectContaining({
+        code: 'fails_on_one_click',
+        node_id: 'profile',
+        message: expect.stringMatching(/^On a one-click account, "Look up" fails\./),
+      }),
+    ];
+    for (const [door, body] of [
+      ['promote', { environment: 'production', version_id: v2 }],
+      ['publish', {}],
+      ['restore', { version_number: 2 }],
+    ] as const) {
+      const done = await at(door, body).expect(201);
+      expect([door, done.body.warnings]).toEqual([door, told]);
+    }
+    const staged = await at('promote', { environment: 'staging', version_id: v2 }).expect(201);
+    expect(staged.body.warnings).toEqual([]);
+  }, 30_000);
+
   it('pointer removal: un-promote by environment_id (member 403; prod allowed and goes dark)', async () => {
     // staging (from the crown-jewel test) — a member may not un-promote a non-prod env.
     await asB(

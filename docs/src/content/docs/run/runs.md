@@ -37,7 +37,7 @@ what the app sent. In what a person, a connected agent or your own program with 
 such as the input it starts a run with, that character becomes `�` at once, so the first step gets `�` too.
 
 **From v0.2.41 on**, a run that an API key or a connected agent started says so under its source, for example
-*by your key Nightly* or *by Ada’s agent Cursor*. `GET /api/runs` gives it as `started_by`. A run from before
+*by your key Nightly* or *by Ada’s assistant Claude Code*. `GET /api/runs` gives it as `started_by`. A run from before
 the upgrade says only whose it is.
 
 While a run is still going the list refreshes on its own and stops once everything has settled.

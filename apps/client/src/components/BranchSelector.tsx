@@ -7,6 +7,7 @@ import type { BranchSummary } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { GLOSSARY, Tooltip } from "@/components/ui/term";
+import { sayBranchGone } from "@/lib/goneBranch";
 import { toast } from "@/lib/toast";
 
 interface BranchSelectorProps {
@@ -15,6 +16,8 @@ interface BranchSelectorProps {
   onBranchChange: (branch: string) => void;
   /** Called after a branch is created or deleted so siblings (feed, rail) refetch. */
   onBranchesChanged?: () => void;
+  /** Another number lists the branches again, as after a merge that deleted one. */
+  refreshKey?: number;
 }
 
 export default function BranchSelector({
@@ -22,6 +25,7 @@ export default function BranchSelector({
   currentBranch,
   onBranchChange,
   onBranchesChanged,
+  refreshKey,
 }: BranchSelectorProps) {
   const [branches, setBranches] = useState<BranchSummary[]>([]);
   const [open, setOpen] = useState(false);
@@ -64,11 +68,23 @@ export default function BranchSelector({
     }
   }, [open, close]);
 
+  const shown = useRef({ currentBranch, onBranchChange });
+  useEffect(() => {
+    shown.current = { currentBranch, onBranchChange };
+  });
+
   const fetchBranches = useCallback(async () => {
+    const asked = shown.current.currentBranch;
     setError(null);
     try {
       const res = await api.listBranches(workflowId);
       setBranches(res.branches);
+      // Only a branch still on the page: one made or left while the list was on its way is not judged by it.
+      const { currentBranch: now, onBranchChange: open } = shown.current;
+      if (asked === now && now !== "main" && !res.branches.some((b) => b.name === now)) {
+        sayBranchGone(now);
+        open("main");
+      }
     } catch (e) {
       // Keep whatever was listed — the banner says the refresh failed; an emptied dropdown would lie.
       setError(e instanceof Error ? e.message : "Failed to load branches");
@@ -79,7 +95,7 @@ export default function BranchSelector({
     // Mount data-fetch; setStates happen inside fetchBranches after its await.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchBranches();
-  }, [fetchBranches]);
+  }, [fetchBranches, currentBranch, refreshKey]);
 
   // Reversible, so no confirm; the service is what enforces review-only merges on a protected branch.
   const handleToggleProtection = async (b: BranchSummary) => {

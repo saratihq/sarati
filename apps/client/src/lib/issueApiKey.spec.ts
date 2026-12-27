@@ -46,11 +46,11 @@ const issued = (id: string, name: string): api.IssuedApiKey => ({ id, name, key:
 const listing = (...keys: api.ApiKeySummary[]) => ({ api_keys: keys, grantable_scopes: [] });
 const refusal = (status: number, code?: string) => new api.ApiError(code ?? "refused", status, code, code ? { code } : {});
 const DROPPED = new Error("Can't reach the Sarati server. Check your connection, or try again in a moment.");
-const nameFor = (taken: ReadonlySet<string>) => (taken.has("Build agent") ? "Build agent (2)" : "Build agent");
-const MAY_HAVE_MADE = ["A key may have been made", "If “Build agent” is in Settings › Keys, revoke it there."] as const;
+const nameFor = (taken: ReadonlySet<string>) => (taken.has("Assistant") ? "Assistant (2)" : "Assistant");
+const MAY_HAVE_MADE = ["A key may have been made", "If “Assistant” is in Settings › Keys, revoke it there."] as const;
 
 const attempt = (over: Partial<KeyAttempt> = {}): KeyAttempt => ({
-  name: "Build agent",
+  name: "Assistant",
   scopes: ["workflow:read"],
   idempotencyKey: "idem-1",
   user: "user-a",
@@ -96,11 +96,11 @@ afterEach(() => {
 
 describe("issueApiKey: beginning an attempt", () => {
   it("names it apart from the keys there are, and gives it its own Idempotency-Key", async () => {
-    list.mockResolvedValue(listing(summary("k1", "Build agent"), summary("k2", "CI")));
+    list.mockResolvedValue(listing(summary("k1", "Assistant"), summary("k2", "CI")));
     const first = await beginAttempt(nameFor, ["workflow:read"]);
     const second = await beginAttempt(nameFor, ["workflow:read"]);
 
-    expect(first.name).toBe("Build agent (2)");
+    expect(first.name).toBe("Assistant (2)");
     expect(first.idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
     expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
   });
@@ -108,15 +108,15 @@ describe("issueApiKey: beginning an attempt", () => {
   it("keeps it, never a key, before it is sent, with who began it, so a page that closes first leaves it to settle", async () => {
     list.mockResolvedValue(listing(summary("k1", "CI")));
     const begun = await beginAttempt(nameFor, ["workflow:read"]);
-    expect(kept()).toEqual({ [begun.idempotencyKey]: { name: "Build agent", scopes: ["workflow:read"], user: "user-a" } });
+    expect(kept()).toEqual({ [begun.idempotencyKey]: { name: "Assistant", scopes: ["workflow:read"], user: "user-a" } });
   });
 });
 
 describe("issueApiKey: sending an attempt", () => {
   it("sends its name, scopes and Idempotency-Key, and shows the key made", async () => {
-    create.mockResolvedValue(issued("new", "Build agent"));
-    expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "issued", key: issued("new", "Build agent"), attempt: attempt() });
-    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-1");
+    create.mockResolvedValue(issued("new", "Assistant"));
+    expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "issued", key: issued("new", "Assistant"), attempt: attempt() });
+    expect(create).toHaveBeenCalledWith("Assistant", ["workflow:read"], "idem-1");
   });
 
   it.each([
@@ -125,7 +125,7 @@ describe("issueApiKey: sending an attempt", () => {
     ["Sarati unavailable behind its proxy", refusal(503)],
     ["a gateway timeout", refusal(504)],
   ])("keeps the same attempt to send again after %s", async (_, error) => {
-    create.mockRejectedValueOnce(error).mockResolvedValueOnce(issued("new", "Build agent"));
+    create.mockRejectedValueOnce(error).mockResolvedValueOnce(issued("new", "Assistant"));
     const first = await sendAttempt(attempt(), nameFor, noPause);
     expect(first).toEqual({ kind: "unanswered", attempt: attempt() });
 
@@ -137,7 +137,7 @@ describe("issueApiKey: sending an attempt", () => {
     ["signed out", refusal(401, "token_revoked"), "token_revoked"],
     ["throttled", new api.ApiError("Rate limit exceeded. Please try again later.", 429), "Rate limit exceeded. Please try again later."],
   ])("keeps the same attempt to send again when Sarati refuses it %s, before it runs, saying why", async (_, error, message) => {
-    create.mockRejectedValueOnce(error).mockResolvedValueOnce(issued("new", "Build agent"));
+    create.mockRejectedValueOnce(error).mockResolvedValueOnce(issued("new", "Assistant"));
     await keepAttempt(attempt());
     expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "unanswered", attempt: attempt(), message });
     expect(Object.keys(kept())).toEqual(["idem-1"]);
@@ -156,7 +156,7 @@ describe("issueApiKey: sending an attempt", () => {
   });
 
   it("shows the key once the send in progress finishes", async () => {
-    create.mockRejectedValueOnce(refusal(409, "idempotency_in_progress")).mockResolvedValueOnce(issued("new", "Build agent"));
+    create.mockRejectedValueOnce(refusal(409, "idempotency_in_progress")).mockResolvedValueOnce(issued("new", "Assistant"));
     expect((await sendAttempt(attempt(), nameFor, noPause)).kind).toBe("issued");
   });
 
@@ -167,15 +167,15 @@ describe("issueApiKey: sending an attempt", () => {
     "revokes the key a lost answer made by the Idempotency-Key that made %s never by its name, then makes a fresh one under a new Idempotency-Key",
     async (_, revoked) => {
       revokeMadeBy.mockResolvedValue(revoked);
-      create.mockRejectedValueOnce(refusal(409, "answer_shown_once")).mockResolvedValueOnce(issued("fresh", "Build agent (2)"));
-      list.mockResolvedValue(listing(summary("deliberate", "Build agent")));
+      create.mockRejectedValueOnce(refusal(409, "answer_shown_once")).mockResolvedValueOnce(issued("fresh", "Assistant (2)"));
+      list.mockResolvedValue(listing(summary("deliberate", "Assistant")));
 
       await keepAttempt(attempt());
       const outcome = await sendAttempt(attempt(), nameFor, noPause);
 
       expect(revokeMadeBy.mock.calls).toEqual([["idem-1"]]);
       expect(revoke).not.toHaveBeenCalled();
-      expect(outcome).toMatchObject({ kind: "issued", key: issued("fresh", "Build agent (2)"), attempt: { name: "Build agent (2)" } });
+      expect(outcome).toMatchObject({ kind: "issued", key: issued("fresh", "Assistant (2)"), attempt: { name: "Assistant (2)" } });
       expect(create.mock.calls[1][2]).not.toBe("idem-1");
       expect(Object.keys(kept())).toEqual([create.mock.calls[1][2]]);
     },
@@ -214,9 +214,9 @@ describe("issueApiKey: sending an attempt", () => {
 
 describe("issueApiKey: giving an attempt up", () => {
   it("revokes the key a send that had no answer made, by its id, never showing it", async () => {
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     expect(await abandonAttempt(attempt(), noPause)).toBe("settled");
-    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-1");
+    expect(create).toHaveBeenCalledWith("Assistant", ["workflow:read"], "idem-1");
     expect(revoke.mock.calls).toEqual([["made"]]);
   });
 
@@ -244,7 +244,7 @@ describe("issueApiKey: giving an attempt up", () => {
     ["a refusal while throttled, before it ran", () => create.mockRejectedValue(refusal(429))],
     ["a send still in progress", () => create.mockRejectedValue(refusal(409, "idempotency_in_progress"))],
     ["a key made whose revoke fails", () => {
-      create.mockResolvedValue(issued("made", "Build agent"));
+      create.mockResolvedValue(issued("made", "Assistant"));
       revoke.mockRejectedValue(refusal(500, "internal"));
     }],
     ["a key an earlier send made whose revoke fails", () => {
@@ -259,7 +259,7 @@ describe("issueApiKey: giving an attempt up", () => {
 
 describe("issueApiKey: settling an attempt no screen shows", () => {
   it("revokes the key it made, then forgets it, saying nothing", async () => {
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     await keepAttempt(attempt());
     await giveUpAttempt(attempt());
     expect(revoke).toHaveBeenCalledWith("made");
@@ -290,7 +290,7 @@ describe("issueApiKey: settling an attempt no screen shows", () => {
         clearLocalSession();
         return Promise.reject(refusal(401, "token_revoked"));
       })
-      .mockResolvedValueOnce(issued("made", "Build agent"));
+      .mockResolvedValueOnce(issued("made", "Assistant"));
     await keepAttempt(attempt());
     await giveUpAttempt(attempt());
     expect(toast.error).not.toHaveBeenCalled();
@@ -307,7 +307,7 @@ describe("issueApiKey: settling an attempt no screen shows", () => {
   });
 
   it("gives an attempt up once, however often it is asked to at the same time", async () => {
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     await Promise.all([giveUpAttempt(attempt()), giveUpAttempt(attempt())]);
     expect(create).toHaveBeenCalledTimes(1);
     expect(revoke).toHaveBeenCalledTimes(1);
@@ -315,7 +315,7 @@ describe("issueApiKey: settling an attempt no screen shows", () => {
 
   it("revokes a key that arrives once the screen is gone, by its id", async () => {
     await keepAttempt(attempt());
-    await settleUnshown(Promise.resolve({ kind: "issued", key: issued("late", "Build agent"), attempt: attempt() }));
+    await settleUnshown(Promise.resolve({ kind: "issued", key: issued("late", "Assistant"), attempt: attempt() }));
     expect(revoke.mock.calls).toEqual([["late"]]);
     expect(create).not.toHaveBeenCalled();
     expect(kept()).toEqual({});
@@ -325,7 +325,7 @@ describe("issueApiKey: settling an attempt no screen shows", () => {
     revoke.mockRejectedValueOnce(DROPPED);
     create.mockRejectedValue(refusal(409, "answer_shown_once"));
     await keepAttempt(attempt());
-    await settleUnshown(Promise.resolve({ kind: "issued", key: issued("late", "Build agent"), attempt: attempt() }));
+    await settleUnshown(Promise.resolve({ kind: "issued", key: issued("late", "Assistant"), attempt: attempt() }));
     expect(revoke.mock.calls).toEqual([["late"]]);
     expect(revokeMadeBy.mock.calls).toEqual([["idem-1"]]);
     expect(kept()).toEqual({});
@@ -336,17 +336,17 @@ describe("issueApiKey: settling an attempt no screen shows", () => {
     ["went unanswered", { kind: "unanswered", attempt: attempt() }],
     ["was still in progress", { kind: "in_progress", attempt: attempt() }],
   ] as const)("gives up an attempt whose send %s once the screen is gone", async (_, outcome) => {
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     await settleUnshown(Promise.resolve(outcome));
-    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-1");
+    expect(create).toHaveBeenCalledWith("Assistant", ["workflow:read"], "idem-1");
     expect(revoke).toHaveBeenCalledWith("made");
   });
 
   it("settles an attempt a closed or reloaded page left, revoking the key it made", async () => {
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     leftBehind();
     await settleLeftoverAttempts();
-    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-left");
+    expect(create).toHaveBeenCalledWith("Assistant", ["workflow:read"], "idem-left");
     expect(revoke).toHaveBeenCalledWith("made");
     expect(kept()).toEqual({});
   });
@@ -385,7 +385,7 @@ describe("issueApiKey: settling an attempt no screen shows", () => {
 
 describe("issueApiKey: an attempt is sent only by its user's session", () => {
   it("leaves another user's leftover alone, never sending its Idempotency-Key, and settles it once its user signs in", async () => {
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     leftBehind({ idempotencyKey: "idem-a" });
 
     signedIn("user-b");
@@ -396,7 +396,7 @@ describe("issueApiKey: an attempt is sent only by its user's session", () => {
 
     signedIn("user-a");
     await settleLeftoverAttempts();
-    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-a");
+    expect(create).toHaveBeenCalledWith("Assistant", ["workflow:read"], "idem-a");
     expect(revoke).toHaveBeenCalledWith("made");
     expect(kept()).toEqual({});
   });
@@ -420,7 +420,7 @@ describe("issueApiKey: an attempt is sent only by its user's session", () => {
       kind: "refused",
       code: SIGN_IN_CHANGED,
       message:
-        "You’re signed in as someone else now, so nothing was sent — reload the page. If “Build agent” was made, it’s revoked when its account next signs in here, or revoke it in that account’s Settings › Keys.",
+        "You’re signed in as someone else now, so nothing was sent — reload the page. If “Assistant” was made, it’s revoked when its account next signs in here, or revoke it in that account’s Settings › Keys.",
     });
     nothingSent();
     expect(Object.keys(kept())).toEqual(["idem-1"]);
@@ -433,7 +433,7 @@ describe("issueApiKey: an attempt is sent only by its user's session", () => {
       kind: "refused",
       code: SIGN_IN_CHANGED,
       message:
-        "You’re signed out now, so nothing was sent — sign in again. If “Build agent” was made, it’s revoked when you next sign in here, or revoke it in Settings › Keys.",
+        "You’re signed out now, so nothing was sent — sign in again. If “Assistant” was made, it’s revoked when you next sign in here, or revoke it in Settings › Keys.",
     });
     nothingSent();
     expect(isHeld(attempt())).toBe(false);
@@ -466,7 +466,7 @@ describe("issueApiKey: waiting for this tab's own settling", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(order).toEqual([]);
 
-    answer.resolve({ kind: "issued", key: issued("late", "Build agent"), attempt: attempt() });
+    answer.resolve({ kind: "issued", key: issued("late", "Assistant"), attempt: attempt() });
     await waiting;
     expect(order).toEqual(["revoked late", "settled"]);
   });
@@ -483,7 +483,7 @@ describe("issueApiKey: waiting for this tab's own settling", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(order).toEqual([]);
 
-    made.resolve(issued("made", "Build agent"));
+    made.resolve(issued("made", "Assistant"));
     await waiting;
     expect(order).toEqual(["revoked made", "settled"]);
   });
@@ -500,7 +500,7 @@ describe("issueApiKey: settling before a sign-out", () => {
   it("lets a send under way end first, then revokes what this tab holds and a closed page left, keeping one it can't settle for its user's next sign-in, without a toast", async () => {
     const answer = Promise.withResolvers<KeyOutcome | null>();
     create.mockImplementation(async (_, __, key) => {
-      if (key === "idem-1") return issued("held", "Build agent");
+      if (key === "idem-1") return issued("held", "Assistant");
       throw DROPPED;
     });
     await keepAttempt(attempt());
@@ -530,7 +530,7 @@ describe("issueApiKey: settling before a sign-out", () => {
     expect(Object.keys(kept())).toEqual(["idem-1"]);
 
     signedIn();
-    create.mockResolvedValue(issued("made", "Build agent"));
+    create.mockResolvedValue(issued("made", "Assistant"));
     await settleBeforeSignOut();
     expect(revoke.mock.calls).toEqual([["made"]]);
     expect(kept()).toEqual({});

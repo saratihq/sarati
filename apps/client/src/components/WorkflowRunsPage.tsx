@@ -338,7 +338,7 @@ function RunDetailPanel({
 // Only a person's own run names them: a trigger's belongs to whoever set it up, who may have been asleep.
 const STARTED_BY_A_PERSON: ReadonlySet<string | null> = new Set(["manual", "api", "mcp", "review_test"]);
 
-/** "Ada", "Ada’s key Nightly" or "your agent Cursor"; null for a run you started yourself. */
+/** "Ada", "Ada’s key Nightly" or "your assistant Grok Build"; null for a run you started yourself. */
 function whoStarted(run: ListedRun, userId: string | null): string | null {
   const by = run.started_by;
   // Whoever ran it again, whatever started the run before it.
@@ -347,7 +347,7 @@ function whoStarted(run: ListedRun, userId: string | null): string | null {
   const yours = run.triggered_by.id === userId;
   const person = run.triggered_by.name || run.triggered_by.email || "a teammate";
   if (!by || by.kind === "person") return yours ? null : person;
-  const what = by.kind === "agent" ? "agent" : "key";
+  const what = by.kind === "agent" ? "assistant" : "key";
   return [yours ? "your" : `${person}’s`, what, by.name].filter(Boolean).join(" ");
 }
 
