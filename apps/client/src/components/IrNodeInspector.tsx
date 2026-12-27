@@ -35,6 +35,7 @@ import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
 import { givenByDefault, variablesNamedIn, VARS_ROOT } from "@/lib/variableRefs";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
+import { withoutAddresses, withoutLinks } from "@/lib/withoutAddresses";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
 import { DOCS_URL } from "./HeaderLinks";
@@ -2039,7 +2040,7 @@ function TriggerTypeConfig({
                           ? e.type.split(".")[0]
                           : undefined
                     }
-                    desc={e.description}
+                    desc={e.description && withoutAddresses(e.description)}
                     active={e.type === type}
                     onClick={() => pick(e)}
                   />
@@ -2962,7 +2963,7 @@ function AppTriggerConfig({
     <div className="space-y-2">
       {entry.description && (
         <p className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          {entry.description}
+          {withoutAddresses(entry.description)}
         </p>
       )}
       {needsConnection &&
@@ -3011,7 +3012,7 @@ function AppTriggerConfig({
               className="text-[11px] p-2 rounded-lg leading-relaxed whitespace-pre-line"
               style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             >
-              {spec.description.replace(/\*\*/g, "").trim()}
+              {withoutLinks(spec.description).replace(/\*\*/g, "").trim()}
             </p>
           ) : null;
         }
@@ -3094,7 +3095,7 @@ function AppTriggerConfig({
             )}
             {saysMore(spec, key) && (
               <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {spec?.description}
+                {withoutLinks(spec?.description ?? "")}
               </FieldNote>
             )}
           </StepField>
@@ -4996,7 +4997,7 @@ export default function IrNodeInspector({
           className="text-[11px] m-0 p-2 rounded-lg leading-relaxed whitespace-pre-line"
           style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
         >
-          {spec.description.replace(/\*\*/g, "").trim()}
+          {withoutLinks(spec.description).replace(/\*\*/g, "").trim()}
         </p>
       );
     }
@@ -5027,7 +5028,7 @@ export default function IrNodeInspector({
         )}
         {saysMore(spec, key) && (
           <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {spec?.description}
+            {withoutLinks(spec?.description ?? "")}
           </FieldNote>
         )}
       </StepField>
@@ -5119,7 +5120,7 @@ export default function IrNodeInspector({
             className="text-[11px] p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
           >
-            {schema.description}
+            {withoutAddresses(schema.description)}
           </p>
         )}
         {nodeIsTrigger(node) && (

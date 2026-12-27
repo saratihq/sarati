@@ -470,7 +470,8 @@ There is nothing to do.
 - Leaving a new workflow you haven't saved says where its [draft](/build/canvas/#edits-you-have-not-saved) is, and the
   question about a draft names it and says that **Start fresh** deletes it.
 - Beside the save button, *Fill in to save* leads the fields that are still empty.
-- Searching for a step no longer finds words inside web addresses.
+- Searching for a step no longer finds words inside web addresses, and what an app says of a step and its fields shows
+  as plain words, without the code of links.
 
 ### v0.2.43
 
