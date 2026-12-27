@@ -283,6 +283,8 @@ function withSettings(node: IRNode): IRNode {
 interface Lowering {
   step(node: IRNode, guards: Guard[]): DagNode;
   tool(node: IRNode): DagAgentTool;
+  /** Compiles a scope that stands inside another, if there is room. */
+  inside(scope: () => DagPlan): DagPlan;
   room: PlanRoom | null;
   errorOutputs: ErrorOutputs;
 }
@@ -311,6 +313,7 @@ function lowerOnce(
       tools.set(node, known);
       return { ...known };
     },
+    inside: (scope) => (room ? room.inside(scope) : scope()),
     room,
     errorOutputs,
   };
@@ -329,17 +332,16 @@ function addTarget(targets: Map<string, string[]>, edge: IREdge): void {
   else targets.set(edge.source_node_id, [edge.target_node_id]);
 }
 
-/** Breadth-first reachable set from `starts` over an adjacency map (starts included). */
-export function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
+/** Breadth-first reachable set from `starts` over an adjacency map (starts included), going no further from one that is `closed`. */
+export function reachable(
+  starts: string[],
+  succ: Map<string, string[]>,
+  closed?: (id: string) => boolean,
+): Set<string> {
   const seen = new Set<string>(starts);
-  const queue = [...seen];
-  while (queue.length > 0) {
-    for (const next of succ.get(queue.shift()!) ?? []) {
-      if (!seen.has(next)) {
-        seen.add(next);
-        queue.push(next);
-      }
-    }
+  for (const id of seen) {
+    if (closed?.(id)) continue;
+    for (const next of succ.get(id) ?? []) seen.add(next);
   }
   return seen;
 }
@@ -403,7 +405,8 @@ function leavingBody(
   const round = [...back.slice(at + 1), ...back.slice(1, at + 1)];
   const before = reachable(
     entries.filter((id) => id !== loop),
-    withoutThose(fullSucc, (id) => id === loop),
+    fullSucc,
+    (id) => id === loop,
   );
   const out = round.findIndex((id, i) => i > 0 && (id === loop || before.has(id)));
   return round.slice(out - 1, out + 1);
@@ -446,67 +449,90 @@ interface Lane {
   wires: number;
 }
 
-const withoutThose = (succ: Map<string, string[]>, gone: (id: string) => boolean): Map<string, string[]> =>
-  new Map([...succ].filter(([id]) => !gone(id)));
+/** Some loops of a scope, a bit each, so that all of them are followed through it at once and not one after the other. */
+type Loops = bigint;
 
-/** The error wires that lead from the body of a loop back to it, where a run comes to the loop without them: the next item comes anyway. `begun` are the steps a scope can start with. */
-function idleWiresBack(
-  scopeErr: IREdge[],
-  mainOnly: IREdge[],
-  begun: readonly string[],
-  bodyStartsByLoop: Map<string, string[]>,
-  fullSucc: Map<string, string[]>,
-): Set<IREdge> {
-  const idle = new Set<IREdge>();
-  const mainSucc = successorsOf(mainOnly);
-  for (const [loopId, first] of bodyStartsByLoop) {
-    const toLoop = scopeErr.filter((e) => e.target_node_id === loopId);
-    if (toLoop.length === 0) continue;
-    const past = reachable([loopId], mainSucc);
-    const inside = reachable(
-      first,
-      withoutThose(fullSucc, (id) => past.has(id)),
-    );
-    const isInside = (id: string): boolean => inside.has(id) && !past.has(id);
-    const before = reachable(
-      begun.filter((id) => !isInside(id)),
-      withoutThose(fullSucc, isInside),
-    );
-    if (before.has(loopId)) toLoop.filter((e) => isInside(e.source_node_id)).forEach((e) => idle.add(e));
+/** The steps `succ` leads to from `starts`, each before those it leads to unless they form a cycle. */
+function inOrder(starts: Iterable<string>, succ: Map<string, string[]>): string[] {
+  const seen = new Set<string>();
+  const done: string[] = [];
+  for (const start of starts) {
+    if (seen.has(start)) continue;
+    seen.add(start);
+    const way = [{ id: start, tried: 0 }];
+    for (let at = way.at(-1); at; at = way.at(-1)) {
+      const next = succ.get(at.id)?.[at.tried++];
+      if (next === undefined) {
+        done.push(at.id);
+        way.pop();
+      } else if (!seen.has(next)) {
+        seen.add(next);
+        way.push({ id: next, tried: 0 });
+      }
+    }
   }
-  return idle;
+  return done.reverse();
 }
 
-/** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none. */
+/** For each step the loops of `from` that lead to it, each going no further at a step that stops it. */
+function loopsAt(
+  from: Map<string, Loops>,
+  succ: Map<string, string[]>,
+  stoppedAt: (id: string) => Loops,
+): (id: string) => Loops {
+  const at = new Map<string, Loops>();
+  const order = inOrder(from.keys(), succ);
+  const open = new Map(from);
+  while (open.size > 0) {
+    for (const id of order) {
+      const known = at.get(id) ?? 0n;
+      const more = (open.get(id) ?? 0n) & ~(known | stoppedAt(id));
+      open.delete(id);
+      if (more === 0n) continue;
+      at.set(id, known | more);
+      for (const next of succ.get(id) ?? []) open.set(next, (open.get(next) ?? 0n) | more);
+    }
+  }
+  return (id) => at.get(id) ?? 0n;
+}
+
+/** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none, nor is one from there back to the loop where a run comes to it without them: the next item comes anyway. */
 function withinTheirLoops(
   scopeErr: IREdge[],
   nodes: IRNode[],
   scopeMain: IREdge[],
+  mainOnly: IREdge[],
   scopeTool: IREdge[],
   bodyStartsByLoop: Map<string, string[]>,
   entries: readonly string[],
 ): IREdge[] {
-  const mainOnly = scopeMain.filter((e) => !isLoopBodyEdge(e, new Set(bodyStartsByLoop.keys())));
+  if (scopeErr.length === 0 || bodyStartsByLoop.size === 0) return scopeErr;
   const starts = new Set([...bodyStartsByLoop.values()].flat());
   const succWith = (errors: IREdge[]) => successorsOf([...scopeMain, ...errors, ...scopeTool]);
   const rootsWith = (errors: IREdge[]): string[] => {
     const led = new Set([...mainOnly, ...errors].map((e) => e.target_node_id));
     return nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
   };
-  const begun = [...entries, ...rootsWith(scopeErr)];
-  const idle = idleWiresBack(scopeErr, mainOnly, begun, bodyStartsByLoop, succWith(scopeErr));
-  const followed = scopeErr.filter((e) => !idle.has(e));
-  const succ = succWith(followed);
+  const loops = new Map([...bodyStartsByLoop.keys()].map((id, i) => [id, 1n << BigInt(i)]));
+  const all = (1n << BigInt(loops.size)) - 1n;
+  const intoBodies = new Map<string, Loops>();
+  for (const [loopId, first] of bodyStartsByLoop) {
+    for (const id of first) intoBodies.set(id, (intoBodies.get(id) ?? 0n) | loops.get(loopId)!);
+  }
   const mainSucc = successorsOf(mainOnly);
+  const past = loopsAt(loops, mainSucc, () => 0n);
+
+  const fullSucc = succWith(scopeErr);
+  const inside = loopsAt(intoBodies, fullSucc, past);
+  const begun = [...entries, ...rootsWith(scopeErr)];
+  const before = loopsAt(new Map(begun.map((id) => [id, all])), fullSucc, inside);
+  const isIdle = ({ source_node_id: from, target_node_id: to }: IREdge): boolean =>
+    ((loops.get(to) ?? 0n) & before(to) & inside(from)) !== 0n;
+  const followed = scopeErr.filter((e) => !isIdle(e));
+
   const outside = reachable(rootsWith(followed), mainSucc);
-  const bodies = [...bodyStartsByLoop].map(([loopId, first]) => {
-    const past = reachable([loopId], mainSucc);
-    const beyond = (id: string): boolean => past.has(id) || outside.has(id);
-    return new Set([...reachable(first, withoutThose(succ, beyond))].filter((id) => !beyond(id)));
-  });
-  const within = new Set(
-    followed.filter((e) => bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id))),
-  );
+  const around = loopsAt(intoBodies, succWith(followed), (id) => (outside.has(id) ? all : past(id)));
+  const within = new Set(followed.filter((e) => around(e.source_node_id) === around(e.target_node_id)));
   // Where none is left that leads to a step, all stay: such a drawing is refused, and its step never starts by itself.
   const ledStill = [...mainOnly, ...within, ...scopeTool].map((e) => e.target_node_id);
   const still = new Set([...entries, ...starts, ...ledStill]);
@@ -586,10 +612,11 @@ function buildScopedDag(
   const fullSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
   const asPaths = lowering.errorOutputs === 'paths';
   // Gathered through a step of the flow around it, a sub-graph takes that step's own handler along.
-  const gatheredBy = (isAround: (id: string) => boolean): Map<string, string[]> =>
-    lowering.errorOutputs === 'ownLanes' ? withoutThose(fullSucc, isAround) : fullSucc;
+  const gathered = (starts: string[], isAround: (id: string) => boolean): string[] => [
+    ...reachable(starts, fullSucc, lowering.errorOutputs === 'ownLanes' ? isAround : undefined),
+  ];
   const paths = asPaths
-    ? withinTheirLoops(scopeErr, nodes, scopeMain, scopeTool, bodyStartsByLoop, entries)
+    ? withinTheirLoops(scopeErr, nodes, scopeMain, mainOnly, scopeTool, bodyStartsByLoop, entries)
     : [];
   const structuralMain = [...mainOnly, ...paths];
   const structuralSucc = successorsOf(structuralMain);
@@ -619,7 +646,7 @@ function buildScopedDag(
       }
     }
     const isAround = (bid: string): boolean => mainReachable.has(bid) || bid === loopId;
-    const bodyIds = new Set([...reachable(starts, gatheredBy(isAround))].filter((bid) => !isAround(bid)));
+    const bodyIds = new Set(gathered(starts, isAround).filter((bid) => !isAround(bid)));
     reachable(starts, fullSucc).forEach((bid) => behindBodies.add(bid));
     for (const bid of bodyIds) {
       if (allBodyLaneIds.has(bid)) {
@@ -737,16 +764,18 @@ function buildScopedDag(
       throw new Error(`Loop node "${byId.get(loopId)?.name ?? loopId}" did not lower to a loop step`);
     }
     const bodyNodes = nodes.filter((n) => bodyIds.has(n.id));
-    loopNode.body = buildScopedDag(
-      `${id}#${loopId}:body`,
-      bodyNodes,
-      scopeMain,
-      scopeErr,
-      scopeTool,
-      byId,
-      irIndex,
-      lowering,
-      bodyStartsByLoop.get(loopId)!,
+    loopNode.body = lowering.inside(() =>
+      buildScopedDag(
+        `${id}#${loopId}:body`,
+        bodyNodes,
+        scopeMain,
+        scopeErr,
+        scopeTool,
+        byId,
+        irIndex,
+        lowering,
+        bodyStartsByLoop.get(loopId)!,
+      ),
     );
   }
 
@@ -785,12 +814,12 @@ function buildScopedDag(
   const errorSources = asPaths ? [] : canFail;
   // Sources wired to the same first steps share one lane: what is in it is gathered once.
   const lanes = new Map<string, Lane>();
-  const laneSucc = gatheredBy((lid) => mainReachable.has(lid) || allBodyLaneIds.has(lid));
+  const isAroundLanes = (lid: string): boolean => mainReachable.has(lid) || allBodyLaneIds.has(lid);
   const laneOf = (starts: string[]): Lane => {
     const key = JSON.stringify(starts);
     const known = lanes.get(key);
     if (known) return known;
-    const ids = new Set([...reachable(starts, laneSucc)].filter((lid) => errorLaneIds.has(lid)));
+    const ids = new Set(gathered(starts, isAroundLanes).filter((lid) => errorLaneIds.has(lid)));
     const within = (e: IREdge): boolean => ids.has(e.source_node_id) && ids.has(e.target_node_id);
     const main = scopeMain.filter(within);
     const lane = {
@@ -813,16 +842,18 @@ function buildScopedDag(
     return { source, lane };
   });
   for (const { source, lane } of laneBySource) {
-    source.onErrorBranch = buildScopedDag(
-      `${id}#${source.id}:error`,
-      lane.nodes,
-      lane.main,
-      lane.error,
-      lane.tool,
-      byId,
-      irIndex,
-      lowering,
-      lane.starts,
+    source.onErrorBranch = lowering.inside(() =>
+      buildScopedDag(
+        `${id}#${source.id}:error`,
+        lane.nodes,
+        lane.main,
+        lane.error,
+        lane.tool,
+        byId,
+        irIndex,
+        lowering,
+        lane.starts,
+      ),
     );
   }
 

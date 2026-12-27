@@ -424,6 +424,150 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
     }
   });
 
+  describe('loops inside one another', () => {
+    const loops = (
+      count: number,
+      inside: (last: string) => { nodes: IRNode[]; edges: IREdge[] },
+    ): WorkflowIR => {
+      const ids = Array.from({ length: count }, (_, i) => `l${i}`);
+      const { nodes, edges } = inside(ids.at(-1)!);
+      return ir(
+        [...ids.map((id) => loopNode(id)), ...nodes],
+        [...ids.slice(1).map((id, i) => edge(ids[i]!, id)), ...edges],
+      );
+    };
+    const drawings: Record<string, (count: number) => WorkflowIR> = {
+      'with a step': (count) => loops(count, (last) => ({ nodes: [act('in')], edges: [edge(last, 'in')] })),
+      'with a step and what handles its failure': (count) =>
+        loops(count, (last) => ({
+          nodes: [act('in'), act('handler')],
+          edges: [edge(last, 'in'), errEdge('in', 'handler')],
+        })),
+      'each behind the error output of a step in the one around it': (count) => {
+        const drawn = loops(count, () => ({ nodes: [], edges: [] }));
+        const inEach = drawn.nodes.map(({ id }) => act(`in_${id}`));
+        return {
+          ...drawn,
+          nodes: [...drawn.nodes, ...inEach],
+          edges: [
+            ...drawn.nodes.map(({ id }) => edge(id, `in_${id}`)),
+            ...drawn.edges.map((e) => errEdge(`in_${e.source_node_id}`, e.target_node_id)),
+          ],
+        };
+      },
+    };
+    const tooDeep = { message: 'This data is nested too deeply: more than 200 levels.', status: 400 };
+    const refusalIn = (compile: () => DagPlan): unknown => {
+      try {
+        return planRefusal(compile());
+      } catch (err) {
+        return err;
+      }
+    };
+
+    it.each(Object.keys(drawings))('are compiled to exactly the depth a run can store: %s', (what) => {
+      for (const count of [1, 64, 65, 66, 67]) {
+        const drawn = drawings[what]!(count);
+        const whole = compileWorkflowIrDag(drawn, undefined, null);
+        const refusal = refusalIn(() => compileWorkflowIrDag(drawn));
+        expect([count, refusal]).toEqual([count, planRefusal(whole)]);
+        if (count <= 65) expect(compileWorkflowIrDag(drawn)).toEqual(whole);
+        else expect(refusal).toMatchObject({ ...tooDeep, details: { code: 'data_too_deep' } });
+      }
+    });
+
+    it('are refused past that before the steps inside them are looked at', () => {
+      const broken = { ...act('in'), node_type: 'orchestr:wait_for_duration', parameters: {} };
+      const drawn = loops(100, (last) => ({ nodes: [broken], edges: [edge(last, 'in')] }));
+      expect(refusalIn(() => compileWorkflowIrDag(drawn))).toMatchObject(tooDeep);
+      expect(refusalIn(() => compileWorkflowIrDag(drawn, undefined, null))).toMatchObject({
+        message: expect.stringContaining('needs an "amount"'),
+      });
+    });
+
+    it('may be any number beside one another', () => {
+      const ids = Array.from({ length: 100 }, (_, i) => `l${i}`);
+      const drawn = ir(
+        ids.flatMap((id) => [loopNode(id), act(`in_${id}`)]),
+        ids.map((id) => edge(id, `in_${id}`)),
+      );
+      expect(refusalIn(() => compileWorkflowIrDag(drawn))).toBeNull();
+    });
+
+    it('may be deeper in a workflow others call, which is stored nowhere whole', () => {
+      expect(compileForCall(drawings['with a step']!(100), undefined).nodes).toHaveLength(1);
+    });
+
+    it("follows a failure in the flow around them, and none that leaves a loop's body, whichever loop it is", () => {
+      const plan = compileWorkflowIrDag(
+        ir(
+          [loopNode('l0'), loopNode('l1'), ...['a', 'in', 'b', 'after'].map((id) => act(id))],
+          [
+            edge('l0', 'a'),
+            edge('l1', 'in'),
+            edge('b', 'after'),
+            errEdge('b', 'after'),
+            errEdge('in', 'after'),
+          ],
+        ),
+      );
+      expect(plan.nodes.find(({ id }) => id === 'after')!.guards.map(({ source }) => source)).toEqual([
+        'b',
+        'b#error',
+      ]);
+      expect(forEachById(plan, 'l1').body.nodes.map(({ id }) => id)).toEqual(['in']);
+    });
+
+    it('finds a wire back to a loop idle in whichever order the wires were drawn', () => {
+      const wires = [
+        edge('l0', 'l1'),
+        edge('l1', 'l2'),
+        edge('l2', 'l3'),
+        edge('l3', 'in'),
+        errEdge('in', 'l1'),
+      ];
+      const nodes = [...['l0', 'l1', 'l2', 'l3'].map((id) => loopNode(id)), act('in')];
+      const plan = compileWorkflowIrDag(ir(nodes, wires));
+      expect(forEachById(forEachById(plan, 'l0').body, 'l1').body.nodes.map(({ id }) => id)).toEqual(['l2']);
+      for (const order of [
+        [3, 0, 2, 4, 1],
+        [4, 3, 2, 1, 0],
+      ])
+        expect(
+          compileWorkflowIrDag(
+            ir(
+              nodes,
+              order.map((i) => wires[i]!),
+            ),
+          ),
+        ).toEqual(plan);
+    });
+
+    it('judges a wire back to a loop alike where a loop inside it is begun from outside too', () => {
+      const plan = compileWorkflowIrDag(
+        ir(
+          [
+            { ...act('t'), node_type: 'orchestr:trigger' },
+            act('start'),
+            ...['l0', 'l1', 'l2'].map((id) => loopNode(id)),
+            act('in'),
+          ],
+          [
+            errEdge('start', 'l0'),
+            edge('l0', 'l1'),
+            edge('l1', 'l2'),
+            edge('l2', 'in'),
+            edge('t', 'l2'),
+            errEdge('in', 'l0'),
+          ],
+        ),
+      );
+      expect(plan.nodes.map(({ id }) => id)).toEqual(['start', 'l0']);
+      const inner = forEachById(forEachById(forEachById(plan, 'l0').body, 'l1').body, 'l2');
+      expect(inner.body.nodes.map(({ id }) => id)).toEqual(['in']);
+    });
+  });
+
   it('nests a loop inside a loop body (recursive peeling)', () => {
     // outer --body--> inner ; inner --body--> leaf
     const plan = compileWorkflowIrDag(
