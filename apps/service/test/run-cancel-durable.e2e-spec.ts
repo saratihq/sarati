@@ -123,10 +123,9 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
   }
   const stepsOf = (detail: Record<string, unknown>) =>
     new Map(
-      (detail.steps as Array<{ node_id: string; status: string; error: string | null }>).map((s) => [
-        s.node_id,
-        s,
-      ]),
+      (
+        detail.steps as Array<{ node_id: string; status: string; error: string | null; cancelled: boolean }>
+      ).map((s) => [s.node_id, s]),
     );
   async function untilStepCompleted(runId: string, nodeId: string): Promise<void> {
     for (let i = 0; i < 200; i++) {
@@ -208,6 +207,7 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
     expect(answer.status).toBe(409);
     expect(answer.body.detail).toBe('Run cancel-me was cancelled');
     expect(answer.body.code).toBe('run_cancelled');
+    expect(answer.body.failed_node_id).toBeNull();
 
     const detail = await until('cancel-me', 'cancelled');
     expect(detail.error ?? null).toBeNull();
@@ -219,6 +219,49 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
       (r) => r.run_id === 'cancel-me',
     );
     expect(row).toMatchObject({ status: 'cancelled', error: null });
+  }, 60_000);
+
+  it('a wait a cancel ended reads Cancelled before it finished at once, while a step beside it is still at work', async () => {
+    const answer = start('beside-a-slow-one', [
+      {
+        kind: 'parallel',
+        id: 'fork',
+        branches: [
+          [post('slow', '/gate-beside')],
+          [{ kind: 'waitForEvent', id: 'approval', topic: 'approval', timeoutMs: 120_000 }],
+        ],
+      },
+    ]);
+    await untilHit('/gate-beside');
+    await until('beside-a-slow-one', 'waiting');
+    await cancel('beside-a-slow-one').expect(200);
+
+    const noticed = async (): Promise<boolean> =>
+      (
+        await db.query(
+          `SELECT 1 FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id
+            WHERE r.run_id = 'beside-a-slow-one' AND s.node_id = 'approval' AND s.status <> 'running'`,
+        )
+      ).rowCount === 1;
+    for (let i = 0; i < 400 && !(await noticed()); i++) await pause(25);
+    let steps = stepsOf(await until('beside-a-slow-one', 'cancelled'));
+    const read = (id: string) => {
+      const { status, error, cancelled } = steps.get(id)!;
+      return { status, error, cancelled };
+    };
+    const ended = { status: 'error', error: 'Cancelled before it finished', cancelled: true };
+    expect({ approval: read('approval'), slow: read('slow') }).toEqual({
+      approval: ended,
+      slow: { status: 'running', error: null, cancelled: false },
+    });
+
+    openGate();
+    expect((await answer).status).toBe(409);
+    steps = stepsOf(await until('beside-a-slow-one', 'cancelled'));
+    expect({ approval: read('approval'), slow: read('slow') }).toEqual({
+      approval: ended,
+      slow: { status: 'completed', error: null, cancelled: false },
+    });
   }, 60_000);
 
   it('a cancel after an error lane finished beside a parked wait unwinds the run as a cancel, so the wait reads Cancelled before it finished', async () => {
@@ -576,12 +619,20 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
       `SELECT r.status FROM runtime_runs r JOIN runtime_runs p ON p.id = r.parent_run_id WHERE p.run_id = $1`,
       ['caller-cancelled'],
     );
+    const call = stepsOf(await until('caller-cancelled', 'cancelled')).get('call');
     expect({
       answer: [res.status, res.body.code],
       called: called.rows.map((r) => r.status),
+      call: [call?.error, call?.cancelled],
       next: hitsOn('/called-next'),
       after: hitsOn('/caller-after'),
-    }).toEqual({ answer: [409, 'run_cancelled'], called: ['cancelled'], next: 0, after: 0 });
+    }).toEqual({
+      answer: [409, 'run_cancelled'],
+      called: ['cancelled'],
+      call: ['Cancelled before it finished', true],
+      next: 0,
+      after: 0,
+    });
   }, 60_000);
 
   it('a cancel that lands as a durable run starts the workflow it calls still reaches that workflow, so none of its steps runs', async () => {

@@ -210,6 +210,8 @@ export interface RunRecorder {
     pinned?: boolean,
   ): Promise<void>;
   stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
+  /** The run's end interrupted the step, which reads whether a cancel or a limit did. */
+  stepInterrupted(scopedRunId: string, stepKey: string): Promise<void>;
   /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
   stepContinued(scopedRunId: string, stepKey: string, handedOn: HandedOn): Promise<void>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
@@ -239,7 +241,7 @@ export interface RunRecorder {
   stepResumed(scopedRunId: string, stepKey: string, answered?: boolean): Promise<void>;
   runFinished(scopedRunId: string, outputs: unknown, error: string | null): Promise<void>;
   /** A cancel unwinds the run as a failure `runFinished` has just recorded; restore what actually ended it. */
-  runUnwoundByCancel(scopedRunId: string, unwindError: string): Promise<void>;
+  runUnwoundByCancel(scopedRunId: string): Promise<void>;
   /** Whether the run's row says a cancel or a limit ended it, so none of its steps is tried again. */
   isStopped(scopedRunId: string): Promise<boolean>;
   /** The run row's status; null when there is none or it cannot be read, which never stops a run. */
@@ -587,6 +589,24 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return null;
   }
 
+  async stepInterrupted(scopedRunId: string, stepKey: string): Promise<void> {
+    const error = (await this.endedByLimit(scopedRunId)) ? STOPPED_STEP_ERROR : CANCELLED_STEP_ERROR;
+    await this.stepFinished(scopedRunId, stepKey, null, error);
+  }
+
+  // Under the run's lock: DBOS hears of an end before the row that says which it was is committed.
+  private async endedByLimit(scopedRunId: string): Promise<boolean> {
+    try {
+      const rows = await withRunLock(this.dataSource.manager, scopedRunId, (em) =>
+        rawQuery(em, `SELECT 1 FROM runtime_runs WHERE id = $1 AND ${LIMIT_ENDED}`, [scopedRunId]),
+      );
+      return rows.length > 0;
+    } catch (err) {
+      this.logger.warn(`run history stepInterrupted failed for ${scopedRunId}: ${errorMessage(err)}`);
+      return false;
+    }
+  }
+
   async stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void> {
     await this.write('stepWarnings', scopedRunId, [
       `UPDATE runtime_run_steps SET warnings = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
@@ -666,7 +686,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     await this.clearWaits('runFinished', scopedRunId);
   }
 
-  async runUnwoundByCancel(scopedRunId: string, unwindError: string): Promise<void> {
+  async runUnwoundByCancel(scopedRunId: string): Promise<void> {
     await this.endCutOffSteps('runUnwoundByCancel', scopedRunId);
     await this.write('runUnwoundByCancel', scopedRunId, [
       `UPDATE runtime_runs
@@ -675,13 +695,6 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       [scopedRunId],
     ]);
     await this.clearWaits('runUnwoundByCancel', scopedRunId);
-    // Only the step that carried this very error: the one the cancel, or a stop for a limit, interrupted.
-    await this.write('runUnwoundByCancel', scopedRunId, [
-      `UPDATE runtime_run_steps
-          SET error = CASE WHEN EXISTS (SELECT 1 FROM runtime_runs WHERE id = $1 AND ${LIMIT_ENDED}) THEN $4 ELSE $3 END
-        WHERE run_id = $1 AND error = $2`,
-      [scopedRunId, whole(unwindError), CANCELLED_STEP_ERROR, STOPPED_STEP_ERROR],
-    ]);
   }
 
   /** Whether the run's row reads cancelled — the one answer to whether a cancel has landed, on either rail. */
