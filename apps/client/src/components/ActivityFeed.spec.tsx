@@ -272,7 +272,7 @@ describe("the variables a review's branch starts to use", () => {
 
   it("aren't asked for when it starts to use none, or by a service that doesn't say", async () => {
     open([]);
-    expect(await screen.findByText("parameters.channel")).toBeInTheDocument();
+    expect(await screen.findByText("Channel")).toBeInTheDocument();
     expect(screen.queryByText("Variables this branch starts to use")).not.toBeInTheDocument();
     expect(variables.listVariables).not.toHaveBeenCalled();
   });
@@ -280,7 +280,7 @@ describe("the variables a review's branch starts to use", () => {
   it("aren't shown on a closed one", async () => {
     vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, status: "closed" }] });
     open(added, { status: "closed" });
-    expect(await screen.findByText("parameters.channel")).toBeInTheDocument();
+    expect(await screen.findByText("Channel")).toBeInTheDocument();
     expect(variables.listVariables).not.toHaveBeenCalled();
   });
 });
