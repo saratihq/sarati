@@ -16,9 +16,9 @@ import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { roundsThatFailed } from "@/lib/runRounds";
 import { runStartOf, type RunStart } from "@/lib/runStart";
 import { findTriggerNode } from "@/lib/triggerKind";
-import { useMissingRequired, type MissingField } from "@/lib/workflow-validation";
-import { firstRunOf, hasRunForReal, type FirstRun } from "@/lib/firstRun";
-import { useTemplate } from "@/store/useTemplate";
+import { useMissingRequired } from "@/lib/workflow-validation";
+import { firstRunOf, hasRunForReal, notAskedFor } from "@/lib/firstRun";
+import { noteRunPressed, useRunComesFirst, useTemplate } from "@/store/useTemplate";
 import FirstRunWindow from "@/components/FirstRunWindow";
 
 const RUN_POLL_MS = 3000;
@@ -160,6 +160,7 @@ export default function EditorRunButton({
   const incomplete = missing.length > 0;
   // Its window asks for what the template leaves blank. While the template isn't known, pressing Run looks it up.
   const runBlocked = busy || (template !== undefined && notAskedFor(missing, plan).length > 0);
+  const leads = useRunComesFirst() && !runBlocked;
   const start = runStartOf(workflowJson, given, plan?.start);
   const firstRun = asking === sampleScope ? plan : null;
 
@@ -173,6 +174,7 @@ export default function EditorRunButton({
 
   const press = async (dry: boolean) => {
     if (dry ? busy || incomplete : runBlocked) return;
+    if (!dry) noteRunPressed(sampleScope);
     setAsking(null);
     // Pressed again, Run closes its window.
     if (firstRun && !dry) return;
@@ -263,7 +265,7 @@ export default function EditorRunButton({
       </Button>
       <Button
         ref={runButton}
-        variant="secondary"
+        variant={leads ? "ai" : "secondary"}
         size="sm"
         className={firstRun ? "bg-[var(--orchestr-accent-tint-strong)]" : undefined}
         aria-expanded={firstRun ? true : undefined}
@@ -399,11 +401,6 @@ export default function EditorRunButton({
       )}
     </div>
   );
-}
-
-/** The empty fields a run waits for that the window of `plan` doesn't ask for. */
-function notAskedFor(missing: MissingField[], plan: FirstRun | null): MissingField[] {
-  return missing.filter(({ nodeId, field, listed }) => !listed || !plan?.blanks.some((blank) => blank.node_id === nodeId && blank.field === field));
 }
 
 /** What hangs from the run buttons, beside the panel at the canvas's edge where there is one. */

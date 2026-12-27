@@ -27,6 +27,7 @@ import { useWarningCheck } from "@/lib/useWarningCheck";
 import { hasStepBeyondTrigger, useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { actsAsOwner, useOrgs, useWorkspace, type Workspace } from "@/store/useOrgs";
+import { useRunAsksFor } from "@/store/useTemplate";
 import { composerCovers } from "@/lib/composerCovers";
 import { irContentKey } from "@/lib/irCompare";
 import { ApiError } from "@/api/client";
@@ -197,6 +198,7 @@ function ComposeNewWorkflow({ draftId, copy, templateInAddress }: { draftId: str
   const hasSteps = hasStepBeyondTrigger(workflowJson);
   // The create gate: nothing incomplete deploys straight to LIVE.
   const missing = useMissingToSave(workflowJson);
+  const askedByRun = useRunAsksFor(missing);
   useWarningCheck(createdId, hasSteps ? workflowJson : null);
   // A new workflow is made in the active workspace.
   useEditedVariables(undefined);
@@ -381,7 +383,7 @@ function ComposeNewWorkflow({ draftId, copy, templateInAddress }: { draftId: str
               Add at least one step to save
             </span>
           )}
-          {hasSteps && missing.length > 0 && !error && (
+          {hasSteps && missing.length > 0 && !askedByRun && !error && (
             <MissingFields missing={missing} onOpen={openStep} />
           )}
           {hasSteps && missing.length === 0 && !error && <WarningsInHeader onOpen={openStep} />}

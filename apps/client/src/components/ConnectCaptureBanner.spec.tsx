@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
 import ConnectCaptureBanner from "@/components/ConnectCaptureBanner";
-import { useWorkflow } from "@/store/useWorkflow";
+import { noteRunPressed } from "@/store/useTemplate";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -54,6 +55,19 @@ describe("ConnectCaptureBanner", () => {
     expect(useWorkflow.getState().dirty).toBe(false);
     const nodes = (useWorkflow.getState().workflowJson as { nodes: Array<{ parameters: Record<string, unknown> }> }).nodes;
     expect(nodes.every((n) => n.parameters.connectionId === undefined)).toBe(true);
+  });
+
+  it("leaves the asking to Run in a template's draft, until that was pressed once", async () => {
+    canvas([{ id: "mail", node_type: "gmail.send_email" }]);
+    useWorkflow.setState({ templateSlug: "daily-digest" });
+    runAsAccounts.mockResolvedValue({ steps: [step("mail", "gmail", "none")] });
+    render(<ConnectCaptureBanner />);
+    await waitFor(() => expect(runAsAccounts).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByTestId("connect-capture-banner")).toBeNull();
+
+    act(() => noteRunPressed(sampleScopeOf(useWorkflow.getState())));
+    expect(screen.getByTestId("connect-capture-banner")).toBeInTheDocument();
   });
 
   it("stays out of the way when every step has an account to run as", async () => {

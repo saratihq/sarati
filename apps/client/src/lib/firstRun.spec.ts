@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepAccount } from "@/api/client";
 import type { TemplateDetail, TemplateFirstRun, TemplateSetupNote } from "@/api/templates";
-import { firstRunOf, nextAsk, notesOn, placeIn, typedIn, unnamedPlace } from "@/lib/firstRun";
+import { firstRunOf, nextAsk, notesOn, placeIn, sameList, typedIn, unnamedPlace } from "@/lib/firstRun";
 
 const node = (id: string, node_type: string) => ({ id, node_type, parameters: {} });
 const form = node("form", "orchestr:webhook");
@@ -172,9 +172,29 @@ describe("notesOn a step", () => {
   });
 });
 
+const account = (node_id: string, app: string, state: StepAccount["state"], message: string | null = null) =>
+  ({ node_id, app, state, message, connection_id: state === "only" ? "c-1" : null }) as StepAccount;
+
+describe("sameList", () => {
+  const steps = ["read", "write", "elsewhere", "other", "none"].map((id) => ({ id }));
+  const blanks = steps.map(({ id }) => blank(id, "spreadsheetId"));
+  const ofSheets = (id: string, connection_id: string | null = "c-1") => ({ ...account(id, "sheets", "only"), connection_id }) as StepAccount;
+  const accounts = { read: ofSheets("read"), write: ofSheets("write"), elsewhere: ofSheets("elsewhere", "c-2"), other: account("other", "drive", "only"), none: ofSheets("none", null) };
+  const idsOf = (of: TemplateSetupNote, among = blanks) => sameList(of, steps, accounts, among).map((s) => s.id);
+
+  it("is the same field of the same app, for the same account", () => {
+    expect(idsOf(blanks[1]!)).toEqual(["read", "write"]);
+    expect(idsOf(blanks[0]!, [blanks[0]!, blank("write", "range")])).toEqual(["read"]);
+    expect(idsOf(blanks[3]!)).toEqual(["other"]);
+  });
+
+  it("is nobody's while no account is known", () => {
+    expect(idsOf(blanks[4]!)).toEqual([]);
+    expect(sameList(blanks[0]!, steps, {}, blanks)).toEqual([]);
+  });
+});
+
 describe("nextAsk", () => {
-  const account = (node_id: string, app: string, state: StepAccount["state"], message: string | null = null) =>
-    ({ node_id, app, state, message, connection_id: state === "only" ? "c-1" : null }) as StepAccount;
   const noSheets = account("row", "google-sheets", "none", "Connect it");
   const noSlack = account("post", "slack", "none", "Connect it");
   const sheets = account("row", "google-sheets", "only");

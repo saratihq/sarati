@@ -59,7 +59,7 @@ const SEVERAL = '"Tell the team" can run as 2 accounts.';
 const paramsOf = (id: string) => (useWorkflow.getState().workflowJson!.nodes as typeof BLANK.nodes).find((n) => n.id === id)!.parameters as Record<string, unknown>;
 const accounts = (states: Record<string, api.StepAccountState>) =>
   vi.mocked(api.runAsAccounts).mockResolvedValue({
-    steps: [["row", "google-sheets", "Add to the lead sheet"], ["post", "slack", "Tell the team"]].map(([node_id, app, node_name]) => {
+    steps: [["row", "sheets", "Add to the lead sheet"], ["post", "slack", "Tell the team"]].map(([node_id, app, node_name]) => {
       const state = states[app!] ?? "only";
       return { node_id, node_name, app, state, connection_id: state === "only" ? `conn-${app}` : null, message: state === "only" ? null : SEVERAL } as api.StepAccount;
     }),
@@ -72,8 +72,8 @@ const come = (template: object = TEMPLATE) => {
   useWorkflow.setState({ templateSlug: `blank-${++nth}` });
 };
 const button = (name: string) => screen.getByRole("button", { name });
-const opened = async (over: object = {}) => {
-  come();
+const opened = async (over: object = {}, template: object = TEMPLATE) => {
+  come(template);
   useWorkflow.setState({ ranForReal: false, ...over });
   const onOpenStep = vi.fn();
   render(<EditorRunButton onOpenStep={onOpenStep} />);
@@ -121,17 +121,17 @@ beforeEach(() => {
 
 describe("the first real Run of a template that leaves blanks", () => {
   it("asks a stranger for one thing after the other, in the order of the steps, and runs only once told to", async () => {
-    accounts({ "google-sheets": "none", slack: "none" });
+    accounts({ "sheets": "none", slack: "none" });
     await opened();
     const dialog = await press();
-    await waitFor(() => expect(blue()).toHaveTextContent("Connect Google Sheets"));
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Sheets"));
     expect(within(dialog).queryByRole("combobox")).toBeNull();
     expect(within(dialog).queryByText(SHEET_NOTE)).toBeNull();
 
     accounts({ slack: "none" });
     await userEvent.click(blue());
     const sheets = await list("Spreadsheet");
-    expect(loadOptions).toHaveBeenLastCalledWith("sheets.insert_row", { prop: "spreadsheetId", connection_id: "conn-google-sheets" });
+    expect(loadOptions).toHaveBeenLastCalledWith("sheets.insert_row", { prop: "spreadsheetId", connection_id: "conn-sheets" });
     expect(sheets).toHaveAccessibleDescription(SHEET_NOTE);
     expect(dialog).toHaveFocus();
     expect(blue()).toHaveTextContent("Run now");
@@ -158,6 +158,47 @@ describe("the first real Run of a template that leaves blanks", () => {
     await userEvent.click(blue());
     expect(runWorkflowIr).toHaveBeenCalledTimes(1);
     expect(runWorkflowIr.mock.calls[0]!.slice(0, 2)).toEqual([useWorkflow.getState().workflowJson, START]);
+  });
+
+  describe("until Run is pressed", () => {
+    const blueRun = () => button("Run").getAttribute("data-variant") === "ai";
+
+    it("is the one blue button of the template's draft, and as anywhere else from then on", async () => {
+      await opened();
+      expect(blueRun()).toBe(true);
+      await press();
+      expect(blueRun()).toBe(false);
+      await userEvent.keyboard("{Escape}");
+      expect(blueRun()).toBe(false);
+    });
+
+    it("isn't blue while it is grey", async () => {
+      await opened();
+      act(() => useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C012", text: "" } }));
+      await waitFor(() => expect(button("Run")).toBeDisabled());
+      expect(blueRun()).toBe(false);
+    });
+
+    it("stays blue after a dry run, which is no Run", async () => {
+      await opened();
+      act(() => {
+        useWorkflow.getState().updateIrNode("row", { parameters: { spreadsheetId: "s-1", range: "A:D" } });
+        useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C012", text: "Hi" } });
+      });
+      await waitFor(() => expect(button("Dry run")).toBeEnabled());
+      await userEvent.click(button("Dry run"));
+      await waitFor(() => expect(runWorkflowIr).toHaveBeenCalled());
+      await waitFor(() => expect(blueRun()).toBe(true));
+    });
+
+    it.each([
+      ["from no template", { templateSlug: null }],
+      ["that is saved", { workflowId: "wf-1" }],
+    ])("isn't blue in a workflow %s", async (_, over) => {
+      await opened();
+      act(() => useWorkflow.setState(over));
+      await waitFor(() => expect(blueRun()).toBe(false));
+    });
   });
 
   it("keeps what was picked when it is closed, runs nothing, and goes on from there", async () => {
@@ -211,7 +252,11 @@ describe("the first real Run of a template that leaves blanks", () => {
     loadOptions.mockResolvedValue({ options: [], disabled: false });
     await opened();
     const dialog = await press();
-    expect(await within(dialog).findByText(/No spreadsheet found\. Add one in Google Sheets, then come back here\./)).toBeInTheDocument();
+    const none = await within(dialog).findByText(/No spreadsheet found\./);
+    expect(none).toHaveTextContent("No spreadsheet found. Add one in Sheets, then come back here. Look again");
+    const add = within(none).getByRole("link", { name: "Add one in Sheets" });
+    expect(add).toHaveAttribute("href", "https://docs.google.com/spreadsheets/");
+    expect(add).toHaveAttribute("target", "_blank");
     expect(within(dialog).queryByRole("textbox")).toBeNull();
     expect(within(dialog).getByText(SHEET_NOTE)).toBeInTheDocument();
 
@@ -227,6 +272,16 @@ describe("the first real Run of a template that leaves blanks", () => {
     act(() => void window.dispatchEvent(new Event("focus")));
     await act(async () => {});
     expect(screen.getByRole("option", { name: "Leads 2" })).toBeInTheDocument();
+  });
+
+  it("only names an app whose page isn't known", async () => {
+    loadOptions.mockImplementation(async (_, { prop }) => ({ options: prop === "channel" ? [] : LISTS[prop]!, disabled: false }));
+    await opened();
+    await press();
+    await userEvent.selectOptions(await list("Spreadsheet"), "Budget");
+    const none = await screen.findByText(/No channel found\./);
+    expect(none).toHaveTextContent("No channel found. Add one in Slack, then come back here. Look again");
+    expect(within(none).queryByRole("link")).toBeNull();
   });
 
   it("offers another try and the step itself where the list can't be loaded", async () => {
@@ -279,5 +334,66 @@ describe("the first real Run of a template that leaves blanks", () => {
     await waitFor(() => expect(button("Run")).toBeDisabled());
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(runWorkflowIr).not.toHaveBeenCalled();
+  });
+
+  describe("with a second step that needs the same sheet", () => {
+    const twice = () => {
+      const again = { id: "answer", name: "Write the answer", node_type: "sheets.insert_row", parameters: { spreadsheetId: "", range: "E:F" } };
+      const doc = { ...BLANK, nodes: [...BLANK.nodes.slice(0, 2), again, BLANK.nodes[2]!] };
+      vi.mocked(api.runAsAccounts).mockResolvedValue({
+        steps: [["row", "sheets"], ["answer", "sheets"], ["post", "slack"]].map(
+          ([node_id, app]) => ({ node_id, node_name: node_id, app, state: "only", connection_id: `conn-${app}`, message: null }) as api.StepAccount,
+        ),
+      });
+      useWorkflow.getState().reset();
+      useWorkflow.getState().resumeDraftIr(doc);
+      return { ...TEMPLATE, workflow: doc, setup: [TEMPLATE.setup[0]!, { node_id: "answer", field: "spreadsheetId", note: "The same sheet once more.", blocks_save: true }, TEMPLATE.setup[1]!] };
+    };
+    const begin = async () => {
+      await opened({}, twice());
+      await press();
+    };
+    const lists = () => screen.getAllByRole("combobox", { name: "Spreadsheet" });
+
+    it("starts its list with the sheet picked above, written into the step, and goes on to what is next", async () => {
+      await begin();
+      await waitFor(() => expect(lists()[0]).toBeEnabled());
+      await userEvent.selectOptions(lists()[0]!, "Budget");
+      expect(await list("Channel")).toBeInTheDocument();
+      expect(paramsOf("answer")).toEqual({ spreadsheetId: "s-2", range: "E:F" });
+      // The step the template says nothing of stands first.
+      expect(lists().map((l) => (l as HTMLSelectElement).value)).toEqual(["s-2", "s-2"]);
+      expect(runWorkflowIr).not.toHaveBeenCalled();
+    });
+
+    it("goes along when the first one changes, until another sheet is picked for it", async () => {
+      await begin();
+      const [answer, row] = [() => lists()[0]!, () => lists()[1]!];
+      await waitFor(() => expect(lists()[0]).toBeEnabled());
+      await userEvent.selectOptions(lists()[0]!, "Budget");
+      await list("Channel");
+      await userEvent.selectOptions(row(), "Website leads");
+      expect([paramsOf("row").spreadsheetId, paramsOf("answer").spreadsheetId]).toEqual(["s-1", "s-1"]);
+
+      await userEvent.selectOptions(answer(), "Budget");
+      expect([paramsOf("row").spreadsheetId, paramsOf("answer").spreadsheetId]).toEqual(["s-1", "s-2"]);
+      act(() => useWorkflow.getState().updateIrNode("row", { parameters: { ...paramsOf("row"), spreadsheetId: "s-2" } }));
+      await userEvent.selectOptions(answer(), "Website leads");
+      expect([paramsOf("row").spreadsheetId, paramsOf("answer").spreadsheetId]).toEqual(["s-2", "s-1"]);
+      await userEvent.selectOptions(row(), "Website leads");
+      await userEvent.selectOptions(answer(), "Budget");
+      await userEvent.selectOptions(row(), "Budget");
+      expect([paramsOf("row").spreadsheetId, paramsOf("answer").spreadsheetId]).toEqual(["s-2", "s-2"]);
+    });
+
+    it("starts with nothing where its own list doesn't have that sheet", async () => {
+      await begin();
+      await waitFor(() => expect(lists()[0]).toBeEnabled());
+      loadOptions.mockResolvedValue({ options: [{ label: "Another", value: "s-9" }], disabled: false });
+      await userEvent.selectOptions(lists()[0]!, "Budget");
+      await screen.findByRole("option", { name: "Another" });
+      expect(paramsOf("answer").spreadsheetId).toBe("");
+      expect(screen.queryByRole("combobox", { name: "Channel" })).toBeNull();
+    });
   });
 });

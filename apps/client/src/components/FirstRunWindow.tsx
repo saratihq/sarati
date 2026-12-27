@@ -11,7 +11,7 @@ import { FieldNote, FieldSelect, StepField } from "@/components/StepField";
 import { Button } from "@/components/ui/button";
 import { appDisplayName } from "@/lib/connections";
 import { LIST_FIELD_KINDS } from "@/lib/constants";
-import { nextAsk, placeIn, typedIn, unnamedPlace, type Ask, type FirstRun } from "@/lib/firstRun";
+import { nextAsk, placeIn, sameList, typedIn, unnamedPlace, type Ask, type FirstRun } from "@/lib/firstRun";
 import { fieldName } from "@/lib/format";
 import type { RunStart } from "@/lib/runStart";
 import { usePlaceHeld } from "@/lib/usePlaceHeld";
@@ -90,14 +90,32 @@ function useOnReturn(back: () => void): void {
   }, [back]);
 }
 
+const IN_TEXT = { className: "underline underline-offset-2", style: { color: "var(--orchestr-ink)" } };
+
 function TextButton(props: ComponentProps<"button">) {
-  return <button type="button" className="bg-transparent border-none p-0 cursor-pointer underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }} {...props} />;
+  return <button type="button" {...IN_TEXT} className={`bg-transparent border-none p-0 cursor-pointer ${IN_TEXT.className}`} {...props} />;
 }
 
-/** The list one of the template's blanks is picked from, written into its step as its own settings would, with what the template says to put there. */
-function BlankList({ step, blank, label, app, connectionId, onOpenStep }: { step: StepNode; blank: TemplateSetupNote; label: string; app: string; connectionId: string | undefined; onOpenStep: (nodeId: string) => void }) {
+/** Where an app keeps what its lists are made of. */
+const PAGES = new Map([["sheets", "https://docs.google.com/spreadsheets/"]]);
+
+/** "Add one in Sheets", which opens the app where we know its address. */
+function AddOne({ app }: { app: string }) {
+  const page = PAGES.get(app);
+  const words = `Add one in ${appDisplayName(app)}`;
+  if (!page) return words;
+  return (
+    <a {...IN_TEXT} href={page} target="_blank" rel="noreferrer noopener">
+      {words}
+    </a>
+  );
+}
+
+/** The list one of the template's blanks is picked from, written into its step as its own settings would, with what the template says to put there. A list a step above it also has starts with what was picked there. */
+function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }: { step: StepNode; blank: TemplateSetupNote; blanks: TemplateSetupNote[]; label: string; app: string; connectionId: string | undefined; onOpenStep: (nodeId: string) => void }) {
   const updateIrNode = useWorkflow((s) => s.updateIrNode);
-  const { reload: reloadAccounts } = useStepAccounts();
+  const { steps, reload: reloadAccounts } = useStepAccounts();
+  const nodes = useWorkflow((s) => s.workflowJson?.nodes as StepNode[]);
   const list = useListOptions(step.node_type ?? "", blank.field, connectionId);
   const { asking, reload } = list;
   const box = useRef<HTMLDivElement>(null);
@@ -109,6 +127,23 @@ function BlankList({ step, blank, label, app, connectionId, onOpenStep }: { step
     if (list.state === "ready" && pressed.current) box.current?.querySelector("select")?.focus();
     pressed.current = false;
   }, [list.state]);
+  const { field } = blank;
+  const value = step.parameters?.[field];
+  const write = useCallback(
+    ({ id, parameters }: StepNode, picked: unknown) => updateIrNode(id, { parameters: { ...parameters, [field]: picked } }),
+    [updateIrNode, field],
+  );
+  const sharing = sameList(blank, nodes, steps, blanks);
+  const offered = list.state === "ready" && isEmpty(value) ? list.options.map((option) => option.value) : [];
+  const start = sharing.map((other) => other.parameters?.[field]).find((v) => !isEmpty(v) && offered.some((option) => option === v));
+  useEffect(() => {
+    if (start !== undefined) write(step, start);
+  }, [start, step, write]);
+  const pick = (picked: unknown) => {
+    // Those below that still hold what was picked here go along, so one sheet isn't read and another written.
+    const below = sharing.slice(sharing.findIndex((other) => other.id === step.id) + 1);
+    for (const each of [step, ...below.filter((other) => !isEmpty(value) && other.parameters?.[field] === value)]) write(each, picked);
+  };
   const again = () => {
     if (asking) return;
     pressed.current = true;
@@ -127,15 +162,23 @@ function BlankList({ step, blank, label, app, connectionId, onOpenStep }: { step
         {list.state === "ready" && (
           <SelectField
             options={list.options}
-            value={step.parameters?.[blank.field]}
+            value={value}
             multiple={false}
             placeholder={list.placeholder}
-            onChange={(value) => updateIrNode(step.id, { parameters: { ...step.parameters, [blank.field]: value } })}
+            onChange={pick}
           />
         )}
         {(list.state === "empty" || list.state === "failed") && (
           <p role="status" className="text-[11px] leading-snug m-0 px-2 py-1.5 rounded-lg" style={{ ...FIELD_STYLE, color: "var(--orchestr-ink-muted)" }}>
-            {list.state === "empty" ? `No ${label.toLowerCase()} found. Add one in ${app}, then come back here.` : "Couldn't load the list."}{" "}
+            {list.state === "empty" ? (
+              <>
+                {`No ${label.toLowerCase()} found. `}
+                <AddOne app={app} />
+                {", then come back here. "}
+              </>
+            ) : (
+              "Couldn't load the list. "
+            )}
             <TextButton onClick={again} aria-disabled={asking || undefined}>
               {list.state === "empty" ? "Look again" : "Try again"}
             </TextButton>
@@ -156,7 +199,7 @@ function BlankList({ step, blank, label, app, connectionId, onOpenStep }: { step
 }
 
 /** One of the template's blanks, once it is its turn; filled, it stays, so another can be picked. Nothing for one an earlier step fills, or that isn't picked from a list. */
-function Blank({ blank, asked, onOpenStep }: { blank: TemplateSetupNote; asked: boolean; onOpenStep: (nodeId: string) => void }) {
+function Blank({ blank, blanks, asked, onOpenStep }: { blank: TemplateSetupNote; blanks: TemplateSetupNote[]; asked: boolean; onOpenStep: (nodeId: string) => void }) {
   const step = useStep(blank.node_id);
   const nodeType = step?.node_type;
   const { steps } = useStepAccounts();
@@ -180,8 +223,9 @@ function Blank({ blank, asked, onOpenStep }: { blank: TemplateSetupNote; asked: 
     <BlankList
       step={step}
       blank={blank}
+      blanks={blanks}
       label={fieldName(blank.field, spec)}
-      app={appDisplayName(account?.app ?? nodeType!.split(".")[0]!)}
+      app={account?.app ?? nodeType!.split(".")[0]!}
       connectionId={account?.connection_id ?? undefined}
       onOpenStep={onOpenStep}
     />
@@ -263,7 +307,7 @@ export default function FirstRunWindow({
   const blanksOf = (nodeId: string) =>
     blanks
       .filter((blank) => blank.node_id === nodeId)
-      .map((blank) => <Blank key={blank.field} blank={blank} asked={ask?.is === "blank" && ask.blank === blank} onOpenStep={onOpenStep} />);
+      .map((blank) => <Blank key={blank.field} blank={blank} blanks={blanks} asked={ask?.is === "blank" && ask.blank === blank} onOpenStep={onOpenStep} />);
   // Steps the template leaves a blank in and says nothing else of.
   const unsaid = [...new Set(blanks.map((blank) => blank.node_id))].filter((id) => !does.some((line) => line.node_id === id));
 

@@ -5,7 +5,7 @@ import { loopsAround } from "@/lib/irGraph";
 import { dayTimeOf, scheduleInWords, scheduleOf } from "@/lib/schedule";
 import { own } from "@/lib/own";
 import { findTriggerNode } from "@/lib/triggerKind";
-import { isEmpty } from "@/lib/workflow-validation";
+import { isEmpty, type MissingField } from "@/lib/workflow-validation";
 
 type StepNode = Record<string, unknown>;
 
@@ -100,6 +100,21 @@ export function firstRunOf(
     blanks: template.setup.filter((note) => note.blocks_save && isThere(brought.find((n) => n.id === note.node_id))),
     addedSteps: now.some((n) => n !== trigger && !brought.some((b) => same(n, b))),
   };
+}
+
+/** The empty fields a run waits for that the window of `plan` doesn't ask for. */
+export function notAskedFor(missing: MissingField[], plan: FirstRun | null): MissingField[] {
+  return missing.filter(({ nodeId, field, listed }) => !listed || !plan?.blanks.some((blank) => blank.node_id === nodeId && blank.field === field));
+}
+
+/** Those of `steps` with a blank picked from the same list as `blank`, its own among them: the same field of the same app, for the same account. */
+export function sameList<Step extends { id: string }>(blank: TemplateSetupNote, steps: Step[], accounts: Record<string, StepAccount | null>, blanks: TemplateSetupNote[]): Step[] {
+  const mine = own(accounts, blank.node_id);
+  if (!mine?.connection_id) return [];
+  return steps.filter(({ id }) => {
+    const account = own(accounts, id);
+    return account?.app === mine.app && account.connection_id === mine.connection_id && blanks.some((b) => b.node_id === id && b.field === blank.field);
+  });
 }
 
 /** What a first run still needs from the person: an app connected, an account picked in its step, or one of the template's blanks filled. */

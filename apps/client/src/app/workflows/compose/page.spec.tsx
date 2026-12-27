@@ -14,7 +14,8 @@ import { windowOf } from "@/lib/windowWidth.testing";
 import { toast } from "@/lib/toast";
 import { useComposer } from "@/store/useComposer";
 import { useOrgs } from "@/store/useOrgs";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
+import { noteRunPressed } from "@/store/useTemplate";
 
 const replace = vi.fn();
 const push = vi.fn();
@@ -118,6 +119,14 @@ beforeEach(() => {
         description: "",
         auth: "oauth2",
         parameters: { to: { type: "STRING", required: true }, subject: { type: "STRING", required: true } },
+      },
+      {
+        name: "Send channel message",
+        type: "slack.send_channel_message",
+        category: "Slack",
+        description: "",
+        auth: "oauth2",
+        parameters: { channel: { type: "DROPDOWN", label: "Channel", required: true } },
       },
     ],
   });
@@ -693,6 +702,32 @@ describe("the compose page opened from a template", () => {
     vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
     render(<ComposeNewWorkflowPage />);
     expect(await screen.findByText("From a template · not saved. Saving puts it in Acme, not live.")).toBeInTheDocument();
+  });
+
+  it("doesn't name what Run asks for before Run was pressed, and names what Run doesn't", async () => {
+    const post = { ...sendReport(""), id: "post", name: "Tell the team", node_type: "slack.send_channel_message", parameters: { channel: "" } };
+    const workflow = docOf([trigger, post]);
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue({
+      ...found,
+      workflow,
+      first_run: { does: [{ node_id: "post", says: "Sends a message" }] },
+      setup: [{ node_id: "post", field: "channel", note: "The channel for the digest.", blocks_save: true }],
+    } as never);
+    search = "template=asks-for-a-channel";
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "post"]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
+    await act(async () => {});
+    const line = () => screen.queryByRole("button", { name: /^Fill in to save/ });
+    expect(line()).toBeNull();
+
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, post, sendReport("")])));
+    await waitFor(() => expect(line()).toHaveAccessibleName("Fill in to save: Tell the team: Channel · Email me the report: Subject"));
+    act(() => useWorkflow.getState().resumeDraftIr(workflow));
+    await waitFor(() => expect(line()).toBeNull());
+
+    act(() => noteRunPressed(sampleScopeOf(useWorkflow.getState())));
+    expect(line()).toHaveAccessibleName("Fill in to save: Tell the team: Channel");
   });
 
   it("keeps its own name, whatever plan an earlier chat gives", async () => {

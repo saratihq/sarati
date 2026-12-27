@@ -4,12 +4,14 @@ import { useEffect } from "react";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import { appDisplayName } from "@/lib/connections";
 import { useUnconnectedApps } from "@/store/useStepAccounts";
+import { useRunComesFirst } from "@/store/useTemplate";
 import ConnectAppButton from "./ConnectAppButton";
 import NodeIcon from "./NodeIcon";
 
 /** A Connect chip per app a step has no account for; never writes to the canvas, never blocks Create/Deploy. */
 export default function ConnectCaptureBanner() {
   const { apps: unconnected } = useUnconnectedApps();
+  const runComesFirst = useRunComesFirst();
 
   useEffect(() => {
     if (unconnected.length > 0) {
@@ -17,7 +19,7 @@ export default function ConnectCaptureBanner() {
     }
   }, [unconnected]);
 
-  if (unconnected.length === 0) return null;
+  if (unconnected.length === 0 || runComesFirst) return null;
 
   return (
     <div
