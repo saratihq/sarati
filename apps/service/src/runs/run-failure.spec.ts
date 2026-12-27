@@ -1,5 +1,31 @@
 import { DomainError } from '../common/domain-error';
-import { toldFailure, toldRunError, withoutStepLog } from './run-failure';
+import { CANCELLED_STEP_ERROR } from '../runtime/run-recorder.service';
+import {
+  failedNodeIdOf,
+  NOT_RESUMED_STEP_ERROR,
+  toldFailure,
+  toldRunError,
+  withoutStepLog,
+} from './run-failure';
+
+describe('failedNodeIdOf', () => {
+  const step = (node_id: string, error: string, continued = false) => ({
+    node_id,
+    status: 'error',
+    error,
+    continued,
+  });
+  const stopped = [
+    step('ask', CANCELLED_STEP_ERROR),
+    step('call', NOT_RESUMED_STEP_ERROR),
+    step('price', 'The shop is closed', true),
+  ];
+
+  it('names the step that failed for good, and none its run’s end stopped or the run went on from', () => {
+    expect(failedNodeIdOf([...stopped, step('book', 'The hall is taken')])).toBe('book');
+    expect(failedNodeIdOf(stopped)).toBeNull();
+  });
+});
 
 describe('withoutStepLog', () => {
   it('keeps a failed run’s message, status, handle and limit, and drops everything else it carries', () => {

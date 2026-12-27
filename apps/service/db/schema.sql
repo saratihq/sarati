@@ -702,7 +702,8 @@ CREATE TABLE public.workflows (
     user_id uuid,
     default_branch_id uuid,
     source character varying(20) DEFAULT 'generated'::character varying NOT NULL,
-    org_id uuid
+    org_id uuid,
+    switched_off_at timestamp with time zone
 );
 
 
@@ -1134,6 +1135,13 @@ CREATE INDEX ix_domain_events_created_at ON public.domain_events USING btree (cr
 --
 
 CREATE INDEX ix_domain_events_org_created ON public.domain_events USING btree (org_id, created_at);
+
+
+--
+-- Name: ix_domain_events_switched_off; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_domain_events_switched_off ON public.domain_events USING btree (subject_id, created_at DESC) WHERE ((type)::text = 'workflow.switched_off'::text);
 
 
 --

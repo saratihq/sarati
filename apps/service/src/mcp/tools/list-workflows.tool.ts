@@ -19,8 +19,13 @@ const Output = z.object({
       id: z.string(),
       name: z.string(),
       updated_at: z.string().nullable(),
-      is_live: z.boolean().describe('Whether a version is running in at least one environment.'),
+      is_live: z.boolean().describe('Whether a version is live in at least one environment.'),
       live_environments: z.array(z.string()),
+      switched_off: z
+        .boolean()
+        .describe(
+          'It is switched off in every environment: no trigger, chat or call starts it until it is switched on again.',
+        ),
     }),
   ),
   total: z.number(),
@@ -36,6 +41,7 @@ function summarize(wf: WorkflowSummary): z.infer<typeof Output>['workflows'][num
     updated_at: wf.updated_at,
     is_live: liveEnvironments.length > 0,
     live_environments: liveEnvironments,
+    switched_off: wf.off_since !== null,
   };
 }
 

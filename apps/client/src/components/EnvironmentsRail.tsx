@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { Tooltip } from "@/components/ui/term";
 import { ENV_POINTER_GATE } from "@/store/useOrgs";
-import { getTagColor } from "@/lib/envPresentation";
+import { getTagColor, OFF_TAG_COLOR } from "@/lib/envPresentation";
 
 const CARD_STYLE = {
   background: "var(--orchestr-surface-card)",
@@ -20,6 +20,8 @@ interface EnvironmentsRailProps {
   workflowId: string;
   /** Bumped by the parent after feed mutations (deploys, rollbacks) — refetch. */
   refreshKey: number;
+  /** The workflow is switched off, so what is live waits for it to be switched on. */
+  off?: boolean;
   /** Runs beside this rail's own load when its Retry is pressed, for what the page couldn't load at the same time. */
   onRetry?: () => void;
   /** Opens the parent's Publish dialog (field-diff release). */
@@ -31,6 +33,7 @@ interface EnvironmentsRailProps {
 export default function EnvironmentsRail({
   workflowId,
   refreshKey,
+  off = false,
   onRetry,
   onRequestPublish,
   canPublish = true,
@@ -95,6 +98,7 @@ export default function EnvironmentsRail({
   // One environment keeps the single "Live" line; more than one renders the per-env list.
   const pointers = runtime?.pointers ?? [];
   const multiEnv = pointers.length > 1;
+  const running = live != null && !off;
   return (
     <div className="space-y-4 min-w-0">
       <div>
@@ -117,13 +121,13 @@ export default function EnvironmentsRail({
               >
                 <span
                   className="w-1.5 h-1.5 rounded-full"
-                  style={{ background: live != null ? "var(--orchestr-success)" : "var(--orchestr-ink-subtle)" }}
+                  style={{ background: running ? "var(--orchestr-success)" : "var(--orchestr-ink-subtle)" }}
                 />
                 <span
                   className="text-[12px] font-semibold group-hover:underline underline-offset-2"
                   style={{ color: "var(--orchestr-ink)" }}
                 >
-                  {live != null ? "Live on Sarati" : "Not live yet"}
+                  {off ? "Off" : live != null ? "Live on Sarati" : "Not live yet"}
                 </span>
                 {!multiEnv && live != null && (
                   <span
@@ -131,6 +135,11 @@ export default function EnvironmentsRail({
                     style={{ color: "var(--orchestr-ink)" }}
                   >
                     v{live}
+                  </span>
+                )}
+                {off && (multiEnv || live != null) && (
+                  <span className="text-[12px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+                    {multiEnv ? "These come back when you switch it on" : "comes back when you switch it on"}
                   </span>
                 )}
                 <span
@@ -145,7 +154,7 @@ export default function EnvironmentsRail({
           {multiEnv && (
             <div className="mt-2 space-y-1.5">
               {pointers.map((p) => {
-                const color = getTagColor(p.environment);
+                const color = off ? OFF_TAG_COLOR : getTagColor(p.environment);
                 return (
                   <div
                     key={p.environment}
@@ -157,9 +166,11 @@ export default function EnvironmentsRail({
                     >
                       {p.environment}
                     </span>
-                    <span style={{ color: "var(--orchestr-ink-muted)" }}>
-                      runs
-                    </span>
+                    {!off && (
+                      <span style={{ color: "var(--orchestr-ink-muted)" }}>
+                        runs
+                      </span>
+                    )}
                     <span
                       className="font-mono font-semibold"
                       style={{ color: "var(--orchestr-ink)" }}

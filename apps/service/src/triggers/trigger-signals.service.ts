@@ -59,13 +59,18 @@ export class TriggerSignalsService {
     return this.health && workflowIds.length > 0 ? this.health(workflowIds) : new Map();
   }
 
-  /**
-   * Reconcile `workflowId` after a pointer move and answer how its triggers in that environment (null: an org-less
-   * workflow, which has none) stand, or null while that isn't known: a set-up that takes longer, or is still going as
-   * the service stops, goes on, and one that fails outright, or comes while many are waited for or once the service
-   * stops, is queued. Never throws.
-   */
+  /** {@link settleAll}, for its triggers in that environment alone (null: an org-less workflow, which has none). */
   async settle(workflowId: string, environmentId: string | null): Promise<ActivationHealth[] | null> {
+    const health = await this.settleAll(workflowId);
+    return health && health.filter((entry) => entry.environment_id === environmentId);
+  }
+
+  /**
+   * Reconcile `workflowId` after a pointer move or its switch, and answer how its triggers stand, or null while that
+   * isn't known: a set-up that takes longer, or is still going as the service stops, goes on, and one that fails
+   * outright, or comes while many are waited for or once the service stops, is queued. Never throws.
+   */
+  async settleAll(workflowId: string): Promise<ActivationHealth[] | null> {
     const { inline } = this;
     if (!inline || this.settling >= INLINE_CONCURRENCY || this.deadline.signal.aborted) {
       await this.enqueue(workflowId);
@@ -91,8 +96,7 @@ export class TriggerSignalsService {
       const late = () => new Error('its triggers are still being set up');
       if (!(await withDeadline(untilStopping(reconciled, this.deadline.signal), SETTLE_MS, late)))
         return null;
-      const health = (await this.healthOf([workflowId])).get(workflowId) ?? [];
-      return health.filter((entry) => entry.environment_id === environmentId);
+      return (await this.healthOf([workflowId])).get(workflowId) ?? [];
     } catch (err) {
       this.logger.warn(`triggers of ${workflowId}: ${errorMessage(err)}`);
       return null;

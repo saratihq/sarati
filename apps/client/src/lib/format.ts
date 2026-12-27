@@ -29,11 +29,16 @@ export function formatUtcDay(iso: string | null | undefined): string {
   return d.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 }
 
-/** "Oct 9, 3:05 PM" — a moment that is minutes or days away. */
-export function formatDateTime(iso: string | null | undefined): string {
+/** "Oct 9, 3:05 PM" — a moment that is minutes or days away, by the viewer's clock or that of `timeZone`. */
+export function formatDateTime(iso: string | null | undefined, timeZone?: string): string {
   const d = parse(iso);
   if (!d) return DASH;
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone });
+}
+
+/** "9:00 AM" — a time of day kept as "09:00", in the format every moment here is told in. */
+export function formatTimeOfDay(time: string): string {
+  return new Date(`2000-01-01T${time}Z`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
 }
 
 /** "25,000" */

@@ -2,7 +2,7 @@ import { DomainError } from '../common/domain-error';
 import { utcMinute } from '../common/utc-minute';
 import { recordedRunLimit, RUN_LIMIT_REACHED } from '../entitlements/run-limits';
 import { VARIABLES_NOT_SET } from '../environments/run-values';
-import { REFUSED_RUN_ERROR_PREFIX } from '../runtime/run-recorder.service';
+import { CANCELLED_STEP_ERROR, REFUSED_RUN_ERROR_PREFIX } from '../runtime/run-recorder.service';
 
 /** The structured payload a failed run's error carries, so the failure is debuggable without a second lookup. */
 export interface RunFailureDetails {
@@ -17,18 +17,21 @@ export interface RunFailureDetails {
 /** What a step reads that was under way when its run was ended for being unsafe to resume: it did not fail itself. */
 export const NOT_RESUMED_STEP_ERROR = "Stopped when the service did — the run can't be resumed safely";
 
-/** The node whose failure ended the run — a tolerated (continue-on-fail) error is not it, nor a step its run's end stopped. */
+/** What a step reads that a cancel or an unsafe restart stopped: it did not fail itself. A step its run's limit cut off is not among them. */
+export const STOPPED_WITH_ITS_RUN: readonly unknown[] = [NOT_RESUMED_STEP_ERROR, CANCELLED_STEP_ERROR];
+
+/** The node whose failure ended the run — a tolerated (continue-on-fail) error is not it, nor a step in {@link STOPPED_WITH_ITS_RUN}; at a limit it is where the run stood. */
 export function failedNodeIdOf(steps: ReadonlyArray<Record<string, unknown>>): string | null {
   const failed = steps.find(
-    (s) => s.status === 'error' && s.continued !== true && s.error !== NOT_RESUMED_STEP_ERROR,
+    (s) => s.status === 'error' && s.continued !== true && !STOPPED_WITH_ITS_RUN.includes(s.error),
   );
   return typeof failed?.node_id === 'string' ? failed.node_id : null;
 }
 
-/** SQL for the step {@link failedNodeIdOf} names of the run `runId`, a column, with {@link NOT_RESUMED_STEP_ERROR} as `notResumed`. */
-export function failedNodeIdSql(runId: string, notResumed: string): string {
+/** SQL for the step {@link failedNodeIdOf} names of the run `runId`, a column, with {@link STOPPED_WITH_ITS_RUN} as `stopped`. */
+export function failedNodeIdSql(runId: string, stopped: string): string {
   return `(SELECT s.node_id FROM runtime_run_steps s
-            WHERE s.run_id = ${runId} AND s.status = 'error' AND NOT s.continued AND s.error IS DISTINCT FROM ${notResumed}
+            WHERE s.run_id = ${runId} AND s.status = 'error' AND NOT s.continued AND COALESCE(s.error, '') <> ALL(${stopped})
             ORDER BY s.started_at LIMIT 1)`;
 }
 
