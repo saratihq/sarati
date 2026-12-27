@@ -14,6 +14,7 @@ import {
 } from '../mail/templates/backup';
 import { parseRecipient } from '../mail/recipient';
 import { BackupStorage } from './backup-storage';
+import { BadCopy } from './copy';
 import { type Counts, countsOf, lossOf, openDatabase, schemaIsStill } from './database';
 import { sendDue, senderOf } from './emails';
 import { makeNight, type NightKeys } from './night';
@@ -37,7 +38,7 @@ import {
   StateLost,
   trialDue,
 } from './state';
-import { BadCopy, NoRoom, removeLeftovers, tryNight } from './trial';
+import { NoRoom, removeLeftovers, tryNight } from './trial';
 
 const HOUR_S = 3_600;
 const TRY_LIMIT_MS = 2 * HOUR_S * 1_000;

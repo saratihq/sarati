@@ -235,7 +235,7 @@ export class RunReaperService implements OnApplicationBootstrap, OnModuleDestroy
       if (!(await this.resumesNowhere(run))) continue;
       ended += await em.transaction(async (tx) => {
         await lockRunRow(tx, run.id);
-        return endInterruptedRun(tx, run.id, floor);
+        return endInterruptedRun(tx, run.id, floor, INTERRUPTED_RUN_ERROR);
       });
     }
     return ended;
@@ -322,8 +322,13 @@ export class RunReaperService implements OnApplicationBootstrap, OnModuleDestroy
   }
 }
 
-// A decision on its way to the run is credited, as every end that can't take one credits it.
-async function endInterruptedRun(em: EntityManager, runId: string, floor: Date): Promise<number> {
+/** End the run `runId`, its row locked by the caller, with `error` if it started before `floor` and is still going, and every open step and wait of it; 1 when it did. A decision on its way to the run is credited, as every end that can't take one credits it. */
+export async function endInterruptedRun(
+  em: EntityManager,
+  runId: string,
+  floor: Date,
+  error: string,
+): Promise<number> {
   const leads = claimLeads((await parkedSteps(em, runId)).filter((s) => s.claimedAt !== null));
   const latest = latestClaim(leads);
   const ended = await rawMutate(
@@ -333,7 +338,7 @@ async function endInterruptedRun(em: EntityManager, runId: string, floor: Date):
             decided_by = CASE WHEN $4::uuid IS NULL OR r.decided_at > $5::timestamptz THEN r.decided_by ELSE $4::uuid END,
             decided_at = GREATEST(r.decided_at, $5::timestamptz)
       WHERE r.id = $2 AND ${leftGoing('r')}`,
-    [floor, runId, INTERRUPTED_RUN_ERROR, latest?.claimedBy ?? null, latest?.claimedAt ?? null],
+    [floor, runId, error, latest?.claimedBy ?? null, latest?.claimedAt ?? null],
   );
   if (ended === 0) return 0;
   await endParkedSteps(

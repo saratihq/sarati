@@ -101,7 +101,8 @@ export async function saveState(state: BackupState): Promise<void> {
   }
 }
 
-async function replace(path: string, content: string, mode: number): Promise<void> {
+/** Write `path` whole or not at all. */
+export async function replace(path: string, content: string, mode: number): Promise<void> {
   await writeFile(`${path}.new`, content, { mode, flush: true });
   await rename(`${path}.new`, path);
 }

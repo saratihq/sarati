@@ -13,11 +13,14 @@ client_ip_from || exit 1
 PGDATA=/data/postgres
 DB_USER=sarati
 DB_NAME=sarati
+SECRETS_FILE="${SARATI_SECRETS_FILE:-/data/secrets.env}"
 
 . /usr/local/lib/sarati/runtime-env.sh
 . /usr/local/lib/sarati/backup-settings.sh
 backups=
 if take_backup_settings /run/sarati-backup/settings || [ -f /data/backup/state.json ]; then backups=1; fi
+. /usr/local/lib/sarati/restore.sh
+restore_if_asked /data "$PGDATA" "$SECRETS_FILE"
 
 if [ -n "$DATABASE_URL" ]; then
   if [ -n "$backups" ]; then
@@ -62,7 +65,6 @@ fi
 # The service and the agent must share one SECRET_KEY — the agent verifies sessions the service
 # issued. The service's entrypoint would generate them, but only into its own process, so they are
 # created HERE and inherited by both. Same file and same format the service already expects.
-SECRETS_FILE="${SARATI_SECRETS_FILE:-/data/secrets.env}"
 if [ ! -f "$SECRETS_FILE" ]; then
   node -e '
     const { randomBytes } = require("node:crypto");

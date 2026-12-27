@@ -52,6 +52,7 @@ COPY docker/all-in-one/restic-LICENSE /usr/local/share/licenses/restic/LICENSE
 COPY docker/all-in-one/sarati-check-backup /usr/local/bin/sarati-check-backup
 COPY docker/all-in-one/backup.sh /usr/local/lib/sarati/backup.sh
 COPY docker/all-in-one/backup-settings.sh /usr/local/lib/sarati/backup-settings.sh
+COPY docker/all-in-one/restore.sh /usr/local/lib/sarati/restore.sh
 
 COPY docker/all-in-one/Caddyfile /etc/caddy/Caddyfile
 COPY docker/all-in-one/supervisord.conf /etc/supervisord.conf
