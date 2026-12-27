@@ -635,20 +635,24 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
   });
 
   it('never lets a Test begun with the old key speak of the new one', async () => {
-    for (const status of [401, 503]) {
-      const old = newKey({ status });
-      const id = await connect('stripe', old);
+    for (const [provider, was, is] of [
+      ['stripe', { status: 401 }, {}],
+      ['stripe', { status: 503 }, {}],
+      ['github', person(1, 'nina'), person(2, 'omar')],
+    ] as const) {
+      const old = newKey(was);
+      const id = await connect(provider, old);
+      sent = [];
       let answer = (): void => undefined;
       answersAfter = new Promise<void>((resolve) => (answer = resolve));
       const late = test(id).then((r) => r);
       await eventually(() => sent.some(({ key }) => key === old));
       answersAfter = Promise.resolve();
-      await agreed(id, newKey());
+      await agreed(id, newKey(is));
       const after = await row(id);
       answer();
       await late;
       expect(await row(id)).toEqual(after);
-      sent = [];
     }
   });
 
