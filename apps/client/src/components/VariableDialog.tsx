@@ -349,7 +349,6 @@ export default function VariableDialog({
     <ConfirmDialog
       key="edit"
       open
-      scrolls
       title={variable ? name : "New variable"}
       message={
         <>

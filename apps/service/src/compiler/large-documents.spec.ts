@@ -268,4 +268,92 @@ describe('what is said of a large document', () => {
     expect(performance.now() - started).toBeLessThan(10_000);
     expect(ref_warnings.map((warning) => warning.includes('Put a space on each side of ??'))).toEqual([true]);
   });
+
+  /** Loops inside one another, and in the innermost what `build` draws. */
+  const inLoops = (count: number, build: (doc: Doc, last: string) => void): WorkflowIR =>
+    built((doc) => {
+      const around = ['t', ...ids(count, 'l')];
+      around.slice(1).forEach((id, i) => loopAt(doc, id, around[i]!));
+      build(doc, around.at(-1)!);
+    });
+  const loopAt = (doc: Doc, id: string, after: string, port = 0): void => {
+    doc.step(id, { items: '{{trigger.rows}}' }, 'orchestr:loop');
+    doc.wire(after, id, 'main', port);
+  };
+  /** Steps in a row, each one's error output wired to the step before it. */
+  const rowWithWaysBack = (doc: Doc, after: string, count: number): void =>
+    ids(count).forEach((id, i, all) => {
+      doc.step(id);
+      doc.wire(all[i - 1] ?? after, id);
+      if (i > 0) doc.wire(id, all[i - 1]!, 'error');
+    });
+  const loopsIntoEach = (doc: Doc, after: string, steps: string[]): void =>
+    steps.forEach((id, i) => {
+      loopAt(doc, `m${i}`, after);
+      doc.wire(`m${i}`, id);
+    });
+  /** Steps in a row, each also wired to as many further along as make `wires` in all. */
+  const denseRow = (doc: Doc, after: string, count: number, wires: number): void => {
+    const row = ids(count, 'd');
+    row.forEach((id, i) => {
+      doc.step(id);
+      doc.wire(row[i - 1] ?? after, id);
+    });
+    for (let far = 2; far < count; far++)
+      for (let i = far; i < count && doc.ir.edges.length < wires; i++) doc.wire(row[i - far]!, row[i]!);
+  };
+
+  it.each<[string, string, WorkflowIR]>([
+    [
+      'a row of steps with ways back',
+      'leads back to it',
+      inLoops(60, (doc, last) => {
+        rowWithWaysBack(doc, last, 930);
+        loopAt(doc, 'm', last);
+        doc.wire('m', 's929');
+      }),
+    ],
+    [
+      'such a row with a loop into each step',
+      'Loop bodies overlap',
+      inLoops(60, (doc, last) => {
+        rowWithWaysBack(doc, last, 465);
+        loopsIntoEach(doc, last, ids(465));
+      }),
+    ],
+    [
+      'such a row that goes on into steps wired to one another',
+      'Loop bodies overlap',
+      inLoops(60, (doc, last) => {
+        rowWithWaysBack(doc, last, 400);
+        loopsIntoEach(doc, last, ids(400));
+        denseRow(doc, 's0', 95, 5_000);
+      }),
+    ],
+    [
+      'loops in a row whose steps lead to those beside them',
+      'Loop bodies overlap',
+      inLoops(64, (doc, last) => {
+        const row = ids(467, 'm');
+        row.forEach((id, i) => {
+          loopAt(doc, id, row[i - 1] ?? last, i === 0 ? 0 : 1);
+          doc.step(`s${i}`);
+          doc.wire(id, `s${i}`);
+        });
+        for (const i of row.keys()) {
+          if (i > 0) doc.wire(`s${i}`, `s${i - 1}`, 'error');
+          if (i < row.length - 1) doc.wire(`s${i}`, `s${i + 1}`, 'error');
+        }
+      }),
+    ],
+  ])(
+    'is found in a short time in loops inside one another: %s',
+    (_, said, ir) => {
+      const started = performance.now();
+      const { errors } = saved(ir);
+      expect(performance.now() - started).toBeLessThan(10_000);
+      expect(errors.map(({ message }) => message)).toEqual([expect.stringContaining(said)]);
+    },
+    60_000,
+  );
 });

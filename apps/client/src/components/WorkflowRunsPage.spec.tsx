@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowRunsPage from "@/components/WorkflowRunsPage";
 import { useAuth } from "@/store/useAuth";
+import { useToasts } from "@/lib/toast";
+import { useApprovals } from "@/store/useApprovals";
 import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -13,6 +15,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
   getLoopRounds: vi.fn(() => Promise.resolve({ rounds: null, words: {} })),
+  cancelRun: vi.fn(),
+  listWaitingRuns: vi.fn(async () => ({ runs: [] })),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -26,6 +30,7 @@ vi.mock("@/components/WorkflowDetail", () => ({
 const listRuns = vi.mocked(api.listRuns);
 const getRun = vi.mocked(api.getRun);
 const getStepOutput = vi.mocked(api.getStepOutput);
+const cancelRun = vi.mocked(api.cancelRun);
 
 const ME = "u-me";
 const run = (over: Partial<api.ListedRun>): api.ListedRun => ({
@@ -227,6 +232,278 @@ describe("WorkflowRunsPage", () => {
       render(<WorkflowRunsPage />);
       await waitFor(() => expect(document.querySelectorAll("li[id^='run-']")).toHaveLength(12));
       expect(screen.queryByText(/newest/)).toBeNull();
+    });
+  });
+
+  describe("cancelling a run", () => {
+    const steps: api.RunStepInfo[] = [
+      { step_key: "a", node_id: "a", name: "Send invite", status: "completed" },
+      { step_key: "b", node_id: "b", name: "Ask Maya", status: "waiting", waiting: { kind: "event", until: null } },
+    ];
+    const parked = run({ run_id: "parked", status: "waiting" });
+    const inTeamAs = (role: string) =>
+      useOrgs.setState({ activeOrgId: "org-1", orgs: [{ id: "org-1", name: "Acme", is_personal: false, role } as api.OrgSummary] });
+    const cancels = () => screen.queryAllByRole("button", { name: /^Cancel (the )?run/ });
+
+    beforeEach(() => {
+      useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
+      useToasts.setState({ toasts: [] });
+      cancelRun.mockReset().mockResolvedValue({ status: "cancelled" });
+      listRuns.mockResolvedValue({ runs: [parked] });
+      getRun.mockImplementation(async (id) => ({ ...run({ run_id: id, status: "waiting" }), steps }));
+    });
+    afterEach(() => useOrgs.setState({ activeOrgId: null, orgs: [] }));
+
+    it("is offered in the list for a run that goes on or waits, and for no other", async () => {
+      listRuns.mockResolvedValue({
+        runs: [
+          run({ run_id: "going", status: "running" }),
+          parked,
+          run({ run_id: "called", status: "running", source: "sub_workflow" }),
+          run({ run_id: "done" }),
+          run({ run_id: "failed", status: "error" }),
+          run({ run_id: "stopped", status: "cancelled" }),
+        ],
+      });
+      render(<WorkflowRunsPage />);
+      await screen.findAllByRole("button", { expanded: false });
+      expect(cancels().map((button) => button.closest("li")!.id)).toEqual([`run-${ME}:going`, `run-${ME}:parked`]);
+    });
+
+    it("stands once for a run, in the list or, opened, under its line", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { expanded: false }));
+      expect(cancels().map((button) => button.textContent)).toEqual(["Cancel run"]);
+    });
+
+    it("says first what is done and what no longer waits, and leaves the run alone when told to", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      const dialog = screen.getByRole("dialog", { name: "Cancel this run?" });
+      expect(await within(dialog).findByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
+      expect(dialog).toHaveTextContent("Stops waiting: “Ask Maya”.");
+      expect(getRun).toHaveBeenCalledWith(parked.id, { stepOutputs: false });
+      await user.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(cancelRun).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: /^Cancel the run started/ })).toHaveFocus();
+    });
+
+    const asked = async (detail: Partial<api.RunDetail>) => {
+      getRun.mockResolvedValue({ ...run({ status: "running" }), steps: [], ...detail });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      const dialog = screen.getByRole("dialog", { name: "Cancel this run?" });
+      await waitFor(() => expect(dialog).not.toHaveTextContent("Looking up"));
+      return { user, dialog };
+    };
+    const underWay = (step_key: string, name: string): api.RunStepInfo => ({ step_key, node_id: step_key, name, status: "running" });
+
+    it.each<[string, Partial<api.RunDetail>, string]>([
+      [
+        "that a step under way may still finish",
+        { steps: [underWay("agent", "Write emails")] },
+        "No step has finished yet.“Write emails” is under way and may still finish.",
+      ],
+      [
+        "the same of several",
+        { steps: [underWay("a", "Write emails"), underWay("b", "Add row")] },
+        "No step has finished yet.“Write emails” and “Add row” are under way and may still finish.",
+      ],
+      [
+        "what a workflow it calls has done stays done, and the step that calls it isn't under way beside it",
+        {
+          steps: [steps[0]!, underWay("call", "Run the clean up")],
+          calls: [{ run_id: "c", step_key: "call", workflow_id: "w", workflow_name: "Clean up", status: "running" }],
+        },
+        "Done, and stays doneSend inviteCancelled with it: the workflow “Clean up”. What it has already done stays done.",
+      ],
+      [
+        "that its only step so far failed",
+        { steps: [{ step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: true }] },
+        "Failed: “Tell Slack”.",
+      ],
+      [
+        "the same of one the run doesn't go on from, while another branch still waits",
+        { status: "waiting", steps: [{ step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: false }, steps[1]!] },
+        "Failed: “Tell Slack”.Stops waiting: “Ask Maya”.",
+      ],
+      [
+        "the same under what is done",
+        { status: "waiting", steps: [steps[0]!, { step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: false }, steps[1]!] },
+        "Done, and stays doneSend inviteFailed: “Tell Slack”.Stops waiting: “Ask Maya”.",
+      ],
+      [
+        "which step waits for a time",
+        { status: "waiting", steps: [steps[0]!, { ...steps[1]!, name: "Wait three days", waiting: { kind: "timer", until: "2026-12-30T12:00:00Z" } }] },
+        "Done, and stays doneSend inviteStops waiting: “Wait three days”.",
+      ],
+      [
+        "how often a step failed, outside its name",
+        { steps: ["a", "b", "c", "d"].map((step_key) => ({ step_key, node_id: "a", name: "Send the email", status: "error", continued: true })) },
+        "Failed: “Send the email”, 4 times.",
+      ],
+      [
+        "that a test run has only replayed",
+        { steps: [{ ...steps[0]!, pinned: true }] },
+        "It has only replayed pinned data so far.",
+      ],
+      [
+        "that a dry run has sent nothing, and no more",
+        { dry_run: true, steps: [steps[0]!, underWay("agent", "Write emails")] },
+        "It is a dry run, so it has sent nothing.",
+      ],
+    ])("says %s", async (_, detail, says) => {
+      const { dialog } = await asked(detail);
+      expect(dialog).toHaveTextContent(`No further step will start.${says}Keep it runningCancel run`, { normalizeWhitespace: true });
+    });
+
+    describe("while the question stands open", () => {
+      const LATER = 3000;
+      const answer = (detail: Partial<api.RunDetail>) => getRun.mockResolvedValue({ ...run({ status: "running" }), steps: [], ...detail });
+      const later = () => act(() => vi.advanceTimersByTimeAsync(LATER));
+      const openQuestion = async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+        render(<WorkflowRunsPage />);
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+        return { user, dialog: screen.getByRole("dialog", { name: "Cancel this run?" }) };
+      };
+      afterEach(() => vi.useRealTimers());
+
+      it("reads again what is done as the run goes on, leaves the focus alone, and keeps what it knew when a read fails", async () => {
+        answer({ steps: [underWay("a", "Send invite")] });
+        const { dialog } = await openQuestion();
+        await within(dialog).findByText("No step has finished yet.");
+        expect(within(dialog).getByRole("button", { name: "Keep it running" })).toHaveFocus();
+
+        answer({ steps: [steps[0]!, underWay("b", "Add row")] });
+        await later();
+        expect(within(dialog).getByRole("list", { name: "Done, and stays done" })).toHaveTextContent(/^Send invite$/);
+        expect(dialog).toHaveTextContent("“Add row” is under way and may still finish.");
+        expect(within(dialog).getByRole("button", { name: "Keep it running" })).toHaveFocus();
+
+        getRun.mockRejectedValue(new Error("down"));
+        await later();
+        expect(dialog).toHaveTextContent("“Add row” is under way and may still finish.");
+        answer({ steps: [steps[0]!, { ...steps[0]!, step_key: "b", name: "Add row" }] });
+        await later();
+        expect(within(dialog).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Send invite", "Add row"]);
+      });
+
+      it("says only that the run has ended by itself, with one button that leads to its line, and asks no more, nor once it is closed", async () => {
+        answer({ steps: [underWay("a", "Send invite")] });
+        const { user, dialog } = await openQuestion();
+        await within(dialog).findByText("No step has finished yet.");
+        answer({ status: "completed", steps });
+        await later();
+        expect(dialog).toHaveTextContent(/^Cancel this run\?It has ended in the meantime\.Close$/);
+        expect(within(dialog).getByRole("button")).toHaveFocus();
+        const reads = getRun.mock.calls.length;
+        await later();
+        expect(getRun).toHaveBeenCalledTimes(reads);
+
+        await user.keyboard("{Enter}");
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(cancelRun).not.toHaveBeenCalled();
+        expect(screen.getByRole("button", { expanded: false })).toHaveFocus();
+        answer({ steps: [underWay("a", "Send invite")] });
+        await user.click(screen.getByRole("button", { name: /^Cancel the run started/ }));
+        await screen.findByText("No step has finished yet.");
+        await user.click(screen.getByRole("button", { name: "Keep it running" }));
+        const untilClosed = getRun.mock.calls.length;
+        await later();
+        expect(getRun).toHaveBeenCalledTimes(untilClosed);
+      });
+    });
+
+    it("cancels once when pressed twice", async () => {
+      cancelRun.mockReturnValue(new Promise(() => {}));
+      const { user, dialog } = await asked({ steps });
+      await user.dblClick(within(dialog).getByRole("button", { name: "Cancel run" }));
+      expect(cancelRun).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancels it by the id that finds a teammate's too, shows it so at once, and leaves focus on its line", async () => {
+      const theirs = run({ run_id: "theirs", id: "u-ada:theirs", status: "running", triggered_by: { id: "u-ada", email: null, name: "Ada" } });
+      listRuns.mockResolvedValue({ runs: [theirs] });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      await screen.findByText("Done, and stays done");
+      listRuns.mockResolvedValue({ runs: [{ ...theirs, status: "cancelled" }] });
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      expect(cancelRun).toHaveBeenCalledExactlyOnceWith("u-ada:theirs");
+      expect(await screen.findByText("Cancelled")).toBeInTheDocument();
+      expect(cancels()).toEqual([]);
+      expect(screen.getByRole("button", { expanded: false })).toHaveFocus();
+      expect(useToasts.getState().toasts.map(({ kind, title }) => [kind, title])).toEqual([["success", "Run cancelled"]]);
+    });
+
+    it("takes its decision out of the inbox's count at once", async () => {
+      useApprovals.setState({ waiting: [{ ...parked, topic: "approval" } as unknown as api.WaitingRun] });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      await screen.findByText("Done, and stays done");
+      expect(useApprovals.getState().waiting).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      await waitFor(() => expect(useApprovals.getState().waiting).toEqual([]));
+    });
+
+    it("an opened run's steps are asked for again once it is cancelled", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { expanded: false }));
+      await screen.findByText("Ask Maya");
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      const dialog = screen.getByRole("dialog");
+      await within(dialog).findByText("Done, and stays done");
+      const refused = { step_key: "a", node_id: "a", name: "Tell Slack", status: "error", cancelled: false, error: "HTTP 500" };
+      const stopped = { step_key: "b", node_id: "b", name: "Ask Maya", status: "error", cancelled: true, error: "Cancelled before it finished" };
+      getRun.mockResolvedValue({ ...run({ status: "cancelled" }), steps: [refused, stopped] });
+      await user.click(within(dialog).getByRole("button", { name: "Cancel run" }));
+      const line = async (name: string) => within((await screen.findByText(name)).closest("li")!);
+      expect((await line("Tell Slack")).getByText("HTTP 500")).toHaveStyle({ color: "var(--orchestr-danger)" });
+      expect((await line("Ask Maya")).getByText("Cancelled")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+      expect((await line("Ask Maya")).getByText("Ask Maya")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+      expect(screen.queryByText(stopped.error)).toBeNull();
+    });
+
+    it("says that a run had ended by itself before", async () => {
+      cancelRun.mockResolvedValue({ status: "completed" });
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      await screen.findByText("Done, and stays done");
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      expect(useToasts.getState().toasts).toMatchObject([
+        { kind: "info", title: "The run had already ended", description: "It completed before you cancelled it." },
+      ]);
+    });
+
+    it("can still cancel when what it has done can't be looked up, and stays open when the cancel fails", async () => {
+      getRun.mockRejectedValue(new Error("down"));
+      cancelRun.mockRejectedValue(new Error("The engine can't be told"));
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: /^Cancel the run started/ }));
+      expect(await screen.findByText("Couldn't look up what it has done. That stays done.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel run" }));
+      expect(useToasts.getState().toasts).toMatchObject([{ kind: "error", title: "Couldn't cancel the run", description: "The engine can't be told" }]);
+      expect(screen.getByRole("button", { name: "Cancel run" })).toBeEnabled();
+    });
+
+    it("is there for a member, and not for a viewer, who may not edit", async () => {
+      inTeamAs("member");
+      render(<WorkflowRunsPage />);
+      await screen.findByRole("button", { expanded: false });
+      expect(cancels()).toHaveLength(1);
+      act(() => inTeamAs("viewer"));
+      expect(cancels()).toHaveLength(0);
     });
   });
 
@@ -726,6 +1003,33 @@ describe("WorkflowRunsPage", () => {
       }
     });
 
+    it("shows a failure the run went on from in muted words, and only what ended a run in red", async () => {
+      const { asked, click, steps } = await open();
+      const step = (name: string, more: Partial<api.RunStepInfo>) => ({ step_key: name, node_id: name, name, status: "error", error: "The shop is closed", ...more });
+      await click("a");
+      await act(async () =>
+        asked[0]!.answer({
+          ...answerOf("a", "error"),
+          error: "The shop is closed",
+          steps: [step("Get price", { continued: true }), step("Look up", { continued: true, cut_off: true, error: "Cut off when the service restarted." }), step("Order", { continued: false })],
+        }),
+      );
+      expect(steps()).toEqual(["Get priceFailed, and the run went on.The shop is closed", "Look upCut off when the service restarted.", "OrderThe shop is closed"]);
+      const colours = (name: string) => [...screen.getByText(name).closest("li")!.querySelectorAll<HTMLElement>("p, span[title]")].map((said) => said.style.color);
+      expect(new Set([...colours("Get price"), ...colours("Look up")])).toEqual(new Set(["var(--orchestr-ink-muted)"]));
+      expect(new Set(colours("Order"))).toEqual(new Set(["var(--orchestr-danger)"]));
+      const icon = (name: string) => screen.getByText(name).closest("li")!.querySelector("svg")!.innerHTML;
+      expect(icon("Get price")).not.toBe(icon("Order"));
+    });
+
+    it("says why a run failed when the only step of that error is one it went on from", async () => {
+      const { asked, click } = await open();
+      await click("a");
+      const handled = { step_key: "s", node_id: "s", name: "Get price", status: "error", error: "HTTP 500", continued: true };
+      await act(async () => asked[0]!.answer({ ...answerOf("a", "error"), error: "HTTP 500", steps: [handled] }));
+      expect(screen.getAllByText("HTTP 500").map((said) => said.style.color)).toEqual(["var(--orchestr-danger)", "var(--orchestr-ink-muted)"]);
+    });
+
     it("is asked for once when it has ended", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
       const { asked, click, steps } = await open();
@@ -759,6 +1063,27 @@ describe("WorkflowRunsPage", () => {
       await click("b");
       await later();
       expect(asked).toHaveLength(4);
+    });
+
+    it("is asked for again after a cancel until the step that was under way has closed, though not for ever", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const { asked, click } = await open();
+      const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
+      const cancelled = (id: string, step: Partial<api.RunStepInfo>) => ({ ...answerOf(id, "cancelled"), steps: [{ step_key: "s", node_id: "s", status: "running", ...step }] });
+      await click("a");
+      await act(async () => asked[0]!.answer(cancelled("a", {})));
+      await later();
+      expect(asked).toHaveLength(2);
+      await act(async () => asked[1]!.answer(cancelled("a", { status: "error", cancelled: true, error: "Cancelled before it finished" })));
+      expect(screen.getByText("Cancelled", { selector: "p" })).toBeInTheDocument();
+      await later();
+      expect(asked).toHaveLength(2);
+
+      getRun.mockResolvedValue(cancelled("b", {}));
+      getRun.mockClear();
+      await click("b");
+      await act(() => vi.advanceTimersByTimeAsync(600_000));
+      expect(getRun).toHaveBeenCalledTimes(21);
     });
   });
 });

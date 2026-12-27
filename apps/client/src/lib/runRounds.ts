@@ -13,6 +13,8 @@ interface Held {
   withheld: boolean;
   /** Whether a step in it is still at work. */
   unfinished: boolean;
+  /** Whether a cancel stopped a step in it. */
+  cancelled: boolean;
   started: number | null;
   finished: number | null;
 }
@@ -56,8 +58,9 @@ export interface RunNow {
 /** How a loop stands; `unsure` where its next round could begin or none is left, and nobody can tell. */
 export type Standing = "going" | "through" | "cut" | "unsure";
 
-export const isFailed = ({ status }: Pick<RunStepInfo, "status">): boolean =>
-  status === "failed" || status === "error" || status === "crashed";
+/** Whether the step failed by itself, rather than being stopped by a cancel or cut off by a restart, whose status is `error` too. */
+export const isFailed = ({ status, cancelled, cut_off }: Pick<RunStepInfo, "status" | "cancelled" | "cut_off">): boolean =>
+  (status === "failed" || status === "error" || status === "crashed") && !cancelled && !cut_off;
 
 const heldNothing = (): Held => ({
   failed: [],
@@ -65,6 +68,7 @@ const heldNothing = (): Held => ({
   warned: false,
   withheld: false,
   unfinished: false,
+  cancelled: false,
   started: null,
   finished: null,
 });
@@ -127,6 +131,7 @@ function note(held: Held, step: RunStepInfo): void {
   if (step.warnings?.length) held.warned = true;
   if (step.withheld) held.withheld = true;
   if (finished === null) held.unfinished = true;
+  if (step.cancelled) held.cancelled = true;
   if (started !== null) held.started = Math.min(held.started ?? started, started);
   if (finished !== null) held.finished = Math.max(held.finished ?? finished, finished);
 }
@@ -161,8 +166,8 @@ export const roundsListed = (loop: RunLoop, total: number | null, standing: Stan
 export function roundsSaid(loop: RunLoop, total: number | null, standing: Standing): string {
   const at = `round ${formatCount(loop.begun)}${total === null ? "" : ` of ${formatCount(total)}`}`;
   if (standing === "going") return at;
-  // Only a step that failed or never ended proves that it stopped there; else no step may have been due in the rounds left.
-  if (standing === "cut" && (loop.unfinished || endedTheRun(loop))) return `stopped at ${at}`;
+  // Only a step that failed, was cancelled or never ended proves that it stopped there; else no step may have been due in the rounds left.
+  if (standing === "cut" && (loop.unfinished || loop.cancelled || endedTheRun(loop))) return `stopped at ${at}`;
   if (standing === "cut" && total !== null) return `${formatCount(loop.begun)} of ${formatCount(total)} rounds ran`;
   const count = roundsListed(loop, total, standing);
   return `${count === 1 ? "1 round" : `${formatCount(count)} rounds`}${standing === "unsure" ? " so far" : ""}`;

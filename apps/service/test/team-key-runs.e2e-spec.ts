@@ -6,6 +6,7 @@ import request from 'supertest';
 
 import { TEAM_SCOPES } from '../src/auth/scopes';
 import { NOT_RESUMED_STEP_ERROR } from '../src/runs/run-failure';
+import { CANCELLED_STEP_ERROR } from '../src/runtime/run-recorder.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { insertAgent, insertAgentToken, insertApiKey } from './support/api-keys';
 import { bootDeletionApp } from './support/deletion-harness';
@@ -375,6 +376,7 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
       );
     await nextTo('later', 5, APP_TEXT);
     await nextTo('stopped', -5, NOT_RESUMED_STEP_ERROR);
+    await nextTo('cancelled', -5, CANCELLED_STEP_ERROR);
     expect(await told()).toEqual(charge);
     await nextTo('earlier', -5, APP_TEXT);
     expect(await told()).toEqual(['look', 'Step "Look up" failed', 'Step "Look up" failed']);

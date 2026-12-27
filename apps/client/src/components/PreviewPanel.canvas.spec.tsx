@@ -653,13 +653,12 @@ describe("the page around the canvas opening a step", () => {
     useWorkflow.setState({ workflowJson: { ...workflowJson, nodes }, workflowIr: { ...workflowJson, nodes } });
     await openEditor();
     act(() => canvas.current!.openStep("file", "mode"));
-    const mode = await screen.findByLabelText(fieldNamed("Mode"));
-    expect(mode).toHaveFocus();
+    expect(await screen.findByLabelText(fieldNamed("Mode"))).toHaveFocus();
 
     act(() => canvas.current!.openStep("file"));
-    act(() => mode.blur());
+    act(() => (document.activeElement as HTMLElement).blur());
     act(() => canvas.current!.openStep("file", "mode"));
-    expect(mode).toHaveFocus();
+    expect(screen.getByLabelText(fieldNamed("Mode"))).toHaveFocus();
   });
 
   it("puts focus back in the settings of a step already open", async () => {

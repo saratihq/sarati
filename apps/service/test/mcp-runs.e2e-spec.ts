@@ -449,6 +449,33 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(deciders(result.structuredContent)).toMatchObject({ legal: ownerA, finance: ownerA });
   }, 40_000);
 
+  it('tells a step a cancel stopped from one that failed, and names none as failed', async () => {
+    const run_id = 'mcp-cancelled';
+    const asked = asSessionA(
+      http()
+        .post('/api/runs/from-ir')
+        .set('X-Org-Id', personalA)
+        .send({ workflow_ir: approvalIr('sign'), workflow_id: homeWorkflowId, run_id }),
+    ).then((r) => r);
+    const read = async (): Promise<Record<string, unknown>> => {
+      const result = await call(homeKey, 'orchestr_get_run', { run_id: `${userA}:${run_id}` });
+      return (result.structuredContent ?? {}) as Record<string, unknown>;
+    };
+    for (let i = 0; i < 100 && (await read()).status !== 'waiting'; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(await read()).toMatchObject({ status: 'waiting', steps: [{ cancelled: false }] });
+
+    const ref = encodeURIComponent(`${userA}:${run_id}`);
+    await asSessionA(http().post(`/api/runs/${ref}/cancel`).set('X-Org-Id', personalA)).expect(200);
+    expect((await asked).body).toMatchObject({ code: 'run_cancelled', failed_node_id: null });
+    expect(await read()).toMatchObject({
+      status: 'cancelled',
+      failed_node_id: null,
+      steps: [{ status: 'error', cancelled: true, error: 'Cancelled before it finished' }],
+    });
+  }, 40_000);
+
   it('says what a waiting run waits for: a Wait step its own clock, an approval a person', async () => {
     const raw = (runId: string, node: Record<string, unknown>): Promise<request.Response> =>
       asSessionA(

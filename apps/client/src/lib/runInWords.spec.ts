@@ -45,8 +45,9 @@ describe("what a run did, line by line", () => {
     expect(told([round("row", 0), round("row", 1)], true)[0]).toEqual(["done", "Added a row"]);
   });
 
-  it("says nothing of a step that never ended", () => {
+  it("says nothing of a step that never ended, or that a cancel stopped", () => {
     expect(told([step("row", "running")], false)).toEqual([]);
+    expect(told([step("row"), step("post", "error", { cancelled: true })], false)).toEqual([["done", "Added a row"]]);
   });
 
   it("names a step whose line has no words for afterwards", () => {

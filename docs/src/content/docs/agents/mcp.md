@@ -118,7 +118,7 @@ hundred ends with how many more there are.
 
 **From v0.2.40 on**, `orchestr_context` lists the workspace's [variables](/build/variables/) by name and
 type, without their values. In your personal workspace, `orchestr_get_run` gives the values that run was
-given. **From v0.2.45 on**, `orchestr_diff` names the variables the newer version starts to read, under
+given. **From v0.2.46 on**, `orchestr_diff` names the variables the newer version starts to read, under
 `variables_added`, and its Code steps that use `$vars`, under `code_steps_with_variables`: which variables
 those read isn't checked.
 

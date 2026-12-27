@@ -90,7 +90,7 @@ account can't run the step, or whose account for it no longer works, is refused 
 > staging has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of the
 > workspace picks one of their own under Integrations → Environments.
 
-**From v0.2.45 on**, **Promote** and **Publish** say it before you press, with what is missing and a link to
+**From v0.2.46 on**, **Promote** and **Publish** say it before you press, with what is missing and a link to
 where it is set. Come back to the tab and they check again.
 
 The refusal names up to three steps and counts the rest: "and 2 more". It lists every one under
@@ -122,7 +122,7 @@ the version Publish would release — the default branch's head — against that
 accounts and changes nothing. Its `refusal` is the body Publish's `428` would carry, or `null` when
 every step and app trigger has an account to run as there.
 
-**From v0.2.45 on**, `?version_id=<id>` asks about another version, and the answer covers
+**From v0.2.46 on**, `?version_id=<id>` asks about another version, and the answer covers
 [variables](/build/variables/) too: `variables_refusal` is the body of the `409` for a value that isn't set,
 or `null`, and `variables_missing` lists each one with the step that uses it. `exists` is `false` there when
 the workspace has no variable of that name. `accounts_missing` gives the reasons in `refusal` one app at a

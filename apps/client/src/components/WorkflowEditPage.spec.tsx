@@ -319,9 +319,10 @@ describe("WorkflowEditPage on a branch that is gone", () => {
   it.each(["?branch=second", "?branch=second&v=2"])("opens main in its place, for %s, and says so", async (address) => {
     const info = said();
     search = address;
+    vi.mocked(api.listVersions).mockRejectedValueOnce(new api.ApiError("Branch not found: second", 404));
     const { rerender } = render(<WorkflowEditPage />);
     await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith("/workflows/wf-1/edit"));
-    expect(info).toHaveBeenCalledExactlyOnceWith("There is no branch “second” now; this is main");
+    expect(info).toHaveBeenCalledExactlyOnceWith("“second” is gone; this is main");
     expect(screen.queryByRole("button", { name: /Save/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText("Opening the editor…")).toBeInTheDocument();
 

@@ -241,6 +241,39 @@ describe("a loop while its run goes on", () => {
   });
 });
 
+describe("what is red in a run's rounds", () => {
+  const RED = "var(--orchestr-danger)";
+  const GREY = "var(--orchestr-ink-muted)";
+  const colourOf = (text: string | RegExp) => screen.getByText(text).closest<HTMLElement>("[style*=color]")!.style.color;
+
+  it("is only the one that ended the run: a failure it went on from is said in grey", async () => {
+    const sent = failed("each#0/send", "Send the email", "No such address");
+    const { user, again } = show(detail([sent, ...orders(2).slice(1)]));
+    await user.click(loopRow());
+    expect(colourOf("1 failed")).toBe(GREY);
+    expect(colourOf("Send the email: No such address")).toBe(GREY);
+    expect(colourOf("Round 1")).toBe(GREY);
+    await user.click(screen.getByRole("button", { name: /^Round 1/ }));
+    expect(screen.getByText("Failed, and the run went on.")).toBeInTheDocument();
+
+    again(detail([{ ...sent, continued: false }], { status: "error", loops_ended: [] }));
+    expect(colourOf("Round 1")).toBe(RED);
+    expect(colourOf("Send the email")).toBe(RED);
+    expect(colourOf("No such address")).toBe(RED);
+    expect(screen.queryByText("Failed, and the run went on.")).toBeNull();
+  });
+
+  it("is nothing in a run somebody cancelled, whose round didn't fail", async () => {
+    const stopped = step("each#1/send", "Send the email", { status: "error", error: "Stopped", cancelled: true });
+    const { user } = show(detail([...orders(1), stopped], { status: "cancelled", loops_ended: [] }));
+    await waitFor(() => expect(loopRow().textContent).toBe("Each orderstopped at round 2 of 31.0s"));
+    await user.click(loopRow());
+    expect(screen.queryByText(/failed/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Round 2/ }));
+    expect(colourOf("Cancelled")).toBe(GREY);
+  });
+});
+
 describe("a run that a round ended", () => {
   it("says on its loop's row how far it came, in red, without counting that one round", async () => {
     knows(10);

@@ -65,7 +65,7 @@ http.send_request   {"method": "GET", "url": "https://hn.algolia.com/api/v1/sear
 That is the same structure you get building by hand, so it diffs, reviews and merges like anything
 else. A prompt change shows up as a field change.
 
-**From v0.2.45 on**, it can use your [variables](/build/variables/) in the steps it builds. It sees their
+**From v0.2.46 on**, it can use your [variables](/build/variables/) in the steps it builds. It sees their
 names, their types and where each is set. It sees a value only where a step's result holds one, in a test
 or in the last run. It can't add or change one.
 
@@ -90,7 +90,7 @@ editor picks it up where you left off; **clear conversation** deletes it. Reopen
 the canvas: it shows what you saved, plus any unsaved draft you choose to resume. A build still
 running when you come back merges only its own changes onto that canvas.
 
-**From v0.2.45 on**, each workflow you haven't saved yet has a conversation of its own, and saving the workflow keeps it.
+**From v0.2.46 on**, each workflow you haven't saved yet has a conversation of its own, and saving the workflow keeps it.
 Deleting the draft from the dashboard deletes it, and so does signing out. One nobody wrote in for 30 days is
 deleted from the server; the draft itself stays in your browser. A conversation about a saved workflow stays until you
 clear it or delete the workflow.

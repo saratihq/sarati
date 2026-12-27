@@ -132,7 +132,7 @@ the trigger as a run would see it: the body at `body`, and an object's fields be
 handy? Paste a sample event instead: it is read as a delivery's body and shaped the same way.
 **Clear**, or a paste, stays until another event arrives.
 
-Catching a sample does not run the workflow. **From v0.2.45 on**, [**Run** and **Dry run**](/build/testing/#the-whole-workflow)
+Catching a sample does not run the workflow. **From v0.2.46 on**, [**Run** and **Dry run**](/build/testing/#the-whole-workflow)
 in the editor start with it, and every other trigger but a schedule and a start by hand takes a pasted one too.
 It is kept in this browser tab only, and goes when you reload the page or open another workflow.
 

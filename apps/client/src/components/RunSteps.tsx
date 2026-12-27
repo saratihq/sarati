@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, CircleDashed, User, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, CircleDashed, CircleSlash, CircleX, User, X } from "lucide-react";
 import type { RunDetail, RunStepInfo } from "@/api/client";
 import { withheldSummary } from "@/lib/dryRun";
 import { formatCount, formatDuration, timeAgo } from "@/lib/format";
@@ -26,7 +26,8 @@ import {
   type Standing,
 } from "@/lib/runRounds";
 import { own } from "@/lib/own";
-import { isActive, statusMeta } from "@/lib/runStatus";
+import { isActive } from "@/lib/runSoFar";
+import { statusMeta } from "@/lib/runStatus";
 import { useFoundRounds, useLoopRounds } from "@/lib/useLoopRounds";
 import RunStepOutput from "./RunStepOutput";
 import { waitingLabel } from "./RunWaitingNote";
@@ -34,11 +35,14 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { RetryLink } from "./ui/retry-link";
 
-type MarkKind = "done" | "failed" | "warned" | "withheld" | "running" | "waiting" | "idle";
+type MarkKind = "done" | "failed" | "past" | "cancelled" | "warned" | "withheld" | "running" | "waiting" | "idle";
 
 const ICONS = {
   done: { Icon: Check, color: "var(--orchestr-success)" },
   failed: { Icon: X, color: "var(--orchestr-danger)" },
+  // It failed, and the run went on.
+  past: { Icon: CircleX, color: "var(--orchestr-ink-subtle)" },
+  cancelled: { Icon: CircleSlash, color: "var(--orchestr-ink-subtle)" },
   warned: { Icon: AlertTriangle, color: "var(--orchestr-warning)" },
   withheld: { Icon: CircleDashed, color: "var(--orchestr-ink-subtle)" },
 } as const;
@@ -61,17 +65,22 @@ function Mark({ as }: { as: MarkKind }) {
 function markOf(step: RunStepInfo): MarkKind {
   if (step.withheld) return "withheld";
   if (step.status === "completed" || step.status === "success") return "done";
-  if (isFailed(step)) return "failed";
+  if (step.cancelled) return "cancelled";
+  if (step.cut_off || isFailed(step)) return step.continued ? "past" : "failed";
   return step.status === "running" || step.status === "waiting" ? step.status : "idle";
 }
 
 function markOfRound(round: Round, live: boolean): MarkKind {
-  if (round.failed.length > 0) return "failed";
+  if (round.failed.length > 0) return endedTheRun(round) ? "failed" : "past";
   if (round.waiting) return "waiting";
   if (round.unfinished) return live ? "running" : "idle";
+  if (round.cancelled) return "cancelled";
   if (round.warned) return "warned";
   return round.withheld ? "withheld" : "done";
 }
+
+// Only what ended the run is red.
+const failureColor = (endedIt: boolean): string => (endedIt ? "var(--orchestr-danger)" : "var(--orchestr-ink-muted)");
 
 function stepDuration(step: RunStepInfo): string | null {
   if (!step.started_at || !step.finished_at) return null;
@@ -81,7 +90,8 @@ function stepDuration(step: RunStepInfo): string | null {
 
 function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
   const [open, setOpen] = useState(false);
-  const failed = isFailed(step);
+  const mark = markOf(step);
+  const failure = failureColor(mark !== "past" && mark !== "cancelled");
   const withheld = step.withheld ?? null;
   const duration = stepDuration(step);
   const name = isCondition(step) ? "Condition" : step.name || step.node_id;
@@ -89,13 +99,13 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
 
   return (
     <li className="flex items-start gap-2.5 py-2">
-      <Mark as={markOf(step)} />
+      <Mark as={mark} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span
             className="text-[13px] truncate"
             title={name}
-            style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+            style={{ color: mark === "past" || mark === "cancelled" || mark === "failed" ? failure : "var(--orchestr-ink)" }}
           >
             {name}
           </span>
@@ -134,9 +144,14 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
             {step.decided_at ? ` · ${timeAgo(step.decided_at)}` : ""}
           </p>
         )}
+        {mark === "past" && !step.cut_off && (
+          <p className="text-[12px] m-0 mt-1" style={{ color: failure }}>
+            Failed, and the run went on.
+          </p>
+        )}
         {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
-            {step.error}
+          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: failure }}>
+            {step.cancelled ? "Cancelled" : step.error}
           </p>
         )}
         {withheld && (
@@ -209,7 +224,7 @@ function Items({ items, run, className = "" }: { items: RunItem[]; run: OpenedRu
 
 // A row that opens onto what it holds.
 function FoldedRow({ mark, name, open, onToggle, children }: { mark: MarkKind; name: string; open: boolean; onToggle: () => void; children: ReactNode }) {
-  const failed = mark === "failed";
+  const failed = mark === "failed" || mark === "past";
   return (
     <button
       type="button"
@@ -222,7 +237,7 @@ function FoldedRow({ mark, name, open, onToggle, children }: { mark: MarkKind; n
         <span
           className="text-[13px] min-w-0 truncate"
           title={name}
-          style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+          style={{ color: failed ? failureColor(mark === "failed") : "var(--orchestr-ink)" }}
         >
           {name}
           {failed && <span className="sr-only">, failed</span>}
@@ -265,7 +280,7 @@ function LoopRow({ loop, run }: { loop: RunLoop; run: OpenedRun }) {
         <Aside>{roundsSaid(loop, total, standing)}</Aside>
         {/* The one that ended the run is what the row's own red says. */}
         {failed > (ended ? 1 : 0) && (
-          <span className="text-[12px]" style={{ color: "var(--orchestr-danger)" }}>
+          <span className="text-[12px]" style={{ color: failureColor(ended) }}>
             {`${formatCount(failed)} failed`}
           </span>
         )}
@@ -279,6 +294,7 @@ function LoopRow({ loop, run }: { loop: RunLoop; run: OpenedRun }) {
 function markOfLoop(loop: RunLoop, standing: Standing): MarkKind {
   if (endedTheRun(loop)) return "failed";
   if (standing === "going") return loop.waiting ? "waiting" : "running";
+  if (loop.cancelled) return "cancelled";
   if (standing !== "through") return "idle";
   return loop.withheld ? "withheld" : "done";
 }
@@ -390,7 +406,7 @@ const REASONS = 2;
 function Failures({ failed, within }: { failed: RunStepInfo[]; within: string }) {
   const more = failed.length - REASONS;
   return (
-    <div className="pl-6 text-[12px]" style={{ color: "var(--orchestr-danger)" }}>
+    <div className="pl-6 text-[12px]" style={{ color: failureColor(failed.some((step) => !step.continued)) }}>
       {failed.slice(0, REASONS).map((step) => (
         <p key={step.step_key} className="m-0 mt-0.5 break-words">
           {`${whereIn(step, within)}: ${step.error || "It failed without a reason."}`}

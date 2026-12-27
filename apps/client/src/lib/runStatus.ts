@@ -20,7 +20,3 @@ export function statusMeta(status: string, dry = false) {
   if (status === "error") return { label: "Dry run failed", color: meta.color };
   return meta;
 }
-
-export function isActive(status: string): boolean {
-  return status === "running" || status === "waiting";
-}
