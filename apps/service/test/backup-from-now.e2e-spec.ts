@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { DataSource } from 'typeorm';
 
 import { type FromNow, RESTORED_RUN_ERROR, startFromNow } from '../src/backup/from-now';
+import { fromNow } from '../src/backup/restore';
 import { RuntimeRunStepEntity } from '../src/database/entities/runtime-run.entity';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -10,12 +13,21 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 describe('the step "from now" of a restore (e2e)', () => {
   let db: DataSource;
   let done: FromNow;
+  let refused: unknown;
   const [user, org, workflow, environment, activation] = Array.from({ length: 5 }, () => randomUUID());
 
   const rows = <T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> =>
     db.query(sql, params);
   const count = async (from: string): Promise<number> =>
     (await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ${from}`))[0]!.n;
+
+  /** What the step would change. */
+  const ledger = (): Promise<unknown[]> =>
+    rows(`SELECT (SELECT json_agg(r ORDER BY id) FROM runtime_runs r) AS runs,
+                 (SELECT json_agg(s ORDER BY id) FROM auth_sessions s) AS sessions,
+                 (SELECT json_agg(k ORDER BY id) FROM api_keys k) AS keys,
+                 (SELECT json_agg(t ORDER BY id) FROM runtime_trigger_activations t) AS triggers,
+                 (SELECT count(*) FROM agent_grants) AS agents, (SELECT count(*) FROM domain_events) AS events`);
 
   async function run(id: string, status: string, over: Record<string, unknown> = {}): Promise<void> {
     const row = { id, run_id: id, user_id: user, plan_id: 'p', status, workflow_id: workflow, ...over };
@@ -115,9 +127,25 @@ describe('the step "from now" of a restore (e2e)', () => {
     await rows(`INSERT INTO instance_state (unsettled_starts) VALUES (2)
                 ON CONFLICT (id) DO UPDATE SET unsettled_starts = 2`);
 
-    done = await db.transaction(startFromNow);
+    const alive = await ledger();
+    const own = join(tmpdir(), 'the-folder-of-a-restore');
+    refused = await db.transaction((em) => startFromNow(em, own)).catch((err: unknown) => err);
+    expect(await ledger()).toEqual(alive);
+    process.env.DATABASE_URL = url;
+    await expect(fromNow(own)).rejects.toThrow('ENOENT');
+    expect(await ledger()).toEqual(alive);
+
+    const [server] = await rows<{ data_directory: string }>('SHOW data_directory');
+    done = await db.transaction((em) => startFromNow(em, server!.data_directory));
   });
-  afterAll(() => db.destroy());
+  afterAll(async () => {
+    process.env.DATABASE_URL = ADMIN_URL;
+    await db.destroy();
+  });
+
+  it('refuses a database it did not make, DATABASE_URL among them, before it writes anything', () => {
+    expect(refused).toEqual(new Error('this is not the database the restore made'));
+  });
 
   it('ends every run that was going, called and test runs too, and says why', async () => {
     expect(await rows('SELECT id, status, error FROM runtime_runs ORDER BY id')).toEqual([

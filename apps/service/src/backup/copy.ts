@@ -80,13 +80,16 @@ export function assertWell(what: string, { code, stderr }: Ended): void {
   if (code !== 0) throw new Error(firstError(stderr) ?? `${what} ended with ${code ?? 'a signal'}`);
 }
 
-/** Run `work` with a Postgres nobody else can reach, whose data goes to `db` in `dir`; with `keep`, all of it is on the disk once this resolves. */
+/** Where {@link withCluster} keeps the data of the Postgres whose socket is in `dir`. */
+export const dataIn = (dir: string): string => join(dir, 'db');
+
+/** Run `work` with a Postgres nobody else can reach, whose data goes to {@link dataIn} `dir`; with `keep`, all of it is on the disk once this resolves. */
 export async function withCluster<T>(
   { dir, encoding, keep }: { dir: string; encoding: string; keep: boolean },
   limit: AbortSignal,
   work: (urlOf: (database: string) => string) => Promise<T>,
 ): Promise<T> {
-  const data = join(dir, 'db');
+  const data = dataIn(dir);
   const initdb = ['-D', data, '-U', USER, '-A', 'trust', '-E', encoding, '--locale=C', '--no-sync'];
   assertWell('initdb', await runProgram('initdb', initdb, { env: env(), limit }));
   const settings = {

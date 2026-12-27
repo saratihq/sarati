@@ -34,8 +34,10 @@ export interface FromNow {
   approvals: LostApproval[];
 }
 
-/** Make a restored database one that goes on from now, in the caller's transaction and with nothing else running: nobody is signed in, nothing that was going is taken up again, and no trigger fires for the time since the copy. */
-export async function startFromNow(em: EntityManager): Promise<FromNow> {
+/** Make the restored database in the folder `data` one that goes on from now, in the caller's transaction and with nothing else running: nobody is signed in, nothing that was going is taken up again, and no trigger fires for the time since the copy. Refuses any other database before it writes. */
+export async function startFromNow(em: EntityManager, data: string): Promise<FromNow> {
+  const [server] = await rawQuery<{ data_directory: string }>(em, 'SHOW data_directory');
+  if (server?.data_directory !== data) throw new Error('this is not the database the restore made');
   const approvals = await openApprovals(em);
   const runs = await endRuns(em);
   await quietFailureEmails(em);

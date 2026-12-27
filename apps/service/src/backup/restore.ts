@@ -9,7 +9,7 @@ import { RuntimeRunStepEntity } from '../database/entities/runtime-run.entity';
 import { sizeOf as inWords } from '../mail/templates/backup';
 import { moment } from '../mail/templates/workflow-failed';
 import { BackupStorage } from './backup-storage';
-import { type Copy, hasRoom, loadCopy, readCopy, withCluster } from './copy';
+import { type Copy, dataIn, hasRoom, loadCopy, readCopy, withCluster } from './copy';
 import { openDatabase } from './database';
 import { type FromNow, startFromNow } from './from-now';
 import { type Night, nightsIn } from './nights';
@@ -23,6 +23,9 @@ const LIMIT_MS = 6 * 60 * 60_000;
 /** How often one night is downloaded for the same setting: a platform that starts the container again and again would use up a month's free downloads. */
 const DOWNLOADS = 3;
 const DATABASE = 'sarati';
+
+const STOP_THE_OTHER =
+  "Stop the other Sarati first, for good: two made from one database run every schedule twice and delete each other's app triggers.";
 
 type Env = Record<string, string | undefined>;
 type Log = (line: string) => void;
@@ -74,6 +77,7 @@ export async function prepareRestore(env: Env, volume: Volume, log: Log): Promis
   await countDownload(volume.work, asked, night);
 
   log(`bringing back the copy from ${moment(night.startedAt)} (${night.folder}). This takes a few minutes.`);
+  log(STOP_THE_OTHER);
   const fresh = join(volume.work, 'new');
   await rm(fresh, { recursive: true, force: true });
   await mkdir(fresh, { mode: 0o700 });
@@ -103,7 +107,7 @@ export async function prepareRestore(env: Env, volume: Volume, log: Log): Promis
 function allowed(env: Env, holds: string | null): BackupSettings {
   if (env.SARATI_ORIGINAL_IS_GONE?.trim() !== 'yes') {
     throw new Refused(
-      'SARATI_RESTORE is set, but SARATI_ORIGINAL_IS_GONE is not "yes". Two Saratis made from one database delete each other\'s triggers and run every schedule twice, so set it only once the old one is off for good.',
+      `SARATI_RESTORE is set, but SARATI_ORIGINAL_IS_GONE is not "yes". ${STOP_THE_OTHER} Then set it to "yes".`,
     );
   }
   for (const name of ['DATABASE_URL', 'DBOS_SYSTEM_DATABASE_URL']) {
@@ -210,17 +214,18 @@ async function fill(
   return fromNow(dir);
 }
 
-async function fromNow(socket: string): Promise<FromNow> {
+/** Take the step "from now" in the database whose socket is in `dir`, and in no other. */
+export async function fromNow(dir: string): Promise<FromNow> {
   const db = await new DataSource({
     type: 'postgres',
-    host: socket,
+    host: dir,
     username: DATABASE,
     database: DATABASE,
     entities: [RuntimeRunStepEntity],
   }).initialize();
   try {
     return await db.transaction((em) => {
-      return startFromNow(em);
+      return startFromNow(em, dataIn(dir));
     });
   } finally {
     await db.destroy();
