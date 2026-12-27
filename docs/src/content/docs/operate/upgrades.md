@@ -2915,6 +2915,9 @@ one-click triggers.** Turn the first off before the copy starts, or give the cop
 
 ### One container
 
+Sarati can do this by itself, every night, into a storage of your own:
+[Nightly backups](/operate/backups/). By hand it goes like this.
+
 Everything lives in one volume, so the complete backup is that volume. Stop it first: a database
 copied while it is running is not a consistent copy.
 

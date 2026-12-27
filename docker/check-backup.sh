@@ -188,6 +188,47 @@ grep -q 'This passphrase does not open the backup' /tmp/checked.txt || fail "a w
 [ -z "$(docker exec backup-one sh -c 'ls -d /tmp/sarati-trial-* 2>/dev/null')" ] || fail 'a trial restore left its database behind'
 echo 'ok: sarati-check-backup opens it, with the right passphrase only'
 
+# ---------------------------------------------------------------- the guide's way back, by hand
+
+printf 'RESTIC_REPOSITORY=s3:%s/%s\nRESTIC_PASSWORD=%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=us-east-1\n' \
+  "$BUCKET" "$(newest)" "$PASSPHRASE" "$KEY_ID" "$KEY" > /tmp/backup.env
+fetch() {
+  docker run --rm --network container:backup-net --env-file /tmp/backup.env --entrypoint restic "$image" \
+    -q --no-cache dump --no-lock --path "/$1" latest "$1" > "/tmp/$1"
+}
+fetch keys.json
+fetch sarati.dump
+back=http://127.0.0.1:8098
+docker run -d --name backup-restored -p 127.0.0.1:8098:8080 -e "SARATI_URL=$back" \
+  -e "SECRET_KEY=$(jq -r .SECRET_KEY /tmp/keys.json)" -e "FERNET_KEY=$(jq -r .FERNET_KEY /tmp/keys.json)" "$image" >/dev/null
+until_back() {
+  i=0
+  until curl -fsS "$back/api/ready" >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -le 120 ] || { docker logs backup-restored 2>&1 | tail -40; fail "the install brought back by hand does not come up $1"; }
+    sleep 1
+  done
+}
+until_back 'at first'
+docker exec -i backup-restored pg_restore --clean --if-exists -h 127.0.0.1 -U sarati -d sarati < /tmp/sarati.dump \
+  || fail "the guide's pg_restore does not go through"
+docker restart -t 30 backup-restored >/dev/null
+until_back 'after its restart'
+token=$(curl -fsS -X POST "$back/api/auth/local/login" -H 'content-type: application/json' \
+  -d "{\"email\":\"$OWNER\",\"password\":\"a-long-enough-passphrase\"}" | jq -r .token)
+curl -fsS "$back/api/workflows" -H "Authorization: Bearer $token" | grep -q '"Kept"' \
+  || fail 'the workflow is not in the install brought back by hand'
+opened=$(docker exec -i -w /opt/sarati/service backup-restored node -e '
+  const { openDatabase, opensASecret } = require("./dist/backup/database.js");
+  const { FERNET_KEY } = JSON.parse(require("node:fs").readFileSync(0));
+  openDatabase("postgresql://sarati@127.0.0.1/sarati").then(async (db) => {
+    console.log(await opensASecret(db, FERNET_KEY));
+    await db.end();
+  });' < /tmp/keys.json)
+[ "$opened" = true ] || fail "the stored login does not open in the install brought back by hand: $opened"
+docker rm -f -v backup-restored >/dev/null
+echo "ok: the guide's steps bring everything back by hand: the password signs in, the workflow is there, the stored login opens"
+
 # ---------------------------------------------------------------- eight nights
 
 first=$(newest)
@@ -364,3 +405,11 @@ told 'Your Sarati backups have stopped' 'settings that went missing'
 told 'SARATI_BACKUP_KEY is missing' 'settings that went missing'
 told "To: $OWNER.*SARATI_BACKUP_EMAIL is missing" 'an address that went missing'
 echo 'ok: over the maximum nothing is uploaded, and settings that go missing are told to the last known address'
+
+docker exec backup-one rm -r /data/backup
+# shellcheck disable=SC2086
+start_one $with_mail
+healthy 404 'once Sarati forgot its backups'
+docker exec backup-one sh -c '! grep -q "program:backup" /etc/supervisord.conf && [ ! -e /data/backup ]' \
+  || fail 'something of the backups is left once they are turned off'
+echo 'ok: turned off as the guide says, nothing of the backups is left'
