@@ -56,6 +56,8 @@ const RUN_STARTERS =
   'one statement that takes which key or agent started them off runs nobody holds, changing no key; it skips a held run, so it waits on nothing, and a workflow delete only waits for it to commit, never a cycle';
 const THREAD =
   'one autocommit statement on a thread row: it holds no other lock while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
+const UNUSED_THREADS =
+  'one statement on the threads about workflows never saved that nobody wrote in for 30 days: it passes over a thread anybody holds, so it waits for nobody, and a rekey, an account deletion or a workflow delete only waits for it to commit, never a cycle';
 
 /** The writes that take no workflow-row lock, as `app:file#member#table`, the one context each may run in, and why that is safe. */
 const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }> = {
@@ -293,6 +295,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   },
   'agent:composer/thread-store.ts#resolve#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#deleteThread#composer_threads': { in: 'autocommit', why: THREAD },
+  'agent:composer/thread-store.ts#deleteUnsavedUnused#composer_threads': {
+    in: 'autocommit',
+    why: UNUSED_THREADS,
+  },
   'agent:composer/thread-store.ts#append#composer_thread_events': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#append#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#recordSdkSession#composer_threads': { in: 'autocommit', why: THREAD },
