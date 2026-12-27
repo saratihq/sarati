@@ -90,6 +90,78 @@ describe('readTemplates — template directories as templates', () => {
     ]);
   });
 
+  describe('a line and a first Run', () => {
+    const relay = {
+      nodes: [
+        { id: 't', node_type: 'orchestr:webhook', parameters: {} },
+        { id: 'post', node_type: 'slack.send_channel_message', parameters: { channel: '' } },
+        { id: 'fields', node_type: 'text.concat', parameters: { separator: '' } },
+      ],
+      edges: [],
+    };
+    const does = [
+      {
+        node_id: 'post',
+        says: 'Sends a message to {where}',
+        where: { field: 'channel', unnamed: 'the channel you picked' },
+      },
+    ];
+    const problemWith = (more: Record<string, unknown>): string | undefined => {
+      write('relay', {
+        'workflow.json': relay,
+        'template.json': { ...manifest, ...more },
+        'verification.json': verification,
+      });
+      return readTemplates(root).problems[0];
+    };
+
+    it('are read as written', () => {
+      const first_run = {
+        start: { name: 'Sara Khan' },
+        begins: {
+          says: 'Starts in {where}.',
+          where: { node_id: 'fields', field: 'separator', unnamed: 'your tab' },
+        },
+        does: [...does, { node_id: 'fields', says: 'Joins them' }],
+        later: 'Real ones come in once you publish.',
+      };
+      const line = { place: 1, icon: 'slack.send_channel_message' };
+      expect(problemWith({ line, first_run })).toBeUndefined();
+      expect(readTemplates(root).templates[0]!.manifest).toMatchObject({ line, first_run });
+    });
+
+    it.each<[string, Record<string, unknown>, RegExp]>([
+      ['an icon of a step it lacks', { line: { place: 1, icon: 'gmail.send_email' } }, /no step is/],
+      [
+        'a line about a step it lacks',
+        { first_run: { does: [{ node_id: 'gone', says: 'Writes' }] } },
+        /isn't a step/,
+      ],
+      [
+        '{where} with nothing to find it by',
+        { first_run: { does: [{ node_id: 'post', says: 'Sends to {where}' }] } },
+        /without a where/,
+      ],
+      [
+        'a where its words never use',
+        { first_run: { does: [{ ...does[0], says: 'Sends a message' }] } },
+        /without \{where\}/,
+      ],
+      [
+        'a field its step lacks',
+        { first_run: { does: [{ ...does[0], where: { field: 'room', unnamed: 'a room' } }] } },
+        /no such field/,
+      ],
+      [
+        'a beginning that names no step to look in',
+        { first_run: { begins: { says: 'In {where}', where: { field: 'channel', unnamed: 'one' } }, does } },
+        /no such field/,
+      ],
+    ])('refuse %s', (_what, more, said) => {
+      expect(problemWith(more)).toMatch(said);
+    });
+  });
+
   it('reads nothing where the build carries no templates', () => {
     expect(readTemplates(null)).toEqual({ templates: [], problems: [] });
     expect(readTemplates(join(root, 'missing'))).toEqual({ templates: [], problems: [] });
