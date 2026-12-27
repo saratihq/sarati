@@ -27,6 +27,8 @@ const refused = (status: number, message?: string) => ({
   status,
   body: { type: 'error', error: { type: 'some_error', message } },
 });
+// How it goes on once no lead is open.
+const LATER = 'New leads later? Save this, and press Run when you have some.';
 const NO_CREDIT = 'Your credit balance is too low to access the Anthropic API.';
 
 const template = readTemplates(dataFile(__dirname, 'templates')).templates.find(
@@ -43,8 +45,8 @@ interface Run {
   customer?: string;
   /** Changes the sheet once Claude was asked so many times. */
   meanwhile?: { after: number; change: (cells: string[][]) => void };
-  /** Why Google refuses its so-manieth writing; undefined lets it through. */
-  google?: (written: number) => string | undefined;
+  /** Why Google refuses its so-manieth writing, null when no answer comes back; undefined lets it through. */
+  google?: (written: number) => string | null | undefined;
   /** The last column of the tab. */
   lastColumn?: string;
   dryRun?: boolean;
@@ -56,7 +58,13 @@ type Account = 'own sign-in' | 'one-click';
 
 const SHEET = 'sheet-1';
 const VALUES = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/`;
-const indexOf = (letter: string): number => letter.charCodeAt(0) - 65;
+const RUN = 'press Run in the editor.';
+const REPEATS = ' “Run again” here only repeats this stop.';
+/** Where a column stands: A is 0, Z is 25, AA is 26. */
+const indexOf = (letters: string): number =>
+  [...letters].reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0) - 1;
+const lettersOf = (index: number): string =>
+  (index > 25 ? lettersOf(Math.floor(index / 26) - 1) : '') + String.fromCharCode(65 + (index % 26));
 
 /** One run on a Google Sheet of one tab, with the real steps of either route in front of APIs that answer as `run` says. */
 async function runWith(account: Account, sheet: string[][], run: Run = {}) {
@@ -64,19 +72,21 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
   const cells = sheet.map((row) => [...row]);
   const asked: Asked[] = [];
   const written: string[] = [];
+  let reads = 0;
   const read = (range: string) => {
-    expect(['A:Z', `'New leads'!A1:${lastColumn}1000`]).toContain(range);
+    expect(['A:ZZ', `'New leads'!A1:${lastColumn}1000`]).toContain(range);
+    reads += 1;
     const values = cells.map((row) => row.slice(0, row.findLastIndex((cell) => cell) + 1));
     const body = { range: `'New leads'!A1:${lastColumn}1000`, majorDimension: 'ROWS' };
     return values.some((row) => row.length > 0) ? { ...body, values } : body;
   };
-  /** Why it was refused, or nothing once it is in the sheet. */
-  const write = (range: string, values: string[][], option: unknown): string | undefined => {
+  /** Why it was refused, null when no answer comes back, or nothing once it is in the sheet. */
+  const write = (range: string, values: string[][], option: unknown): string | null | undefined => {
     expect(option).toBe('USER_ENTERED');
     written.push(range);
     const refusal = google?.(written.length);
-    if (refusal) return refusal;
-    const [, column, first, , last] = /^'New leads'!([A-Z])(\d+):([A-Z])(\d+)$/.exec(range)!;
+    if (refusal !== undefined) return refusal;
+    const [, column, first, last] = /^'New leads'!([A-Z]+)(\d+):[A-Z]+(\d+)$/.exec(range)!;
     expect(values).toHaveLength(Number(last) - Number(first) + 1);
     values.forEach((row, i) => {
       const line = (cells[Number(first) - 1 + i] ??= []);
@@ -88,6 +98,7 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
     if (init.method === 'GET') return { status: 200, body: read(range) };
     const { values } = JSON.parse(init.body as string) as { values: string[][] };
     const refusal = write(range, values, url.searchParams.get('valueInputOption'));
+    if (refusal === null) return { status: 503, body: { error: { message: 'Try again later.' } } };
     if (refusal) return { status: 403, body: { error: { message: refusal } } };
     return { status: 200, body: { spreadsheetId: SHEET, updatedRange: range } };
   };
@@ -98,11 +109,12 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
       return { successful: true, data: { spreadsheetId: SHEET, valueRanges: [read(range)] } };
     }
     expect(tool).toBe('GOOGLESHEETS_BATCH_UPDATE');
-    const [, column, first] = /^([A-Z])(\d+)$/.exec(args.first_cell_location as string)!;
+    const [, column, first] = /^([A-Z]+)(\d+)$/.exec(args.first_cell_location as string)!;
     const values = args.values as string[][];
-    const end = `${String.fromCharCode(column!.charCodeAt(0) + 1)}${Number(first) + values.length - 1}`;
+    const end = `${lettersOf(indexOf(column!) + 1)}${Number(first) + values.length - 1}`;
     const range = `'${args.sheet_name as string}'!${column}${first}:${end}`;
     const error = write(range, values, args.valueInputOption);
+    if (error === null) throw new Error('Composio returned 504');
     return { successful: !error, data: {}, ...(error ? { error } : {}) };
   };
   const steps = new SdkActionsProvider(undefined, (input, init) => {
@@ -115,8 +127,8 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
     return Promise.resolve(Response.json(body, { status }));
   });
   const composio = new ComposioExecutionProvider({
-    executeTool: (_scope: unknown, tool: string, params: { arguments: Record<string, unknown> }) =>
-      Promise.resolve(atComposio(tool, params.arguments)),
+    executeTool: async (_scope: unknown, tool: string, params: { arguments: Record<string, unknown> }) =>
+      Promise.resolve().then(() => atComposio(tool, params.arguments)),
   } as unknown as ComposioProvider);
   // As the router does for a one-click account.
   const oneClick = async ({ actionId, props }: RunActionInput): Promise<RunActionResult> => {
@@ -135,7 +147,7 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
   const provider: ManagedIntegrationProvider = {
     key: 'stand-in',
     runAction: async (input: RunActionInput): Promise<RunActionResult> => {
-      if (run.nameless && input.actionId === 'sheets.read_range') return { output: read('A:Z') };
+      if (run.nameless && input.actionId === 'sheets.read_range') return { output: read('A:ZZ') };
       if (account === 'one-click' && input.actionId.startsWith('sheets.')) return oneClick(input);
       return steps.runAction({
         ...input,
@@ -151,7 +163,7 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
   for (const node of workflow.nodes) {
     if (node.id === 'customer' && customer) node.parameters.text = customer;
     if (node.id === 'read_list') node.parameters.spreadsheetId = SHEET;
-    // The tries themselves are the engine's; here nobody waits for a second one.
+    // Trying again is the engine's; here nobody waits for a second one.
     delete node.parameters.retry;
   }
   const { outputs, failure } = await new DagInterpreter(provider)
@@ -161,7 +173,7 @@ async function runWith(account: Account, sheet: string[][], run: Run = {}) {
       (error: Error) => ({ outputs: null, failure: error.message }),
     );
   const tally = outputs?.tally as { result: string } | undefined;
-  return { cells, asked, written, failure, tally, said: tally?.result };
+  return { cells, asked, written, reads, failure, tally, said: tally?.result };
 }
 
 const askedAbout = ({ messages }: Asked): string => /Company: (.+)/.exec(messages[0].content)![1]!;
@@ -210,7 +222,7 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
       'Company: Northwind\nWebsite: northwind.example\nNotes: re-keys orders\n',
     );
     expect(tally).toMatchObject({ written: 4, left: 0 });
-    expect(said).toBe('4 leads judged. The answers are in your sheet.');
+    expect(said).toBe(`4 leads judged. The answers are in your sheet. ${LATER}`);
   });
 
   it.each([
@@ -218,8 +230,8 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
     ['there are no leads', [['Company', 'Website']], 'There are no leads in your list yet.'],
     ['the tab is empty', [], 'There are no leads in your list yet.'],
   ])('asks nothing and writes nothing when %s, and says so', async (_what, sheet, words) => {
-    const { asked, written, failure, said } = await runOn(sheet);
-    expect({ asked, written, failure }).toEqual({ asked: [], written: [], failure: null });
+    const { asked, written, reads, failure, said } = await runOn(sheet);
+    expect({ asked, written, reads, failure }).toEqual({ asked: [], written: [], reads: 1, failure: null });
     expect(said).toContain(words);
   });
 
@@ -233,18 +245,26 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
     const first = await runOn([HEADINGS, ...Array.from({ length: 60 }, (_, i) => [`Lead ${i + 1}`])]);
     expect(first.asked).toHaveLength(50);
     expect(first.written).toEqual(["'New leads'!D2:E51"]);
+    expect(first.reads).toBe(2);
     expect(first.said).toBe(
-      '50 leads judged. The answers are in your sheet. 10 are still open: press Run once more.',
+      '50 leads judged. The answers are in your sheet. 10 are still open. Press Run once more.',
     );
     const second = await runOn(first.cells);
     expect(second.written).toEqual(["'New leads'!D52:E61"]);
     expect(second.tally).toMatchObject({ written: 10, left: 0 });
   });
 
+  it('says how many are left of a long list, and that the next run takes fifty of them', async () => {
+    const { said } = await runOn([HEADINGS, ...Array.from({ length: 2000 }, (_, i) => [`Lead ${i + 1}`])]);
+    expect(said).toBe(
+      '50 leads judged. The answers are in your sheet. 1,950 are still open. Press Run for the next fifty.',
+    );
+  });
+
   describe('Fit and Why', () => {
     it('are added beside the list where neither is there, and the next run finds them', async () => {
       const sheet = [['Company', 'Website'], ['Northwind', '', 'by hand'], ['Kettle']];
-      const first = await runOn(sheet, { claude: (asked) => (asked === 2 ? refused(529) : GOOD) });
+      const first = await runOn(sheet, { claude: (asked) => (asked === 2 ? DECLINED : GOOD) });
       expect(first.failure).toBeNull();
       expect(first.asked[0]!.messages[0].content).toContain('Company: Northwind\nColumn C: by hand\n');
       expect(first.written).toEqual(["'New leads'!D1:E2"]);
@@ -268,10 +288,81 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
       ['they stand apart', [['Company', 'Fit', 'Notes', 'Why'], ['Northwind']], 'Z', 'side by side'],
       ['the tab has no free column', [['Company', 'Website'], ['Northwind']], 'B', 'no room for Fit and Why'],
       ['it has only one', [['Company', 'Website'], ['Northwind']], 'C', 'no room for Fit and Why'],
+      [
+        'it is wider than what is read',
+        [Array.from({ length: 701 }, (_, i) => `Heading ${i}`), ['Northwind']],
+        'ZZ',
+        'If “Read the list” reads only up to ZZ, have it read two more.',
+      ],
     ])('are asked for before Claude is when %s', async (_what, sheet, lastColumn, words) => {
       const { asked, written, failure } = await runOn(sheet, { lastColumn });
       expect(failure).toContain(words);
+      expect(failure).toContain(REPEATS);
       expect({ asked, written }).toEqual({ asked: [], written: [] });
+    });
+
+    it('are added to a list of forty columns, of which Claude is sent the first 26', async () => {
+      const wide = [
+        Array.from({ length: 40 }, (_, i) => `Heading ${i + 1}`),
+        Array.from({ length: 40 }, (_, i) => `cell ${i + 1}`),
+      ];
+      const { asked, cells, written, failure } = await runOn(wide, { lastColumn: 'AR' });
+      expect(failure).toBeNull();
+      expect(asked[0]!.messages[0].content).toContain('Heading 26: cell 26\n');
+      expect(asked[0]!.messages[0].content).not.toContain('cell 27');
+      expect(written).toEqual(["'New leads'!AO1:AP2"]);
+      expect(cells[1]!.slice(39)).toEqual(['cell 40', 'high', WHY]);
+    });
+  });
+
+  describe('a list with answers here and there', () => {
+    // Every second lead has its answer, so each open one is a write of its own.
+    const gaps = [
+      HEADINGS,
+      ...Array.from({ length: 16 }, (_, i) => [`Lead ${i + 1}`, '', '', i % 2 ? 'low' : '']),
+    ];
+
+    it('is written to in at most five places a run, and Claude is asked only about those', async () => {
+      const first = await runOn(gaps);
+      expect(first.asked.map(askedAbout)).toEqual(['Lead 1', 'Lead 3', 'Lead 5', 'Lead 7', 'Lead 9']);
+      expect(first.written).toHaveLength(5);
+      expect(first.said).toBe(
+        '5 leads judged. The answers are in your sheet. 3 are still open. Press Run once more.',
+      );
+      const second = await runOn(first.cells);
+      expect(second.asked.map(askedAbout)).toEqual(['Lead 11', 'Lead 13', 'Lead 15']);
+      expect(second.tally).toMatchObject({ written: 3, left: 0 });
+    });
+
+    it('promises fifty for the next run only where the next run takes fifty', async () => {
+      const list = [
+        HEADINGS,
+        ...Array.from({ length: 170 }, (_, i) => [`Lead ${i + 1}`, '', '', i > 50 && i % 2 ? 'low' : '']),
+      ];
+      const { said } = await runOn(list);
+      expect(said).toBe(
+        '50 leads judged. The answers are in your sheet. 60 are still open. Press Run once more.',
+      );
+    });
+
+    it('counts the two new headings as one of the five', async () => {
+      const list = [['Company'], ...Array.from({ length: 12 }, (_, i) => (i % 2 ? [`Lead ${i}`] : []))];
+      const { asked, written, tally } = await runOn(list);
+      expect(asked).toHaveLength(4);
+      expect(written).toHaveLength(5);
+      expect(tally).toMatchObject({ written: 4, left: 2 });
+    });
+
+    it('is written to in no more than five places when it was sorted meanwhile, and the rest counts as open', async () => {
+      const list = [HEADINGS, ...Array.from({ length: 14 }, (_, i) => [`Lead ${i + 1}`])];
+      const { written, tally } = await runOn(list, {
+        meanwhile: {
+          after: 14,
+          change: (cells) => cells.forEach((row, i) => void (i % 2 && (row[3] = 'low'))),
+        },
+      });
+      expect(written).toHaveLength(5);
+      expect(tally).toMatchObject({ written: 5, left: 2, changed: 7, unanswered: 0 });
     });
   });
 
@@ -289,7 +380,7 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
         ['Birch', 'b.example', undefined, 'high', 'Reason 2'],
         ['Alder', 'a.example', undefined, 'high', 'Reason 1'],
       ]);
-      expect(said).toBe('Three leads judged. The answers are in your sheet.');
+      expect(said).toBe(`Three leads judged. The answers are in your sheet. ${LATER}`);
     });
 
     it('it goes under Fit and Why after a column was added or moved', async () => {
@@ -311,7 +402,7 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
       ]);
       expect(tally).toMatchObject({ written: 2, changed: 1, left: 0 });
       expect(said).toBe(
-        'Two leads judged. The answers are in your sheet. One lead changed meanwhile and was left alone.',
+        `Two leads judged. The answers are in your sheet. One lead changed meanwhile and was left alone. ${LATER}`,
       );
     });
 
@@ -325,7 +416,7 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
       expect(cells[3]).toEqual(['Cedar', 'c.example', undefined, 'high', 'Reason 3']);
       expect(tally).toMatchObject({ written: 1, changed: 2, left: 1 });
       expect(said).toContain('One lead judged. The answer is in your sheet. Two leads changed');
-      expect(said).toContain('1 is still open: press Run once more.');
+      expect(said).toContain('1 is still open. Press Run once more.');
       const next = await runOn(cells);
       expect(next.asked.map(askedAbout)).toEqual(['Birch']);
     });
@@ -333,8 +424,19 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
     it('nothing is written when the two headings were pulled apart', async () => {
       const { written, failure } = await changed((cells) => void (cells[0] = ['Company', 'Fit', 'x', 'Why']));
       expect(failure).toContain('have to stand side by side');
+      expect(failure).toContain(RUN);
       expect(written).toEqual([]);
     });
+  });
+
+  it('says what helps when every lead changed meanwhile, as a clock in the list does', async () => {
+    const { written, said } = await runOn([HEADINGS, ['A', '10:00'], ['B', '10:00']], {
+      meanwhile: { after: 2, change: (cells) => cells.slice(1).forEach((row) => (row[1] = '10:01')) },
+    });
+    expect(written).toEqual([]);
+    expect(said).toBe(
+      'Two leads changed meanwhile and were left alone. If a column changes by itself, take it out of the list, then press Run once more.',
+    );
   });
 
   it('asks once about leads that say the same, and gives each of them the answer', async () => {
@@ -390,76 +492,150 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
     expect(said).toContain('Press Run to try it.');
   });
 
-  it('keeps the answers it has when Claude fails for others, leaves those empty, and asks only about them the next time', async () => {
+  it('keeps the answers it has when Claude refuses others, leaves those empty, and asks only about them the next time', async () => {
     const first = await runOn([HEADINGS, ['A'], ['B'], ['C'], ['D']], {
-      claude: (asked) => (asked === 2 ? refused(529) : asked === 4 ? refused(400) : GOOD),
+      claude: (asked) => (asked === 2 || asked === 4 ? refused(400) : GOOD),
     });
     expect(first.failure).toBeNull();
+    expect(first.asked).toHaveLength(4);
     expect(first.written).toEqual(["'New leads'!D2:E2", "'New leads'!D4:E4"]);
     expect(first.said).toBe(
-      'Two leads judged. The answers are in your sheet. Two leads got no answer from Claude. 2 are still open: press Run once more.',
+      'Two leads judged. The answers are in your sheet. Two leads got no answer from Claude. 2 are still open. Press Run once more.',
     );
     const second = await runOn(first.cells);
     expect(second.asked.map(askedAbout)).toEqual(['B', 'D']);
     expect(second.tally).toMatchObject({ written: 2, left: 0 });
   });
 
+  it.each([408, 429, 503, 529])(
+    'asks once more, after the others, about a lead for which only %s came back',
+    async (status) => {
+      const once = await runOn([HEADINGS, ['A'], ['B'], ['C']], {
+        claude: (asked) => (asked === 1 ? refused(status) : answer(`{"fit":"high","why":"Reason ${asked}"}`)),
+      });
+      expect(once.asked.map(askedAbout)).toEqual(['A', 'B', 'C', 'A']);
+      expect(once.cells.slice(1).map((row) => row[4])).toEqual(['Reason 4', 'Reason 2', 'Reason 3']);
+      expect(once.said).toContain('Three leads judged.');
+
+      const never = await runOn([HEADINGS, ['A'], ['B']], {
+        claude: (asked) => (asked === 2 ? GOOD : refused(status)),
+      });
+      expect(never.asked.map(askedAbout)).toEqual(['A', 'B', 'A']);
+      expect(never.tally).toMatchObject({ written: 1, unanswered: 1, left: 1 });
+    },
+  );
+
+  it('asks a question that Claude declined only once', async () => {
+    const { asked, written, tally } = await runOn([HEADINGS, ['A'], ['B'], ['C'], ['D']], {
+      claude: (asked) => (asked === 4 ? GOOD : DECLINED),
+    });
+    expect(asked.map(askedAbout)).toEqual(['A', 'B', 'C', 'D']);
+    const { nodes } = template.workflow as unknown as WorkflowIR;
+    // The step's own tries would repeat it.
+    expect(nodes.find(({ id }) => id === 'ask')!.parameters).not.toHaveProperty('retry');
+    expect(written).toEqual(["'New leads'!D5:E5"]);
+    expect(tally).toMatchObject({ written: 1, unanswered: 3, left: 3 });
+  });
+
+  const NOTHING = `, then ${RUN}${REPEATS} Nothing was written.`;
+  const POOR = `Your Claude account has no credit. Buy some at platform.claude.com/spending/billing${NOTHING}`;
   it.each([
+    ['no credit left', 402, 'Payment required.', POOR],
+    ['no credit left, as a bad request', 400, NO_CREDIT, POOR],
     [
-      400,
-      'Claude refused the request. Look at your credit and spend limit at platform.claude.com, under Billing',
+      'a refused key',
+      401,
+      'invalid x-api-key',
+      `Claude refused your key. Connect another in “Ask Claude”${NOTHING}`,
     ],
-    [
-      402,
-      'Your Claude account has no credit. Buy some at platform.claude.com/spending/billing. Then press Run once',
-    ],
-    [401, 'Claude refused your key. Connect one that works in the step “Ask Claude”.'],
-    [403, 'Your key may not use the model'],
-    [404, 'does not know the model'],
+  ])('stops at the first lead and says it once, without the words of Claude: %s', async (...given) => {
+    const [, status, theirs, words] = given;
+    const run = await runOn([HEADINGS, ['A'], ['B']], { claude: () => refused(status, theirs) });
+    expect({ failure: run.failure, asked: run.asked.length, written: run.written }).toEqual({
+      failure: `The code stopped with an error: ${words}`,
+      asked: 1,
+      written: [],
+    });
+  });
+
+  it.each([
+    ['a spend limit', 400, 'You have reached your specified API usage limits.', 'a spend limit at Claude.'],
+    ['a spend cap', 429, 'You have reached your API usage limits: …', 'a spend limit at Claude.'],
+    ['a key without the model', 403, 'Not allowed.', 'Your key may not use the model'],
+    ['an unknown model', 404, 'model: claude-x', 'does not know the model'],
+  ])(
+    'stops at the first lead and shows the reason Claude gives: %s',
+    async (_what, status, theirs, words) => {
+      const run = await runOn([HEADINGS, ['A'], ['B'], ['C']], { claude: () => refused(status, theirs) });
+      expect(run.failure).toContain(words);
+      expect(run.failure).toContain(`, then ${RUN}`);
+      expect(run.failure).toContain(` Nothing was written. (HTTP ${status}: ${theirs})`);
+      expect(run.failure).not.toContain('no credit');
+      expect({ asked: run.asked.length, written: run.written }).toEqual({ asked: 1, written: [] });
+    },
+  );
+
+  it.each([
+    [400, 'Look at your credit and spend limit at platform.claude.com, under Billing'],
     [429, 'has reached a limit'],
     [529, 'did not answer'],
-  ])('stops at the first lead when Claude answers it with %s, and says why', async (status, why) => {
-    const run = await runOn([HEADINGS, ['A'], ['B'], ['C']], { claude: () => refused(status) });
-    expect(run.failure).toContain('Stopped at the first lead, nothing was written.');
+  ])('stops after three leads in a row that got only %s, and says why', async (status, why) => {
+    const run = await runOn([HEADINGS, ['A'], ['B'], ['C'], ['D']], { claude: () => refused(status) });
     expect(run.failure).toContain(why);
-    expect({ asked: run.asked.length, written: run.written }).toEqual({ asked: 1, written: [] });
+    expect(run.failure).toContain(`, then ${RUN}`);
+    expect({ asked: run.asked.length, written: run.written }).toEqual({ asked: 3, written: [] });
   });
 
-  it('says that the Claude account has no credit, whichever status comes with it', async () => {
-    const run = await runOn([HEADINGS, ['A'], ['B']], { claude: () => refused(400, NO_CREDIT) });
-    expect(run.failure).toContain(
-      'Your Claude account has no credit. Buy some at platform.claude.com/spending/billing. Then press Run once more.',
-    );
-    expect({ asked: run.asked.length, written: run.written }).toEqual({ asked: 1, written: [] });
+  it('leaves out only the word about Run again where a long reason needs the room', async () => {
+    const reason = 'x'.repeat(180);
+    const { failure } = await runOn([HEADINGS, ['A']], { claude: () => refused(403, reason) });
+    expect(failure).toContain(`, then ${RUN} Nothing was written. (HTTP 403: ${reason})`);
+    expect(failure).not.toContain('Run again');
   });
 
-  it('shows the reason Claude gives for another refusal, and claims nothing about credit', async () => {
-    const reason = 'You have reached your specified API usage limits.';
-    const run = await runOn([HEADINGS, ['A'], ['B']], { claude: () => refused(400, reason) });
-    expect(run.failure).toContain(`Then press Run once more. (HTTP 400: ${reason})`);
-    expect(run.failure).not.toContain('no credit');
-  });
-
-  it('writes the answers it got before the credit ran out, and says that it did', async () => {
-    const run = await runOn([HEADINGS, ['A'], ['B'], ['C']], {
-      claude: (asked) => (asked === 1 ? GOOD : refused(400, NO_CREDIT)),
-    });
+  it.each([
+    ['the credit is gone', NO_CREDIT],
+    ['a spend limit is reached', 'You have reached your specified API usage limits.'],
+  ])('asks no further once %s, and writes the answers it has', async (_what, reason) => {
+    const list = [HEADINGS, ...Array.from({ length: 20 }, (_, i) => [`Lead ${i + 1}`])];
+    const run = await runOn(list, { claude: (asked) => (asked < 5 ? GOOD : refused(400, reason)) });
     expect(run.failure).toBeNull();
+    expect(run.asked).toHaveLength(5);
+    expect(run.written).toEqual(["'New leads'!D2:E5"]);
     expect(run.said).toBe(
-      'One lead judged. The answer is in your sheet. Two leads got no answer: your Claude account has no credit left. Buy some at platform.claude.com/spending/billing. 2 are still open: press Run once more.',
+      reason === NO_CREDIT
+        ? '4 leads judged. The answers are in your sheet. 16 leads got no answer: your Claude account has no credit left. Buy some at platform.claude.com/spending/billing, then press Run once more.'
+        : '4 leads judged. The answers are in your sheet. 16 leads got no answer from Claude. 16 are still open. Press Run once more.',
     );
+  });
+
+  it('asks no further after three leads in a row without an answer', async () => {
+    const list = [HEADINGS, ...Array.from({ length: 20 }, (_, i) => [`Lead ${i + 1}`])];
+    const { asked, tally } = await runOn(list, {
+      claude: (asked) => (asked < 5 ? GOOD : refused(529)),
+    });
+    expect(asked).toHaveLength(7);
+    expect(tally).toMatchObject({ written: 4, unanswered: 16, left: 16 });
   });
 
   it('stays within the 300 characters shown of what a run came to when everything happens at once', async () => {
     const { said } = await runOn([HEADINGS, ['A'], ['B'], ['C']], {
       customer: '',
-      claude: (asked) => (asked === 2 ? refused(402) : GOOD),
-      meanwhile: { after: 3, change: (cells) => void (cells[3] = ['Somebody else']) },
+      claude: (asked) => (asked === 3 ? refused(402) : GOOD),
+      meanwhile: { after: 3, change: (cells) => void (cells[2] = ['Somebody else']) },
     });
     expect(said).toBe(
-      'One lead tried with the example customer. The answer is in your sheet. One lead got no answer: your Claude account has no credit left. Buy some at platform.claude.com/spending/billing. One lead changed meanwhile and was left alone. With your own customer it judges these again, then the rest.',
+      'One lead tried with the example customer. The answer is in your sheet. One lead changed meanwhile and was left alone. One lead got no answer: your Claude account has no credit left. Buy some at platform.claude.com/spending/billing, then press Run once more.',
     );
     expect(said!.length).toBeLessThanOrEqual(300);
+  });
+
+  it('goes on after two leads that Claude declined and one without an answer', async () => {
+    const { asked, tally } = await runOn([HEADINGS, ['A'], ['B'], ['C'], ['D']], {
+      claude: (nth) => (nth <= 2 ? DECLINED : nth === 3 ? refused(503) : GOOD),
+    });
+    expect(asked.map(askedAbout)).toEqual(['A', 'B', 'C', 'D', 'C']);
+    expect(tally).toMatchObject({ written: 2, unanswered: 2, left: 2 });
   });
 
   it('goes on when Claude declines only the first lead', async () => {
@@ -470,21 +646,33 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
     expect(tally).toMatchObject({ written: 1, unanswered: 1, left: 1 });
   });
 
-  it.each([
-    [1, "The answers aren't in your sheet: “Write Fit and Why” was refused."],
-    [2, 'Only some of the answers are in your sheet: “Write Fit and Why” was refused.'],
-  ])('stops when Google refuses writing number %s, and says where the answers are', async (nth, words) => {
-    const { failure, written } = await runOn(
-      [HEADINGS, ['A'], ['B', '', '', 'low'], ['C'], ['D', '', '', 'low'], ['E']],
-      {
+  describe('when the answers cannot be written', () => {
+    const list = [HEADINGS, ['A'], ['B', '', '', 'low'], ['C'], ['D', '', '', 'low'], ['E']];
+    const COST =
+      'That asks Claude again about the open leads, and you pay for it again. Or copy the answers from “Line up the answers”.';
+
+    it.each([
+      [1, 'Google refused to write into your sheet: No permission.'],
+      [2, 'Google refused to write the rest of the answers into your sheet: No permission.'],
+    ])('it says so at writing number %s, what trying again costs and where they are', async (nth, words) => {
+      const { failure, written } = await runOn(list, {
         google: (number) => (number === nth ? 'No permission.' : undefined),
-      },
-    );
-    expect(failure).toContain(words);
-    expect(failure).toContain('“Line up the answers”');
-    expect(failure).not.toContain('sheets.update_row');
-    expect(failure).toContain(account === 'one-click' ? 'No permission.' : '403');
-    expect(written).toHaveLength(nth);
+      });
+      expect(failure).toContain(`${words} Put that right, then ${RUN} ${COST}`);
+      expect(failure).toContain(REPEATS);
+      expect(written).toHaveLength(nth);
+    });
+
+    it.each([
+      [1, 'the answers'],
+      [2, 'the last of the answers'],
+    ])('it claims no refusal when no answer came to writing number %s', async (nth, which) => {
+      const { failure } = await runOn(list, { google: (number) => (number >= nth ? null : undefined) });
+      expect(failure).toContain(
+        `It isn't clear whether ${which} reached your sheet. Look there first. If they are missing, ${RUN} ${COST}`,
+      );
+      expect(failure).toContain(account === 'one-click' ? '(Composio returned 504)' : '(HTTP 503: ');
+    });
   });
 
   it('lets Claude say that a row tells too little, and what is missing', async () => {
@@ -506,6 +694,8 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
       '{"fit":"medium"}',
       '{"fit":{"level":"high"},"why":"They fit."}',
       '{"fit":"high","why":["They fit."]}',
+      '{"fit":"very high","why":"They fit."}',
+      '{"fit":" High ","why":"They fit."}',
     ];
     const { cells } = await runOn([HEADINGS, ...said.map((_, i) => [`Lead ${i}`])], {
       claude: (asked) => answer(said[asked - 1]!),
@@ -518,21 +708,23 @@ describe.each(['own sign-in', 'one-click'] as const)('the template "See which le
       ['high', '@home bakers'],
       unread,
       unread,
+      ['check', 'They fit.'],
       unread,
-      unread,
+      ['check', 'They fit.'],
+      ['high', 'They fit.'],
     ]);
   });
 
   it('says what it came to in no more than the 300 characters that are shown', () => {
     const { nodes } = template.workflow as unknown as WorkflowIR;
     const code = nodes.find(({ id }) => id === 'tally')!.parameters.code as string;
-    const said = (example: boolean): string =>
+    const said = (example: boolean, noCredit: boolean): string =>
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       (new Function('steps', code) as (steps: unknown) => { result: string })({
-        find_new: { example },
-        line_up: { written: 1000, unanswered: 1000, changed: 1000, left: 1000 },
+        find_new: { example, most: 50 },
+        line_up: { written: 1000, unanswered: 1000, noCredit, changed: 1000, left: 1000, next: 50 },
       }).result;
-    expect(said(true).length).toBeLessThanOrEqual(300);
-    expect(said(false).length).toBeLessThanOrEqual(300);
+    for (const example of [true, false])
+      for (const noCredit of [true, false]) expect(said(example, noCredit).length).toBeLessThanOrEqual(300);
   });
 });

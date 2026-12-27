@@ -5,19 +5,19 @@
     "sales",
     "data"
   ],
-  "shows": "You press Run. Claude reads what your sheet says about each new lead, answers high, medium, low or unclear, and gives the reason in one sentence. Only rows without an answer are asked about. If the headings Fit and Why aren't there yet, they are added beside your list; no other cell is changed. Until you describe your own customer, it tries the first three leads and says so in Why. If Claude can't be asked at all, the run stops at the first lead.",
+  "shows": "You press Run. Claude reads what your sheet says about each new lead, answers high, medium, low or unclear, and gives the reason in one sentence. Only rows without an answer are asked about. If the headings Fit and Why aren't there yet, they are added beside your list; no other cell is changed. Until you describe your own customer, it tries the first three leads and says so in Why. If Claude can't be asked at all, the run stops and writes nothing.",
   "how_to_change": [
     "New leads came in, or some were left? Press Run once more, after the last run has ended: two at the same time ask about the same leads, and you pay for both. Rows with an answer aren't asked about again. To judge one again, clear its Fit and Why.",
-    "It takes fifty new leads a run, so that a first run stays small: change the number in the first line of “Find the new leads”.",
-    "Another tab than the first: put its name before the columns in “Read the list”, such as Leads!A:Z.",
-    "Claude is sent every column of a new lead's row. To keep some to yourself, read fewer columns in “Read the list”, and leave room in them for Fit and Why.",
-    "Not leads but support requests or survey answers? Say in “Ask Claude” what to judge and what the two answers mean."
+    "It takes fifty new leads a run, so that a first run stays small: change the number in the first line of “Find the new leads”. It takes fewer where they stand in more than five places of your list, because each place is written on its own: the number below it.",
+    "Another tab than the first: put its name before the columns in “Read the list”, such as Leads!A:ZZ.",
+    "Claude is sent the first 26 columns of a new lead's row. To keep some to yourself, read fewer columns in “Read the list”, and leave room in them for Fit and Why.",
+    "Not leads but support requests or survey answers? Say in “Ask Claude” what to judge and what the two answers mean, and put the words it may answer in the first line of “Line up the answers”."
   ],
   "setup": [
     {
       "node_id": "customer",
       "field": "text",
-      "note": "Who you sell to, in one or two sentences. Write it over the example. Until you do, a run tries three leads only: three questions to Claude, on your own key.",
+      "note": "Who you sell to, in one or two sentences. Write it over the example, then press Run.",
       "blocks_save": false
     },
     {
@@ -60,12 +60,19 @@
   },
   "first_run": {
     "begins": {
-      "says": "Tries the first three leads with the example customer. With your own, it goes through those that have no answer yet."
+      "says": "Until you describe your own customer, it tries three leads with an example. After that, up to fifty a run."
     },
     "does": [
       {
+        "node_id": "read_list",
+        "says": "Reads your lead list",
+        "did": {
+          "says": "Read your lead list"
+        }
+      },
+      {
         "node_id": "ask",
-        "says": "Sends each row to Claude, on your key. It judges only by what stands there.",
+        "says": "Sends each row to Claude, on your key. It reads the row, not the lead's website.",
         "did": {
           "says": "Asked Claude about your leads"
         }
