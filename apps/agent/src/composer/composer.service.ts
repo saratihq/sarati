@@ -294,12 +294,13 @@ export class ComposerService implements BeforeApplicationShutdown {
     subject: ThreadSubject,
   ): Promise<ComposerSession | null> {
     if (!this.threads.enabled || !userKey) return null;
+    const { workflowId } = subject;
     try {
       const thread = await this.threads.find(userKey, subject);
       if (!thread) return this.unwrittenSession(userKey, subject);
       return this.sessions.findByThread(thread.id) ?? (await this.rehydrate(thread, userKey, subject));
     } catch (err) {
-      this.logger.warn(`thread lookup failed (${subject.workflowId ?? 'scratch'}): ${messageOf(err)}`);
+      this.logger.warn(`thread lookup failed (${workflowId ?? 'scratch'}): ${messageOf(err)}`);
       return null;
     }
   }
