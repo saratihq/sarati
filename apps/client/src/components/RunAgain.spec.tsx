@@ -104,7 +104,7 @@ describe("running a failed run again", () => {
   it("warns of what may have worked alone; what was changed stands apart", async () => {
     await ask({
       versions: [version(3, { goes_on: { ...PLAIN, changed: ["Charge"] } })],
-      unsure: [{ name: "Post to Slack", app: "Slack", no_answer: true }],
+      unsure: [{ name: "Post to Slack", app: "Slack", no_answer: true, too_large: false }],
     });
     expect(screen.getByTestId("run-again-twice")).toHaveTextContent(/^Slack didn't answer, but it may have worked\. Look there first\.$/);
     expect(screen.getByTestId("run-again-notes")).toHaveTextContent(/^"Charge" was changed since\. It keeps its old result\.$/);

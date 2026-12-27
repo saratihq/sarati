@@ -185,6 +185,8 @@ The dialog names what is done and stays so, and warns of what may happen twice:
   clearly refused it isn't named: nothing was done. A request that got no answer goes out with the same
   `Idempotency-Key` again, as long as nothing in it changed. An app that knows the header then does it once; an app
   connected with one click doesn't get it. A run that failed before the upgrade says it of every step that failed.
+- **A step that returned [more than one step may](#limits).** It worked, and it runs again. Let it return less first:
+  pick the fields you need, or fetch a page at a time.
 - **A called workflow** starts over, with the steps of it that were done.
 
 A step that failed and led on, by its error output or by *Continue*, stays failed. The dialog says so, and says when it

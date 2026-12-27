@@ -1,6 +1,7 @@
 import { appName } from '../connections/app-name';
 import { isModelTurn, type WalkedRun, type WalkedStep } from '../dbos/run-walk';
 import type { DagAgentTool, ModelTurn } from '../runtime/agent';
+import { STEP_OUTPUT_TOO_LARGE } from '../runtime/step-output-cap';
 import type { TakenOp } from '../runtime/taken-over';
 import type { Sent } from '../runtime/what-was-sent';
 import type { DagNode, DagPlan } from '../runtime/dag-plan';
@@ -36,6 +37,8 @@ export interface UnsureStep {
   app: string | null;
   /** Whether it is known that no answer came; else it failed in a way that doesn't tell. */
   no_answer: boolean;
+  /** Whether it did work, and failed only as its result was too large to keep. */
+  too_large: boolean;
 }
 
 /** A step that failed and that the run went on from: it stays failed, unless the run starts from the beginning. */
@@ -170,6 +173,9 @@ const appOf = (actionId: string): string => appName(actionId.split('.')[0]!);
 
 const mayHaveWorked = (sent: Sent | null | undefined): boolean => sent !== 'nothing' && sent !== 'refused';
 
+const returnedTooMuch = (op: TakenOp | undefined): boolean =>
+  op !== undefined && 'error' in op && op.error.details?.code === STEP_OUTPUT_TOO_LARGE;
+
 /** What the walk says of a run, in names; `partsOf` gives the steps a called workflow finished, by the key of the step that called it. */
 export function whatHappened(
   walked: WalkedRun,
@@ -195,11 +201,14 @@ export function whatHappened(
   };
   const unsure = open.flatMap(([key, { nodeId }]): UnsureStep[] => {
     const calls = unsureCalls(key);
-    const named = calls.map(({ name, app, sent }) => ({ name, app, no_answer: sent === 'unanswered' }));
+    const named = calls.map(({ name, app, sent }) => ({
+      ...{ name, app, no_answer: sent === 'unanswered', too_large: false },
+    }));
     const begun = walked.begun[key];
     // The call cut off is what the step itself is unsure of; one an earlier run cut off has no name here.
     if (!begun || !mayHaveWorked(begun.sent) || calls.some(({ op }) => op === null)) return named;
-    return [...named, { name: nameOf(nodeId), app: appAt(nodeId), no_answer: begun.sent === 'unanswered' }];
+    const step = { name: nameOf(nodeId), app: appAt(nodeId), no_answer: begun.sent === 'unanswered' };
+    return [...named, { ...step, too_large: returnedTooMuch(walked.ops[key]) }];
   });
   // One entry for a step, however many rounds it failed in.
   const failed = new Map<string, { sent: Array<Sent | null | undefined>; parts: string[] }>();

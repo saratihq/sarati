@@ -40,6 +40,8 @@ class App {
   readonly holds = new Map<string, Promise<void>>();
   readonly bodies = new Map<string, unknown[]>();
   readonly keys = new Map<string, unknown[]>();
+  /** The bytes a path answers with, beside where it is. */
+  readonly returns = new Map<string, number>();
   private readonly server = createServer((req, res) => {
     let text = '';
     req.on('data', (part: Buffer) => (text += part.toString()));
@@ -49,8 +51,11 @@ class App {
       this.keys.set(path, [...(this.keys.get(path) ?? []), req.headers['idempotency-key']]);
       const status = this.says.get(path) ?? 200;
       if (status === HANGS_UP) return void req.socket.destroy();
+      const rows = 'x'.repeat(this.returns.get(path) ?? 0);
       const answer = () =>
-        res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ at: path }));
+        res
+          .writeHead(status, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ at: path, ...(rows ? { rows } : {}) }));
       void (this.holds.get(path) ?? Promise.resolve()).then(answer);
     });
   });
@@ -310,7 +315,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const workflow = await deploy(drawn(...old));
     told.says.set('/third/charge', HANGS_UP).set('/third/mail', 422).set('/third/new', 422);
     const first = await failed(workflow);
-    const unsure = [{ name: 'charge', app: 'HTTP', no_answer: true }];
+    const unsure = [{ name: 'charge', app: 'HTTP', no_answer: true, too_large: false }];
     expect(await offered(first)).toMatchObject({ done: [{ name: 'a' }], unsure });
     await publish(workflow, drawn('new', ...old));
     const second = await goesOn(workflow, first, 'error');
@@ -367,9 +372,23 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const { unsure, done } = await offered(await failed(workflow));
     expect(done).toEqual([]);
     expect(unsure).toEqual([
-      { name: 'gone', app: 'HTTP', no_answer: true },
-      { name: 'broken', app: 'HTTP', no_answer: false },
+      { name: 'gone', app: 'HTTP', no_answer: true, too_large: false },
+      { name: 'broken', app: 'HTTP', no_answer: false, too_large: false },
     ]);
+  }, 60_000);
+
+  it('says of a step that returned too much that it worked, and runs it again once it returns less', async () => {
+    const drawn = [hook, send('much', 'first'), send('much', 'export')];
+    const workflow = await deploy(doc(drawn, chain(['trigger', 'first', 'export'])));
+    told.returns.set('/much/export', 5 * 1024 * 1024);
+    const run = await failed(workflow);
+    expect(await offered(run)).toMatchObject({
+      ...{ done: [{ name: 'first' }], from: { name: 'export' } },
+      unsure: [{ name: 'export', app: 'HTTP', no_answer: false, too_large: true }],
+    });
+    told.returns.delete('/much/export');
+    await goesOn(workflow, run);
+    expect(['first', 'export'].map((id) => told.count(`/much/${id}`))).toEqual([1, 2]);
   }, 60_000);
 
   it('sends a request that got no answer with the same key again, and a refused or a changed one with its own', async () => {
@@ -483,7 +502,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const run = await failed(workflow);
     const { agents, unsure, from } = await offered(run);
     expect(from).toEqual({ name: 'agent', round: null });
-    expect(unsure).toEqual([{ name: 'lost', app: 'HTTP', no_answer: true }]);
+    expect(unsure).toEqual([{ name: 'lost', app: 'HTTP', no_answer: true, too_large: false }]);
     expect(agents).toEqual([{ name: 'agent', parts: ['ticket', 'invite'] }]);
     model.down = false;
     const askedBefore = model.asked.length;

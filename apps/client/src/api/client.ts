@@ -2475,8 +2475,8 @@ export interface AgainOffer {
   failed: { name: string; app: string | null; may_have_worked: boolean; no_answer: boolean; parts: string[] }[];
   /** The step it goes on from, and the round of its loop. */
   from: { name: string; round: number | null } | null;
-  /** The unfinished steps that may have worked all the same; `app` is what they write to. */
-  unsure: { name: string; app: string | null; no_answer: boolean }[];
+  /** The unfinished steps that may have worked all the same; `app` is what they write to. One that is `too_large` did work, and its result couldn't be kept. */
+  unsure: { name: string; app: string | null; no_answer: boolean; too_large: boolean }[];
   /** The called workflows that start over, with their steps that are done. */
   called: AgainPart[];
   /** The AI Agents that go on half-way, with their calls that are done. */

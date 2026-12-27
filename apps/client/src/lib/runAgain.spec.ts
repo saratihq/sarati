@@ -76,12 +76,14 @@ describe("what running a run again says", () => {
       { name: "Call the shop", app: "HTTP", no_answer: true },
       { name: "Send receipt", app: "Gmail", no_answer: false },
       { name: "Ask the agent", app: null, no_answer: true },
-    ];
+      { name: "Export", app: "Gmail", no_answer: false, too_large: true },
+    ].map((step) => ({ too_large: false, ...step }));
     const said = [
       "Slack didn't answer, but it may have worked. Look there first.",
       '"Call the shop" got no answer, but it may have worked. Check that first.',
       '"Send receipt" may have worked before it failed. Check that first.',
       '"Ask the agent" may have worked before it failed. Check that first.',
+      '"Export" worked, but its result was too large to keep. Unless it returns less now, the run stops there again.',
     ];
     expect(lines(goingOn({ unsure }).twice)).toEqual(said);
     expect(lines(startingOver({ unsure }).twice).slice(1)).toEqual(said);

@@ -52,7 +52,7 @@ function inTheWayOf(offer: AgainOffer): string | null {
   const version = stopped.find(({ live }) => live) ?? (goesOnWith(offer) ? undefined : stopped[0]);
   if (!version?.in_the_way) return null;
   const { why, step } = version.in_the_way;
-  if (why === "too_large") return `${quoted(step)} worked, but its result was too large to keep. Unless it returns less now, the run stops there again.`;
+  if (why === "too_large") return tooLarge(step);
   const cannot = `${version.live ? "the live " : ""}${versionName(version)} can't go on from here`;
   if (why === "asked_again") return `${upperFirst(cannot)}: ${quoted(step)} would ask again, but a later loop has begun.`;
   if (why === "new_value") return `${quoted(step)} had begun, and a variable it uses was changed since, so ${cannot}.`;
@@ -81,8 +81,11 @@ function titleOf(offer: AgainOffer, version: AgainVersion): string {
   return from.round === null ? `Run again from ${quoted(from.name)}?` : `Run again from round ${formatCount(from.round)}?`;
 }
 
+const tooLarge = (step: string): string => `${quoted(step)} worked, but its result was too large to keep. Unless it returns less now, the run stops there again.`;
+
 function mayHaveWorked(steps: AgainOffer["unsure"]): AgainNote[] {
-  const lines = steps.map(({ name, app, no_answer }) => {
+  const lines = steps.map(({ name, app, no_answer, too_large }) => {
+    if (too_large) return tooLarge(name);
     // "HTTP" is nobody to look at.
     const who = app === null || app === "HTTP" ? quoted(name) : app;
     if (!no_answer || app === null) return `${quoted(name)} may have worked before it failed. Check that first.`;
@@ -161,7 +164,7 @@ export function startingOverWords(offer: AgainOffer, version: AgainVersion): Aga
     intro: inTheWay ? all : null,
     done: [],
     notes: [...newValues(version.variables, "the new run uses"), ...cannotStart(version)],
-    twice: [...happensTwice(offer), ...mayHaveWorked([...offer.failed.filter(({ may_have_worked }) => may_have_worked), ...offer.unsure])],
+    twice: [...happensTwice(offer), ...mayHaveWorked([...offer.failed.filter(({ may_have_worked }) => may_have_worked).map((step) => ({ ...step, too_large: false })), ...offer.unsure])],
   };
 }
 
