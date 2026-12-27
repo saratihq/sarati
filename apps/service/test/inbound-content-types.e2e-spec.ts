@@ -171,6 +171,17 @@ describe('inbound bodies of every content type reach the run, signed over their 
       expect(run.outputs.fields).toBe('José/José');
     });
 
+    it('the page of a form on any website can read whether it was taken, and nothing else of ours', async () => {
+      const from = (r: request.Test): request.Test => r.set('Origin', 'https://bakery.example');
+      const taken = await from(post(hook(), 'application/x-www-form-urlencoded', 'marker=HI')).expect(202);
+      const refused = await from(http().post(`/api/hooks/${randomUUID()}/production`)).expect(404);
+      const other = await from(asA(http().get('/api/workflows'))).expect(200);
+      const readableBy = [taken, refused, other].map(
+        (r) => r.headers['access-control-allow-origin'] as unknown,
+      );
+      expect(readableBy).toEqual(['*', '*', undefined]);
+    });
+
     it('a text body is the string itself', async () => {
       const run = await finished(await post(hook(), 'text/plain', 'hello world').expect(202));
       expect(bodyOf(run)).toBe('hello world');

@@ -84,6 +84,50 @@ A GitHub delivery is its event whichever **Content type** the GitHub webhook is 
 fields, the event GitHub puts in the field `payload` arrives as `{{trigger.body}}`, just as it does
 sent as JSON.
 
+### A form on your website
+
+Point your form at the workflow's address, and each time somebody sends it, a run starts with its fields. This is
+a whole form to copy. Put your workflow's address in it: open its **Webhook** trigger in the editor and press
+**Copy URL**.
+
+```html
+<form id="contact">
+  <label>Your name <input name="name" required></label>
+  <label>Your email <input name="email" type="email" required></label>
+  <label>Your message <textarea name="message" required></textarea></label>
+  <button>Send</button>
+  <p role="status"></p>
+</form>
+<script>
+  const form = document.getElementById("contact");
+  const status = form.querySelector("[role=status]");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = new URLSearchParams(new FormData(form));
+    fields.set("page", location.href);
+    status.textContent = "Sending...";
+    try {
+      const answer = await fetch("https://sarati.example.com/api/hooks/<workflow-id>/production", { method: "POST", body: fields });
+      if (!answer.ok) throw new Error();
+      form.reset();
+      status.textContent = "Thank you, we'll be in touch.";
+    } catch {
+      status.textContent = "That didn't go through. Please try again.";
+    }
+  });
+</script>
+```
+
+- **The visitor stays on your page** and reads there how it went. "Thank you" comes only once Sarati has
+  taken the form. This needs v0.2.45 or later: before that, the page can't read the answer.
+- **The names of the fields** are what your steps use: `name="email"` is `{{trigger.email}}`.
+- **Without the script**, a form with this address as its `action` works too, but the visitor then lands on
+  Sarati's short technical answer.
+- **A form builder** that can send to a webhook needs no script: give it the address, send one form and look at
+  the run to see what its fields are called.
+- **The address is visible** to anyone who reads your page, as with any form. Whoever has it can send you forms, so
+  [signatures](#verify-signatures) don't fit here: a page can't keep a secret. Files can't be sent this way.
+
 ### Verify signatures
 
 Turn on **Verify signatures** in the trigger to reject requests that are not signed by the sender
