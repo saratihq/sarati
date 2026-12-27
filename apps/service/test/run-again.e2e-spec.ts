@@ -167,6 +167,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       DBOS_ENABLED: 'true',
       DRIFT_POLL_INTERVAL_SECONDS: '0',
       ORCHESTR_HTTP_ALLOWED_HOSTS: '127.0.0.1',
+      RUN_MAX_STEPS: '40',
     });
     owner = await insertAccount(db, 'owner', SECRET_KEY);
     editor = await insertAccount(db, 'editor', SECRET_KEY);
@@ -197,6 +198,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     await dbos?.end();
     await told.close();
     delete process.env.ORCHESTR_HTTP_ALLOWED_HOSTS;
+    delete process.env.RUN_MAX_STEPS;
     process.env.DATABASE_URL = ADMIN_URL;
     process.env.DBOS_ENABLED = 'false';
   }, 30_000);
@@ -362,6 +364,26 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     await press(run, versions[1]!.version_id).expect(201);
     await reaches(workflow, 'completed', 1);
     expect(['a', 'b', 'c', 'd', 'after'].map((id) => told.count(`/loop/${id}`))).toEqual([1, 1, 2, 1, 1]);
+  }, 60_000);
+
+  it('goes on after the limit of steps ended it, which sent nothing, with as many steps again', async () => {
+    const rows = Array.from({ length: 50 }, (_, i) => `row${i}`);
+    const loop = irNode('each', 'orchestr:loop', { items: '{{trigger.body.rows}}' });
+    const body = irNode('send', 'http.send_request', {
+      method: 'POST',
+      url: `${told.base}/limit/{{item}}`,
+      body: {},
+    });
+    const wires = [edgeOn('trigger', 'each'), edgeOn('each', 'send', 0)];
+    const workflow = await deploy(doc([hook, loop, body], wires));
+    const run = await failed(workflow, { rows });
+    expect(await offered(run)).toMatchObject({
+      done: [{ name: 'each', rounds: 40 }],
+      from: { name: 'send', round: 41 },
+      unsure: [],
+    });
+    await goesOn(workflow, run);
+    expect(rows.map((row) => told.count(`/limit/${row}`))).toEqual(rows.map(() => 1));
   }, 60_000);
 
   it('goes on in the middle of an AI Agent, whose finished calls are not made again', async () => {

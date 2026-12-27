@@ -13,7 +13,7 @@ import { deepEqual, type WorkflowIR } from '../ir/models';
 import type { EnvConfig } from '../config/env.config';
 import type { EnvironmentEntity } from '../database/entities/environment.entity';
 import { type RuntimeRunEntity, RuntimeRunStepEntity } from '../database/entities/runtime-run.entity';
-import { WorkflowEntity } from '../database/entities/workflow.entity';
+import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { isUniqueViolationOf } from '../database/pg-errors';
 import { rawQuery } from '../database/raw-query';
@@ -40,6 +40,7 @@ import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import type { TakenOver } from '../runtime/taken-over';
 import type { VariableValue } from '../runtime/variable-rules';
 import { EnvPointersService } from '../workflows/env-pointers.service';
+import { WorkflowAccessService } from '../workflows/workflow-access.service';
 import { goOn, type GoingOn, type InTheWay, startAlike } from './going-on';
 import { type AgainOffer, type AgainRefusal, type AgainVersion, refused, whatHappened } from './offer';
 
@@ -116,6 +117,7 @@ export class RunAgainService {
     private readonly envPointers: EnvPointersService,
     private readonly environments: EnvironmentsService,
     private readonly policy: PolicyService,
+    private readonly access: WorkflowAccessService,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
   ) {}
 
@@ -246,15 +248,19 @@ export class RunAgainService {
       }));
       if (failedNodeIdOf(steps) === null) throw new NotAgain('not_failed');
     }
-    const wf = row.workflowId
-      ? await this.dataSource.manager.findOne(WorkflowEntity, { where: { id: row.workflowId } })
-      : null;
-    if (!wf) throw new NotAgain('no_workflow');
-    if (!(await this.policy.can(principal, 'write', { orgId: wf.orgId, ownerUserId: wf.userId }))) {
-      throw new NotAgain('no_right');
-    }
+    const wf = await this.editable(row.workflowId, principal);
     if (row.environment === null && row.userId !== principal.user.id) throw new NotAgain('personal');
     return wf;
+  }
+
+  private async editable(workflowId: string | null, principal: Principal): Promise<WorkflowEntity> {
+    if (workflowId === null) throw new NotAgain('no_workflow');
+    try {
+      return await this.access.require(principal, workflowId, 'write');
+    } catch (err) {
+      if (!(err instanceof DomainError)) throw err;
+      throw err.status === 403 ? new NotAgain('no_right') : new NotAgain('no_workflow');
+    }
   }
 
   private async environmentOf(row: RuntimeRunEntity): Promise<EnvironmentEntity | null> {

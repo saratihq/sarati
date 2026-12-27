@@ -210,7 +210,11 @@ describe('what another version takes over of a run', () => {
 
   describe('of an AI Agent', () => {
     const agent = (prompt: string): IRNode =>
-      node('agent', { provider: 'openai', model: 'any', prompt, max_steps: 5 }, 'orchestr:agent');
+      node(
+        'agent',
+        { model: { provider: 'openai', model: 'any' }, input: prompt, max_steps: 5 },
+        'orchestr:agent',
+      );
     const drawing = (prompt: string, tool: IRNode = node('tool')): WorkflowIR =>
       drawn([hook, agent(prompt), tool], [wire('trigger', 'agent'), wire('agent', 'tool', 0, 'tool')]);
     const before = versionOf(drawing('go'));

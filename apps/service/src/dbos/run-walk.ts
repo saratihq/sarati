@@ -13,25 +13,9 @@ import {
   waitOp,
 } from '../runtime/taken-over';
 import { bothSent, type Sent } from '../runtime/what-was-sent';
-import type { PlanWorkflowArgs } from './dbos-runtime';
+import type { RecordedOp, RecordedRun } from './recorded-run';
 import { isStepBodyFailure, type SequencedOps } from './run-sequencer';
 import { SequencedDurableStep } from './sequenced-durable-step';
-
-/** One op as DBOS keeps it, `functionID` being its place in the run. */
-export interface RecordedOp {
-  functionID: number;
-  name: string;
-  output: unknown;
-  error: Error | null;
-}
-
-/** An ended run as DBOS keeps it. */
-export interface RecordedRun {
-  args: PlanWorkflowArgs;
-  ops: readonly RecordedOp[];
-  /** Whether it was stopped from outside, so an op under way then left no record; one that ended by itself recorded all it began. */
-  cancelled: boolean;
-}
 
 /** How far a step of the run got. */
 export interface WalkedStep {

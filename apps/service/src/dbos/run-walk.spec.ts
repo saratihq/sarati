@@ -1,6 +1,12 @@
 import { Logger } from '@nestjs/common';
 
-import { FAILURE_PATHS_MIX, FUZZ_MIX, randomDagPlan, ROUTED_MIX, seeded } from '../runtime/random-dag-plan.testkit';
+import {
+  FAILURE_PATHS_MIX,
+  FUZZ_MIX,
+  randomDagPlan,
+  ROUTED_MIX,
+  seeded,
+} from '../runtime/random-dag-plan.testkit';
 import { goOnUntilDone } from './replay-fuzz.testkit';
 
 const SEEDS = 400;

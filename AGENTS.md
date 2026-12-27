@@ -141,7 +141,7 @@ These strings are written into saved data, issued tokens, live cookies or the da
   of every claimed decision, and sent again until its run takes it; a different key lands a second copy.
 - The sub-workflow charge key `<scoped run id>|<step key>` — in `runtime_sub_workflow_charges.call_key` of every call an
   agent's step charged; a different key charges a call its step makes again after a crash a second time.
-- The DBOS workflow names `orchestr.runPlan` and `orchestr.runPlan.v2`, and the default DBOS application
+- The DBOS workflow names `orchestr.runPlan`, `orchestr.runPlan.v2` and `orchestr.runPlan.v3`, and the default DBOS application
   version `orchestr-1` — in `dbos.workflow_status` of every in-flight run; renaming any leaves those runs
   unrecoverable, and the reaper ends any of them holding a decision.
 - The sequenced engine's op names and what it records under them — `step|<plan id>:<step key>` (an
@@ -153,7 +153,13 @@ These strings are written into saved data, issued tokens, live cookies or the da
   and reads each shape; a change needs a new workflow name.
 - What that error says in `sent` of what its step sent (`nothing`, `refused`, `unanswered`) — in
   `dbos.operation_outputs` of every run kept. Absent, or `unanswered`, it may have worked, which is also
-  what a run from before v0.2.44 says; no replay reads it.
+  what a run from before v0.2.44 says; no replay reads it, and running the run again does.
+- The `takenOver` field of the durable workflow's checkpointed args, its shape (`TakenOver`) and the op keys in it (a step's
+  key, an agent's `#<round>:model` and `:tool:<call id>`, `wait|<step key>`, `deadline|<step key>`) — in every
+  `orchestr.runPlan.v3` run, which answers those ops from it and is itself read when it is run again; a v3 run
+  otherwise records what a v2 run does.
+- `runtime_runs.again_of`, a scoped run id, and the shape of `runtime_runs.start_data` (`scope`, `pins`) — in every run
+  that was run again, and in every run refused before it began.
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.

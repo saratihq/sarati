@@ -29,7 +29,8 @@ import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { isTimerWait } from '../runtime/timer-wait';
 import { RowGatedDurableStep } from './dbos-durable-step';
 import type { SequencedOps } from './run-sequencer';
-import { type RecordedRun, takenOverFrom, type WalkedRun, walkRun } from './run-walk';
+import type { RecordedRun } from './recorded-run';
+import { takenOverFrom, type WalkedRun, walkRun } from './run-walk';
 import { SequencedDurableStep } from './sequenced-durable-step';
 import {
   RECV,

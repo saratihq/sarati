@@ -17,6 +17,7 @@ import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { runBegins, traceLink } from '../tracing/load';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
+import type { PlanWorkflowArgs, RecordedRun } from './recorded-run';
 import { RecoveryGuard } from './recovery-guard';
 import {
   RUN_PLAN_V2_WORKFLOW,
@@ -25,7 +26,6 @@ import {
   RUN_PLAN_WORKFLOWS,
   SEQUENCED_WORKFLOWS,
 } from './run-plan-workflow';
-import type { RecordedRun } from './run-walk';
 import { RunsUnderWay } from './runs-under-way';
 import { SequencedDurableStep, dbosOps } from './sequenced-durable-step';
 
@@ -39,27 +39,6 @@ let activeGuard: RecoveryGuard | null = null;
 let activeHeld: HeldData | null = null;
 let activeRuns = new RunsUnderWay();
 const durableStep = new DbosDurableStep();
-
-/** The plain-data args the durable workflow checkpoints. */
-export interface PlanWorkflowArgs {
-  plan: DagPlan;
-  externalUserId: string;
-  runId?: string;
-  initialScope?: Record<string, unknown>;
-  pins?: Record<string, unknown>;
-  environment?: string | null;
-  environmentId?: string | null;
-  orgId?: string | null;
-  chatChannelKey?: string | null;
-  /** Set on every run started since waits on a shared topic receive on their own step's; absent on one recovered from before. */
-  sharedTopicsByStep?: boolean;
-  /** The per-run limits it was admitted under, so a replay never asks again; absent on a run admitted before limits existed. */
-  limits?: RunLimits;
-  /** The request that started it, in the form of the W3C header of that name; absent without one, or with tracing off as it started. */
-  traceparent?: string;
-  /** What the run takes over from the one it goes on from; on {@link RUN_PLAN_V3_WORKFLOW} only. */
-  takenOver?: TakenOver;
-}
 
 type Engine = Pick<
   RunOptions,
@@ -313,7 +292,11 @@ export class DbosRuntime {
     const [args] = (held.input ?? []) as [PlanWorkflowArgs?];
     const ops = await DBOS.listWorkflowSteps(runId);
     if (!args?.plan || !ops) return null;
-    return { args, ops, cancelled: held.status !== StatusString.ERROR && held.status !== StatusString.SUCCESS };
+    return {
+      args,
+      ops,
+      cancelled: held.status !== StatusString.ERROR && held.status !== StatusString.SUCCESS,
+    };
   }
 
   /** Whether a workflow holds the run id, on any engine and in any state. */

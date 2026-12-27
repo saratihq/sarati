@@ -1,9 +1,11 @@
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import { PassThroughDurableStep } from '../providers/durable-step';
+import { type RunLimits, stepLimitReached } from '../entitlements/run-limits';
 import type { AgentModelPort } from './agent';
 import { DagInterpreter } from './dag-interpreter';
 import type { DagNode } from './dag-plan';
 import { beforeSending, bothSent, havingSent, type Sent, sentBefore } from './what-was-sent';
+import type { RunMeter } from './run-meter';
 import type { RunRecorder } from './run-recorder.service';
 
 describe('what a failed step sent', () => {
@@ -64,8 +66,14 @@ describe('what a run says a failed step sent', () => {
       }),
   };
 
-  /** Runs `node` in a run whose record says whether it begins for the first time, each try or call failing as `tries` say; what it says of the op `op`. */
-  async function sentBy(node: DagNode, tries: Known[], first = true, op = `p:${node.id}`): Promise<Known> {
+  /** Runs `node` in a run whose record says whether it begins for the first time, each try or call failing as `tries` say, or `refusal` refusing the op before it; what it says of the op `op`. */
+  async function sentBy(
+    node: DagNode,
+    tries: Known[],
+    first = true,
+    op = `p:${node.id}`,
+    refusal?: Error,
+  ): Promise<Known> {
     const none = (): Promise<void> => Promise.resolve();
     const durable = new Handed();
     const left = [...tries];
@@ -91,8 +99,16 @@ describe('what a run says a failed step sent', () => {
     );
     interpreter.setSubWorkflowRunner({ run: fails });
     const initialScope = { trigger: 'x'.repeat(1_000) };
+    const meter: RunMeter = {
+      charge: () => (refusal ? Promise.reject(refusal) : Promise.resolve()),
+      resuming: () => Promise.resolve(),
+    };
+    const limited = { limits: { 'run.steps': 1 } as RunLimits, meter };
     await interpreter
-      .run({ id: 'p', nodes: [node] }, { externalUserId: 'u', runId: 'r', recorder, durable, initialScope })
+      .run(
+        { id: 'p', nodes: [node] },
+        { externalUserId: 'u', runId: 'r', recorder, durable, initialScope, ...limited },
+      )
       .catch(() => undefined);
     expect(left).toEqual([]);
     return durable.failed[op]!;
@@ -116,6 +132,12 @@ describe('what a run says a failed step sent', () => {
 
   it('is unknown of a step that had begun before the service went down', async () => {
     expect(await sentBy(action(1), ['refused'], false)).toBe('may have worked');
+  });
+
+  it('is nothing where a limit of the run refused it, unless it had begun before the service went down', async () => {
+    const refused = (first: boolean) => sentBy(action(1), [], first, undefined, stepLimitReached(1));
+    expect(await refused(true)).toBe('nothing');
+    expect(await refused(false)).toBe('may have worked');
   });
 
   it('is everything where its input was too large to send', async () => {

@@ -238,6 +238,7 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'transaction',
     why: RUN_LOCK,
   },
+  'service:run-again/run-again.service.ts#read#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
   'service:runs/runs.service.ts#endRun#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/runs.service.ts#rearmIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/runs.service.ts#refuseIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
