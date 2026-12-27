@@ -8,7 +8,7 @@
   "shows": "You press Run. Claude reads what your sheet says about each new lead, answers high, medium, low or unclear, and gives the reason in one sentence. Only rows without an answer are asked about. If the headings Fit and Why aren't there yet, they are added beside your list; no other cell is changed. Until you describe your own customer, it tries the first three leads and says so in Why. If Claude can't be asked at all, the run stops and writes nothing.",
   "how_to_change": [
     "New leads came in, or some were left? Press Run once more, after the last run has ended: two at the same time ask about the same leads, and you pay for both. Rows with an answer aren't asked about again. To judge one again, clear its Fit and Why.",
-    "It takes fifty new leads a run, so that a first run stays small: change the number in the first line of “Find the new leads”. It takes fewer where they stand in more than five places of your list, because each place is written on its own: the number below it.",
+    "It takes fifty new leads a run, so that a first run stays small: change the number in the first line of “Find the new leads”, to 200 at most. It takes fewer where they stand in more than five places of your list, because each place is written on its own: the number below it.",
     "Another tab than the first: put its name before the columns in “Read the list”, such as Leads!A:ZZ.",
     "Claude is sent the first 26 columns of a new lead's row. To keep some to yourself, read fewer columns in “Read the list”, and leave room in them for Fit and Why.",
     "Not leads but support requests or survey answers? Say in “Ask Claude” what to judge and what the two answers mean, and put the words it may answer in the first line of “Line up the answers”."
