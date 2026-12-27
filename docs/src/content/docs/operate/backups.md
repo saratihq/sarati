@@ -97,10 +97,110 @@ An email can't tell you that the whole server is gone. For that, have a monitori
 
 ## Get back from a copy
 
-You need the bucket, its key and the passphrase, but nothing from the old server.
+You need the bucket, its key and the passphrase, but nothing from the old server. Sarati fetches the copy
+itself, into a new, empty volume.
 
-**Turn the old Sarati off first, if it still runs.** Two made from one database delete each other's
-one-click triggers and run every schedule twice.
+**Stop the other Sarati first, for good,** if it still runs. Two made from one database run every schedule
+twice and delete each other's one-click triggers.
+
+**1. Prepare the new one, without starting it.** The [installer](/start/install/) starts Sarati at once, so
+fetch its file by hand:
+
+```bash
+mkdir sarati && cd sarati && curl -fsSL -o docker-compose.yaml https://raw.githubusercontent.com/saratihq/sarati/main/docker-compose.single.yaml
+```
+
+Put your old `.env` beside it. If you don't have it any more, make one with the address and the
+[settings of the backups](#3-tell-sarati):
+
+```bash
+SARATI_STACK=single
+SARATI_URL=https://sarati.example.com
+SARATI_BACKUP_TO=https://s3.us-east-005.backblazeb2.com/your-bucket
+SARATI_BACKUP_KEY_ID=
+SARATI_BACKUP_KEY=
+SARATI_BACKUP_PASSPHRASE=
+SARATI_BACKUP_EMAIL=you@example.com
+```
+
+**2. Add these two lines** to that `.env`:
+
+```bash
+SARATI_RESTORE=latest
+SARATI_ORIGINAL_IS_GONE=yes
+```
+
+`latest` is the newest copy. For an older one, write its name instead, like `20270104T030000Z`: each night's
+folder in the bucket is named by its time in UTC.
+
+**3. Start it and read along.** It takes a few minutes:
+
+```bash
+docker compose up -d && docker compose logs -f
+```
+
+When it says that the copy is in place, remove the two lines again and run `docker compose up -d` once more.
+If you forget, nothing is brought back twice.
+
+If something is in the way, the log names it in a line that starts with `sarati restore:`, and the volume
+stays as it was. The usual one is *the volume already holds a Sarati*: it was started there once and made
+itself a new, empty database. Nothing is ever written over, so give it another volume. If you are certain
+that nothing in this one is needed, `docker compose down -v` deletes it.
+
+With `docker run`, use a new volume name and pass every setting as `-e NAME=value`.
+
+### What is different afterwards
+
+Everything is as it was that night, and goes on from now:
+
+- **Everybody signs in again,** with the password of that night. Assistants connect again, and invites nobody
+  had accepted are sent again.
+- **Every API key is revoked,** because one that was revoked after the copy would work again. The log says how
+  many. Tell the people whose scripts used one.
+- **Triggers start from now.** What a schedule or an app missed in between isn't made up for. A workflow that
+  was switched off stays off.
+- **Runs that were under way have ended,** with an error that says why. Each may have finished on the old
+  Sarati, so look before you start one again. Approvals that were waiting can't be decided any more; the log
+  names them.
+- **Copies go on** in the same folder of the bucket.
+
+**What people changed after that night is undone.** Tell them: "Check your password, two-step verification,
+sign-ins, members, connections and webhook secrets. Anything you changed after *(time of the copy)* is as it
+was before. A workflow you switched off, changed or deleted since is back as it was, and runs."
+
+### Accounts deleted since the copy
+
+They are back too, and their workflows run. [Delete each again](/operate/users/#deleting-an-account-from-the-server)
+right away, by its id. The old server's log has the ids, in lines that say an account was deleted.
+
+The command can refuse, when the person had put something in order before they left:
+
+- **It says *last owner of* a workspace.** The person had handed it on. Open the database with
+  `docker compose exec sarati psql -h 127.0.0.1 -U sarati` and list its members:
+
+  ```sql
+  SELECT o.id, o.name, m.user_id, u.email, m.role FROM org_members me JOIN organizations o ON o.id = me.org_id JOIN org_members m ON m.org_id = o.id JOIN users u ON u.id = m.user_id WHERE me.user_id = '<id>' AND NOT me.is_personal;
+  ```
+
+  Ask them who the owner was, make that person owner again, and run the command again:
+
+  ```sql
+  UPDATE org_members SET role = 'owner' WHERE org_id = '<workspace>' AND user_id = '<member>';
+  ```
+
+- **It says the environments of a workspace use an account of theirs.** An owner or admin of that workspace
+  picks another one under **Integrations → Environments**. If nobody does, take it out, and the workflows that
+  need it stop:
+
+  ```sql
+  DELETE FROM environment_connections x USING connections c, environments e WHERE c.id = x.connection_id AND e.id = x.environment_id AND c.user_id = '<id>' AND e.org_id = '<workspace>';
+  ```
+
+### By hand
+
+Take this way only if you want to load the database yourself. Nothing under
+[What is different afterwards](#what-is-different-afterwards) is done for you then: sessions and keys of that
+night work again, and events that waited then still start their runs.
 
 **1. Find the copy.** In the bucket is one folder for your install, and in it one for each night, named by
 its time in UTC, like `20270104T030000Z`. Put the one you want into a file named `backup.env`:
@@ -145,8 +245,8 @@ since: a password they changed, a key they revoked, someone they removed from a 
 Then add the backup settings, and delete `backup.env`, `keys.json` and `sarati.dump`: together they open
 everything.
 
-The new Sarati makes copies in a folder of its own. It never touches the old ones, and emails you that they
-are there. Delete them at your storage once you no longer need them.
+A Sarati brought back by hand makes copies in a folder of its own. It never touches the old ones, and emails
+you that they are there. Delete them at your storage once you no longer need them.
 
 ## Turn it off
 

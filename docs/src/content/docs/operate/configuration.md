@@ -582,6 +582,9 @@ On a five-container install the service is `service` instead of `sarati`.
 **From v0.2.46 on**, the `SARATI_BACKUP_` settings make an encrypted copy every night, in a storage of your
 own. They are for the one-container install, and [Nightly backups](/operate/backups/) explains each.
 
+`SARATI_RESTORE`, together with `SARATI_ORIGINAL_IS_GONE=yes`, brings such a copy back into a new, empty
+volume: [Get back from a copy](/operate/backups/#get-back-from-a-copy). Remove both once it is done.
+
 ## Integrations and auth
 
 Sign-in (`AUTH_GOOGLE_*` and `AUTH_GITHUB_*` beside email and password, `OIDC_*` for your own

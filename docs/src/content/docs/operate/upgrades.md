@@ -441,7 +441,8 @@ Right after it:
 
 This is about the one-container install with its own database. Give it a bucket and a passphrase, and it makes an
 encrypted copy every night, keeps the newest seven, and emails you when something is wrong:
-[Nightly backups](/operate/backups/).
+[Nightly backups](/operate/backups/). Two settings on a new, empty volume
+[bring a copy back](/operate/backups/#get-back-from-a-copy).
 
 It is off until you set it up. Without the settings, nothing is copied and nothing leaves your server.
 
