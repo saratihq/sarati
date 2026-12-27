@@ -5,7 +5,7 @@ import type { RecordedRun } from '../dbos/recorded-run';
 import { walkRun, type WalkedRun } from '../dbos/run-walk';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ModelTurn } from '../runtime/agent';
-import type { DagPlan } from '../runtime/dag-plan';
+import type { DagNode, DagPlan } from '../runtime/dag-plan';
 import { withVariables } from '../runtime/run-names';
 import type { TakenOver } from '../runtime/taken-over';
 import type { Sent } from '../runtime/what-was-sent';
@@ -267,6 +267,36 @@ describe('an AI Agent beside a step that failed', () => {
     expect(told(walked, caught)).toMatchObject({
       ...{ done: [], agents: [], from: 'mail' },
       failed: [{ name: 'agent', app: null, may_have_worked: false, no_answer: false, parts: ['ticket'] }],
+    });
+  });
+
+  it('keeps what it was told of a call that was none, so that it is none for good', async () => {
+    const row = drawn(
+      [agent, tool, node('mail')],
+      [wire('trigger', 'agent'), wire('agent', 'ticket', 'tool'), wire('agent', 'mail')],
+    );
+    const asked = { output: { text: '', toolCalls: [{ id: 'c1', name: 'close_ticket', input: {} }] } };
+    const came = { 'agent#0:model': asked, 'agent#1:model': turn('done'), mail: {} };
+    const walked = await walk(recordOf(row.plan, came));
+    expect(told(walked, row)).toMatchObject({ done: ['agent'], from: 'mail' });
+    expect(going(next(row, row, walked, 'u:1')).takenOver.ops['agent#0:tool:c1']).toEqual({
+      error: { message: 'Agent requested an unknown tool "close_ticket"', sent: 'nothing' },
+    });
+  });
+
+  it('did none of the calls of another in its error branch', async () => {
+    const [first, mail] = version.plan.nodes as [DagNode, DagNode];
+    const after = { ...mail, guards: [{ source: 'second', port: 0 }] } as DagNode;
+    const onErrorBranch = { id: 'lane', nodes: [{ ...first, id: 'second' }, after] };
+    const plan = { ...version.plan, nodes: [{ ...first, onErrorBranch } as DagNode] };
+    const came = {
+      ...{ 'agent#0:model': {}, 'agent#error/second#0:model': turn('', 'c1') },
+      ...{ 'agent#error/second#0:tool:c1': ok, 'agent#error/second#1:model': turn('done') },
+      'agent#error/mail': {},
+    };
+    const walked = await walk(recordOf(plan, came));
+    expect(told(walked, { ...version, plan })).toMatchObject({
+      ...{ done: ['second'], from: 'mail', failed: [{ name: 'agent', parts: [] }] },
     });
   });
 });

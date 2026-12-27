@@ -1,5 +1,5 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { nodeIdIn, takenOverFrom, type WalkedRun, type WalkedStep } from '../dbos/run-walk';
+import { isOfAgent, isOver, nodeIdIn, takenOverFrom, type WalkedRun } from '../dbos/run-walk';
 import { computeDiff } from '../ir/diff';
 import { edgePortType, type IREdge, type WorkflowIR } from '../ir/models';
 import { type DagNode, type DagPlan, failureOf, isScopeStart } from '../runtime/dag-plan';
@@ -144,8 +144,6 @@ function mayRead(node: DagNode, variables: ReadonlySet<string>): boolean {
   return names(node, variables);
 }
 
-const isOver = ({ state }: WalkedStep): boolean => state === 'done' || state === 'handled';
-
 /** All that can run once the step `id` is over: what follows it, and what follows the steps around it, whole. */
 function behind(layout: Layout, id: string): Set<string> {
   const found = new Set<string>();
@@ -225,7 +223,7 @@ class Judge {
         if (!now.places.has(placeOf(key))) return { why: 'moved', step: nodeId, rounds: null };
         const astray = step.state === 'handled' && this.failureChanged(nodeId, now);
         if (now.node.kind !== step.kind || astray) return { why: 'changed', step: nodeId, rounds: null };
-      } else if (Object.keys(ops).some((op) => op.startsWith(`${key}#`))) {
+      } else if (Object.keys(ops).some((op) => isOfAgent(op, key))) {
         // An AI Agent's earlier turns would go on under other instructions.
         if (this.changes.steps.has(nodeId)) return { why: 'changed', step: nodeId, rounds: null };
         if (names(now.node, this.newValues)) return { why: 'new_value', step: nodeId, rounds: null };

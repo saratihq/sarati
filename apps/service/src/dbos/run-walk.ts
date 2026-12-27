@@ -32,6 +32,9 @@ export interface WalkedStep {
   recorded?: boolean;
 }
 
+/** Whether a run that goes on leaves the step alone. */
+export const isOver = ({ state }: WalkedStep): boolean => state === 'done' || state === 'handled';
+
 /** What an ended run did, as its record proves it. */
 export interface WalkedRun {
   /** Its steps by key, in the order they began, with those of the runs before it that it never came to: the finished ones first, the open ones last. */
@@ -247,10 +250,12 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
   const routes: Record<string, number> = {};
   const loops = new LoopsBegun();
   const requests = new Map<string, { key: string; fields: () => string }>();
+  const given = new Map<string, { agent: string; what: TakenOp }>();
   const follower: RunFollower = {
     looped: (key, scope) => loops.add(key, scope),
     routed: (key, port) => void (routes[key] = port),
     requests: (stepKey, key, fields) => void requests.set(stepKey, { key, fields }),
+    gave: (agent, call, what) => void given.set(call, { agent, what }),
   };
   const interpreter = new DagInterpreter(
     { runAction: REFUSED } as unknown as ConstructorParameters<typeof DagInterpreter>[0],
@@ -288,6 +293,9 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
 
   const { takenOver: taken } = args;
   const done = { ...taken?.ops, ...ops.done };
+  for (const [call, { agent, what }] of given) {
+    if ('output' in what ? isOver(walked.steps.get(agent)!) : !Object.hasOwn(done, call)) done[call] = what;
+  }
   const begun: Record<string, BegunBefore> = {};
   const unsaid = (key: string): string | undefined =>
     isRecorded(ops.recorded, args.plan.id, key) ? undefined : walked.failures.get(key);
@@ -346,7 +354,7 @@ function isRecorded(recorded: ReadonlySet<string>, planId: string, key: string):
   const op = `step|${planId}:${key}`;
   return (
     [op, waitOp(key), delayOp(key)].some((name) => recorded.has(name)) ||
-    [...recorded].some((name) => name.startsWith(`${op}#`))
+    [...recorded].some((name) => isOfAgent(name, op))
   );
 }
 
@@ -360,7 +368,7 @@ export function takenOverFrom(
     const failed = (op: string): boolean => 'error' in kept[op]!;
     // What an open step's own op, or its agent's model, failed with is what is tried again.
     for (const op of Object.keys(kept)) {
-      if ((op === key || (op.startsWith(`${key}#`) && isModelTurn(op))) && failed(op)) delete kept[op];
+      if ((op === key || (isOfAgent(op, key) && isModelTurn(op))) && failed(op)) delete kept[op];
     }
   }
   const over: TakenOver['steps'] = {};
@@ -381,8 +389,7 @@ function spoiled(key: string, { kind }: WalkedStep, done: Record<string, TakenOp
   if (kind === 'delay') return Object.hasOwn(done, delayOp(key));
   if (kind !== 'agent') return Object.hasOwn(done, key) && 'output' in done[key]!;
   return Object.entries(done).some(
-    ([op, kept]) =>
-      op.startsWith(`${key}#`) && isModelTurn(op) && 'output' in kept && isLastTurn(op, kept.output),
+    ([op, kept]) => isOfAgent(op, key) && isModelTurn(op) && 'output' in kept && isLastTurn(op, kept.output),
   );
 }
 
@@ -436,6 +443,10 @@ const sentBy = (sent: ReadonlyMap<string, Sent | undefined>, key: string): Sent 
 
 const sends = (kind: RuntimeStepKind): boolean => kind === 'action' || kind === 'callWorkflow';
 
+/** Whether `op` is a turn or a call of the AI Agent `key`: a step on the way its failure leads begins with that key too. */
+export const isOfAgent = (op: string, key: string): boolean =>
+  op.startsWith(`${key}#`) && /^(\d+|final):/.test(op.slice(key.length + 1));
+
 /** Whether `op` is an agent's question to its model, by its key. */
 export const isModelTurn = (op: string): boolean => op.endsWith(':model');
 
@@ -445,6 +456,6 @@ function cutCall(
   sent: ReadonlyMap<string, Sent | undefined>,
   done: Record<string, TakenOp>,
 ): Sent | undefined {
-  const cut = [...sent].filter(([op]) => op.startsWith(`${key}#`) && !isModelTurn(op) && !(op in done));
+  const cut = [...sent].filter(([op]) => isOfAgent(op, key) && !isModelTurn(op) && !(op in done));
   return cut.reduce<Sent | undefined>((all, [, what]) => bothSent(all, what), 'nothing');
 }

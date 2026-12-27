@@ -84,8 +84,11 @@ import {
   requestKey,
   routeHeld,
   routeTaken,
+  stepOver,
+  type TakenOp,
   type TakenOver,
   TakenOverDurableStep,
+  turnsTaken,
 } from './taken-over';
 import { HeldData, heldIn } from './held-data';
 import {
@@ -166,6 +169,8 @@ export interface RunFollower {
   looped(key: string, scope: Record<string, unknown>): void;
   /** The step is about to send its request under `key`; `fields` says what the request is made of. */
   requests(stepKey: string, key: string, fields: () => string): void;
+  /** What the call `callKey` gave the AI Agent `agentKey`, or why it was none. */
+  gave(agentKey: string, callKey: string, what: TakenOp): void;
 }
 
 /** Threaded through the recursion so nested action ids stay durable-key-unique. */
@@ -1177,28 +1182,27 @@ export abstract class BasePlanInterpreter {
     if (!model) {
       throw new Error(`Agent "${node.id}" cannot run: no tool-aware model call is configured`);
     }
-    const tools = await this.buildToolSchemas(node.tools, ctx);
+    // One an earlier run finished ends as its record does: whatever its settings are now, it asks and calls nobody.
+    const over = stepOver(ctx.taken?.over, stepKey);
+    const turns = over ? turnsTaken(ctx.taken?.over, stepKey) : node.maxSteps;
+    const tools = over ? [] : await this.buildToolSchemas(node.tools, ctx);
     const buffer: AgentMessage[] = [];
     // First user message: the `input` expression resolved against scope, else the trigger
     // payload; `inputLiteral` (test runs) passes verbatim — a typed task is not an expression.
     const unresolvedInput = new Set<string>();
-    let inputValue: unknown = node.input === undefined ? scope.trigger : node.input;
-    if (node.input !== undefined && !node.inputLiteral) {
-      const note = (ref: string): unknown => unresolvedInput.add(ref);
-      try {
-        inputValue = resolveReference(
-          node.input,
-          scope,
-          note,
-          this.inputBudget(),
-          undefined,
-          ctx.failures(node),
-        );
-      } catch (err) {
-        // One an earlier run did has its answers, whatever it could read now.
-        if (!ctx.taken?.steps.has(stepKey)) throw err;
-      }
-    }
+    const inputValue =
+      node.input !== undefined
+        ? node.inputLiteral || over
+          ? node.input
+          : resolveReference(
+              node.input,
+              scope,
+              (ref) => unresolvedInput.add(ref),
+              this.inputBudget(),
+              undefined,
+              ctx.failures(node),
+            )
+        : scope.trigger;
     const authored = [node.input, node.systemPrompt, node.tools.map((tool) => tool.description)];
     await this.warn(ctx, stepKey, [
       ...[...unresolvedInput].map(unresolvedNote),
@@ -1250,7 +1254,7 @@ export abstract class BasePlanInterpreter {
     };
 
     // `max_steps` caps the rounds, so an always-tool-calling model provably terminates.
-    for (let round = 0; round < node.maxSteps; round++) {
+    for (let round = 0; round < turns; round++) {
       const turn = await ask(String(round), tools);
       addUsage(usage, turn.usage);
       this.emitAgentStep(steps, ctx, { kind: 'model', text: turn.text });
@@ -1270,13 +1274,18 @@ export abstract class BasePlanInterpreter {
       for (const call of turn.toolCalls) {
         let output: unknown;
         let leftOut = TOOL_RESULT_LEFT_OUT;
+        const callKey = `${stepKey}#${round}:tool:${call.id}`;
         try {
-          output = await this.invokeAgentTool(node, call, scope, stepKey, round, ctx);
+          output = over
+            ? await this.inStep(ctx, callKey, () => Promise.reject(new Error(TOOL_RESULT_LEFT_OUT)), stepKey)
+            : await this.invokeAgentTool(node, call, scope, stepKey, callKey, ctx);
+          ctx.follower?.gave(stepKey, callKey, { output });
         } catch (err) {
           if (ctx.durable.isFatal(err)) throw err;
           // §7: a tool error is fed back as its result — the model may recover within the budget.
           const message = isCalledLoopTooLarge(err) ? TOOL_RESULT_LEFT_OUT : errorMessage(err);
           output = { error: { message } };
+          ctx.follower?.gave(stepKey, callKey, { error: { message, sent: 'nothing' } });
           // Its own words, for the call may never have been made.
           leftOut = cutText(message, 500);
         }
@@ -1304,7 +1313,8 @@ export abstract class BasePlanInterpreter {
 
     // With a lane present the throw hands off to it CARRYING the partial (§7); with no lane
     // the truncated result is returned as a bounded success.
-    if (hasErrorLane) throw new AgentStepsExhausted(node.maxSteps, ctx.held.hold(stepKey, result));
+    if (over ? over.failed : hasErrorLane)
+      throw new AgentStepsExhausted(turns, ctx.held.hold(stepKey, result));
     return result;
   }
 
@@ -1360,12 +1370,11 @@ export abstract class BasePlanInterpreter {
     call: { id: string; name: string; input: unknown },
     scope: Record<string, unknown>,
     agentKey: string,
-    round: number,
+    stepKey: string,
     ctx: RunContext,
   ): Promise<unknown> {
     const tool = node.tools.find((t) => t.name === call.name);
     if (!tool) throw new Error(`Agent requested an unknown tool "${call.name}"`);
-    const stepKey = `${agentKey}#${round}:tool:${call.id}`;
 
     if (tool.kind === 'workflow') {
       const runner = this.subWorkflowRunner;

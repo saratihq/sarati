@@ -1,5 +1,5 @@
 import { appName } from '../connections/app-name';
-import { isModelTurn, type WalkedRun, type WalkedStep } from '../dbos/run-walk';
+import { isModelTurn, isOfAgent, isOver, type WalkedRun, type WalkedStep } from '../dbos/run-walk';
 import type { DagAgentTool, ModelTurn } from '../runtime/agent';
 import { STEP_OUTPUT_TOO_LARGE } from '../runtime/step-output-cap';
 import type { TakenOp } from '../runtime/taken-over';
@@ -104,8 +104,6 @@ export const refused = (refusal: AgainRefusal, atWork: string[] = []): AgainOffe
   at_work: atWork,
 });
 
-const isOver = ({ state }: WalkedStep): boolean => state === 'done' || state === 'handled';
-
 /** The outermost loop a step's key stands in, and its round, counted from 1. */
 function outerRound(key: string): { loop: string; round: number } | null {
   const found = /^(?:[^/]*[|][^/]*\/|[^/]*#error\/)*([^/#|]*)#(\d+)\//.exec(key);
@@ -152,7 +150,7 @@ interface CallMade {
 function callsMade(key: string, tools: readonly DagAgentTool[], { ops, sent }: WalkedRun): CallMade[] {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   return Object.entries(ops).flatMap(([turn, kept]) => {
-    if (!turn.startsWith(`${key}#`) || !isModelTurn(turn) || !('output' in kept)) return [];
+    if (!isOfAgent(turn, key) || !isModelTurn(turn) || !('output' in kept)) return [];
     const round = turn.slice(0, -'model'.length);
     return ((kept.output as ModelTurn).toolCalls ?? []).map(({ id, name }): CallMade => {
       const at = `${round}tool:${id}`;

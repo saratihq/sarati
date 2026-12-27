@@ -91,6 +91,67 @@ describe('going on from a run that failed', () => {
     expect({ wrong, runs, takenOver }).toEqual({ wrong: [], runs: 3, takenOver: 9 });
   });
 
+  it('does no step now that failed before it did anything, though those of its error branch are done', async () => {
+    const reads = step('reads', [], { reads: '{{slow.v}}' });
+    const told = step('told', [], { latencyMs: 500 });
+    const nodes: DagNode[] = [
+      { ...reads, onErrorBranch: { id: 'fuzz#reads:error', nodes: [told] } } as DagNode,
+      step('slow', [], { latencyMs: 20 }),
+      step('busy', [], { latencyMs: 50 }),
+      step('stop', after('busy'), { behaviour: 'fatal' }),
+    ];
+    const { wrong, runs, takenOver } = await goOnUntilDone(drawn(nodes), 1);
+    expect({ wrong, runs, takenOver }).toEqual({ wrong: [], runs: 3, takenOver: 4 });
+  });
+
+  const ai = (rounds: number, maxSteps: number, ...tools: string[]): DagNode => ({
+    ...{ kind: 'agent', id: 'ai', systemPrompt: `fuzz node=ai rounds=${rounds} calls=1`, maxSteps },
+    ...{ model: { provider: 'claude', model: 'fuzz' }, guards: [] },
+    tools: tools.map((name) => ({
+      ...{ kind: 'action', name, actionId: FUZZ_ACTION },
+      props: { latencyMs: 5, behaviour: 'ok' },
+    })),
+  });
+  const told = step('told', after('ai#error'));
+  const failedOver = (agent: DagNode): DagNode[] => [
+    ...[agent, step('sent', after('ai')), told],
+    step('stop', after('told'), { behaviour: 'fatal' }),
+  ];
+  const doneWith = (agent: DagNode): DagNode[] => [
+    ...[agent, step('sent', after('ai'))],
+    step('stop', after('sent'), { behaviour: 'fatal' }),
+  ];
+  it.each<{ what: string; then: DagNode[]; now: DagNode[] }>([
+    {
+      what: 'more turns, and it had left by its error output',
+      ...{ then: failedOver(ai(5, 3, 'look')), now: failedOver(ai(5, 8, 'look')) },
+    },
+    {
+      what: 'more turns, and it was cut short',
+      ...{ then: doneWith(ai(5, 3, 'look')), now: doneWith(ai(5, 8, 'look')) },
+    },
+    {
+      what: 'fewer turns than it had',
+      ...{ then: doneWith(ai(5, 8, 'look')), now: doneWith(ai(5, 2, 'look')) },
+    },
+    {
+      what: 'an error output, and it was cut short',
+      ...{ then: doneWith(ai(5, 3, 'look')), now: [...doneWith(ai(5, 3, 'look')), told] },
+    },
+    {
+      what: 'a tool less',
+      ...{ then: doneWith(ai(2, 5, 'look')), now: doneWith(ai(2, 5)) },
+    },
+    {
+      what: 'its tool under another name',
+      ...{ then: doneWith(ai(2, 5, 'look')), now: doneWith(ai(2, 5, 'look_up')) },
+    },
+  ])('leaves an AI Agent that is over as it was, though it has $what', async ({ then, now }) => {
+    const changes = { id: 'fuzz', nodes: now };
+    const { wrong, runs, plans, completed } = await goOnUntilDone(drawn(then), 1, { changes });
+    expect({ wrong, runs, plans, completed }).toEqual({ wrong: [], runs: 3, plans: 2, completed: true });
+  });
+
   const beside = '{{beside.v}}';
   it.each<{ what: string; reads: DagNode }>([
     { what: 'an action', reads: step('reads', after('late'), { reads: beside }) },

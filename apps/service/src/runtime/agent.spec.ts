@@ -9,6 +9,7 @@ import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
 import type { RunResult } from './run-plan';
 import type { AfterFailedTry } from './run-recorder.service';
+import type { TakenOver } from './taken-over';
 import { DeterminismError, PassThroughDurableStep } from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { FatalStepDurable } from './fatal-step.testkit';
@@ -250,6 +251,33 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       properties: { n: { type: 'number' } },
       required: ['n'],
     });
+  });
+
+  it('loads no tool of an agent an earlier run finished, and asks its model nothing', async () => {
+    const doc = ir(
+      [
+        node('chat', 'orchestr:chat'),
+        node('agent', 'orchestr:agent', { max_steps: 3 }),
+        node('sub', 'orchestr:call_workflow', { workflow_id: 'wf-gone', tool_name: 'gone' }),
+      ],
+      [edge('chat', 'agent'), edge('agent', 'sub', 'tool')],
+    );
+    const { model, interpreter, plan } = runWith(
+      doc,
+      [{ text: 'asked again', toolCalls: [] }],
+      recordingProvider([], () => ({})),
+    );
+    interpreter.setAgentWorkflowCatalog({ describeWorkflow: () => Promise.reject(new Error('no database')) });
+    const takenOver: TakenOver = {
+      ...{ runs: ['u:old'], routes: {}, begun: {}, steps: { agent: { kind: 'agent' } } },
+      ops: { 'agent#0:model': { output: { text: 'done', toolCalls: [] } } },
+    };
+
+    const initialScope = { trigger: { chatInput: 'go' } };
+    const { outputs } = await interpreter.run(plan, { externalUserId: 'u1', initialScope, takenOver });
+
+    expect(outputs.agent).toMatchObject({ text: 'done' });
+    expect(model.requests).toEqual([]);
   });
 
   it('offers an open schema when the sub-workflow declares nothing, rather than failing the run', async () => {

@@ -11,6 +11,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ShuttingDown } from '../src/common/shutdown-deadline';
 import { DbosRuntime } from '../src/dbos/dbos-runtime';
+import { ConnectionsService } from '../src/connections/connections.service';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import type { AgainOffer } from '../src/run-again/offer';
 import { uncountedFailure } from '../src/runs/failed-run-counter';
@@ -545,6 +546,46 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect(tools.map((id) => told.count(`/agent/${id}`))).toEqual([1, 1, 1, 1]);
     expect(model.asked.length - askedBefore).toBe(1);
     expect(model.asked.at(-1)!.messages.filter(({ role }) => role === 'tool')).toHaveLength(4);
+  }, 60_000);
+
+  it('leaves an AI Agent that is over alone, though it may do more now and its tool has another name', async () => {
+    const drawing = (max_steps: number, tool: string) => {
+      const agent = irNode('agent', 'orchestr:agent', {
+        ...{ model: { provider: 'openai', model: 'any' }, input: 'go', max_steps },
+      });
+      const nodes = [hook, agent, { ...send('over', 'ticket'), name: tool }, send('over', 'answer')];
+      const wires = [edgeOn('trigger', 'agent'), edgeOn('agent', 'ticket', 0, 'tool')];
+      const caught = [edgeOn('agent', 'told', 0, 'error'), edgeOn('told', 'mail')];
+      const text = { said: '{{agent.steps.1.output.body.at}}' };
+      return doc(
+        [...nodes, send('over', 'told'), send('over', 'mail', text)],
+        [...wires, edgeOn('agent', 'answer'), ...caught],
+      );
+    };
+    model.down = false;
+    const workflow = await deploy(drawing(1, 'ticket'));
+    told.says.set('/over/mail', 422);
+    const run = await failed(workflow);
+    const askedBefore = model.asked.length;
+    const credential = { api_key: 'sk-test' };
+    const { id } = await app
+      .get(ConnectionsService)
+      .createToken(owner.id, { provider: 'openai', credential });
+    await db.query(
+      `INSERT INTO environment_connections (environment_id, app, connection_id)
+       SELECT id, 'openai', $2 FROM environments WHERE org_id = $1 AND name = 'production'`,
+      [org, id],
+    );
+    await publish(workflow, drawing(5, 'open a ticket'));
+    const [version] = (await offered(run)).versions;
+    expect(version).toMatchObject({ in_the_way: null, goes_on: { changed: ['agent'] } });
+    told.says.delete('/over/mail');
+    const next = await goesOn(workflow, run);
+    const sent = ['ticket', 'answer', 'told', 'mail'].map((id) => told.count(`/over/${id}`));
+    expect(sent).toEqual([1, 0, 1, 2]);
+    expect(model.asked.length).toBe(askedBefore);
+    expect(told.bodies.get('/over/mail')).toEqual([{ said: '/over/ticket' }, { said: '/over/ticket' }]);
+    expect((await stepsOf(next)).agent).toMatchObject({ taken_over: true });
   }, 60_000);
 
   it('goes on with no version in which a failure leads past steps that are done', async () => {

@@ -42,7 +42,7 @@ export interface StepOver {
 export interface TakenOver {
   /** The run it goes on from, and before it each one that one went on from. */
   runs: string[];
-  /** What each op came to, by its step's key, an agent's turn or call included, or by {@link waitOp} or {@link delayOp}. */
+  /** What each op came to, by its step's key, an agent's turn or call included, or by {@link waitOp} or {@link delayOp}. A call of an agent that is over holds what the agent was given. */
   ops: Record<string, TakenOp>;
   /** The output each If and Switch left by, and whether each round of a While was followed by another (0) or the last (1), by key. */
   routes: Record<string, number>;
@@ -83,9 +83,20 @@ export const routeTaken = (taken: TakenOver | undefined, key: string): number | 
 export const hasAnswer = (taken: TakenOver | undefined, key: string): boolean =>
   own(taken?.ops, key) !== undefined;
 
+/** The step `key` as an earlier run finished it. */
+export const stepOver = (taken: TakenOver | undefined, key: string): StepOver | undefined =>
+  own(taken?.steps, key);
+
+/** How many turns the AI Agent `key` had in an earlier run, the closing one it has once they are used up left out. */
+export function turnsTaken(taken: TakenOver | undefined, key: string): number {
+  let turns = 0;
+  while (hasAnswer(taken, `${key}#${turns}:model`)) turns += 1;
+  return turns;
+}
+
 /** What the step `key` failed with before it did anything, in an earlier run that went on from there. */
 export const failedBefore = (taken: TakenOver | undefined, key: string): string | undefined =>
-  own(taken?.steps, key)?.failed?.said;
+  stepOver(taken, key)?.failed?.said;
 
 /** The output `key` has to leave by for the steps taken over behind it, where it is decided anew. */
 export const routeHeld = (

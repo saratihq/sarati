@@ -180,7 +180,7 @@ export function randomDagPlan(rand: () => number, id = 'fuzz', mix: PlanMix = FU
   };
 }
 
-/** `plan` as somebody may have changed it: with the new step `step` before one of its steps, without a step nothing else needs, or both. */
+/** `plan` as somebody may have changed it: with the new step `step` before one of its steps or behind one's failure, without a step nothing else needs, with other settings of some, or several of these. */
 export function changedPlan(plan: DagPlan, rand: () => number, step: string): DagPlan {
   const next = structuredClone(plan);
   const scopes: DagPlan[] = [];
@@ -203,7 +203,17 @@ export function changedPlan(plan: DagPlan, rand: () => number, step: string): Da
       scope.nodes.splice(scope.nodes.indexOf(node), 1);
     }
   }
-  if (adds) {
+  for (const { nodes } of scopes) for (const node of nodes) if (rand() < 0.3) setOtherwise(node, nodes, rand);
+  const failing = scopes.flatMap(({ nodes }) =>
+    nodes.filter((node) => canFail(node) && !('onErrorBranch' in node)).map((node) => ({ nodes, node })),
+  );
+  if (adds && failing.length > 0 && rand() < 0.3) {
+    const { nodes, node } = one(failing);
+    nodes.push({
+      ...{ kind: 'action', id: step, actionId: FUZZ_ACTION },
+      ...{ props: { latencyMs: 5, behaviour: 'ok' }, guards: [{ source: errorPortOf(node.id), port: 0 }] },
+    });
+  } else if (adds) {
     const { nodes } = one(scopes);
     const at = Math.floor(rand() * nodes.length);
     const { guards } = nodes[at]!;
@@ -215,6 +225,20 @@ export function changedPlan(plan: DagPlan, rand: () => number, step: string): Da
     });
   }
   return frozen(next);
+}
+
+// Gives an AI Agent another limit or takes a tool from it, and lets an action go on after its failure, or no longer, or use any step beside it.
+function setOtherwise(node: DagNode, beside: readonly DagNode[], rand: () => number): void {
+  if (node.kind === 'agent') {
+    if (rand() < 0.7) node.maxSteps = 1 + Math.floor(rand() * 4);
+    else node.tools = node.tools.slice(1);
+  } else if (node.kind === 'action' && rand() < 0.5) {
+    if (node.onError) delete node.onError;
+    else node.onError = 'continue';
+  } else if (node.kind === 'action') {
+    const { id } = beside[Math.floor(rand() * beside.length)]!;
+    if (id !== node.id) node.props = { ...node.props, reads: `{{${id}.v}}` };
+  }
 }
 
 /**
