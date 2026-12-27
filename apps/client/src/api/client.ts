@@ -2448,6 +2448,7 @@ export interface AgainOffer {
   refusal:
     | "not_failed"
     | "again"
+    | "switched_off"
     | "at_work"
     | "called"
     | "test"

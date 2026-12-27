@@ -166,6 +166,7 @@ type Refusal = NonNullable<AgainOffer["refusal"]>;
 const WHY_NOT: Partial<Record<Refusal, (run: AgainRun) => string>> = {
   no_data: () => "This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.",
   cannot_tell: () => "This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.",
+  switched_off: () => "This workflow is switched off. Switch it on to run this again.",
   at_work: () => "A step of this run is still working. You can run it again once that is done.",
   environment_deleted: () => "This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.",
   personal: ({ triggered_by: { name } }) =>

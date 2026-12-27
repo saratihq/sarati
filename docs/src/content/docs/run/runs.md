@@ -209,8 +209,9 @@ be run again once. If the new one fails or is cancelled, go on from there: it kn
 a new run that was cancelled before it began a step itself gives the button back to the first.
 
 Not every failed run has the button. In its place it says why: its data isn't stored (a finished run is kept
-[14 days](#how-long-runs-are-kept)), it isn't certain which steps are done, its environment was deleted, or it uses the
-accounts of the person who started it, and only they can. A run another workflow called is run again with the one that
+[14 days](#how-long-runs-are-kept)), it isn't certain which steps are done, its environment was deleted, its
+workflow is [switched off](/version-control/save-version-publish/#switching-a-workflow-off), or it uses the accounts of
+the person who started it, and only they can. A run another workflow called is run again with the one that
 called it. Whoever may not edit the workflow sees no button, and neither has a dry run or a review's test.
 
 Over the API, `GET /api/runs/<id>/again` says what running it again would do, and `POST` to the same address starts it,

@@ -11,6 +11,7 @@ import type { InTheWay } from './going-on';
 export type AgainRefusal =
   | 'not_failed'
   | 'again'
+  | 'switched_off'
   | 'at_work'
   | 'called'
   | 'test'

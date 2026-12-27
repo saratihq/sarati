@@ -23,6 +23,7 @@ import { insertApiKey } from './support/api-keys';
 import { ir, irNode } from './support/golden-docs';
 import { chain, edgeOn, until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
+import { waitingIn } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase, withDatabase } from './support/test-db';
 
 const SECRET_KEY = 'an-e2e-secret-key-for-running-again';
@@ -157,6 +158,10 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       steps.map(({ step_key, status, taken_over }) => [step_key, { status, taken_over }]),
     );
   };
+  const turn = (workflow: string, on: boolean) =>
+    as(owner.session, http().put(`/api/workflows/${workflow}/switch`))
+      .send({ on })
+      .expect(200);
   const PLAIN = { changed: [], added: [], gone: [], asked_again: [] };
 
   beforeAll(async () => {
@@ -850,6 +855,43 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       expect(rows).toEqual([{ id: run.id }]);
     });
   });
+
+  it('is refused while its workflow is switched off, and goes on once it is on', async () => {
+    const workflow = await deploy(doc([hook, send('off', 'charge')], chain(['trigger', 'charge'])));
+    told.says.set('/off/charge', 422);
+    const run = await failed(workflow, { order: 4 });
+    told.says.clear();
+    await turn(workflow, false);
+    expect(await offered(run)).toMatchObject({ refusal: 'switched_off', versions: [] });
+    const refused = await press(run, null, 'beginning').expect(409);
+    expect(refused.body).toMatchObject({ code: 'run_again_switched_off' });
+    expect(told.count('/off/charge')).toBe(1);
+    await turn(workflow, true);
+    await goesOn(workflow, run);
+    expect(told.count('/off/charge')).toBe(2);
+  }, 60_000);
+
+  it('is refused where its workflow is switched off just as it starts, a run by hand too', async () => {
+    const workflow = await deploy(doc([hook, send('just', 'charge')], chain(['trigger', 'charge'])));
+    told.says.set('/just/charge', 422);
+    const run = await failed(workflow);
+    told.says.clear();
+    await db.query(`UPDATE runtime_runs SET source = 'manual' WHERE id = $1`, [run.id]);
+    const { versions } = await offered(run);
+    await db.query('BEGIN');
+    // Lets it be read, and parks the new run at its insert.
+    await db.query('LOCK TABLE runtime_runs IN SHARE MODE');
+    const pressed = press(run, versions[0]!.version_id).then((answer) => answer);
+    try {
+      await waitingIn(db, /INSERT INTO runtime_runs/);
+      await turn(workflow, false);
+    } finally {
+      await db.query('COMMIT');
+    }
+    expect(await pressed).toMatchObject({ status: 409, body: { code: 'run_again_switched_off' } });
+    expect(await runsOf(workflow)).toHaveLength(1);
+    expect(told.count('/just/charge')).toBe(1);
+  }, 60_000);
 
   it('says why a run can not be run again', async () => {
     const workflow = await deploy(doc([hook, send('why', 'mail')], chain(['trigger', 'mail'])));

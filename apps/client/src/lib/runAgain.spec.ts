@@ -156,6 +156,7 @@ describe("why a run has no button", () => {
   it("says what to do next", () => {
     expect(why("no_data")).toBe("This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.");
     expect(why("cannot_tell")).toBe("This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.");
+    expect(why("switched_off")).toBe("This workflow is switched off. Switch it on to run this again.");
     expect(why("at_work")).toBe("A step of this run is still working. You can run it again once that is done.");
     expect(why("environment_deleted")).toBe("This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.");
     expect(why("called")).toBe("Another workflow called this run: run that one again.");

@@ -40,6 +40,7 @@ import { heldVariables, withoutVariables } from '../runtime/run-names';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import type { TakenOver } from '../runtime/taken-over';
 import type { VariableValue } from '../runtime/variable-rules';
+import { isSwitchedOff } from '../runtime/workflow-switch';
 import { EnvPointersService } from '../workflows/env-pointers.service';
 import { WorkflowAccessService } from '../workflows/workflow-access.service';
 import { goOn, goOnWith, type GoingOn, type InTheWay, startAlike } from './going-on';
@@ -88,6 +89,7 @@ const isInTheWay = (on: GoingOn | InTheWay): on is InTheWay => 'why' in on;
 const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
   not_failed: { message: 'Only a run that failed can be run again.', status: 409 },
   again: { message: 'This run was run again already.', status: 409 },
+  switched_off: { message: 'This workflow is switched off. Switch it on to run this again.', status: 409 },
   at_work: {
     message: 'A step of this run is still working. You can run it again once that is done.',
     status: 409,
@@ -120,6 +122,11 @@ const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
     status: 409,
   },
 };
+
+function toAnswer(refusal: AgainRefusal): DomainError {
+  const { message, status } = REFUSED[refusal];
+  return new DomainError(message, status, { code: `run_again_${refusal}` });
+}
 
 /** Runs a failed run again as a new run: from where it stopped, with what it did taken over, or from the beginning. */
 @Injectable()
@@ -182,6 +189,7 @@ export class RunAgainService {
       });
     } catch (err) {
       if (isUniqueViolationOf(err, AGAIN_OF_INDEX)) throw await this.already(row.id);
+      if (isSwitchedOff(err)) throw toAnswer('switched_off');
       throw err;
     }
     return { run_id: runId };
@@ -197,8 +205,7 @@ export class RunAgainService {
       read = await this.read(runRef, principal, true);
     } catch (err) {
       if (!(err instanceof NotAgain)) throw err;
-      const { message, status } = REFUSED[err.refusal];
-      throw new DomainError(message, status, { code: `run_again_${err.refusal}` });
+      throw toAnswer(err.refusal);
     }
     const candidate = read.candidates.find((found) => found.versionId === versionId);
     if (!candidate) {
@@ -242,10 +249,11 @@ export class RunAgainService {
       const neverBegan = newer.idle || (newer.unbegun && !(await this.dbos.holdsWorkflow(newer.id)));
       if (!neverBegan && toStart) throw await this.already(row.id);
       if (!neverBegan) throw new NotAgain('again');
-      if (toStart) await forgetAgain(em, newer.id);
     }
+    if (wf.switchedOffAt !== null) throw new NotAgain('switched_off');
     // What it sends may work yet, and its record doesn't have it.
     if (await this.recorder.isStillAtWork(row.id)) throw new NotAgain('at_work');
+    if (newer && toStart) await forgetAgain(em, newer.id);
     const env = await this.environmentOf(row);
     return this.readRecord(row, wf, env, principal);
   }

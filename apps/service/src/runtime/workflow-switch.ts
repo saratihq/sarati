@@ -29,13 +29,13 @@ export function isSwitchedOff(err: unknown): err is DomainError {
   return err instanceof DomainError && err.details?.code === WORKFLOW_OFF;
 }
 
-/** Refuses runs being recorded in `tx` where the switch holds back what started them and their workflow is off, so none starts once it is, whatever its door read before (constitution row 37). */
+/** Refuses runs being recorded in `tx` where the switch holds back what started them, or they run a failed one again, and their workflow is off, so none starts once it is, whatever its door read before (constitution row 37). */
 export async function assertSwitchedOn(
   tx: EntityManager,
-  runs: ReadonlyArray<{ workflowId?: string | null; source?: RunSource | null }>,
+  runs: ReadonlyArray<{ workflowId?: string | null; source?: RunSource | null; againOf?: string | null }>,
 ): Promise<void> {
-  const asked = runs.flatMap(({ workflowId, source }) =>
-    workflowId && source && HELD_BY_THE_SWITCH.has(source) ? [workflowId] : [],
+  const asked = runs.flatMap(({ workflowId, source, againOf }) =>
+    workflowId && (againOf || (source && HELD_BY_THE_SWITCH.has(source))) ? [workflowId] : [],
   );
   if (asked.length === 0) return;
   const [off] = await rawQuery<{ name: string }>(
