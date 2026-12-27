@@ -107,18 +107,48 @@ describe("ConnectionsDialog: a new key for a connection", () => {
     ]);
   });
 
-  it("takes the old one's place in the same connection, and the form is empty again", async () => {
-    const { paste } = await form();
-    expect(screen.getByText("Replace Airtable key")).toBeVisible();
+  it("takes the old one's place in the same connection, in a window of its own that then says only so", async () => {
+    const { user, onClose, paste } = await form();
+    expect(screen.getByRole("dialog", { name: "Replace Airtable key" })).toBeVisible();
+    expect(screen.queryByTestId("connected-band")).not.toBeInTheDocument();
     expect(screen.getByTestId("byo-token")).toHaveFocus();
     expect(screen.queryByLabelText("Name (optional)")).not.toBeInTheDocument();
     await paste();
     expect(api.replaceKey).toHaveBeenCalledExactlyOnceWith("c1", { credential: { value: "made-up-key" }, confirmed: undefined });
-    await waitFor(() => expect(said()).toEqual(["Key replaced"]));
-    expect(screen.getByTestId("byo-token")).toHaveValue("");
+    await waitFor(() => expect(said()).toEqual(["Key of “Sales” replaced"]));
+    expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
     expect(api.createTokenConnection).not.toHaveBeenCalled();
     expect(envApi.deleteConnection).not.toHaveBeenCalled();
     expect(toasts()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("connected-band")).toBeVisible();
+    expect(screen.queryByTestId("byo-outcome")).not.toBeInTheDocument();
+  });
+
+  it("can't be given to a connection somebody removed meanwhile, and says so", async () => {
+    const { user, paste } = await form();
+    vi.mocked(api.replaceKey).mockRejectedValueOnce(new api.ApiError("Connection not found", 404));
+    list = [];
+    await paste();
+    await waitFor(() =>
+      expect(said()).toEqual([
+        "This connection was removed",
+        "So its key can’t be replaced. To go on, connect Airtable as a new one under Integrations.",
+      ]),
+    );
+    expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByText("Sales")).not.toBeInTheDocument();
+  });
+
+  it("asks nothing about triggers where no workflow uses the connection", async () => {
+    const { paste } = await form();
+    vi.mocked(api.replaceKey).mockRejectedValueOnce(asks());
+    await paste();
+    await waitFor(() => expect(question()).toBeVisible());
+    expect(question()).not.toHaveTextContent(/trigger|events/);
   });
 
   it("is a username and password where the app takes those, and one secret for an app with no form of its own here", async () => {
@@ -147,9 +177,8 @@ describe("ConnectionsDialog: a new key for a connection", () => {
     await paste("a-typo");
     expect(await screen.findByRole("alert")).toHaveTextContent("The key of “Sales” wasn’t replacedThe app refuses this key, so the old one stays.");
     expect(screen.getByTestId("byo-token")).toHaveValue("a-typo");
-    expect(screen.getByTestId("connection-account-c1")).toHaveTextContent("nina@e2e.local");
     await paste();
-    await waitFor(() => expect(said()).toEqual(["Key replaced"]));
+    await waitFor(() => expect(said()).toEqual(["Key of “Sales” replaced"]));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -187,7 +216,9 @@ describe("ConnectionsDialog: a new key for a connection", () => {
       vi.mocked(api.replaceKey).mockRejectedValueOnce(asks());
       await paste();
       await waitFor(() => expect(question()).toBeVisible());
-      expect(question()).toHaveTextContent("This key belongs to omar@e2e.local, not to nina@e2e.local.");
+      expect(question()).toHaveTextContent(
+        "This key belongs to omar@e2e.local, not to nina@e2e.local. Everything that uses this connection acts as omar@e2e.local from now on. Its triggers start from now, and events still waiting for them are dropped.",
+      );
       expect(within(question()!).getByTestId("key-used-in")).toHaveTextContent("prod: New orders");
       expect(screen.getByRole("button", { name: "Keep the old key" })).toHaveFocus();
       await user.keyboard("{Enter}");
@@ -206,8 +237,11 @@ describe("ConnectionsDialog: a new key for a connection", () => {
       await paste();
       await user.click(within((await screen.findByRole("dialog", { name: "Use another Airtable account?" }))).getByRole("button", { name: "Replace key" }));
       expect(api.replaceKey).toHaveBeenLastCalledWith("c1", { credential: { value: "made-up-key" }, confirmed: "CONFIRM_ACCOUNT:2" });
-      await waitFor(() => expect(screen.getByTestId("connection-account-c1")).toHaveTextContent("omar@e2e.local"));
-      expect(said()).toEqual(["Key replaced", "Its triggers start from now, and events that were waiting are dropped."]);
+      await waitFor(() =>
+        expect(said()).toEqual(["Key of “Sales” replaced", "Its triggers start from now, and events that were waiting are dropped."]),
+      );
+      await user.click(screen.getByRole("button", { name: "Done" }));
+      expect(screen.getByTestId("connection-account-c1")).toHaveTextContent("omar@e2e.local");
     });
 
     it("keeps the form and its key when Escape closes the question", async () => {
@@ -227,9 +261,10 @@ describe("ConnectionsDialog: a new key for a connection", () => {
   it("shows no account until the new key's is known, whatever an answer about the old key says by then", async () => {
     const [late, fresh] = [Promise.withResolvers<api.ConnectionAccount>(), Promise.withResolvers<api.ConnectionAccount>()];
     vi.mocked(api.connectionAccount).mockReturnValueOnce(late.promise).mockReturnValueOnce(fresh.promise);
-    const { paste } = await form({ account: null });
+    const { user, paste } = await form({ account: null });
     await paste();
     await waitFor(() => expect(api.connectionAccount).toHaveBeenCalledTimes(2));
+    await user.click(await screen.findByRole("button", { name: "Done" }));
     await act(async () => late.resolve({ account: NINA } as never));
     expect(screen.queryByTestId("connection-account-c1")).not.toBeInTheDocument();
     await act(async () => fresh.resolve({ account: OMAR } as never));
@@ -241,16 +276,19 @@ describe("ConnectionsDialog: a new key for a connection", () => {
     const earlier = Promise.withResolvers<{ connections: api.Connection[] }>();
     vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
     vi.mocked(api.listConnections).mockReturnValueOnce(earlier.promise);
+    await user.click(screen.getByRole("button", { name: "Back to your connections" }));
     await user.click(screen.getByRole("button", { name: /^Test Sales/ }));
+    await user.click(screen.getByRole("button", { name: /^Replace key of/ }));
     list = [{ ...KEY, account: OMAR }];
     await paste();
+    await user.click(await screen.findByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.getByTestId("connection-account-c1")).toHaveTextContent("omar@e2e.local"));
     await act(async () => earlier.resolve({ connections: [KEY] }));
     expect(screen.getByTestId("connection-account-c1")).toHaveTextContent("omar@e2e.local");
   });
 
   it.each([
-    { what: "replaced", answer: async () => answered({ events: "catching_up" }), notice: ["success", "Key replaced", "Events since the old key stopped working come in now."] },
+    { what: "replaced", answer: async () => answered({ events: "catching_up" }), notice: ["success", "Key of “Sales” replaced", "Events since the old key stopped working come in now."] },
     {
       what: "asked about",
       answer: () => Promise.reject(asks()),
@@ -272,7 +310,7 @@ describe("ConnectionsDialog: a new key for a connection", () => {
 
   it("stands for that connection only: what is connected after the form was left is a new one", async () => {
     const { user } = await form();
-    await user.click(screen.getByRole("button", { name: "Connect an app" }));
+    await user.click(screen.getByRole("button", { name: "Back to your connections" }));
     await user.click(screen.getByRole("button", { name: "Use your own credentials →" }));
     await user.click(screen.getByTestId("byo-app-airtable"));
     vi.mocked(api.createTokenConnection).mockResolvedValue({ ...KEY, id: "c2" });

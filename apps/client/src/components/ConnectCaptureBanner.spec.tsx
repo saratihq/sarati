@@ -56,6 +56,22 @@ describe("ConnectCaptureBanner", () => {
     expect(nodes.every((n) => n.parameters.connectionId === undefined)).toBe(true);
   });
 
+  it("asks for a new key once where your own was refused, never for a second account", async () => {
+    canvas([
+      { id: "read", node_type: "github.list_issues" },
+      { id: "open", node_type: "github.create_issue" },
+    ]);
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    runAsAccounts.mockResolvedValue({
+      steps: [{ ...step("read", "github", "inactive"), refused_key }, { ...step("open", "github", "none"), refused_key }],
+    });
+    render(<ConnectCaptureBanner />);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("GitHub refused the key of you@e2e.local. Replace key");
+    expect(screen.queryByTestId("connect-capture-banner")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("connect-app-github")).not.toBeInTheDocument();
+  });
+
   it("stays out of the way when every step has an account to run as", async () => {
     canvas([{ id: "mail", node_type: "gmail.send_email" }]);
     runAsAccounts.mockResolvedValue({ steps: [step("mail", "gmail", "only")] });

@@ -67,6 +67,9 @@ the step, or whose account for it no longer works, is refused outright rather th
 > or admin of the workspace connects Gmail again and picks that account under Integrations →
 > Environments. Or test on Default (your connections).
 
+If it says that an app refused the account's key, the key's owner
+[replaces it](/build/connections/#replace-a-key), and the environment goes on with the same account.
+
 **From v0.2.40 on**, only the versions on the card are run. If either branch has changed since you
 opened the review, nothing runs, and the card reloads with the new changes.
 

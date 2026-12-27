@@ -105,10 +105,16 @@ An account that no longer works is refused the same way:
 > admin of the workspace connects Gmail again and picks that account under Integrations →
 > Environments.
 
-If the account's pasted key ran out, its owner's [**Replace key**](/build/connections/#replace-a-key) under
-Integrations is enough: it stays the same account here. **Reconnect**, for one made by signing in, connects a new
-account, which the environment uses only once an owner or admin picks it there. If the old account works again by
-itself, for example after the app was down, its owner's **Test** is enough.
+If the app refused the account's pasted key, a new account isn't needed, and the message says so:
+
+> GitHub refused the key of the account for staging, so "List issues" can't run there. The owner of the GitHub
+> key replaces it under Integrations.
+
+Its owner presses [**Replace key**](/build/connections/#replace-a-key) beside the account under
+**Integrations → Environments**, and it stays the same account here. **Use another account** picks a different one.
+**Reconnect**, for an account made by signing in, connects a new one, which the environment uses only once an owner or
+admin picks it there. If the old account works again by itself, for example after the app was down, its owner's
+**Test** is enough.
 
 A run already there stops before that step calls the app, naming the step and the environment as it
 is called now.
@@ -187,7 +193,7 @@ had read:
   account that registered it, and the trigger's reason gives the app's refusal.
 
 The overview gives the reason, and who puts it right: an owner or admin connects the app again and
-picks that account. If the old account works again by itself, its owner's **Test** under Integrations is
+picks that account, or the owner of a refused key replaces it. If the old account works again by itself, its owner's **Test** under Integrations is
 enough. A trigger whose stand-up
 never finished had nothing live to hold, so it waits as a new one does, saying it starts no runs.
 Until a stand-up finishes, the overview shows a trigger as **Not listening**, with the app's error.

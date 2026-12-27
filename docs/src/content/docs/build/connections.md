@@ -199,6 +199,11 @@ When a key runs out, or you change it at the app, press **Replace key** on the c
 paste the new one. It stays the same connection, so every step, trigger and environment that uses it goes on with the
 new key, and nothing has to be picked again. The form names the environments and workflows that use it.
 
+Where a workflow stops because the app refuses your key, **Replace key** is right there: on the step of the failed
+run, on the trigger's card in the overview, in the editor, and beside the account under
+**Integrations → Environments**. Everyone else in the workspace reads that the key was refused and that its owner
+replaces it, but not whose account it is.
+
 The new key is checked first, [as one for a new connection is](#is-the-key-right). If the app refuses it, nothing
 changes.
 
@@ -218,8 +223,10 @@ HubSpot, Stripe and every app that can't be asked about a key don't say whose it
 For Intercom, Linear and Notion, a key of another workspace is refused, and for Calendly one of another person.
 Connect that account as a new one.
 
-Each workspace whose environments use the connection gets a record that its key was replaced, without the key. A
-webhook the new key may not delete stays at the app, and Sarati deletes it once a later key may.
+A webhook the new key may not delete stays at the app, and Sarati deletes it once a later key may.
+
+Nobody in the workspaces that use the connection is told. No page shows it either: Sarati only records
+`connection.key_replaced`, without the key, in the instance's database, where its operator can read it.
 
 Only you can replace the key of your connection, and only signed in: an API key or an agent can't. Over the API it is
 `POST /api/connections/<id>/key` with `{"credential":…}`, in the shape the app takes it. A question comes back as a

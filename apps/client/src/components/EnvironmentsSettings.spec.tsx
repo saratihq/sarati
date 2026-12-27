@@ -288,7 +288,7 @@ describe("EnvironmentsSettings assign picker", () => {
 
     const slot = await screen.findByTestId("slot-qa-airtable");
     expect(slot).toHaveTextContent("Airtableconnected Dec 20, 2026 by nina@e2e.local");
-    await userEvent.click(within(slot).getByRole("button", { name: "Replace Airtable in qa" }));
+    await userEvent.click(within(slot).getByRole("button", { name: "Use another Airtable account in qa" }));
     const picker = await screen.findByRole("group", { name: "Assign Airtable in qa" });
     await within(picker).findByRole("button", { name: "Airtable · connected Dec 20, 2026" });
     const dotOf = (row: HTMLElement) => row.querySelector<HTMLElement>("[aria-hidden]")!.style.background;
@@ -303,7 +303,7 @@ describe("EnvironmentsSettings assign picker", () => {
     expect(within(warned).getByRole("button", { name: "Assign" })).toBeEnabled();
     await userEvent.click(within(warned).getByRole("button", { name: "Cancel" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Replace Airtable in qa" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use another Airtable account in qa" }));
     await userEvent.click(await screen.findByRole("button", { name: /Dec 21, 2026This key couldn't be checked\./ }));
     const question = screen.getByRole("dialog", { name: "Assign to qa?" });
     expect(question).not.toHaveTextContent("will fail");
@@ -340,6 +340,48 @@ describe("EnvironmentsSettings assign picker", () => {
     expect(slot.querySelector<HTMLElement>("[title=\"This key couldn't be checked.\"]")!.style.background).toBe("var(--orchestr-warning)");
   });
 
+  it("sends a refused key's owner to a new one, everyone else to its owner, and says that another account is one", async () => {
+    const REFUSED = "The app refuses this key — replace it with a new one.";
+    const slot = (over: Partial<envApi.EnvironmentSlot>): envApi.EnvironmentSlot => ({
+      app: "airtable",
+      connection_id: "c-1",
+      account_label: "airtable",
+      owner_user_id: "u1",
+      owner_label: "walker@example.com",
+      status: "failed",
+      status_reason: REFUSED,
+      connected_at: "2026-12-20T12:00:00Z",
+      pasted_key: true,
+      ...over,
+    });
+    const own = { id: "c-1", provider: "airtable", display_name: null, auth_type: "token", status: "failed", status_reason: REFUSED, account: null } as api.Connection;
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: [own] } as never);
+    listEnvironments.mockResolvedValue({ environments: [{ ...qa, slots: [slot({})] }] });
+    const user = userEvent.setup();
+    const mine = render(<EnvironmentsSettings />);
+    const row = await screen.findByTestId("slot-qa-airtable");
+    expect(row).not.toHaveTextContent("Ask ");
+    expect(within(row).getByRole("button", { name: "Use another Airtable account in qa" })).toHaveTextContent("Use another account");
+    await user.click(within(row).getByRole("button", { name: "Replace key of Airtable in qa" }));
+    expect(await screen.findByRole("dialog", { name: "Replace Airtable key" })).toBeVisible();
+    mine.unmount();
+
+    for (const [over, says] of [
+      [{ connection_id: "c-theirs" }, "Ask walker@example.com to replace it."],
+      [{ connection_id: "c-theirs", owner_label: null }, null],
+      [{ connection_id: "c-theirs", pasted_key: false }, null],
+      [{ status: "active", status_reason: null }, null],
+    ] as const) {
+      listEnvironments.mockResolvedValue({ environments: [{ ...qa, slots: [slot(over)] }] });
+      const { unmount } = render(<EnvironmentsSettings />);
+      const shown = await screen.findByTestId("slot-qa-airtable");
+      expect(within(shown).queryByRole("button", { name: /^Replace key/ })).toBeNull();
+      if (says) expect(shown).toHaveTextContent(says);
+      else expect(shown).not.toHaveTextContent("Ask ");
+      unmount();
+    }
+  });
+
   it("offers only the accounts the service says serve the app, a family account included", async () => {
     const account = (id: string, provider: string) =>
       ({ id, provider, display_name: null, auth_type: "token", status: "active", account: null }) as api.Connection;
@@ -368,7 +410,7 @@ describe("EnvironmentsSettings assign picker", () => {
     );
     render(<EnvironmentsSettings />);
 
-    await userEvent.click(await screen.findByRole("button", { name: "Replace Zoho Crm in qa" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use another Zoho Crm account in qa" }));
 
     const picker = await screen.findByRole("group", { name: "Assign Zoho Crm in qa" });
     expect(await within(picker).findByText("Zoho")).toBeInTheDocument();
@@ -395,7 +437,7 @@ describe("EnvironmentsSettings assign picker", () => {
     );
     const user = userEvent.setup();
     render(<EnvironmentsSettings />);
-    await user.click(await screen.findByRole("button", { name: "Replace Zoho Crm in qa" }));
+    await user.click(await screen.findByRole("button", { name: "Use another Zoho Crm account in qa" }));
     const picker = await screen.findByRole("group", { name: "Assign Zoho Crm in qa" });
     const retry = await within(picker).findByRole("button", { name: "Retry" });
     act(() => retry.focus());
@@ -439,7 +481,7 @@ describe("EnvironmentsSettings assign picker", () => {
     );
     const user = userEvent.setup();
     render(<EnvironmentsSettings />);
-    await user.click(await screen.findByRole("button", { name: "Replace Zoho Crm in qa" }));
+    await user.click(await screen.findByRole("button", { name: "Use another Zoho Crm account in qa" }));
     const picker = await screen.findByRole("group", { name: "Assign Zoho Crm in qa" });
 
     await user.click(screen.getByTestId("env-new"));

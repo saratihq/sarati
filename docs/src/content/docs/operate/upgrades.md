@@ -431,14 +431,17 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
-### v0.2.44
+### v0.2.46
 
 #### A pasted key is replaced in place
 
-This is about connections with a pasted key. From v0.2.44 on, **Replace key** under **Integrations** puts a new key in
+This is about connections with a pasted key. From v0.2.46 on, **Replace key** under **Integrations** puts a new key in
 the same connection, so every step, trigger and environment that uses it goes on.
 [What happens to its triggers](/build/connections/#replace-a-key).
 
+- **A run, trigger or editor that stops for your refused key** has **Replace key** beside the message. It used to ask
+  for a second account.
+- **Under Environments, Replace is now called Use another account,** because that is what it does.
 - **Reconnect is only for connections made by signing in.** On a pasted key, **Replace key** stands in its place.
 - **A key you paste for GitHub is checked too,** and the connection says whose it is.
 - **A webhook the app won't let Sarati delete is no longer given up.** Its delete waits for the next key of that
