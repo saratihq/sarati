@@ -188,13 +188,6 @@ grep -q 'This passphrase does not open the backup' /tmp/checked.txt || fail "a w
 [ -z "$(docker exec backup-one sh -c 'ls -d /tmp/sarati-trial-* 2>/dev/null')" ] || fail 'a trial restore left its database behind'
 echo 'ok: sarati-check-backup opens it, with the right passphrase only'
 
-# A prompt nobody answers, as when the window it is in was closed. It stays open through the nights that follow.
-mkfifo /tmp/nobody
-exec 8<> /tmp/nobody
-asked=$(cut -d. -f1 /proc/uptime)
-{ docker exec -i backup-one sarati-check-backup --ask < /tmp/nobody > /tmp/unanswered.txt 2>&1 || true; cut -d. -f1 /proc/uptime > /tmp/gave-up; } &
-unanswered=$!
-
 # ---------------------------------------------------------------- a row that can't be loaded
 
 # In front of restic: the account's row loses the tab before its address, so loading it fails with the address in Postgres' own words.
@@ -257,10 +250,20 @@ echo "ok: the guide's steps bring everything back by hand: the password signs in
 
 # ---------------------------------------------------------------- eight nights
 
+# Beside a prompt nobody answers, as when the window it is in was closed. In this container alone it ends after one minute, not five.
+docker exec -w /opt/sarati/service/dist/scripts backup-one sh -c "sed -i 's/ MINUTES = 5;/ MINUTES = 1;/' ask-passphrase.cli.js && grep -q ' MINUTES = 1;' ask-passphrase.cli.js" \
+  || fail 'the limit of the prompt is not where it was'
+mkfifo /tmp/nobody
+exec 8<> /tmp/nobody
+asked=$(cut -d. -f1 /proc/uptime)
+{ docker exec -i backup-one sarati-check-backup --ask < /tmp/nobody > /tmp/unanswered.txt 2>&1 || true; cut -d. -f1 /proc/uptime > /tmp/gave-up; } &
+unanswered=$!
+
 first=$(newest)
 for night in 2 3 4 5 6 7; do
   move_clock '+1 day'
   turn
+  [ "$night" != 2 ] || { grep -q 'Passphrase: ' /tmp/unanswered.txt && [ ! -e /tmp/gave-up ]; } || fail 'the first of these nights was not made beside an open prompt'
   [ "$(complete)" = "$night" ] || { nights; fail "there are $(complete) nights after night $night"; }
 done
 silent 'was tried out' 'a trial restore before a week was over'
@@ -272,6 +275,13 @@ if in_bucket "$first"; then nights; fail 'something of the first night is left';
 said "$first is no longer kept and was deleted" 'the eighth night'
 said 'was tried out' 'the eighth night'
 echo 'ok: after eight nights seven are kept, and of the first no version is left'
+
+wait "$unanswered"
+exec 8>&-
+grep -q 'No passphrase came within 1 minutes, so nothing was checked' /tmp/unanswered.txt || fail "an open prompt: $(cat /tmp/unanswered.txt)"
+lasted=$(($(cat /tmp/gave-up) - asked))
+if [ "$lasted" -lt 58 ] || [ "$lasted" -gt 80 ]; then fail "an open prompt ended after $lasted s"; fi
+echo "ok: nights were made beside an open prompt, which ended by itself after $lasted s"
 
 # ---------------------------------------------------------------- a check that fails, and emails
 
@@ -321,15 +331,6 @@ turn
 told 'Your Sarati backups work again' 'the first good night after the failure'
 healthy 200 'after the first good night'
 echo 'ok: a failing check makes no night, three tries are all, and the emails go out, come again and end'
-
-# ---------------------------------------------------------------- the prompt nobody answered
-
-wait "$unanswered"
-exec 8>&-
-grep -q 'No passphrase came within 5 minutes, so nothing was checked' /tmp/unanswered.txt || fail "an open prompt: $(cat /tmp/unanswered.txt)"
-lasted=$(($(cat /tmp/gave-up) - asked))
-if [ "$lasted" -lt 295 ] || [ "$lasted" -gt 330 ]; then fail "an open prompt ended after $lasted s"; fi
-echo "ok: nights were made beside an open prompt, which ended by itself after $lasted s"
 
 # ---------------------------------------------------------------- an upload cut off in the middle, with 300 MB of data
 
