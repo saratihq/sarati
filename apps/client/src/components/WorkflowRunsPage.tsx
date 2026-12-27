@@ -285,7 +285,7 @@ function RunDetailPanel({
         )}
         <RunAgainLinks detail={detail} onOpen={onOpenRun} />
         {notAgain && (
-          <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }}>
+          <p className="text-[12px] m-0 my-2" style={{ color: "var(--orchestr-ink-muted)" }}>
             {notAgain}
           </p>
         )}

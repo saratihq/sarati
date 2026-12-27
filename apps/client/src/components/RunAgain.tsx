@@ -176,7 +176,7 @@ export function RunAgainButton({
   const [asking, setAsking] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   return (
-    <div className="max-md:px-3.5 max-md:pb-3 md:absolute md:right-10 md:top-1.5">
+    <div className="max-md:px-3.5 max-md:pb-3 md:absolute md:right-10 md:top-2">
       <Button ref={opener} variant="secondary" size="sm" className="md:h-7" onClick={() => setAsking(true)}>
         Run again
       </Button>
