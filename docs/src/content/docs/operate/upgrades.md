@@ -442,6 +442,11 @@ already done, which stays done. Until now only `POST /api/runs/<run-id>/cancel` 
 it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the code
 `may_not_cancel`, for a run of their own too.
 
+#### Scripts that use the API
+
+- **`GET /api/workflows/<id>/versions?branch=<name>` answers `404`** for a branch the workflow doesn't have, such as one
+  deleted by its merge. Until now it gave the versions of every branch. Without `branch` it still does.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

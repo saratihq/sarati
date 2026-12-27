@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
+import { sayBranchGone } from "@/lib/goneBranch";
 import { hasUnpublishedVersion, type ReleaseState } from "@/lib/release";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useKeepFocus } from "@/lib/useKeepFocus";
@@ -59,11 +60,19 @@ export default function WorkflowOverviewPage() {
   const handleChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   // A completed merge lands the view on the target branch — the merged-away
-  // source is a stale ?branch= context.
+  // source is a stale ?branch= context, as is any branch that is gone.
   const handleMerged = useCallback((target: string) => {
     setBranch(target);
     setRefreshKey((k) => k + 1);
   }, []);
+
+  const handleBranchGone = useCallback(
+    (gone: string) => {
+      sayBranchGone(gone);
+      handleMerged("main");
+    },
+    [handleMerged],
+  );
 
   // Save ≠ Live: what production runs against main's head, which the Publish affordance keys off.
   const [release, setRelease] = useState<ReleaseState | null>(null);
@@ -231,6 +240,7 @@ export default function WorkflowOverviewPage() {
           refreshKey={refreshKey}
           onChanged={handleChanged}
           onMerged={handleMerged}
+          onBranchGone={handleBranchGone}
           onTested={() => setTests((n) => n + 1)}
           initialReviewId={initialReviewId}
           initialVersion={initialVersion}
