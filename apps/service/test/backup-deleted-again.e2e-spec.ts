@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { INestApplication } from '@nestjs/common';
-import { Client } from 'pg';
+import { Client, type QueryResult } from 'pg';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { OrgManagementService } from '../src/orgs/org-management.service';
@@ -17,11 +17,15 @@ const SECRET_KEY = 'backup-deleted-again-e2e-secret-key-long-enough';
 const GUIDE = join(THIS_SERVICE, '../../docs/src/content/docs/operate/backups.md');
 
 /** The statements of the guide's part on accounts that a restore brought back, with its placeholders filled in. */
-function guideSql(values: Record<string, string>): string[] {
+function guideSql(
+  values: Record<string, string>,
+): Record<'look' | 'putIn' | 'makeOwner' | 'takeOut', string> {
   const part = /^### Accounts deleted since the copy$([\s\S]*?)^### /m.exec(readFileSync(GUIDE, 'utf8'))![1]!;
-  return [...part.matchAll(/^ *```sql\n([\s\S]*?)^ *```$/gm)].map(([, sql]) =>
-    sql!.trim().replace(/<(\w+)>/g, (_, name: string) => values[name]!),
+  const [look, putIn, makeOwner, takeOut, ...more] = [...part.matchAll(/^ *```sql\n([\s\S]*?)^ *```$/gm)].map(
+    ([, sql]) => sql!.trim().replace(/<(\w+)>/g, (_, name: string) => values[name] ?? `no ${name} given`),
   );
+  expect(more).toEqual([]);
+  return { look: look!, putIn: putIn!, makeOwner: makeOwner!, takeOut: takeOut! };
 }
 
 describe('an account a restore brought back is deleted again as the guide says (e2e, isolated DB)', () => {
@@ -36,7 +40,10 @@ describe('an account a restore brought back is deleted again as the guide says (
     return tool(who).finally(() => clearInterval(sweeps));
   }
 
-  const tool = ({ id, email }: Account): Promise<{ code: number | null; out: string }> =>
+  const tool = (
+    { id, email }: Account,
+    typed: string = email,
+  ): Promise<{ code: number | null; out: string }> =>
     new Promise((resolve) => {
       const child = spawn(
         process.execPath,
@@ -46,7 +53,7 @@ describe('an account a restore brought back is deleted again as the guide says (
       let out = '';
       child.stdout.on('data', (b: Buffer) => (out += b.toString()));
       child.stderr.on('data', (b: Buffer) => (out += b.toString()));
-      child.stdin.end(`${email}\n`);
+      child.stdin.end(`${typed}\n`);
       child.on('close', (code) => resolve({ code, out }));
     });
 
@@ -57,6 +64,10 @@ describe('an account a restore brought back is deleted again as the guide says (
     await addMember(db, workspace, member.id, 'member');
     return { owner, workspace };
   }
+
+  /** What the guide's two look-ups answer. */
+  const looked = async (sql: string): Promise<[QueryResult, QueryResult]> =>
+    (await db.query(sql)) as unknown as [QueryResult, QueryResult];
 
   beforeAll(async () => {
     databaseUrl = await createE2eDatabase(ADMIN_URL);
@@ -80,14 +91,53 @@ describe('an account a restore brought back is deleted again as the guide says (
     process.env.DATABASE_URL = ADMIN_URL;
   }, 60_000);
 
+  it('a workspace somebody who joined later has today: the list names it, Enter deletes nothing, and with the new owner put in it stays', async () => {
+    const owner = await insertAccount(db, 'alone', SECRET_KEY);
+    const workspace = (await app.get(OrgManagementService).createOrg(owner.id, 'Passed on')).id;
+    const workflow = randomUUID();
+    await db.query(
+      `INSERT INTO workflows (id, name, user_id, org_id, created_at, updated_at) VALUES ($1, 'Kept', $2, $3, now(), now())`,
+      [workflow, owner.id, workspace],
+    );
+    const stopped = await tool(owner, '');
+    expect(stopped.out).toContain('deletes "Passed on", where it is the only member, with 1 workflow(s)');
+    expect(stopped.out).toContain('Nothing was typed; nothing was deleted.');
+    expect(stopped.code).toBe(1);
+
+    const later = await insertAccount(db, 'later', SECRET_KEY);
+    const { look } = guideSql({ id: owner.id, email: later.email.toUpperCase() });
+    const [workspaces, accounts] = await looked(look);
+    expect(workspaces.rows).toEqual([
+      { id: workspace, name: 'Passed on', user_id: owner.id, email: owner.email, role: 'owner' },
+    ]);
+    expect(accounts.rows).toEqual([{ id: later.id, email: later.email, name: later.name }]);
+    await db.query(guideSql({ workspace, member: later.id }).putIn);
+
+    const done = await deleteAccount(owner);
+    expect(done.out).toContain('leaves "Passed on" (owner)');
+    expect(done.out).not.toContain('deletes "Passed on"');
+    expect(done.out).toMatch(/is deleted\./);
+    expect(done.code).toBe(0);
+    const { rows } = await db.query(
+      `SELECT w.user_id, m.user_id AS owner, m.role, m.is_personal FROM workflows w JOIN org_members m ON m.org_id = w.org_id WHERE w.id = $1`,
+      [workflow],
+    );
+    expect(rows).toEqual([{ user_id: later.id, owner: later.id, role: 'owner', is_personal: false }]);
+  }, 60_000);
+
   it('the last owner of a workspace: its members are listed, one is made owner again, and the deletion goes to its end', async () => {
     const { owner, workspace } = await ownerOf('Handed');
     const refused = await deleteAccount(owner);
     expect(refused.code).toBe(1);
     expect(refused.out).toMatch(/last owner of "Handed"/);
 
-    const [members, makeOwner] = guideSql({ id: owner.id, workspace, member: member.id });
-    const { rows } = await db.query<{ id: string; user_id: string; email: string; role: string }>(members!);
+    const { look, makeOwner } = guideSql({
+      id: owner.id,
+      workspace,
+      member: member.id,
+      email: member.email,
+    });
+    const [{ rows }] = await looked(look);
     expect(rows).toHaveLength(2);
     expect(rows).toContainEqual({
       id: workspace,
@@ -96,7 +146,7 @@ describe('an account a restore brought back is deleted again as the guide says (
       email: member.email,
       role: 'member',
     });
-    expect((await db.query(makeOwner!)).rowCount).toBe(1);
+    expect((await db.query(makeOwner)).rowCount).toBe(1);
 
     const done = await deleteAccount(owner);
     expect(done.out).toMatch(/is deleted\./);
@@ -130,7 +180,7 @@ describe('an account a restore brought back is deleted again as the guide says (
       expect(refused.code).toBe(1);
       expect(refused.out).toContain(`The environments of "${name}" use an account of yours.`);
 
-      await db.query(guideSql({ id: owner.id, workspace, member: member.id })[2]!);
+      await db.query(guideSql({ id: owner.id, workspace }).takeOut);
       expect((await db.query(`SELECT 1 FROM environment_connections`)).rows).toEqual([]);
 
       const done = await deleteAccount(owner);

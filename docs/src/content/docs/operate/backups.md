@@ -166,23 +166,42 @@ Everything is as it was that night, and goes on from now:
 
 **What people changed after that night is undone.** Tell them: "Check your password, two-step verification,
 sign-ins, members, connections and webhook secrets. Anything you changed after *(time of the copy)* is as it
-was before. A workflow you switched off, changed or deleted since is back as it was, and runs."
+was before. A key you replaced since is the old one again, so replace it once more. A workflow you switched off,
+changed or deleted since is back as it was, and runs."
 
 ### Accounts deleted since the copy
 
 They are back too, and their workflows run. [Delete each again](/operate/users/#deleting-an-account-from-the-server)
-right away, by its id. The old server's log has the ids, in lines that say an account was deleted.
+right away, by its id. The old server's log has the ids, in lines like `account 1f0c… deleted`. If that log is
+gone, nothing else names them, so tell everybody: "If you deleted your account after *(time of the copy)*, it is
+back. Sign in with your old password and delete it again, or write to me. If it lists a workspace you had
+handed on, write to me first."
 
-The command can refuse, when the person had put something in order before they left:
+**Read the list the command shows before you type the email.** It deletes every workspace where this person is
+the only member, with its workflows. If they had handed one on to somebody who joined after that night, the copy
+doesn't know. Press Enter, and nothing is deleted. Then put the new owner in first:
 
-- **It says *last owner of* a workspace.** The person had handed it on. Open the database with
-  `docker compose exec sarati psql -h 127.0.0.1 -U sarati` and list its members:
+1. That person makes an account again, through an invite or [open sign-up](/operate/users/#open-sign-up).
+2. Open the database with `docker compose exec sarati psql -h 127.0.0.1 -U sarati`, and look up the workspace
+   and the new account:
 
-  ```sql
-  SELECT o.id, o.name, m.user_id, u.email, m.role FROM org_members me JOIN organizations o ON o.id = me.org_id JOIN org_members m ON m.org_id = o.id JOIN users u ON u.id = m.user_id WHERE me.user_id = '<id>' AND NOT me.is_personal;
-  ```
+   ```sql
+   SELECT o.id, o.name, m.user_id, u.email, m.role FROM org_members me JOIN organizations o ON o.id = me.org_id JOIN org_members m ON m.org_id = o.id JOIN users u ON u.id = m.user_id WHERE me.user_id = '<id>' AND NOT me.is_personal;
+   SELECT id, email, name FROM users WHERE lower(email) = lower('<email>') AND deleted_at IS NULL;
+   ```
 
-  Ask them who the owner was, make that person owner again, and run the command again:
+3. Make that account an owner of the workspace, and run the command again. It now says that the person leaves
+   the workspace:
+
+   ```sql
+   INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid(), '<workspace>', '<member>', 'owner');
+   ```
+
+The command can also refuse:
+
+- **It says *last owner of* a workspace.** The person had handed it on. Ask its members who the owner was. If
+  the first statement above lists that person, make them owner again; if not, put them in as above. Then run the
+  command again.
 
   ```sql
   UPDATE org_members SET role = 'owner' WHERE org_id = '<workspace>' AND user_id = '<member>';
@@ -196,6 +215,14 @@ The command can refuse, when the person had put something in order before they l
   DELETE FROM environment_connections x USING connections c, environments e WHERE c.id = x.connection_id AND e.id = x.environment_id AND c.user_id = '<id>' AND e.org_id = '<workspace>';
   UPDATE connections SET org_id = NULL WHERE user_id = '<id>' AND org_id = '<workspace>';
   ```
+
+  Before you run the command again, wait 15 minutes, or run `docker compose restart` and give it a minute. In
+  that time Sarati deletes the webhooks made with that account. Once the account is gone, it can't, and they
+  stay at the app.
+- **It says this is the only account.** Everybody else joined after that night, so somebody has to make an
+  account first. With single sign-on they just sign in. Otherwise turn on
+  [open sign-up](/operate/configuration/#open-sign-up) until one person has signed up. That needs email, Google
+  or GitHub set up; without one of them Sarati doesn't start with it.
 
 ### By hand
 
