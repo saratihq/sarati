@@ -60,9 +60,22 @@ export class SdkActionsProvider {
     // Only a run names a step; an account check (the identity probe) runs none, so its failure names none.
     const decided = input.stepName ? { step: actionStep(input), where: input } : undefined;
     const writes = new WriteLog();
-    const auth = await beforeSending(() =>
-      this.authFor(input, input.actionId, input.auth, action.auth, decided, writes),
-    );
+    try {
+      const auth = await beforeSending(() =>
+        this.authFor(input, input.actionId, input.auth, action.auth, decided, writes),
+      );
+      return await this.execute(action, input, auth, writes);
+    } finally {
+      writes.close();
+    }
+  }
+
+  private async execute(
+    action: NonNullable<ReturnType<typeof sdkAction>>,
+    input: RunActionInput,
+    auth: AuthHandle,
+    writes: WriteLog,
+  ): Promise<RunActionResult> {
     // A dry run refuses mutating requests; otherwise a deterministic Idempotency-Key stops a crash-replay double-firing.
     const dryRun = input.dryRun ? new DryRunHttpClient() : null;
     const http =

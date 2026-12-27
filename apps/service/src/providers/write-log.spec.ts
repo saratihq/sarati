@@ -1,3 +1,4 @@
+import { hasSubscribers } from 'node:diagnostics_channel';
 import { createServer as createHttpServer, type RequestListener } from 'node:http';
 import { type AddressInfo, createServer as createNetServer, type Server, type Socket } from 'node:net';
 
@@ -43,13 +44,17 @@ async function sentAfter(
   work: (http: HttpClient, auth: AuthHandle) => Promise<unknown>,
 ): Promise<string | undefined> {
   const log = new WriteLog();
-  const http = new HttpClient({ retry: { baseDelayMs: 1 } });
-  const auth = createDirectAuth({ type: 'none' }, { type: 'none' }, { fetchImpl: log.fetch() });
-  const failure: unknown = await work(http, auth).then(
-    () => Promise.reject(new Error('the step did not fail')),
-    (err: unknown) => err,
-  );
-  return log.sentBefore(failure) ?? 'may have worked';
+  try {
+    const http = new HttpClient({ retry: { baseDelayMs: 1 } });
+    const auth = createDirectAuth({ type: 'none' }, { type: 'none' }, { fetchImpl: log.fetch() });
+    const failure: unknown = await work(http, auth).then(
+      () => Promise.reject(new Error('the step did not fail')),
+      (err: unknown) => err,
+    );
+    return log.sentBefore(failure) ?? 'may have worked';
+  } finally {
+    log.close();
+  }
 }
 
 const posted = (url: string, timeoutMs = 5_000) =>
@@ -111,6 +116,20 @@ describe('what a failed step sent', () => {
     expect(await posted(url)).toBe('may have worked');
   });
 
+  it('listens to the network only while a log is open, and closing one leaves the others listening', () => {
+    const listens = () =>
+      ['request:create', 'client:sendHeaders', 'request:headers', 'request:trailers'].map((name) =>
+        hasSubscribers(`undici:${name}`),
+      );
+    const none = [false, false, false, false];
+    expect(listens()).toEqual(none);
+    const [first, second] = [new WriteLog(), new WriteLog()];
+    first.close();
+    expect(listens()).toEqual(none.map(() => true));
+    second.close();
+    expect(listens()).toEqual(none);
+  });
+
   it('says nothing was sent of a step that only read', async () => {
     const url = await answering(404);
     expect(await sentAfter((http, auth) => http.get(url, { auth }))).toBe('nothing');
@@ -150,6 +169,26 @@ describe('what a failed step sent', () => {
     });
     expect(await posted(url)).toBe('refused');
     expect(seen).toEqual(['POST', 'POST']);
+  });
+
+  it('may have worked where the app moved and the answer of its new place broke off', async () => {
+    const url = await app((req, res) => {
+      if (req.url === '/') res.writeHead(307, { location: '/new' }).end();
+      else {
+        res.writeHead(400, { 'content-length': '100' }).write('{');
+        setTimeout(() => req.socket.destroy(), 20);
+      }
+    });
+    expect(await posted(url)).toBe('may have worked');
+  });
+
+  it('may have worked where another write is still under way as one is refused', async () => {
+    const open = await app(() => undefined);
+    const no = await answering(400);
+    const both = sentAfter((http, auth) =>
+      Promise.all([open, no].map((url) => http.post(url, { auth, body: {} }))),
+    );
+    expect(await both).toBe('may have worked');
   });
 
   describe('where the app answers 200 and says no inside it', () => {
@@ -193,11 +232,15 @@ describe('what a failed step sent', () => {
   describe('through a managed connection', () => {
     const through = async (send: Transport['send']): Promise<string> => {
       const log = new WriteLog();
-      const { send: followed } = log.transport({ kind: 'managed', send });
-      const failure: unknown = await followed({ method: 'POST', url: 'https://app.test/x', headers: {} })
-        .then((answer) => new ActionError({ code: 'http_error', message: '', status: answer.status }))
-        .catch((err: unknown) => err);
-      return log.sentBefore(failure) ?? 'may have worked';
+      try {
+        const { send: followed } = log.transport({ kind: 'managed', send });
+        const failure: unknown = await followed({ method: 'POST', url: 'https://app.test/x', headers: {} })
+          .then((answer) => new ActionError({ code: 'http_error', message: '', status: answer.status }))
+          .catch((err: unknown) => err);
+        return log.sentBefore(failure) ?? 'may have worked';
+      } finally {
+        log.close();
+      }
     };
     const fails = (code: ConstructorParameters<typeof ActionError>[0]['code'], status = 0) =>
       through(() => Promise.reject(new ActionError({ code, message: 'x', status, retryable: false })));

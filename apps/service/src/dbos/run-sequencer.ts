@@ -38,17 +38,21 @@ const STEP_BODY_ERROR = 'StepBodyError';
 
 /** A step body's own failure, recorded as its outcome: the only rejection a lane may branch on. */
 export class StepBodyError extends Error {
+  /** What is known of what the step sent; absent where some of it may have worked. */
+  declare readonly sent?: Sent;
+
   constructor(
     message: string,
     /** A domain refusal's status, which a run start answers with. */
     readonly status?: number,
     /** A domain refusal's details. */
     readonly details?: Record<string, unknown>,
-    /** What is known of what the step sent; absent where some of it may have worked. */
-    readonly sent?: Sent,
+    sent?: Sent,
   ) {
     super(message);
     this.name = STEP_BODY_ERROR;
+    // Set to undefined, it would be recorded as null.
+    if (sent) this.sent = sent;
   }
 }
 
