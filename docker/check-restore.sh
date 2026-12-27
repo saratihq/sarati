@@ -286,7 +286,15 @@ echo 'ok: settings left behind stop no later start, even with the storage down, 
 # ---------------------------------------------------------------- an old night under a newer name
 
 planted=$install/20991231T030000Z
-for file in $(docker run --rm --volumes-from backup-storage --user 0 --entrypoint sh "$image" -c "cd /data/locked/$night && find . -type f" | cut -c3-); do
+# Not what restic has deleted again, its locks: the storage keeps those, but answers 404.
+files=$(docker run --rm --network container:restore-net -e BUCKET -e KEY_ID -e KEY -w /opt/sarati/service --entrypoint node "$image" -e '
+  const { BackupStorage } = require("./dist/backup/backup-storage.js");
+  const { BUCKET, KEY_ID, KEY } = process.env;
+  const night = process.argv[1] + "/";
+  new BackupStorage(BUCKET, KEY_ID, KEY).versions(night).then((versions) => {
+    for (const { key, latest, deleteMarker } of versions) if (latest && !deleteMarker) console.log(key.slice(night.length));
+  });' "$night")
+for file in $files; do
   s3 GET "/$night/$file" -o /tmp/moved
   s3 PUT "/$planted/$file" -H "Content-MD5: $(openssl md5 -binary /tmp/moved | base64)" --data-binary @/tmp/moved
 done
