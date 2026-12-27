@@ -23,6 +23,7 @@ describe('what a failed step sent, as its run keeps it (e2e, DBOS on)', () => {
   /** What each path answers, one request after the other; one with nothing left is kept waiting. */
   const answers: Record<string, number[]> = {
     '/no': [400],
+    '/read': [404],
     '/broken': [500],
     '/broken-then-no': [500, 400],
     '/cut-off': [],
@@ -84,6 +85,16 @@ describe('what a failed step sent, as its run keeps it (e2e, DBOS on)', () => {
     app.closeAllConnections();
     await new Promise((closed) => app.close(closed));
   }, 30_000);
+
+  it('says nothing of a GET that went out, as some addresses act on one', async () => {
+    await start('read', irNode('send', 'http.send_request', { method: 'GET', url: `${base}/read` }));
+    await start(
+      'read-nowhere',
+      irNode('send', 'http.send_request', { url: `http://127.0.0.1:${REFUSING_PORT}/x` }),
+    );
+    expect(await kept('read')).not.toHaveProperty('sent');
+    expect(await kept('read-nowhere')).toMatchObject({ sent: 'nothing' });
+  }, 60_000);
 
   it('says the app refused it, or that it was never sent', async () => {
     await start('refused', sends(`${base}/no`));

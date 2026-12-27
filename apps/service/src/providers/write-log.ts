@@ -3,6 +3,7 @@ import { type ChannelListener, subscribe, unsubscribe } from 'node:diagnostics_c
 
 import { ActionError, type FetchLike, guardedFetch, type Transport } from '@sarati/actions-sdk';
 
+import { isRecord } from '../common/json-util';
 import { bothSent, type Sent } from '../runtime/what-was-sent';
 
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -12,6 +13,8 @@ const SEE_ELSEWHERE = new Set([301, 302, 303]);
 
 /** One write as it goes out, its redirects included. */
 interface Write {
+  /** A read some address may act on all the same, of which no answer tells. */
+  mayAct: boolean;
   /** Whether the network client took it up, and whether it wrote any of it to a connection. */
   taken: boolean;
   sent: boolean;
@@ -79,8 +82,11 @@ let logsOpen = 0;
 /** Follows every write one try of a step sends, until closed, as the network has it: what an error says can hide that an earlier one worked. */
 export class WriteLog {
   private readonly sent: Write[] = [];
+  /** The last request, unless it was a read. */
+  private last?: Write;
 
-  constructor() {
+  /** `readsMayAct` where a person picks the address: some act on a GET. */
+  constructor(private readonly opts: { readsMayAct?: boolean } = {}) {
     if (logsOpen++ === 0) for (const [channel, listener] of listeners) subscribe(channel, listener);
   }
 
@@ -91,9 +97,10 @@ export class WriteLog {
 
   /** What the writes of a step that failed with `err` were together. */
   sentBefore(err: unknown): Sent | undefined {
-    const last = this.sent.length - 1;
     return this.sent
-      .map((write, i) => (i === last && answeredWhole(write) && appSaidNo(err) ? 'refused' : sentOf(write)))
+      .map((write) =>
+        write === this.last && answeredWhole(write) && slackSaidNo(err) ? 'refused' : sentOf(write),
+      )
       .reduce(bothSent, 'nothing');
   }
 
@@ -116,8 +123,11 @@ export class WriteLog {
     signal: Write['signal'],
     send: () => Promise<T>,
   ): Promise<T> {
-    if (READS.has(method.toUpperCase())) return send();
+    const reads = READS.has(method.toUpperCase());
+    this.last = undefined;
+    if (reads && !this.opts.readsMayAct) return send();
     const write: Write = {
+      mayAct: reads,
       taken: false,
       sent: false,
       answered: false,
@@ -126,6 +136,7 @@ export class WriteLog {
       signal,
     };
     this.sent.push(write);
+    this.last = write;
     try {
       const answer = await writes.run(write, send);
       write.over = { status: answer.status };
@@ -140,9 +151,14 @@ export class WriteLog {
 // A 408 is a server, or one before it, that stopped waiting: what it had by then may have been taken up.
 const saidNo = (status: number): boolean => status >= 400 && status < 500 && status !== REQUEST_TIMEOUT;
 
-// Some apps, Slack among them, say no in the body of a 200, which the action reads and throws as this.
-const appSaidNo = (err: unknown): boolean =>
-  err instanceof ActionError && err.code === 'provider_error' && saidNo(err.status);
+// Slack says no in the body of a 200, which its action throws as this. Others, Linear among them, name an error there beside what they did; `unknown_error` is an answer that isn't Slack's.
+const slackSaidNo = (err: unknown): boolean =>
+  err instanceof ActionError &&
+  err.code === 'provider_error' &&
+  saidNo(err.status) &&
+  isRecord(err.detail) &&
+  err.detail.provider === 'slack' &&
+  err.detail.error !== 'unknown_error';
 
 // Nothing seen on the network says nothing when the error itself speaks of a request under way.
 const mayBeLost = ({ taken }: Write, err: unknown): boolean =>
@@ -161,6 +177,11 @@ const answeredWhole = ({ over, taken, whole }: Write): boolean =>
 
 // One still open when its step has failed was cut off by a time limit, or goes on beside what failed.
 const sentOf = (write: Write): Sent | undefined => {
+  const what = seenOf(write);
+  return write.mayAct && what !== 'nothing' ? undefined : what;
+};
+
+const seenOf = (write: Write): Sent | undefined => {
   const { over, seeElsewhere } = write;
   if (over && 'status' in over)
     return answeredWhole(write) && !seeElsewhere && saidNo(over.status) ? 'refused' : undefined;

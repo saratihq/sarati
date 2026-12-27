@@ -10,6 +10,7 @@ import {
   type Transport,
 } from '@sarati/actions-sdk';
 
+import { sdkAction } from './sdk-actions.registry';
 import { WriteLog } from './write-log';
 
 const open = new Set<Server>();
@@ -42,8 +43,8 @@ const answering = (...statuses: number[]): Promise<string> =>
 /** What a step sent that did `work` and failed. */
 async function sentAfter(
   work: (http: HttpClient, auth: AuthHandle) => Promise<unknown>,
+  log = new WriteLog(),
 ): Promise<string | undefined> {
-  const log = new WriteLog();
   try {
     const http = new HttpClient({ retry: { baseDelayMs: 1 } });
     const auth = createDirectAuth({ type: 'none' }, { type: 'none' }, { fetchImpl: log.fetch() });
@@ -191,35 +192,82 @@ describe('what a failed step sent', () => {
     expect(await both).toBe('may have worked');
   });
 
-  describe('where the app answers 200 and says no inside it', () => {
-    const saysNo = (status: number) => (): never => {
-      throw new ActionError({
-        code: 'provider_error',
-        message: 'channel_not_found',
-        status,
-        retryable: false,
-      });
+  describe('where the app answers 200 and names an error inside it', () => {
+    /** What our own step `type` sent, as its app answers each request with 200 and the next of `bodies`. */
+    const step = (type: string, props: object, ...bodies: unknown[]): Promise<string | undefined> => {
+      const log = new WriteLog();
+      const answers = [...bodies];
+      const vendor = () => Promise.resolve(Response.json(answers.shift()));
+      const fetchImpl = log.fetch(vendor);
+      const auth = createDirectAuth({ type: 'none' }, { type: 'none' }, { fetchImpl });
+      return sdkAction(type)!
+        .execute({ auth, props } as never)
+        .then(
+          () => Promise.reject(new Error('the step did not fail')),
+          (err: unknown) => log.sentBefore(err) ?? 'may have worked',
+        )
+        .finally(() => log.close());
     };
+    const message = (...bodies: unknown[]) =>
+      step('slack.send_channel_message', { channel: 'C1', text: 'hi' }, ...bodies);
 
-    it('was refused', async () => {
-      const url = await answering(200);
-      const said = sentAfter((http, auth) => http.post(url, { auth, body: {} }).then(saysNo(400)));
-      expect(await said).toBe('refused');
+    it('was refused where Slack says no', async () => {
+      expect(await message({ ok: false, error: 'channel_not_found' })).toBe('refused');
     });
 
-    it('may have worked if the app speaks of its own fault', async () => {
-      const url = await answering(200);
-      const said = sentAfter((http, auth) => http.post(url, { auth, body: {} }).then(saysNo(503)));
-      expect(await said).toBe('may have worked');
+    it('may have worked where Slack speaks of its own fault, or the answer isn’t Slack’s', async () => {
+      expect(await message({ ok: false, error: 'fatal_error' })).toBe('may have worked');
+      expect(await message({ page: 'Sign in to the network' })).toBe('may have worked');
     });
 
-    it('may have worked if an earlier write did', async () => {
-      const url = await answering(200, 200);
-      const said = sentAfter(async (http, auth) => {
-        await http.post(url, { auth, body: {} });
-        await http.post(url, { auth, body: {} }).then(saysNo(400));
+    it('may have worked where Linear names an error, beside what it made or not', async () => {
+      const issue = (body: unknown) => step('linear.create_issue', { teamId: 'T', title: 'New' }, body);
+      const errors = [{ message: 'Could not notify the assignee' }];
+      expect(await issue({ data: { issueCreate: { success: true, issue: { id: 'I' } } }, errors })).toBe(
+        'may have worked',
+      );
+      expect(await issue({ errors })).toBe('may have worked');
+    });
+
+    describe('and more was sent', () => {
+      const slackSaysNo = (): never => {
+        const detail = { provider: 'slack', error: 'channel_not_found' };
+        throw new ActionError({ code: 'provider_error', message: '', status: 400, retryable: false, detail });
+      };
+
+      it('may have worked if an earlier write did', async () => {
+        const url = await answering(200, 200);
+        const said = sentAfter(async (http, auth) => {
+          await http.post(url, { auth, body: {} });
+          await http.post(url, { auth, body: {} }).then(slackSaysNo);
+        });
+        expect(await said).toBe('may have worked');
       });
-      expect(await said).toBe('may have worked');
+
+      it('may have worked if the no was to a read after the write', async () => {
+        const url = await answering(200, 200);
+        const said = sentAfter(async (http, auth) => {
+          await http.post(url, { auth, body: {} });
+          await http.get(url, { auth }).then(slackSaysNo);
+        });
+        expect(await said).toBe('may have worked');
+      });
+    });
+  });
+
+  describe('to an address the person picks', () => {
+    const read = (url: string) =>
+      sentAfter((http, auth) => http.get(url, { auth, timeoutMs: 200 }), new WriteLog({ readsMayAct: true }));
+
+    it('may have worked though it only read, whatever the answer', async () => {
+      expect(await read(await answering(404))).toBe('may have worked');
+      expect(await read(await app(() => undefined))).toBe('may have worked');
+    });
+
+    it('never went out where nothing listens', async () => {
+      const url = await answering(200);
+      await closeAll();
+      expect(await read(url)).toBe('nothing');
     });
   });
 
