@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkflowVersionSummary } from "@/api/client";
-import { draftKeyOf, dropDraft, dropDraftsOf, dropEveryDraft, loadDrafts, saveDraft, unsavedWorkflows, withBase } from "@/lib/drafts";
+import { draftKeyOf, draftsOfGoneBranches, dropDraft, dropDraftsOf, dropEveryDraft, loadDrafts, saveDraft, unsavedWorkflows, withBase } from "@/lib/drafts";
 import type { WorkflowDraft } from "@/lib/drafts";
 
 const draft = (name = "My flow"): WorkflowDraft => ({
@@ -51,6 +51,29 @@ describe("drafts: one per open editor", () => {
   it("never lets one account read another's draft on a shared browser", () => {
     keep("user_1", "wf_1", "a", draft("Mine"));
     expect(names("user_2", "wf_1")).toEqual([]);
+  });
+});
+
+describe("draftsOfGoneBranches", () => {
+  it("finds the drafts of branches that are no longer there, from any tab, release or older version, and names the branch", () => {
+    keep("user_1", "wf_1@gone", "a", draft("tab"));
+    keep("user_1", "wf_1@gone#v3", "b", draft("older version"));
+    saveDraft("user_1", "orchestr:draft:user_1:wf_1@gone", draft("earlier release"));
+    keep("user_1", "wf_1", "a", draft("main"));
+    keep("user_1", "wf_1#v3", "a", draft("main's older version"));
+    keep("user_1", "wf_1@lane", "a", draft("still there"));
+    keep("user_1", "wf_1@lane#v3", "a", draft("still there, older version"));
+    keep("user_1", "wf_1@fix#v3", "a", draft("still there, named like a version"));
+    keep("user_1", "wf_10@gone", "a", draft("another workflow"));
+    keep("user_2", "wf_1@gone", "a", draft("another account"));
+
+    const found = draftsOfGoneBranches("user_1", "wf_1", ["main", "lane", "fix#v3"]);
+    expect(found.map((d) => [d.name, d.goneBranch]).sort()).toEqual([
+      ["earlier release", "gone"],
+      ["older version", "gone"],
+      ["tab", "gone"],
+    ]);
+    expect(draftsOfGoneBranches(null, "wf_1", [])).toEqual([]);
   });
 });
 
