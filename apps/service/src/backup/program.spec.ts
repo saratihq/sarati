@@ -71,6 +71,7 @@ describe('runProgram', () => {
       await ended;
       expect(await readFile(file, 'utf8')).toBe('');
     } finally {
+      endPrograms();
       delete process.env.BACKUP_PROGRAMS;
     }
   });

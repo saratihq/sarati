@@ -57,8 +57,21 @@ sleep() { if [ "$1" = 60 ]; then minutes=$((minutes + 1)); else echo "sleeps $1"
     }
   });
 
-  it('ends nothing that an earlier start wrote down', () => {
-    writeFileSync(join(dir, 'run/programs'), `${process.pid}\n`);
+  // A restarted container keeps /run, and its numbers begin again from the bottom.
+  it('ends nothing by a number an earlier start wrote down, whoever has that number now', () => {
+    const other = spawn('sleep', ['600'], { detached: true });
+    const ended = once(other, 'exit');
+    try {
+      writeFileSync(join(dir, 'run/programs'), `${other.pid}\n`);
+      expect(run('echo 1200', 0)).toEqual(['sleeps 1200']);
+      expect(spawnSync('kill', ['-0', `${other.pid}`]).status).toBe(0);
+    } finally {
+      other.kill('SIGTERM');
+    }
+    return expect(ended).resolves.toEqual([null, 'SIGTERM']);
+  });
+
+  it('waits an hour when a turn does not say how long', () => {
     expect(run('echo 60x', 0)).toEqual(['sleeps 3600']);
   });
 });
