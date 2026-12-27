@@ -47,6 +47,16 @@ export const stateReport = (reason: string): BackupReport => ({
   ],
 });
 
+export const lockedOutReport = (lastGood: Date | null): BackupReport => ({
+  subject: 'Your Sarati backups have stopped',
+  heading: 'A check or a backup never ended',
+  paragraphs: [
+    'One has been running for more than three hours, and no new backup can begin before it ends.',
+    `Restart Sarati, which ends it. ${newest(lastGood)}`,
+    'This email comes every day until then.',
+  ],
+});
+
 export const smallReport = (night: { at: Date; bytes: number }, until: Date | null): BackupReport => ({
   subject: "Last night's Sarati backup is unusually small",
   heading: 'The newest backup is unusually small',

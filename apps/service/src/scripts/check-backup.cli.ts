@@ -8,12 +8,11 @@ import { removeLeftovers } from '../backup/trial';
 import { newestNight, restoreOnTrial, wholeCopy } from '../backup/turn';
 import { moment } from '../mail/templates/workflow-failed';
 import { fail, runCli } from './operator-cli';
-import { promptHidden } from './prompt';
 
 const USAGE =
   'Usage: sarati-check-backup [--ask]\n  --ask  asks for the passphrase, to prove that your own copy of it opens the backup';
 
-// Restores the newest copy into a database of its own, compares it with what was counted when it was made, and deletes it again.
+// Restores the newest copy, with the passphrase sarati-check-backup asked for if it did, into a database of its own, compares it with what was counted when it was made, and deletes it again.
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const ask = args[0] === '--ask';
@@ -25,7 +24,7 @@ async function main(): Promise<void> {
   const { night } = await newestNight(settings, state.install);
   if (!night) fail('There is no complete backup of this Sarati yet.');
 
-  const passphrase = ask ? await promptHidden('Passphrase: ') : settings.passphrase;
+  const passphrase = ask ? (process.env.ASKED_PASSPHRASE ?? '') : settings.passphrase;
   process.stdout.write(`Restoring the copy from ${moment(night.startedAt)}. This takes a few minutes.\n`);
   const counts = await restoreOnTrial(state, { ...settings, passphrase }, night).catch((err: unknown) => {
     if (err instanceof ResticFailed && err.wrongPassphrase) {
@@ -36,7 +35,7 @@ async function main(): Promise<void> {
   process.stdout.write(`The backup opens${ask ? ' with your passphrase' : ''}. ${wholeCopy(counts)}\n`);
 }
 
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
   process.once(signal, () => {
     endPrograms();
     process.exit(1);

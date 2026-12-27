@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { backupHealth } from '../src/backup/health';
 import { folderOf } from '../src/backup/nights';
 import { type BackupState, loadState, newState, saveState } from '../src/backup/state';
-import { takeTurn } from '../src/backup/turn';
+import { takeTurn, tellLockedOut } from '../src/backup/turn';
 import { MadeUpBucket } from './support/made-up-bucket';
 import { type MailCatcher, startMailCatcher } from './support/mail-catcher';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -186,6 +186,16 @@ describe('a turn of the nightly backup (e2e)', () => {
     env.SARATI_BACKUP_MAX_GB = '9';
     expect((await loadState()).lastError).toContain('over the maximum of 5.0 GB');
     expect(daysLeft()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('tells that a check keeps it from starting, and leaves the state to whoever holds it', async () => {
+    await installed(10);
+    const before = await loadState();
+    await tellLockedOut(env, (line) => logged.push(line));
+    expect(logged).toEqual([expect.stringContaining('running for more than three hours')]);
+    expect(subjects()).toEqual(['Your Sarati backups have stopped']);
+    expect(mail.messages[0]!.text).toContain('Restart Sarati');
+    expect(await loadState()).toEqual(before);
   });
 
   it('tells once a night that it cannot write its state, and makes no copy meanwhile', async () => {
