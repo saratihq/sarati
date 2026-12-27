@@ -1,0 +1,65 @@
+{
+  "title": "Never miss a website lead",
+  "outcome": "Every form sent on your website lands in your Google Sheet, and your team hears in Slack.",
+  "categories": [
+    "sales",
+    "marketing"
+  ],
+  "shows": "A form on your website starts it. Each lead becomes a row in your sheet, and a moment later your team reads it in Slack. No AI step, so a lead costs no tokens.",
+  "how_to_change": [
+    "Put it on your website: publish, open “Website form”, press Copy URL and use that address in your form. There is a form to copy at docs.sarati.io/build/triggers/#a-form-on-your-website.",
+    "Your form's fields have other names? Change name, email, message and page in “Add to the lead sheet” and “Write the message”.",
+    "One more field: add it to Values in the order of your sheet's columns, with the ' in front, which keeps it as the visitor wrote it.",
+    "Another tab than the first: put its name before the columns in Range, such as Leads!A:D.",
+    "Say it your way in “Write the message”. Leave its Find and Replace with as they are, so that nobody can alert your whole channel through the form."
+  ],
+  "setup": [
+    {
+      "node_id": "add_row",
+      "field": "spreadsheetId",
+      "note": "The sheet your leads go to. Name its first four columns Name, Email, Message and Page.",
+      "blocks_save": true
+    },
+    {
+      "node_id": "tell_team",
+      "field": "channel",
+      "note": "The channel where your team should hear of a new lead. Invite the Slack app to it first.",
+      "blocks_save": true
+    }
+  ],
+  "line": {
+    "place": 1,
+    "icon": "slack.send_channel_message"
+  },
+  "first_run": {
+    "start": {
+      "name": "Sara Khan",
+      "email": "sara@example.com",
+      "message": "Hello, could you send me a quote for 40 lunches on Friday?",
+      "page": "Contact"
+    },
+    "begins": {
+      "says": "Starts with an example lead: Sara Khan, sara@example.com."
+    },
+    "does": [
+      {
+        "node_id": "add_row",
+        "says": "Adds a row to {where} in your Google Sheet",
+        "where": {
+          "field": "range",
+          "unnamed": "the first tab"
+        }
+      },
+      {
+        "node_id": "tell_team",
+        "says": "Sends a message to {where}",
+        "where": {
+          "field": "channel",
+          "unnamed": "the channel you picked"
+        }
+      }
+    ],
+    "later": "Real leads come in once you publish and put the address in “Website form” on your website."
+  },
+  "revision": 1
+}

@@ -51,6 +51,10 @@ proves less the more of a workflow hangs on its writes.
 starts with an empty event, as it always did before. The trigger can also hold the event of your last run,
 which may be a customer's: only **Test this step** uses that one, until you press **Use for Run** beside it.
 
+The first real **Run** of a workflow made from a template says first what it will do, and where. **Run** and
+**Dry run** start with the template's example, unless you gave the trigger a sample event. Once a real run has
+completed, **Run** no longer asks.
+
 A run that completes although a round of a [loop](/build/steps/#a-loops-list) failed says how many did, for
 example *Completed, but 1 round of "Each order" failed*.
 
