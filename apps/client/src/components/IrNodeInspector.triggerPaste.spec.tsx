@@ -28,7 +28,7 @@ interface Shaped {
   headers: Record<string, string>;
 }
 
-// The service over `fetch`: the paste shaper and the catch inbox (mint, poll); every other call is a 404.
+// The service over `fetch`: the trigger list, the paste shaper and the catch inbox (mint, poll); every other call is a 404.
 function sampleService() {
   let minted = 0;
   const shaped: Shaped[] = [];
@@ -57,6 +57,9 @@ function sampleService() {
         const catchId = `catch-${minted}`;
         caught.set(catchId, { deliveries: 0, payload: null });
         return json(201, { catch_id: catchId, path: `/api/hooks/catch/${catchId}`, expires_at: "2099-01-01T00:00:00Z" });
+      }
+      if (pathname === "/api/triggers/catalog") {
+        return json(200, { triggers: [{ type: "gmail.gmail_new_email_received", name: "New email", parameters: {} }] });
       }
       const poll = /^\/api\/catch\/(.+)$/.exec(pathname);
       const entry = poll ? caught.get(poll[1]!) : undefined;

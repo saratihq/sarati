@@ -146,6 +146,18 @@ describe("Make a sheet for me", () => {
     expect(maker()).toBeNull();
   });
 
+  it("isn't chosen in another workflow opened meanwhile", async () => {
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.testStep>>>();
+    testStep.mockReturnValueOnce(answer.promise);
+    await open();
+    await press();
+    act(() => useWorkflow.setState({ workflowId: "wf-other" }));
+    await act(async () => answer.resolve(made({ spreadsheetId: "new-1", title: "Website leads" })));
+    await waitFor(() => expect(testStep).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(paramsOf("row").spreadsheetId).toBe("");
+  });
+
   it("leaves a sheet picked meanwhile where it is, with the new one in the list", async () => {
     const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.testStep>>>();
     testStep.mockReturnValueOnce(answer.promise);

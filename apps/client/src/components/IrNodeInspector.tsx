@@ -2069,7 +2069,15 @@ function TriggerTypeConfig({
         <ToolTriggerConfig params={params} setParam={setParam} fallbackName={node.name ?? ""} />
       )}
 
-      {kind === "app" && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
+      {kind === "app" && catalog !== null && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
+      {/* The open picker above shows the same. */}
+      {kind === "app" && catalog === null && !picking && (
+        <RetryRegion error={catalogError} onRetry={loadCatalog}>
+          <div className="py-3 flex justify-center">
+            <SaratiLoader size={18} />
+          </div>
+        </RetryRegion>
+      )}
 
       {/* "What does this trigger send?" — sample capture on the trigger node itself. */}
       {kind !== "manual" && (
@@ -2911,7 +2919,8 @@ function AppTriggerConfig({
   if (!entry) {
     return (
       <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        This trigger is set. It starts runs once a version with it is published.
+        This trigger isn&apos;t in the list here, so its fields can&apos;t be shown. Once its version is live, the workflow&apos;s
+        page says whether it works.
       </p>
     );
   }

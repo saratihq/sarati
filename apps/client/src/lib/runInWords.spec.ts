@@ -50,6 +50,11 @@ describe("what a run did, line by line", () => {
     expect(told([step("row"), step("post", "error", { cancelled: true })], false)).toEqual([["done", "Added a row"]]);
   });
 
+  it("doesn't count the round a cancel stopped as failed", () => {
+    const stopped = { ...round("row", 2), status: "error", cancelled: true };
+    expect(told([round("row", 0), round("row", 1), stopped], false)).toEqual([["done", "“ROW” ran 2 times"]]);
+  });
+
   it("names a step whose line has no words for afterwards", () => {
     const bare = { ...plan, does: [{ node_id: "row", says: "Adds a row" }] };
     expect(linesOf(bare, [step("row")], true, () => "Add it")[0]!.sentence).toEqual({ says: "“Add it” ran once" });

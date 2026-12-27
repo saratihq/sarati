@@ -465,6 +465,33 @@ describe("IrNodeInspector: a trigger's field that is emptied", () => {
   });
 });
 
+describe("IrNodeInspector: a trigger the list doesn't have", () => {
+  const UNLISTED =
+    "This trigger isn't in the list here, so its fields can't be shown. Once its version is live, the workflow's page says whether it works.";
+  const opened = () => {
+    seedNode({});
+    act(() => useWorkflow.getState().updateIrNode("alert", { node_type: "slack.gone", metadata: { trigger: true } }));
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+  };
+
+  it("says so once the list is there, and not that it starts runs", async () => {
+    vi.mocked(listTriggerCatalog).mockResolvedValue({ triggers: [] });
+    opened();
+    expect(screen.queryByText(UNLISTED)).toBeNull();
+    expect(await screen.findByText(UNLISTED)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("It starts runs");
+  });
+
+  it("isn't said of a list that couldn't be loaded, which can be asked for again", async () => {
+    vi.mocked(listTriggerCatalog).mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ triggers: [] });
+    opened();
+    const retry = await screen.findByRole("button", { name: /retry/i });
+    expect(screen.queryByText(UNLISTED)).toBeNull();
+    await userEvent.click(retry);
+    expect(await screen.findByText(UNLISTED)).toBeInTheDocument();
+  });
+});
+
 describe("IrNodeInspector: what an app says of a step, a trigger and their fields", () => {
   const LINKED = "Lists [slack mappings](https://support.box.com/1) by https://api.box.com/2.";
   const FIELDS = {

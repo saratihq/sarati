@@ -265,7 +265,7 @@ export default function EditorRunButton({
   const failedType = getIrNodes(workflowJson ?? {}).find((node) => node.id === failedStep)?.node_type;
   const triggerId = findTriggerNode(getIrNodes(workflowJson ?? {}))?.id;
   const ended = view?.status === "completed" || view?.status === "failed" || view?.status === "cancelled" ? view.status : null;
-  const words = told && ended && view?.steps && !view.dry && (
+  const words = told && ended && view?.steps && (
     <RunInWords
       plan={told.plan}
       ran={told.doc}
