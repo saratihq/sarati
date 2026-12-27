@@ -33,6 +33,14 @@ export interface ComposioFixture {
   unreadablePages: Set<string>;
   /** Whether setting a trigger up, or renewing it, is refused. */
   refusesSetUp: boolean;
+  /** The app of Composio's each setup is on, by the setup's id: the one it named, else `ma_default`. */
+  setups: Map<string, string>;
+  /** By API key: the Slack setups its project has had since before Sarati, by id and app, as `setups` holds them. */
+  slackSetupsBefore: Map<string, Array<{ id: string; app: string }>>;
+  /** By API key: the status that answers a setup naming its app. */
+  refusesNamedApp: Map<string, number>;
+  /** The trigger types listed, a suite's own added to them. */
+  triggerTypes: Array<{ slug: string; name: string; toolkit: { slug: string }; type: string }>;
   /** The mailbox `GMAIL_FETCH_EMAILS` searches by time, a page at a time and the newest first. */
   mails: ComposioMail[];
   /** Tool executions, typed and proxied, in arrival order. */
@@ -138,6 +146,10 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     accounts,
     unreadablePages,
     refusesSetUp: false,
+    setups: new Map(),
+    slackSetupsBefore: new Map(),
+    refusesNamedApp: new Map(),
+    triggerTypes: [...TRIGGER_TYPES],
     mails,
     executions: () => arrivals.filter((a) => a.call.startsWith('POST /api/v3/tools/execute/')),
     listings: () => arrivals.filter((x) => x.call.startsWith('GET /api/v3/trigger_instances/active')),
@@ -145,7 +157,7 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 
-  const answer = (call: string, body: Record<string, unknown>, res: ServerResponse): void => {
+  const answer = ({ call, key, body }: ComposioArrival, res: ServerResponse): void => {
     const json = (status: number, payload: unknown): void => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(payload));
@@ -163,11 +175,26 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
         next_cursor: null,
       });
     } else if (method === 'GET' && path === '/api/v3/auth_configs') {
-      json(200, { items: [] });
-    } else if (method === 'POST' && path === '/api/v3/auth_configs') {
-      json(201, {
-        auth_config: { id: `ac_${String((body.toolkit as { slug?: string } | undefined)?.slug)}` },
+      const before = call.includes('toolkit_slug=slack&') ? fixture.slackSetupsBefore.get(key ?? '') : [];
+      json(200, {
+        items: (before ?? []).map(({ id, app }) => ({ id, is_composio_managed: true, managed_app_id: app })),
       });
+    } else if (method === 'POST' && path === '/api/v3/auth_configs') {
+      const named = (body.auth_config as { managed_app_id?: string } | undefined)?.managed_app_id;
+      const refusal = named === undefined ? undefined : fixture.refusesNamedApp.get(key ?? '');
+      if (refusal !== undefined) {
+        json(refusal, { error: { message: `no managed app ${named}` } });
+        return;
+      }
+      const slug = String((body.toolkit as { slug?: string } | undefined)?.slug);
+      const id = `ac_${slug}_${fixture.setups.size + 1}`;
+      fixture.setups.set(id, named ?? 'ma_default');
+      json(201, { auth_config: { id } });
+    } else if (method === 'GET' && path.startsWith('/api/v3/auth_configs/')) {
+      const id = path.split('/').pop()!;
+      const app = fixture.setups.get(id);
+      if (app) json(200, { id, is_composio_managed: true, managed_app_id: app });
+      else json(404, { error: `no setup ${id}` });
     } else if (method === 'POST' && path === '/api/v3/connected_accounts/link') {
       linked += 1;
       json(201, {
@@ -194,7 +221,7 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     } else if (method === 'GET' && path === '/api/v3/tools') {
       json(200, { items: [], next_cursor: null });
     } else if (method === 'GET' && path === '/api/v3/triggers_types') {
-      json(200, { items: TRIGGER_TYPES, next_cursor: null });
+      json(200, { items: fixture.triggerTypes, next_cursor: null });
     } else if (method === 'GET' && path === '/api/v3/trigger_instances/active') {
       const query = new URL(call.slice(4), 'http://composio.test').searchParams;
       const { status, page } = unreadablePages.has(query.get('cursor') ?? '0')
@@ -214,8 +241,9 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
   const server: Server = createServer((req, res) => {
     void readBody(req).then((body) => {
       const call = `${req.method ?? ''} ${req.url ?? ''}`;
-      arrivals.push({ call, key: req.headers['x-api-key'] as string | undefined, body });
-      answer(call, body, res);
+      const arrival = { call, key: req.headers['x-api-key'] as string | undefined, body };
+      arrivals.push(arrival);
+      answer(arrival, res);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

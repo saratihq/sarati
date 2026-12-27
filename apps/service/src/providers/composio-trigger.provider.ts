@@ -7,6 +7,7 @@ import {
   type ComposioTriggerType,
   type ListedTriggerInstance,
 } from '../connections/composio.provider';
+import { firesOnSlackMessages, SLACK_APP_WITH_MESSAGES } from '../connections/composio-slack-app';
 import { toOurSlug } from '../connections/managed-connections.service';
 import { verifyComposioWebhook, type ComposioWebhookVerifyResult } from './composio-webhook-verify';
 import { isAppTriggerType } from './sdk-actions.registry';
@@ -87,11 +88,13 @@ export class ComposioTriggerProvider {
 
   private async refresh(scope: PlatformKeyScope): Promise<ComposioProjectedCatalogEntry[] | null> {
     try {
-      const [types, managed] = await Promise.all([
+      const [types, managed, slackMessages] = await Promise.all([
         this.composio.listTriggerTypes(scope),
         this.managedToolkitSlugs(scope),
+        this.slackMessagesArrive(scope),
       ]);
-      const projected = this.project(types, managed);
+      const offered = slackMessages ? types : types.filter((t) => !firesOnSlackMessages(t.slug));
+      const projected = this.project(offered, managed);
       if (projected.entries.length > 0) {
         this.cache.set(this.platformKeys.composioPartition(scope), projected); // a good catalog — full TTL
         return projected.entries;
@@ -134,6 +137,22 @@ export class ComposioTriggerProvider {
       if (recorded) return recorded;
     }
     return type.slice(dot + 1).toUpperCase();
+  }
+
+  /** Whether the trigger `slug` starts no runs for this scope though Composio would set it up; false while that can't be known. */
+  async neverFires(scope: PlatformKeyScope, slug: string): Promise<boolean> {
+    return firesOnSlackMessages(slug) && !(await this.slackMessagesArrive(scope));
+  }
+
+  // FAIL-OPEN: an app that can't be read, or that Composio doesn't name, counts as sent messages.
+  private async slackMessagesArrive(scope: PlatformKeyScope): Promise<boolean> {
+    try {
+      const app = await this.composio.managedAppInUse(scope, 'slack');
+      return app === null || app === SLACK_APP_WITH_MESSAGES;
+    } catch (err) {
+      this.logger.warn(`Which Slack app of Composio's is in use could not be read: ${errorMessage(err)}`);
+      return true;
+    }
   }
 
   /** Subscribe: create (idempotent upsert) the Composio trigger instance; returns its id. */

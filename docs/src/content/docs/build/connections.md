@@ -43,6 +43,16 @@ one stay there and stop working, so connect those apps again.
 Without a key, managed connections are simply absent: built-in actions and bring-your-own auth work
 exactly as before.
 
+### Which Slack app you connect
+
+Composio has two Slack apps. Sarati asks for the older one, the only one that Slack's messages reach, so every Slack
+trigger works with it. Slack hasn't approved that app: it shows a warning when you connect, and a workspace that allows
+approved apps only doesn't let it in.
+
+If your Composio project already has Slack set up on the approved app, or Composio no longer gives out the older one,
+Slack connects through the approved app. Searching messages doesn't work there, and the four triggers for messages
+aren't offered, because they would never start a run. A workflow that has one already says so on its trigger.
+
 ### On an instance that provides its own Composio account
 
 Some instances — a public one to try Sarati on, say — connect everyone's apps through

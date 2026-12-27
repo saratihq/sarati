@@ -20,6 +20,7 @@ import { ComposioProxyTransport } from '../providers/composio-proxy-transport';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { sizeText } from '../runtime/size-text';
 import { answerTooLarge, composioAnswerLimit, composioFetch } from './composio-http';
+import { managedAppFor } from './composio-slack-app';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const API_ANSWER_MAX_BYTES = composioAnswerLimit(DEFAULT_STEP_OUTPUT_MAX_BYTES);
@@ -33,6 +34,8 @@ const TOOL_PAGE_LIMIT = 100;
 const TRIGGER_TYPE_PAGE_LIMIT = 100;
 /** Composio allows at most 50 active trigger instances a page. */
 const TRIGGER_INSTANCE_PAGE_LIMIT = 50;
+/** A no to what was asked for, not to the key (401) or for now (408, 429). */
+const REFUSED: ReadonlySet<number> = new Set([400, 403, 404, 410, 422]);
 
 /**
  * The `ti_…` id of a `GET /trigger_instances/active` item, read from whichever key exposes it.
@@ -204,6 +207,8 @@ export class ComposioProvider {
   private readonly toolkitCache = new Map<string, { at: number; items: ComposioToolkit[] }>();
   private readonly metadataCache = new Map<string, { at: number; data: Record<string, unknown> }>();
   private readonly toolsCache = new Map<string, { at: number; items: ComposioToolDef[] }>();
+  // By auth config, whose app never changes.
+  private readonly managedApps = new Map<string, string>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -293,6 +298,25 @@ export class ComposioProvider {
       where: { projectKey, toolkitSlug },
     });
     return winner?.authConfigId ?? authConfigId;
+  }
+
+  /** The id of the Composio-managed app `toolkitSlug`'s accounts are connected through; null before the first is, or where Composio names none. */
+  async managedAppInUse(scope: PlatformKeyScope, toolkitSlug: string): Promise<string | null> {
+    const projectKey = projectKeyOf(await this.requireApiKey(scope));
+    const setup = await this.dataSource.manager.findOne(ComposioAuthConfigEntity, {
+      where: { projectKey, toolkitSlug },
+    });
+    if (!setup) return null;
+    const known = this.managedApps.get(setup.authConfigId);
+    if (known) return known;
+    const body = await this.request(
+      scope,
+      'GET',
+      `/api/v3/auth_configs/${encodeURIComponent(setup.authConfigId)}`,
+    );
+    const app = isRecord(body) && typeof body.managed_app_id === 'string' ? body.managed_app_id : null;
+    if (app) this.managedApps.set(setup.authConfigId, app);
+    return app;
   }
 
   /** Mint a hosted Connect Link for the user (managed configs REQUIRE this flow). */
@@ -570,18 +594,29 @@ export class ComposioProvider {
       `/api/v3/auth_configs?toolkit_slug=${encodeURIComponent(toolkitSlug)}&limit=100`,
     );
     if (!isRecord(body) || !Array.isArray(body.items)) return null;
+    const wanted = managedAppFor(toolkitSlug);
+    let first: string | null = null;
     for (const raw of body.items) {
-      if (isRecord(raw) && raw.is_composio_managed === true && typeof raw.id === 'string') {
-        return raw.id;
-      }
+      if (!isRecord(raw) || raw.is_composio_managed !== true || typeof raw.id !== 'string') continue;
+      if (!wanted || raw.managed_app_id === wanted) return raw.id;
+      first ??= raw.id;
     }
-    return null;
+    return first;
   }
 
   private async createManagedAuthConfig(scope: PlatformKeyScope, toolkitSlug: string): Promise<string> {
-    const body = await this.request(scope, 'POST', '/api/v3/auth_configs', {
-      toolkit: { slug: toolkitSlug },
-      auth_config: { type: 'use_composio_managed_auth' },
+    const create = (app?: string): Promise<unknown> =>
+      this.request(scope, 'POST', '/api/v3/auth_configs', {
+        toolkit: { slug: toolkitSlug },
+        auth_config: { type: 'use_composio_managed_auth', ...(app ? { managed_app_id: app } : {}) },
+      });
+    const wanted = managedAppFor(toolkitSlug);
+    const body = await create(wanted).catch((err: unknown) => {
+      if (!wanted || !(err instanceof ComposioRequestError) || !REFUSED.has(err.upstreamStatus)) throw err;
+      this.logger.warn(
+        `Composio refused its app ${wanted} for "${toolkitSlug}", so the project's default is taken: ${err.message}`,
+      );
+      return create();
     });
     const authConfig = isRecord(body) ? body.auth_config : null;
     if (!isRecord(authConfig) || typeof authConfig.id !== 'string') {

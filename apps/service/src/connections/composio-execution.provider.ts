@@ -5,6 +5,7 @@ import type { RunActionResult } from '../providers/managed-integration-provider'
 import { ComposioProvider } from './composio.provider';
 import { directOverride, type DirectToolOverride } from './composio-direct-overrides';
 import { failureReason, upstreamRejection } from './composio-upstream-rejection';
+import { oneClickRefusal } from './one-click-refusals';
 import { requiredConstraintsFor } from './composio-required-constraints';
 import {
   fieldName,
@@ -221,12 +222,14 @@ export class ComposioExecutionProvider {
   ): Promise<unknown> {
     const result = await this.composio.executeTool(scope, toolSlug, params);
     if (!result.successful) {
-      const reason = result.error ?? failureReason(result.data) ?? 'the managed action reported failure';
-      throw new DomainError(`${label} failed: ${reason}`, 422);
+      throw failedWith(
+        label,
+        result.error ?? failureReason(result.data) ?? 'the managed action reported failure',
+      );
     }
     // `successful` covers the HTTP call, not the API's answer to it.
     const rejected = upstreamRejection(result.data);
-    if (rejected) throw new DomainError(`${label} failed: ${rejected}`, 422);
+    if (rejected) throw failedWith(label, rejected);
     return result.data;
   }
 
@@ -248,6 +251,11 @@ export class ComposioExecutionProvider {
     this.toolCache.set(key, match);
     return match;
   }
+}
+
+function failedWith(label: string, reason: string): DomainError {
+  const plain = oneClickRefusal(label, reason);
+  return new DomainError(`${label} failed: ${plain?.message ?? reason}`, 422, plain?.details);
 }
 
 function isAbsent(value: unknown): boolean {

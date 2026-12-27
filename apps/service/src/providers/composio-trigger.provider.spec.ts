@@ -6,6 +6,7 @@ import type {
   ComposioToolkit,
   ComposioTriggerType,
 } from '../connections/composio.provider';
+import { SLACK_APP_WITH_MESSAGES } from '../connections/composio-slack-app';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import { ComposioTriggerProvider } from './composio-trigger.provider';
 
@@ -72,6 +73,7 @@ interface FakeComposio {
   createTriggerInstance: jest.Mock;
   deleteTriggerInstance: jest.Mock;
   listTriggerInstances: jest.Mock<Promise<ListedTriggerInstance[]>, []>;
+  managedAppInUse: jest.Mock<Promise<string | null>, []>;
 }
 
 function makeProvider(opts?: {
@@ -79,6 +81,7 @@ function makeProvider(opts?: {
   types?: ComposioTriggerType[] | Error;
   managed?: ComposioToolkit[] | Error;
   secret?: string;
+  slackApp?: string | null | Error;
 }): { provider: ComposioTriggerProvider; fake: FakeComposio } {
   const types = opts?.types ?? SAMPLE_TYPES;
   const managed = opts?.managed ?? SAMPLE_MANAGED_TOOLKITS;
@@ -96,6 +99,11 @@ function makeProvider(opts?: {
       Promise.resolve<ListedTriggerInstance[]>([
         { id: 'ti_live', connectedAccountId: 'ca_live', pause: null },
       ]),
+    ),
+    managedAppInUse: jest.fn(() =>
+      opts?.slackApp instanceof Error
+        ? Promise.reject(opts.slackApp)
+        : Promise.resolve(opts?.slackApp ?? null),
     ),
   };
   // The webhook secret is the scope's project's, not read from env.
@@ -208,6 +216,53 @@ describe('ComposioTriggerProvider', () => {
       const entries = await provider.catalog(SCOPE);
       expect(entries).toHaveLength(4); // fail-open: every trigger kept
       expect(entries.some((e) => e.category === 'spotify')).toBe(true);
+    });
+  });
+
+  describe('triggers for Slack messages', () => {
+    const slackTrigger = (slug: string): ComposioTriggerType => ({
+      slug,
+      name: slug,
+      description: '',
+      toolkitSlug: 'slack',
+      type: 'webhook',
+      config: {},
+    });
+    const REACTION = 'SLACK_MESSAGE_REACTION_ADDED';
+    const MESSAGES = [
+      'SLACK_CHANNEL_MESSAGE_RECEIVED',
+      'SLACK_DIRECT_MESSAGE_RECEIVED',
+      'SLACK_RECEIVE_BOT_MESSAGE',
+      'SLACK_RECEIVE_MESSAGE',
+    ];
+    const on = (slackApp: string | null | Error): ReturnType<typeof makeProvider> =>
+      makeProvider({
+        types: [REACTION, ...MESSAGES].map(slackTrigger),
+        managed: [{ slug: 'slack', name: 'Slack' }],
+        slackApp,
+      });
+
+    it('are left out, and said never to fire, where another app than the one that is sent them is in use', async () => {
+      const { provider } = on('ma_another');
+      expect((await provider.catalog(SCOPE)).map((e) => e.name)).toEqual([REACTION]);
+      for (const slug of MESSAGES) expect(await provider.neverFires(SCOPE, slug)).toBe(true);
+      expect(await provider.neverFires(SCOPE, REACTION)).toBe(false);
+    });
+
+    it.each([
+      ['the app that is sent them is in use', SLACK_APP_WITH_MESSAGES],
+      ['nobody has connected Slack yet, or Composio names no app', null],
+      ['the app can’t be read', new Error('composio 502')],
+    ])('are offered and set up when %s', async (_, slackApp) => {
+      const { provider } = on(slackApp);
+      expect(await provider.catalog(SCOPE)).toHaveLength(5);
+      for (const slug of MESSAGES) expect(await provider.neverFires(SCOPE, slug)).toBe(false);
+    });
+
+    it('are the only ones the app is asked for when a trigger is set up', async () => {
+      const { provider, fake } = on('ma_another');
+      await provider.neverFires(SCOPE, 'GITHUB_COMMIT_EVENT');
+      expect(fake.managedAppInUse).not.toHaveBeenCalled();
     });
   });
 

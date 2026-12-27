@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  ActionError,
   type AuthHandle,
   type AuthScheme,
   type DropdownResult,
@@ -10,9 +11,11 @@ import {
 import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { isRecord } from '../common/json-util';
 import { refusalDetails } from '../common/refusal-details';
 import { ComposioProvider } from '../connections/composio.provider';
 import { ConnectionsService } from '../connections/connections.service';
+import { oneClickRefusal } from '../connections/one-click-refusals';
 import { actionStep, noAccountMessage } from '../connections/run-as-account';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { sdkAction, isSdkActionType } from './sdk-actions.registry';
@@ -35,6 +38,7 @@ export const SDK_ACTIONS_FETCH = Symbol('SDK_ACTIONS_FETCH');
 @Injectable()
 export class SdkActionsProvider {
   private readonly logger = new Logger(SdkActionsProvider.name);
+  private readonly oneClick = new WeakSet<AuthHandle>();
 
   constructor(
     // Optional so the provider stays `new`-able in unit tests without DI.
@@ -68,7 +72,7 @@ export class SdkActionsProvider {
       return dryRun && dryRun.skipped.length > 0 ? skippedResult(dryRun) : { output };
     } catch (err) {
       if (dryRun && dryRun.skipped.length > 0) return skippedResult(dryRun);
-      throw this.toStepError(input.actionId, err);
+      throw this.toStepError(input.actionId, err, this.oneClick.has(auth));
     }
   }
 
@@ -114,28 +118,40 @@ export class SdkActionsProvider {
     scheme: AuthScheme,
     decided?: SdkAuthContext['decided'],
   ): Promise<AuthHandle> {
-    return resolveSdkAuthHandle(
+    let managed = false;
+    const handle = await resolveSdkAuthHandle(
       scheme,
       {
         externalUserId: owner.externalUserId,
         auth,
         ...(this.connections ? { connections: this.connections } : {}),
-        managedTransport: (accountId, personId) => this.managedTransport(owner, accountId, personId),
+        managedTransport: (accountId, personId) => {
+          managed = true;
+          return this.managedTransport(owner, accountId, personId);
+        },
         ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
         ...(decided ? { decided } : {}),
       },
       noAccountMessage(decided?.step ?? actionStep({ actionId })),
     );
+    if (managed) this.oneClick.add(handle);
+    return handle;
   }
 
   /** Map an SDK failure to a structured 422 step failure carrying the normalized, secret-free message. */
-  private toStepError(actionId: string, err: unknown): DomainError {
-    const message = errorMessage(err);
+  private toStepError(actionId: string, err: unknown, oneClick: boolean): DomainError {
+    const plain = oneClick ? oneClickRefusal(actionId, appCodeOf(err)) : null;
+    const message = plain?.message ?? errorMessage(err);
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
     const limit = monthlyLimitOf(err);
-    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? undefined;
+    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? plain?.details;
     return causedBy(new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details), err);
   }
+}
+
+/** The app's own code for a refusal, where its action passes it on. */
+function appCodeOf(err: unknown): unknown {
+  return err instanceof ActionError && isRecord(err.detail) ? err.detail.error : undefined;
 }
 
 function placeholderAfter(err: unknown): string {
