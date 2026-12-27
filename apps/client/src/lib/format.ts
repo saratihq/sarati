@@ -95,6 +95,11 @@ export function fieldName(key: string, spec: { label?: string } | undefined): st
   return spec?.label ?? humanizeKey(key);
 }
 
+/** `words`, which somebody else wrote, as a sentence others can follow. */
+export function sentenced(words: string): string {
+  return /[.!?]$/.test(words) ? words : `${words}.`;
+}
+
 /** "just now" / "5m ago" / "3h ago" / "2d ago", falling back to formatDate past a week. */
 export function timeAgo(iso: string | null | undefined): string {
   const d = parse(iso);

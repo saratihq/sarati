@@ -14,6 +14,7 @@ import {
 } from "@/lib/byoConnect";
 import { checkConnection } from "@/lib/checkConnection";
 import { accountLabel, activeConnections, appDisplayName } from "@/lib/connections";
+import { sentenced } from "@/lib/format";
 import { pointAt, retireReplaced } from "@/lib/replaceConnection";
 import { toast, type ToastKind } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
@@ -303,7 +304,7 @@ export function AppCredentialForm({
   };
 
   const refuse = (kept: Connection, why = "") => {
-    const reason = why && !/[.!?]$/.test(why) ? `${why}.` : why;
+    const reason = why && sentenced(why);
     say({
       kind: "error",
       title: `${app.name} isn't ${replaces ? "reconnected" : "connected"}`,

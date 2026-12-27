@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import EditorRunButton from "@/components/EditorRunButton";
+import { keyAppIn } from "@/lib/byoConnect";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { useStepSamples } from "@/store/useStepSamples";
 import { useWorkflow } from "@/store/useWorkflow";
@@ -18,6 +19,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
 }));
 vi.mock("@/api/templates", async (importOriginal) => ({ ...(await importOriginal<typeof templatesApi>()), getTemplate: vi.fn() }));
 vi.mock("@/lib/managedConnect", async (importOriginal) => ({ ...(await importOriginal<object>()), connectAppWithFeedback: vi.fn() }));
+vi.mock("@/lib/byoConnect", async (importOriginal) => ({ ...(await importOriginal<object>()), keyAppIn: vi.fn(async () => null) }));
 
 const runWorkflowIr = vi.mocked(api.runWorkflowIr);
 const loadOptions = vi.mocked(api.loadNodeTypeOptions);
@@ -117,6 +119,7 @@ beforeEach(() => {
   });
   loadOptions.mockImplementation(async (_, { prop }) => ({ options: LISTS[prop]!, disabled: false }));
   accounts({});
+  vi.mocked(keyAppIn).mockResolvedValue(null);
 });
 
 describe("the first real Run of a template that leaves blanks", () => {
@@ -207,6 +210,22 @@ describe("the first real Run of a template that leaves blanks", () => {
     });
   });
 
+  it("stays open under the form for an app's key, whose Escape is its own", async () => {
+    accounts({ sheets: "none" });
+    vi.mocked(keyAppIn).mockResolvedValue({ slug: "sheets", name: "Sheets", scheme: { type: "apiKey", in: "header", name: "x-key", prefix: "" } });
+    await opened();
+    const dialog = await press();
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Sheets"));
+    await userEvent.click(blue());
+    expect(await screen.findByRole("dialog", { name: "Connect Sheets" })).toBeInTheDocument();
+    expect(connectAppWithFeedback).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Connect Sheets" })).toBeNull();
+    expect(dialog).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("keeps what was picked when it is closed, runs nothing, and goes on from there", async () => {
     await opened();
     await press();
@@ -294,7 +313,7 @@ describe("the first real Run of a template that leaves blanks", () => {
     loadOptions.mockResolvedValue({ options: [], disabled: true, placeholder: "Type a value" });
     const onOpenStep = await opened();
     await press();
-    expect(await screen.findByText(/Couldn't load the list\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Couldn't load the list\./)).toHaveTextContent("Couldn't load the list. Try again or open the step");
     loadOptions.mockResolvedValue({ options: LISTS.spreadsheetId!, disabled: false });
     await userEvent.click(button("Try again"));
     expect(await list("Spreadsheet")).toHaveFocus();
@@ -305,6 +324,80 @@ describe("the first real Run of a template that leaves blanks", () => {
     await userEvent.click(button("open the step"));
     expect(onOpenStep).toHaveBeenCalledWith("post");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says why the list can't be loaded, where the service does", async () => {
+    loadOptions.mockResolvedValue({ options: [], disabled: true, placeholder: "App action limit reached — resets January 1 (UTC)" });
+    await opened();
+    await press();
+    expect(await screen.findByText(/Couldn't load the list\./)).toHaveTextContent(
+      "Couldn't load the list. App action limit reached — resets January 1 (UTC). Try again or open the step",
+    );
+  });
+
+  describe("with an account changed since something was picked", () => {
+    const FOREIGN = /This account's list doesn't have this one\./;
+    const pickedBefore = async () => {
+      act(() => useWorkflow.getState().updateIrNode("row", { parameters: { spreadsheetId: "s-1", range: "A:D" } }));
+      act(() => useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C-old", text: "Hi" } }));
+      await opened();
+      await press();
+    };
+    const opened = async () => {
+      come();
+      useWorkflow.setState({ ranForReal: false });
+      render(<EditorRunButton onOpenStep={vi.fn()} />);
+      await waitFor(() => expect(button("Dry run")).toBeEnabled());
+    };
+
+    it("says that the list doesn't have what is picked, and doesn't stand in the way", async () => {
+      await pickedBefore();
+      expect(await screen.findByText(FOREIGN)).toHaveTextContent("Pick another, unless you typed it yourself.");
+      expect(await list("Channel")).toHaveDisplayValue("C-old");
+      expect(blue()).toBeEnabled();
+      await userEvent.selectOptions(await list("Channel"), "#sales");
+      expect(screen.queryByText(FOREIGN)).toBeNull();
+    });
+
+    it("says so where the list is empty, too", async () => {
+      loadOptions.mockImplementation(async (_, { prop }) => ({ options: prop === "channel" ? [] : LISTS[prop]!, disabled: false }));
+      await pickedBefore();
+      expect(await screen.findByText(FOREIGN)).toHaveTextContent("Go on only if you typed it yourself.");
+    });
+
+    it("says nothing of it while the list isn't there", async () => {
+      loadOptions.mockImplementation(async (_, { prop }) => (prop === "channel" ? { options: [], disabled: true } : { options: LISTS[prop]!, disabled: false }));
+      await pickedBefore();
+      await screen.findByText(/Couldn't load the list\./);
+      expect(screen.queryByText(FOREIGN)).toBeNull();
+    });
+  });
+
+  it("holds the place of a button that connected an app, so a second press there runs nothing", async () => {
+    act(() => useWorkflow.getState().updateIrNode("row", { parameters: { spreadsheetId: "s-1", range: "A:D" } }));
+    act(() => useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C012", text: "Hi" } }));
+    accounts({ slack: "none" });
+    come();
+    useWorkflow.setState({ ranForReal: false });
+    render(<EditorRunButton onOpenStep={vi.fn()} />);
+    await waitFor(() => expect(button("Dry run")).toBeEnabled());
+    await press();
+    await waitFor(() => expect(blue()).toHaveTextContent("Connect Slack"));
+    expect(document.querySelector("[data-place-held]")).toBeNull();
+    accounts({});
+    await userEvent.click(blue());
+    await waitFor(() => expect(blue()).toHaveTextContent("Run now"));
+    expect(document.querySelector("[data-place-held]")).toBeInTheDocument();
+  });
+
+  it("asks for a blank where none of the template's lines is left to say", async () => {
+    const reads = { node_id: "row", says: "Reads the list" };
+    useWorkflow.getState().reset();
+    useWorkflow.getState().resumeDraftIr({ ...BLANK, nodes: BLANK.nodes.slice(0, 2) });
+    await opened({}, { ...TEMPLATE, first_run: { does: [{ ...reads, node_id: "gone" }] }, setup: [TEMPLATE.setup[0]!] });
+    await press();
+    expect(await list("Spreadsheet")).toBeInTheDocument();
+    expect(runWorkflowIr).not.toHaveBeenCalled();
   });
 
   it("opens the step where you have several accounts, and says so", async () => {

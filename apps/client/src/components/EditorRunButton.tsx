@@ -190,7 +190,7 @@ export default function EditorRunButton({
     setLooking(dry ? "dry" : "real");
     try {
       const plan = firstRunOf(await look(), useWorkflow.getState().workflowJson, pinned);
-      const tells = !dry && plan !== null && (plan.does.length > 0 || plan.addedSteps);
+      const tells = !dry && plan !== null && (plan.does.length > 0 || plan.addedSteps || incomplete);
       const isFirst = async () => !useWorkflow.getState().ranForReal && !(workflowId && (await hasRunForReal(workflowId)));
       const asks = tells && notAskedFor(missing, plan).length === 0 && (incomplete || (await isFirst()));
       if (!onPage.current || sampleScopeOf(useWorkflow.getState()) !== sampleScope) return;

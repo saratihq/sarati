@@ -4443,11 +4443,8 @@ export default function IrNodeInspector({
   /** The field that takes the focus, once it is there. */
   landOn?: string;
 }) {
-  const landed = useRef(false);
   const land = useCallback((field: HTMLDivElement | null) => {
-    if (!field || landed.current) return;
-    landed.current = true;
-    field.querySelector<HTMLElement>("input, select, textarea, [contenteditable='true']")?.focus();
+    field?.querySelector<HTMLElement>("input, select, textarea, [contenteditable='true']")?.focus();
   }, []);
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const updateIrNode = useWorkflow((s) => s.updateIrNode);
@@ -4937,6 +4934,7 @@ export default function IrNodeInspector({
    * the cursor. Keys always render in schema order, never regrouped.
    */
   const isOptionalHidden = (key: string): boolean => {
+    if (key === landOn) return false;
     const spec = schema?.parameters?.[key];
     if (spec?.required || (spec?.type ?? "").toUpperCase() === "MARKDOWN") return false;
     if (touchedKeys.has(key)) return false;

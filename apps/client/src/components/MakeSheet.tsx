@@ -3,6 +3,7 @@
 import { FieldNote } from "@/components/StepField";
 import { Button } from "@/components/ui/button";
 import type { TemplateSetupNote } from "@/api/templates";
+import { sentenced } from "@/lib/format";
 import { lookedForSheet, type MadeSheet } from "@/store/useMadeSheets";
 
 type Make = NonNullable<TemplateSetupNote["make"]>;
@@ -12,7 +13,6 @@ const NOTE = { className: "text-[11px] leading-snug m-0 mt-1", style: { color: "
 const WARNED = { ...NOTE, style: { color: "var(--orchestr-warning)" } };
 
 const list = (words: string[]) => new Intl.ListFormat("en").format(words);
-const sentence = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);
 
 function Elsewhere({ href, children, onClick }: { href: string; children: string; onClick?: () => void }) {
   return (
@@ -52,10 +52,10 @@ export default function MakeSheet({ make, sheet, sheetKey, onMake }: { make: Mak
         </>
       )}
       <div role="status">
-        {sheet?.is === "refused" && <p {...WARNED}>{`No sheet was made. ${sentence(sheet.why)}`}</p>}
+        {sheet?.is === "refused" && <p {...WARNED}>{`No sheet was made. ${sentenced(sheet.why)}`}</p>}
         {unclear && !unclear.looked && (
           <p {...WARNED}>
-            {`It isn't clear whether “${make.title}” was made. ${unclear.why ? `${sentence(unclear.why)} ` : ""}`}
+            {`It isn't clear whether “${make.title}” was made. ${unclear.why ? `${sentenced(unclear.why)} ` : ""}`}
             <Elsewhere href={DRIVE} onClick={() => lookedForSheet(sheetKey)}>
               Look in your Google Drive first
             </Elsewhere>

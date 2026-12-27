@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthScheme, NodeTypeEntry } from "@/api/client";
-import { connectByoOAuth, loadByoApps, shapeDirectCredential } from "@/lib/byoConnect";
+import { connectByoOAuth, keyAppIn, loadByoApps, shapeDirectCredential } from "@/lib/byoConnect";
 
-const { listNodeTypes, startIntegrationOAuth } = vi.hoisted(() => ({ listNodeTypes: vi.fn(), startIntegrationOAuth: vi.fn() }));
-vi.mock("@/api/client", () => ({ listNodeTypes, startIntegrationOAuth }));
+const { listNodeTypes, startIntegrationOAuth, getConnectionCapabilities, listManagedApps } = vi.hoisted(() => ({
+  listNodeTypes: vi.fn(),
+  startIntegrationOAuth: vi.fn(),
+  getConnectionCapabilities: vi.fn(),
+  listManagedApps: vi.fn(),
+}));
+vi.mock("@/api/client", () => ({ listNodeTypes, startIntegrationOAuth, getConnectionCapabilities, listManagedApps }));
 
 const apiKey: AuthScheme = { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer" };
 
@@ -46,17 +51,41 @@ describe("shapeDirectCredential", () => {
   });
 });
 
-describe("loadByoApps", () => {
-  const entry = (category: string, authScheme?: AuthScheme): NodeTypeEntry => ({
-    name: `${category} action`,
-    type: `${category}.do`,
-    category,
-    description: "",
-    auth: "connection",
-    parameters: {},
-    authScheme,
-  });
+const entry = (category: string, authScheme?: AuthScheme): NodeTypeEntry => ({
+  name: `${category} action`,
+  type: `${category}.do`,
+  category,
+  description: "",
+  auth: "connection",
+  parameters: {},
+  authScheme,
+});
 
+describe("keyAppIn", () => {
+  const oauth: AuthScheme = { type: "oauth2", scopes: [] };
+  const catalog = [entry("claude", apiKey), entry("sheets", oauth), entry("asana", oauth), entry("twilio", { type: "basic" }), entry("weather")];
+  const found = async (slug: string, managed: boolean, oneClick: string[] = ["sheets", "asana", "twilio"]) => {
+    getConnectionCapabilities.mockResolvedValue({ managed_available: managed });
+    listManagedApps.mockResolvedValue({ apps: oneClick.map((one) => ({ slug: one })) });
+    return (await keyAppIn(catalog, slug))?.name ?? null;
+  };
+
+  it.each([
+    ["claude", true, "Claude"],
+    ["claude", false, "Claude"],
+    ["twilio", true, null],
+    ["twilio", false, "Twilio"],
+    ["asana", true, null],
+    ["asana", false, "Asana"],
+    ["sheets", false, null],
+    ["weather", false, null],
+    ["unheard-of", true, null],
+  ])("%s, where one-click sign-in is there: %s, asks for a key as %s", async (slug, managed, name) => {
+    expect(await found(slug, managed)).toBe(name);
+  });
+});
+
+describe("loadByoApps", () => {
   it("lists one app per slug with a human name", async () => {
     listNodeTypes.mockResolvedValue({ node_types: [entry("slack", apiKey), entry("google-sheets", { type: "basic" })] });
     await expect(loadByoApps()).resolves.toEqual([

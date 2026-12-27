@@ -43,6 +43,15 @@ it("says under a field what the template says to put there, in place of the cata
   expect(await field("Channel")).toHaveAccessibleDescription(NOTE);
 });
 
+it("puts the focus in the field it is opened at, once it is there, and leaves it alone after that", async () => {
+  render(<IrNodeInspector nodeId="post" onClose={() => {}} landOn="text" />);
+  const message = await field("Message");
+  expect(message).toHaveFocus();
+  act(() => message.blur());
+  act(() => useWorkflow.getState().updateIrNode("post", { parameters: { channel: "C012", text: "Hi there" } }));
+  expect(message).not.toHaveFocus();
+});
+
 it("says what the catalog says in a workflow from no template", async () => {
   render(<IrNodeInspector nodeId="post" onClose={() => {}} />);
   expect(await field("Channel")).toHaveAccessibleDescription("Required Loaded live from your workspace.");

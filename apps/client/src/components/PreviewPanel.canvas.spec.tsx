@@ -644,6 +644,24 @@ describe("the page around the canvas opening a step", () => {
     expect(settings()).toContainElement(document.activeElement as HTMLElement);
   });
 
+  it("puts focus in the field it names, also an empty optional one and in a step already open", async () => {
+    vi.mocked(catalogEntryFor).mockResolvedValue({
+      type: "text.case", parameters: { text: { type: "LONG_TEXT", label: "Text" }, mode: { type: "SHORT_TEXT", label: "Mode" } },
+    } as unknown as api.NodeTypeEntry);
+    const { workflowJson } = useWorkflow.getState();
+    const nodes = (workflowJson!.nodes as Record<string, unknown>[]).map((n) => (n.id === "file" ? { ...n, node_type: "text.case", parameters: { text: "Hi" } } : n));
+    useWorkflow.setState({ workflowJson: { ...workflowJson, nodes }, workflowIr: { ...workflowJson, nodes } });
+    await openEditor();
+    act(() => canvas.current!.openStep("file", "mode"));
+    const mode = await screen.findByLabelText(fieldNamed("Mode"));
+    expect(mode).toHaveFocus();
+
+    act(() => canvas.current!.openStep("file"));
+    act(() => mode.blur());
+    act(() => canvas.current!.openStep("file", "mode"));
+    expect(mode).toHaveFocus();
+  });
+
   it("puts focus back in the settings of a step already open", async () => {
     await openEditor();
     act(() => canvas.current!.openStep("file"));

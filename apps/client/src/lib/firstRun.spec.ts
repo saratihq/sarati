@@ -138,6 +138,47 @@ describe("firstRunOf a template on a schedule", () => {
   });
 });
 
+describe("what firstRunOf keeps of after the run", () => {
+  const customer = { id: "customer", node_type: "text.replace", parameters: { text: "Example: a company" } };
+  const next = { says: "Save, then publish.", opens: { node_id: "customer", field: "text", label: "Write your own customer" } };
+  const after = (over: Partial<TemplateFirstRun> = {}) =>
+    ({
+      workflow: doc(form, row, customer),
+      setup: [],
+      first_run: { ...said, does: [], next, result: { says: "It is there.", from: { node_id: "row", field: "note" } }, ...over },
+    }) as unknown as TemplateDetail;
+
+  it("is all the template says, on the workflow it brought", () => {
+    const run = firstRunOf(after(), doc(form, row, customer))!;
+    expect(run.next).toEqual(next);
+    expect(run.result).toEqual({ says: "It is there.", from: { node_id: "row", field: "note" } });
+  });
+
+  it.each([
+    ["its field was changed", { ...customer, parameters: { text: "Bakeries in Ghent" } }],
+    ["its field was emptied", { ...customer, parameters: {} }],
+    ["its step is another one by now", { ...customer, node_type: "http.send_request" }],
+    ["its step is gone", form],
+  ])("drops the button once %s, and keeps the words", (_, step) => {
+    expect(firstRunOf(after(), doc(form, row, step))!.next).toEqual({ says: next.says, opens: undefined });
+  });
+
+  it("keeps a button that names no field for as long as its step is there", () => {
+    const opens = { node_id: "customer", label: "Look at it" };
+    const changed = { ...customer, parameters: { text: "Bakeries in Ghent" } };
+    expect(firstRunOf(after({ next: { opens } }), doc(form, changed))!.next?.opens).toEqual(opens);
+  });
+
+  it("falls back on the template's own words for the result once the step it asks is gone", () => {
+    expect(firstRunOf(after(), doc(form, customer))!.result).toEqual({ says: "It is there." });
+  });
+
+  it("says in our words what a step did that the canvas has do something else", () => {
+    const pinned = firstRunOf(after({ does: [{ node_id: "row", says: "Adds a row", did: { says: "Added a row" } }] }), doc(form, { ...row, name: "Add it" }), { row: true })!;
+    expect(pinned.does[0]!.did).toEqual({ says: "“Add it” used its pinned answer" });
+  });
+});
+
 describe("typedIn", () => {
   it.each([
     ["  #sales ", "#sales"],

@@ -14,10 +14,10 @@ export type MadeSheet =
   /** Nobody can tell whether there is one; `looked` once the person went to see. */
   | { is: "unclear"; why?: string; looked: boolean };
 
-/** By the field it was made for, for as long as this tab is open: one press makes one sheet, whatever window it was pressed in. */
+/** By the field and the account it was made for, for as long as this tab is open: one press makes one sheet, whatever window it was pressed in. */
 export const useMadeSheets = create<Record<string, MadeSheet>>(() => ({}));
 
-export const sheetKey = (scope: string, nodeId: string, field: string): string => JSON.stringify([scope, nodeId, field]);
+export const sheetKey = (scope: string, nodeId: string, field: string, connectionId: string | undefined): string => JSON.stringify([scope, nodeId, field, connectionId]);
 
 const note = (key: string, sheet: MadeSheet): void => useMadeSheets.setState({ [key]: sheet });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import { X } from "lucide-react";
@@ -10,6 +10,7 @@ import type { ByoApp } from "@/lib/byoConnect";
 import { rememberOpener } from "@/lib/focusReturn";
 import { toast } from "@/lib/toast";
 import { useDialogKeys } from "@/lib/useDialogKeys";
+import { usePlaceHeld } from "@/lib/usePlaceHeld";
 import { reloadStepAccounts } from "@/store/useStepAccounts";
 
 const NONE: Connection[] = [];
@@ -19,10 +20,10 @@ const NONE_SETTLED = new Set<string>();
 export default function ConnectKeyDialog({ app, onClose, onConnected }: { app: ByoApp; onClose: () => void; onConnected?: (connectionId: string) => void }) {
   const dialog = useRef<HTMLDivElement>(null);
   useDialogKeys(dialog, onClose);
-  useEffect(() => {
-    const giveBack = rememberOpener();
-    return () => giveBack();
-  }, []);
+  usePlaceHeld(dialog);
+  // In the first render: by an effect of this one the form has taken the focus.
+  const [giveBack] = useState(rememberOpener);
+  useEffect(() => () => giveBack(), [giveBack]);
 
   return createPortal(
     <div

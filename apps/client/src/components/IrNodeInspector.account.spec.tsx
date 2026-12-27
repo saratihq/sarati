@@ -9,7 +9,7 @@ import IrNodeInspector from "@/components/IrNodeInspector";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { useWorkflow } from "@/store/useWorkflow";
 
-vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
+vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn(), catalogEntries: vi.fn(async () => null) }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/lib/managedConnect", () => ({ connectAppWithFeedback: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => ({

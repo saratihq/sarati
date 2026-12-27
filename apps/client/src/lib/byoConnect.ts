@@ -37,6 +37,7 @@ export function personalTokenOf({ slug, scheme }: ByoApp): PersonalToken | null 
   return scheme.type === "oauth2" ? (PERSONAL_TOKENS[slug] ?? null) : null;
 }
 
+/** The apps somebody can connect with a credential of their own. */
 export async function loadByoApps(): Promise<ByoApp[]> {
   return byoAppsIn((await api.listNodeTypes("orchestr")).node_types);
 }

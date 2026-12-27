@@ -13,7 +13,7 @@ import { Sentence, stepIn, useStep, type StepNode } from "@/components/TemplateS
 import { Button } from "@/components/ui/button";
 import { appDisplayName } from "@/lib/connections";
 import { nextAsk, sameList, type Ask, type FirstRun } from "@/lib/firstRun";
-import { fieldName } from "@/lib/format";
+import { fieldName, sentenced } from "@/lib/format";
 import type { RunStart } from "@/lib/runStart";
 import { usePlaceHeld } from "@/lib/usePlaceHeld";
 import { isEmpty, isLiveList } from "@/lib/workflow-validation";
@@ -41,6 +41,9 @@ const IN_TEXT = { className: "underline underline-offset-2", style: { color: "va
 function TextButton(props: ComponentProps<"button">) {
   return <button type="button" {...IN_TEXT} className={`bg-transparent border-none p-0 cursor-pointer ${IN_TEXT.className}`} {...props} />;
 }
+
+// What the service says in place of a reason, for a field that can be typed in.
+const NO_REASON = "Type a value";
 
 /** Where an app keeps what its lists are made of. */
 const PAGES = new Map([["sheets", "https://docs.google.com/spreadsheets/"]]);
@@ -82,7 +85,8 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
   const sharing = sameList(blank, nodes, steps, blanks);
   const scope = useWorkflow(sampleScopeOf);
   const sheets = useMadeSheets();
-  const madeFor = (nodeId: string) => sheets[sheetKey(scope, nodeId, field)];
+  // One made for another account isn't this one's to choose.
+  const madeFor = (nodeId: string) => sheets[sheetKey(scope, nodeId, field, connectionId)];
   const made = sharing.map(({ id }) => madeFor(id)).filter((sheet) => sheet?.is === "made");
   // One made a moment ago may not be in the app's own list yet.
   const listed = list.state === "ready" ? list.options : [];
@@ -93,19 +97,23 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
     if (start !== undefined) write(step, start);
   }, [start, step, write]);
   const pick = (picked: unknown) => {
+    const { workflowJson } = useWorkflow.getState();
     // Those below that still hold what was picked here go along, so one sheet isn't read and another written.
-    const below = sharing.slice(sharing.findIndex((other) => other.id === step.id) + 1);
-    for (const each of [step, ...below.filter((other) => !isEmpty(value) && other.parameters?.[field] === value)]) write(each, picked);
+    const below = isEmpty(value) ? [] : sharing.slice(sharing.findIndex((other) => other.id === step.id) + 1);
+    for (const { id } of [step, ...below]) {
+      const now = stepIn(workflowJson, id);
+      if (now && now.parameters?.[field] === value) write(now, picked);
+    }
   };
   const make = async () => {
-    const id = blank.make && (await makeSheet(sheetKey(scope, step.id, field), blank.make, connectionId));
-    const now = useWorkflow.getState();
-    if (!id || sampleScopeOf(now) !== scope) return;
-    // The window may be closed by now, and the step changed.
-    const at = stepIn(now.workflowJson, step.id);
-    if (at && isEmpty(at.parameters?.[field])) write(at, id);
+    const id = blank.make && (await makeSheet(sheetKey(scope, step.id, field, connectionId), blank.make, connectionId));
+    // By now the window may be closed, and another workflow open.
+    if (id && sampleScopeOf(useWorkflow.getState()) === scope) pick(id);
   };
+  // Its account was changed since, most likely.
+  const elsewhere = !isEmpty(value) && (list.state === "ready" || list.state === "empty") && !options.some((option) => String(option.value) === String(value));
   const chosen = made.find(({ id }) => id === value);
+  const reason = list.state === "failed" && list.reason !== NO_REASON ? list.reason : null;
   const again = () => {
     if (asking) return;
     pressed.current = true;
@@ -139,7 +147,7 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
                 {", then come back here. "}
               </>
             ) : (
-              "Couldn't load the list. "
+              `Couldn't load the list. ${reason ? `${sentenced(reason)} ` : ""}`
             )}
             <TextButton onClick={again} aria-disabled={asking || undefined}>
               {list.state === "empty" ? "Look again" : "Try again"}
@@ -159,9 +167,14 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
             {blank.note}
           </FieldNote>
         )}
+        {elsewhere && (
+          <FieldNote role="status" className="text-[11px] leading-snug m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+            {`This account's list doesn't have this one. ${options.length > 0 ? "Pick another, unless you typed it yourself." : "Go on only if you typed it yourself."}`}
+          </FieldNote>
+        )}
       </StepField>
-      {blank.make && isEmpty(value) && list.state !== "loading" && (
-        <MakeSheet make={blank.make} sheet={madeFor(step.id)} sheetKey={sheetKey(scope, step.id, field)} onMake={() => void make()} />
+      {blank.make && (isEmpty(value) || elsewhere) && list.state !== "loading" && (
+        <MakeSheet make={blank.make} sheet={madeFor(step.id)} sheetKey={sheetKey(scope, step.id, field, connectionId)} onMake={() => void make()} />
       )}
     </div>
   );
@@ -231,6 +244,13 @@ function beginning({ begins }: FirstRun, startsWith: RunStart["is"] | undefined)
 
 const notConnected = (apps: string[]) =>
   `${new Intl.ListFormat("en").format(apps.map(appDisplayName))} ${apps.length === 1 ? "isn't" : "aren't"} connected yet.`;
+
+/** A button whose place takes no press for a moment once another stands there. */
+function Held({ children }: { children: ReactNode }) {
+  const at = useRef<HTMLDivElement>(null);
+  usePlaceHeld(at);
+  return <div ref={at}>{children}</div>;
+}
 
 const RULE = { borderTop: "1px solid var(--orchestr-line)" };
 
@@ -326,7 +346,9 @@ export default function FirstRunWindow({
           Cancel
         </Button>
         {toConnect ? (
-          <ConnectAppButton app={toConnect} appName={appDisplayName(toConnect)} variant="ai" size="sm" />
+          <Held key={toConnect}>
+            <ConnectAppButton app={toConnect} appName={appDisplayName(toConnect)} variant="ai" size="sm" />
+          </Held>
         ) : ask?.is === "account" ? (
           <Button variant="ai" size="sm" onClick={() => onOpenStep(ask.step.node_id)}>
             Open the step
