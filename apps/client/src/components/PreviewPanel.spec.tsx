@@ -117,6 +117,27 @@ describe("PreviewPanel by keyboard", () => {
   });
 });
 
+describe("a canvas whose last step was deleted", () => {
+  const START = { id: "start", name: "Start", node_type: "orchestr:webhook", type_version: 1, parameters: {}, position: { x: 0, y: 0 }, metadata: {} };
+
+  it("keeps its toolbar, runs nothing, and has the step back with Undo or its keys", async () => {
+    const doc = { version: "1", name: "One step", nodes: [START], edges: [] };
+    act(() => useWorkflow.getState().startFromTemplate(doc, "one-step"));
+    render(<PreviewPanel bare />);
+    const undo = () => screen.getByRole("button", { name: "Undo" });
+    for (const bringBack of [() => userEvent.click(undo()), () => userEvent.keyboard("{Control>}z{/Control}")]) {
+      act(() => useWorkflow.getState().deleteWorkflowNode("start"));
+      expect(screen.queryByRole("button", { name: "Card start" })).toBeNull();
+      expect(screen.getByRole("button", { name: "+ Add step" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Run" })).toHaveAttribute("title", "Add a step before running");
+      await waitFor(() => expect(undo()).toBeEnabled());
+      await bringBack();
+      expect(screen.getByRole("button", { name: "Card start" })).toBeInTheDocument();
+    }
+  });
+});
+
 describe("PreviewPanel side panel", () => {
   it.each([
     ["the composer canvas", true],

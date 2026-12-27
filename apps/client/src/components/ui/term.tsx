@@ -8,6 +8,12 @@ export const GLOSSARY = {
   merge: "Applies a branch's changes onto the target branch as one new version.",
 } as const;
 
+const SIDES = {
+  top: "left-1/2 -translate-x-1/2 bottom-full mb-1.5",
+  bottom: "left-1/2 -translate-x-1/2 top-full mt-1.5",
+  right: "left-full ml-1.5 top-1/2 -translate-y-1/2",
+} as const;
+
 /** Styled hover/focus tooltip around any element: <Tooltip content={GLOSSARY.tag}>…</Tooltip> */
 export function Tooltip({
   content,
@@ -20,8 +26,8 @@ export function Tooltip({
   children: ReactNode;
   /** Render as a block wrapper (for inputs/selects) instead of inline. */
   block?: boolean;
-  /** Which side of the element the bubble shows on; below suits one at the top of the page. */
-  side?: "top" | "bottom";
+  /** Which side of the element the bubble shows on: below suits one at the top of the page, right one in a list. */
+  side?: keyof typeof SIDES;
   /** Extra classes on the bubble, e.g. to show it only at some widths. */
   bubbleClassName?: string;
 }) {
@@ -30,7 +36,7 @@ export function Tooltip({
       {children}
       <span
         role="tooltip"
-        className={`${bubbleClassName} pointer-events-none absolute left-1/2 -translate-x-1/2 ${side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"} w-max max-w-[260px] rounded-lg px-3 py-2 text-[11px] leading-snug normal-case font-normal tracking-normal text-left opacity-0 group-hover:opacity-100 group-has-focus-visible:opacity-100 transition-opacity duration-150 delay-100 z-[250]`}
+        className={`${bubbleClassName} pointer-events-none absolute ${SIDES[side]} w-max max-w-[260px] rounded-lg px-3 py-2 text-[11px] leading-snug normal-case font-normal tracking-normal text-left opacity-0 group-hover:opacity-100 group-has-focus-visible:opacity-100 transition-opacity duration-150 delay-100 z-[250]`}
         style={{
           background: "var(--orchestr-surface-raised)",
           border: "1px solid var(--orchestr-line-strong)",

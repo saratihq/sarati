@@ -5,13 +5,17 @@ import Link from "next/link";
 import { CircleDashed, Play, X } from "lucide-react";
 import * as api from "@/api/client";
 import { useWorkspace } from "@/store/useOrgs";
-import { useWorkflow } from "@/store/useWorkflow";
-import { runPinsFor, useStepSamples } from "@/store/useStepSamples";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
+import { givenEvent, runPinsFor, useStepSamples } from "@/store/useStepSamples";
 import { Button } from "@/components/ui/button";
 import RunWaitingNote, { waitingLabel } from "@/components/RunWaitingNote";
 import { newId } from "@/lib/newId";
 import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
+import { getIrNodes } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
+import { roundsThatFailed } from "@/lib/runRounds";
+import { runStartOf, type RunStart } from "@/lib/runStart";
+import { findTriggerNode } from "@/lib/triggerKind";
 import { useMissingRequired } from "@/lib/workflow-validation";
 import { firstRunOf, hasRunForReal, templateOf } from "@/lib/firstRun";
 import type { TemplateDetail } from "@/api/templates";
@@ -32,7 +36,16 @@ interface RunView {
   outputs?: Record<string, unknown>;
   /** The ordered step log — a dry run's accounts for steps that have no output, such as a wait. */
   trace?: api.RunTraceEntry[];
+  /** The rounds of its loops that failed though the run completed, in words. */
+  roundsFailed?: string | null;
   error?: string | null;
+}
+
+interface StartedRun {
+  id: string;
+  dry: boolean;
+  /** Which workflow's, as its samples are kept. */
+  of: string;
 }
 
 const VIEW_META: Record<RunView["status"], { label: string; color: string }> = {
@@ -73,19 +86,28 @@ export default function EditorRunButton({
   // Same per-node gate as Save: a draft missing a required field would run for real and fail obscurely.
   const missing = useMissingRequired(workflowJson);
 
+  const sampleScope = useWorkflow(sampleScopeOf);
+  const given = useStepSamples((s) => givenEvent(s, sampleScope));
+  // What the run on show started with.
+  const [startedWith, setStartedWith] = useState<RunStart["is"] | null>(null);
+
   const [view, setView] = useState<RunView | null>(null);
   const [open, setOpen] = useState(false);
   // The run in flight. The ref is the same fact for the sync call's continuation, which outlives renders.
-  const [active, setActive] = useState<{ id: string; dry: boolean } | null>(null);
+  const [active, setActive] = useState<StartedRun | null>(null);
   const activeRun = useRef<string | null>(null);
 
   // Whichever learns the outcome first settles the run: the sync call, or the watcher below.
-  const settle = useCallback((runId: string, outcome: RunView) => {
-    if (activeRun.current !== runId) return;
-    activeRun.current = null;
-    setActive(null);
-    setView(outcome);
-  }, []);
+  const settle = useCallback(
+    (run: StartedRun, outcome: RunView) => {
+      if (activeRun.current !== run.id) return;
+      activeRun.current = null;
+      if (!run.dry && outcome.status === "completed") noteRealRun(run.of);
+      setActive(null);
+      setView(outcome);
+    },
+    [noteRealRun],
+  );
 
   // Watches a real run while its sync call is still open; that call settles the common case itself.
   useEffect(() => {
@@ -98,11 +120,17 @@ export default function EditorRunButton({
         if (d.status === "waiting" || d.status === "running") {
           if (activeRun.current === runId) setView({ status: d.status, dry: false, waiting: d.waiting });
         } else if (d.status === "completed") {
-          settle(runId, { status: "completed", dry: false, recorded: runId, outputs: d.outputs ?? undefined });
+          settle(active, {
+            status: "completed",
+            dry: false,
+            recorded: runId,
+            outputs: d.outputs ?? undefined,
+            roundsFailed: roundsThatFailed(d.steps, d.loop_names),
+          });
         } else if (d.status === "cancelled") {
-          settle(runId, { status: "cancelled", dry: false, recorded: runId });
+          settle(active, { status: "cancelled", dry: false, recorded: runId });
         } else if (d.status === "error") {
-          settle(runId, {
+          settle(active, {
             status: "failed",
             dry: false,
             recorded: runId,
@@ -121,14 +149,28 @@ export default function EditorRunButton({
 
   const templateSlug = useWorkflow((s) => s.templateSlug);
   // The first real Run of a template's workflow says what it does before it does it.
-  const [asking, setAsking] = useState<{ of: string | null; template: TemplateDetail } | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
   const [looking, setLooking] = useState<"dry" | "real" | null>(null);
-  const blocked = active !== null || looking !== null || !workflowJson || missing.length > 0;
+  const isEmpty = getIrNodes(workflowJson ?? {}).length === 0;
+  const blocked = active !== null || looking !== null || isEmpty || missing.length > 0;
   const runButton = useRef<HTMLButtonElement>(null);
-  const template = asking && asking.of === workflowId ? asking.template : null;
-  const firstRun = useMemo(() => firstRunOf(template, workflowJson), [template, workflowJson]);
+  const [found, setFound] = useState<{ slug: string; template: TemplateDetail | null }>();
+  const template = found && found.slug === templateSlug ? found.template : null;
+  const plan = useMemo(() => firstRunOf(template, workflowJson), [template, workflowJson]);
+  const start = runStartOf(workflowJson, given, plan?.start);
+  const firstRun = asking === sampleScope ? plan : null;
   useEffect(() => {
-    if (templateSlug) void templateOf(templateSlug).catch(() => undefined);
+    if (!templateSlug) return;
+    let left = false;
+    templateOf(templateSlug)
+      .then((template) => {
+        if (!left) setFound({ slug: templateSlug, template });
+      })
+      // Pressing Run looks again, and says when it can't.
+      .catch(() => undefined);
+    return () => {
+      left = true;
+    };
   }, [templateSlug]);
 
   const onPage = useRef(false);
@@ -151,10 +193,11 @@ export default function EditorRunButton({
       const plan = firstRunOf(template, useWorkflow.getState().workflowJson);
       const tells = !dry && plan !== null && (plan.does.length > 0 || plan.addedSteps);
       const asks = tells && !useWorkflow.getState().ranForReal && !(workflowId && (await hasRunForReal(workflowId)));
-      if (!onPage.current || useWorkflow.getState().workflowId !== workflowId) return;
-      if (!asks || !template) return void run(dry, plan?.start);
+      if (!onPage.current || sampleScopeOf(useWorkflow.getState()) !== sampleScope) return;
+      if (!asks) return void run(dry, plan?.start);
+      setFound({ slug: templateSlug, template });
       setOpen(false);
-      setAsking({ of: workflowId, template });
+      setAsking(sampleScope);
     } catch {
       setOpen(true);
       setView({ status: "refused", dry, error: "Couldn't look up what this workflow starts with. Check your connection, then try again." });
@@ -167,42 +210,46 @@ export default function EditorRunButton({
     runButton.current?.focus();
   };
 
-  const run = async (dry: boolean, start?: Record<string, unknown>) => {
+  const run = async (dry: boolean, example?: Record<string, unknown>) => {
     const { workflowJson } = useWorkflow.getState();
     if (!workflowJson || activeRun.current || missing.length > 0) return;
-    if (!dry) noteRealRun();
     const runId = newId();
+    const started: StartedRun = { id: runId, dry, of: sampleScope };
     activeRun.current = runId;
-    setActive({ id: runId, dry });
+    setActive(started);
     setOpen(true);
     setView({ status: "running", dry });
     // True pinning: pinned steps replay their captured output, scope-guarded to this doc.
     const samples = useStepSamples.getState();
-    const scopeKey =
-      workflowId ?? (typeof workflowJson.name === "string" && workflowJson.name ? workflowJson.name : "draft");
-    const pinMap = samples.scopeKey === scopeKey ? runPinsFor(samples) : {};
+    const start = runStartOf(workflowJson, givenEvent(samples, sampleScope), example);
+    setStartedWith(start?.is ?? null);
+    const pinMap = samples.scopeKey === sampleScope ? runPinsFor(samples) : {};
     const pins = Object.keys(pinMap).length > 0 ? pinMap : undefined;
     try {
-      const res = await api.runWorkflowIr(workflowJson, start, {
+      const res = await api.runWorkflowIr(workflowJson, start?.event, {
         workflowId: workflowId ?? undefined,
         runId,
         pins,
         dryRun: dry || undefined,
       });
-      settle(runId, { status: "completed", dry, recorded: runId, outputs: res.outputs, trace: res.trace });
+      const roundsFailed = await roundsFailedIn(runId, workflowJson);
+      settle(started, { status: "completed", dry, recorded: runId, outputs: res.outputs, trace: res.trace, roundsFailed });
     } catch (e) {
-      settle(runId, failedView(e, dry));
+      settle(started, failedView(e, dry));
     }
   };
 
   const missingTitle =
     missing.length > 0
       ? `Fill ${missing.length} required field${missing.length !== 1 ? "s" : ""} before running`
-      : undefined;
+      : isEmpty
+        ? "Add a step before running"
+        : undefined;
   const meta = view ? metaOf(view) : null;
   const nameOf = stepNames(workflowJson);
   const withheld = view?.dry ? withheldSteps(view.trace, nameOf) : [];
   const failedStep = view?.failedStep && nameOf.has(view.failedStep) ? view.failedStep : null;
+  const triggerId = findTriggerNode(getIrNodes(workflowJson ?? {}))?.id;
 
   return (
     // Below 1024 px the result hangs from the toolbar's row: the button is too far left to hold it.
@@ -235,7 +282,7 @@ export default function EditorRunButton({
         disabled={blocked}
         focusableWhenDisabled={active !== null || looking !== null}
         pending={active?.dry === false || looking === "real"}
-        title={missingTitle}
+        title={missingTitle ?? (start ? STARTS_WITH[start.is] : undefined)}
       >
         <Play size={12} />
         {active && !active.dry ? "Running…" : "Run"}
@@ -245,6 +292,7 @@ export default function EditorRunButton({
         <Popover besidePanel={besidePanel}>
           <FirstRunWindow
             firstRun={firstRun}
+            startsWith={start?.is}
             blocked={blocked}
             onCancel={cancel}
             onRun={() => {
@@ -286,6 +334,12 @@ export default function EditorRunButton({
               </>
             )}
           </p>
+
+          {startedWith && view.status !== "refused" && (
+            <p className="text-[11px] m-0 mt-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
+              <StartedWith what={startedWith} trigger={triggerId} onOpenStep={onOpenStep} />
+            </p>
+          )}
 
           {view.error && (
             <div
@@ -381,7 +435,42 @@ function failedView(e: unknown, dry: boolean): RunView {
 
 function metaOf(view: RunView): { label: string; color: string } {
   const meta = (view.dry ? DRY_VIEW_META : VIEW_META)[view.status];
-  return view.status === "waiting" ? { ...meta, label: waitingLabel(view.waiting) } : meta;
+  if (view.status === "waiting") return { ...meta, label: waitingLabel(view.waiting) };
+  return view.roundsFailed ? { label: `${meta.label}, but ${view.roundsFailed}`, color: "var(--orchestr-warning)" } : meta;
+}
+
+/** The rounds that failed in a run that completed; null too where that can't be asked, as its history tells it. */
+async function roundsFailedIn(runId: string, doc: Record<string, unknown>): Promise<string | null> {
+  if (!getIrNodes(doc).some((node) => node.node_type === "orchestr:loop")) return null;
+  return api.getRun(runId).then(
+    ({ steps, loop_names }) => roundsThatFailed(steps, loop_names),
+    () => null,
+  );
+}
+
+const STARTS_WITH: Record<RunStart["is"], string> = {
+  sample: "Starts with your sample",
+  example: "Starts with the template's example",
+  empty: "Starts with an empty event",
+};
+
+function StartedWith({ what, trigger, onOpenStep }: { what: RunStart["is"]; trigger: unknown; onOpenStep?: (nodeId: string) => void }) {
+  if (what === "sample") return "Started with your sample.";
+  if (what === "example") return "Started with the template's example.";
+  return (
+    <>
+      {"Started with an empty event. Paste a sample in "}
+      <button
+        type="button"
+        onClick={() => onOpenStep?.(String(trigger))}
+        className="bg-transparent border-none p-0 cursor-pointer underline underline-offset-2"
+        style={{ color: "inherit" }}
+      >
+        the trigger
+      </button>
+      {" to run with one."}
+    </>
+  );
 }
 
 /** The name of each step on the canvas, by its id. */

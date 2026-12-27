@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } fr
 import { motion } from "framer-motion";
 import { rememberOpener, RING } from "@/lib/focusReturn";
 import { useDialogKeys } from "@/lib/useDialogKeys";
+import { usePlaceHeld } from "@/lib/usePlaceHeld";
 import { DialogActions, type DialogAlt } from "./dialog-actions";
 
 const LEAD_TONE = {
@@ -109,6 +110,7 @@ function ConfirmDialogBody({
     if (dismissible && !busy) onCancel();
   };
   useDialogKeys(dialogRef, dismiss);
+  usePlaceHeld(dialogRef);
 
   // Read as it first renders, before a field inside autofocuses itself.
   const [focusOpener] = useState(rememberOpener);
@@ -169,7 +171,7 @@ function ConfirmDialogBody({
             {lead.icon}
           </span>
         )}
-        <h2 className="text-[15px] font-semibold m-0 mb-2" style={{ color: "var(--orchestr-ink)" }}>
+        <h2 className="text-[15px] font-semibold m-0 mb-2 break-words" style={{ color: "var(--orchestr-ink)" }}>
           {title}
         </h2>
         <p id={messageId} className="text-[13px] m-0 leading-relaxed break-words" style={{ color: "var(--orchestr-ink-muted)" }}>

@@ -124,7 +124,7 @@ beforeEach(() => {
 });
 
 describe("the compose page's line under the name", () => {
-  const line = () => screen.getByText(/^New workflow · /).textContent!.replace("New workflow · ", "");
+  const line = () => screen.getByText(/^New workflow( in Acme)? · /).textContent!.replace("New workflow · ", "");
 
   it("says the first save goes live in a workspace of your own", () => {
     render(<ComposeNewWorkflowPage />);
@@ -132,9 +132,9 @@ describe("the compose page's line under the name", () => {
   });
 
   it.each<[api.OrgRole, string]>([
-    ["admin", "the first Save puts it live, later ones wait until you publish"],
-    ["member", "what you save isn't live until an owner or admin publishes it"],
-  ])("in an organization says what it does for a %s, and neither before the role is known", async (role, words) => {
+    ["admin", "New workflow in Acme · the first Save puts it live, later ones wait until you publish"],
+    ["member", "New workflow in Acme · what you save isn't live until an owner or admin publishes it"],
+  ])("in an organization names it, says what it does for a %s, and neither before that is known", async (role, words) => {
     useOrgs.setState({ activeOrgId: "org-a" });
     const answer = Promise.withResolvers<{ orgs: api.OrgSummary[] }>();
     vi.mocked(api.listOrgs).mockReturnValue(answer.promise);
@@ -243,6 +243,23 @@ describe("the compose page left by its arrow", () => {
 
   it("says nothing where there is nothing to keep", async () => {
     expect(await leaveWith(() => {})).toEqual([]);
+  });
+
+  it.each<[string, () => void, unknown[], boolean]>([
+    ["only looked at", () => {}, [], true],
+    ["changed", () => useWorkflow.getState().updateIrNode("build_digest", { name: "Build it" }), [["Draft saved"]], false],
+  ])("says so of a draft you went on with only once it changed: %s", async (_, change, said, keepsItsTime) => {
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    search = "draft=scratch";
+    const toasts = vi.spyOn(toast, "success");
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "build_digest"]));
+    act(change);
+    await pastAutosave();
+    await userEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+
+    expect(toasts.mock.calls).toEqual(said);
+    expect(storedDraft()!.savedAt === unsaved.savedAt).toBe(keepsItsTime);
   });
 });
 
@@ -463,6 +480,29 @@ describe("a new workflow and the drafts kept", () => {
     expect(storedDrafts().find((d) => d.id === MINE)?.ir).toMatchObject({ nodes: [{}, { id: "send" }] });
   });
 
+  it("is numbered where another draft has its name, which is no edit, and still named by the composer's plan", async () => {
+    keepAs(MINE, { name: "", ir: { ...unsaved.ir, name: "Untitled workflow" } });
+    const view = render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(useWorkflow.getState().workflowJson?.name).toBe("Untitled workflow 2"));
+    await pastAutosave();
+    expect(storedDrafts()).toHaveLength(1);
+
+    edit();
+    act(() => useComposer.setState({ suggestedName: "Digest" }));
+    expect(useWorkflow.getState().workflowJson?.name).toBe("Digest");
+    view.unmount();
+    expect(storedDrafts()).toHaveLength(2);
+  });
+
+  it("keeps the name you gave it, whatever plan its chat brings back", async () => {
+    keepAs(MINE, { name: "Monday mail" });
+    search = `draft=${MINE}`;
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "build_digest"]));
+    act(() => useComposer.setState({ suggestedName: "Daily digest" }));
+    expect(useWorkflow.getState().workflowJson?.name).toBe("Monday mail");
+  });
+
   it("goes on with a draft from an earlier release, which has no name of its own", async () => {
     localStorage.setItem(draftKey, JSON.stringify(unsaved));
     search = "draft=scratch";
@@ -604,6 +644,26 @@ describe("the compose page opened from a template", () => {
     act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("send", "Send it")])));
     await pastAutosave();
     await waitFor(() => expect(storedDraft()).toMatchObject({ ir: docOf([trigger, step("send", "Send it")]) }));
+  });
+
+  it("gets a number when a draft of it is there already, which saving keeps", async () => {
+    localStorage.setItem(draftKey, JSON.stringify({ ...unsaved, name: "", ir: { ...unsaved.ir, name: "Daily digest" }, template: "daily-digest" }));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+    expect(templateName()).toBe("Daily digest 2");
+    await pastAutosave();
+    expect(storedDrafts()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(vi.mocked(api.deployWorkflow).mock.lastCall![0].name).toBe("Daily digest 2");
+  });
+
+  it("says in a team that saving puts it there", async () => {
+    useOrgs.setState({ activeOrgId: "org-a" });
+    vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [{ id: "org-a", name: "Acme", is_personal: false, role: "member" } as api.OrgSummary] });
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+    expect(await screen.findByText("From a template · not saved. Saving puts it in Acme, not live.")).toBeInTheDocument();
   });
 
   it("keeps its own name, whatever plan an earlier chat gives", async () => {

@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { ChipGroup, type Chip } from "@/components/ui/chip-group";
 import { InlineError } from "@/components/ui/inline-error";
 import { RetryRegion } from "@/components/ui/retry-region";
+import { nameOfDraft } from "@/lib/drafts";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useNewWorkflowDrafts } from "@/lib/useNewWorkflowDrafts";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
@@ -106,16 +107,19 @@ export default function Dashboard() {
     if (types.length > 0) fetchIcons(types);
   }, [workflows, fetchIcons]);
 
+  const sought = query.trim().toLowerCase();
   const filtered = useMemo(() => {
     let list = workflows;
     if (filter !== "all") list = list.filter((w) => standingOf(w) === filter);
-    const q = query.trim().toLowerCase();
-    if (q) list = list.filter((w) => w.name.toLowerCase().includes(q));
+    if (sought) list = list.filter((w) => w.name.toLowerCase().includes(sought));
     return list;
-  }, [workflows, filter, query]);
+  }, [workflows, filter, sought]);
+  // A draft is neither live nor switched off.
+  const foundDrafts =
+    filter === "active" || filter === "off" ? [] : drafts.drafts.filter((draft) => nameOfDraft(draft).toLowerCase().includes(sought));
 
   // Only the loaded pages can be searched here, so a search brings the rest before it says what there is.
-  const searching = filter !== "all" || query.trim() !== "";
+  const searching = filter !== "all" || sought !== "";
   useEffect(() => {
     if (searching && dashboardHasMore && !dashboardLoadingMore && !moreFailed) void loadMoreWorkflows();
   }, [searching, dashboardHasMore, dashboardLoadingMore, moreFailed, loadMoreWorkflows]);
@@ -139,9 +143,9 @@ export default function Dashboard() {
     );
   }
 
-  const draftLines = drafts.drafts.length > 0 && (
+  const draftLines = foundDrafts.length > 0 && (
     <div className="mb-4">
-      <DraftLines drafts={drafts.drafts} onRemove={drafts.remove} returnFocusTo={() => newButton.current} />
+      <DraftLines drafts={foundDrafts} onRemove={drafts.remove} returnFocusTo={() => newButton.current} />
     </div>
   );
 
@@ -243,7 +247,7 @@ export default function Dashboard() {
             {draftLines}
 
             {/* Grid */}
-            {filtered.length === 0 && !dashboardHasMore ? (
+            {filtered.length === 0 && foundDrafts.length === 0 && !dashboardHasMore ? (
               <div className="flex flex-col items-center py-16 gap-3">
                 <p
                   className="text-sm m-0"

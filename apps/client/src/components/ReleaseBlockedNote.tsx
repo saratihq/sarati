@@ -34,7 +34,7 @@ function variableReason(environment: string, { name, node_name, exists }: Missin
     why: (
       <>
         {exists ? `${environment} has no value for ` : "This workspace has no variable "}
-        <code className="font-mono font-semibold">{name}</code>, which “{node_name}” uses.
+        <code className="font-mono font-semibold">{name}</code>, which &quot;{node_name}&quot; uses.
       </>
     ),
     href: VARIABLES_PAGE,

@@ -7,7 +7,7 @@ import Link from "next/link";
 import { AlertTriangle, Braces, Check, Clock, Copy, MessageCircle, Pin, Play, Plus, Search, Send, ShieldCheck, Sparkles, Trash2, Webhook, Workflow, Wrench, X, Zap } from "lucide-react";
 import * as api from "@/api/client";
 import type { AccountIdentity, AgentStep, Connection, DropdownOption, NodeParamSchema, NodeTypeEntry, StepCallableWorkflow, TriggerCatalogEntry } from "@/api/client";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 import { useStepSamples } from "@/store/useStepSamples";
 import { useStepVariables } from "@/store/useStepVariables";
 import type { Variable } from "@/api/variables";
@@ -31,6 +31,7 @@ import { clocksChange, cronOf, dayName, dayTimeOf, WEEK } from "@/lib/schedule";
 import { stepCallability } from "@/lib/stepCallability";
 import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
 import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
+import { canStartARun, holdsData, personIn } from "@/lib/runStart";
 import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
@@ -1102,7 +1103,8 @@ function ReferencePicker({
               className="px-3 pt-1 pb-1.5 text-[10px] leading-snug"
               style={{ color: "var(--orchestr-ink-subtle)" }}
             >
-              Insert data from an earlier step. Test a step to pick its individual{" "}
+              {variables.length > 0 ? "Insert data from an earlier step, or a variable further down." : "Insert data from an earlier step."} Test a step
+              to pick its individual{" "}
               <span className="font-mono">.field</span>s.
             </div>
           )}
@@ -1223,7 +1225,7 @@ function EmptyValuesQuestion({
   const { labels, first } = whereToGet(doc, missing, samples);
   const name = first && (first.name?.trim() || first.id);
   const trigger = first && nodeIsTrigger(first) ? kindOf(first.node_type) : null;
-  const isPastedHere = trigger !== null && !TAKES_SAMPLES.has(trigger);
+  const isPastedHere = trigger !== null && PASTED_IN_PLACE.has(trigger);
   return (
     <div
       ref={comeIntoView}
@@ -1446,6 +1448,9 @@ function ReferenceTextInput({
   );
 }
 
+/** What a chat trigger's run is started with. */
+const EXAMPLE_CHAT = { chatInput: "Hi! What can you help me with?", sessionId: "example", action: null };
+
 // Native canvas trigger kinds: the node_types the service's isTriggerNode recognises.
 const MANUAL_TRIGGER = "orchestr:trigger";
 const WEBHOOK_TRIGGER = "orchestr:webhook";
@@ -1458,8 +1463,8 @@ const API_URL_CONFIGURED = Boolean(process.env.NEXT_PUBLIC_API_URL);
 const CHAT_ENV = "production";
 
 type TriggerKind = "manual" | "webhook" | "schedule" | "chat" | "tool" | "app";
-/** The kinds whose own settings have a Sample event. */
-const TAKES_SAMPLES: ReadonlySet<TriggerKind> = new Set(["webhook", "schedule", "app"]);
+/** The kinds a sample event is pasted for in the question itself; the others are opened for it. */
+const PASTED_IN_PLACE: ReadonlySet<TriggerKind> = new Set(["manual", "chat", "tool"]);
 function kindOf(nodeType?: string): TriggerKind {
   if (nodeType === WEBHOOK_TRIGGER) return "webhook";
   if (nodeType === SCHEDULE_TRIGGER) return "schedule";
@@ -1857,6 +1862,7 @@ function TriggerTypeConfig({
   workflowId,
   updateIrNode,
   samples,
+  triggerGiven,
   onTriggerSample,
   onClearTriggerSample,
 }: {
@@ -1867,6 +1873,7 @@ function TriggerTypeConfig({
     patch: { node_type?: string; parameters?: Record<string, unknown>; metadata?: Record<string, unknown> },
   ) => void;
   samples: Record<string, unknown>;
+  triggerGiven: boolean;
   onTriggerSample: (payload: unknown) => void;
   onClearTriggerSample: () => void;
 }) {
@@ -1897,6 +1904,8 @@ function TriggerTypeConfig({
   const chatUrl = workflowId ? api.absoluteApiUrl(`/api/chat/${workflowId}/${CHAT_ENV}`) : null;
 
   const pick = (entry: TriggerCatalogEntry) => {
+    // A Run would start the new kind with the old one's event.
+    if (entry.type !== type) onClearTriggerSample();
     // Native control triggers carry no connection and no marker; the service knows them by node_type.
     const native =
       entry.type === WEBHOOK_TRIGGER ||
@@ -2215,7 +2224,7 @@ function TriggerTypeConfig({
       {kind === "app" && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
 
       {/* "What does this trigger send?" — sample capture on the trigger node itself. */}
-      {TAKES_SAMPLES.has(kind) && (
+      {kind !== "manual" && (
         <TriggerSampleSection
           kind={kind}
           exampleEvent={
@@ -2226,9 +2235,12 @@ function TriggerTypeConfig({
                     scheduled_at: new Date().toISOString(),
                     timezone: typeof params.timezone === "string" && params.timezone ? params.timezone : "UTC",
                   }
-                : undefined
+                : kind === "chat"
+                  ? EXAMPLE_CHAT
+                  : undefined
           }
-          samples={samples}
+          event={samples.trigger}
+          given={triggerGiven}
           onSample={onTriggerSample}
           onClear={onClearTriggerSample}
         />
@@ -2495,9 +2507,6 @@ function GenericVerifyFields({
   );
 }
 
-const hasFields = (sample: unknown): boolean =>
-  sample != null && (typeof sample !== "object" || Object.keys(sample).length > 0);
-
 /**
  * "Sample event" on the trigger node itself; the payload lands in the same trigger sample every
  * `.field` picker reads. Kind decides the capture affordances.
@@ -2505,32 +2514,52 @@ const hasFields = (sample: unknown): boolean =>
 function TriggerSampleSection({
   kind,
   exampleEvent,
-  samples,
+  event,
+  given,
   onSample,
   onClear,
 }: {
   kind: TriggerKind;
   /** A provider-shaped example payload (SDK-authored `sample`, or the schedule's own shape). */
   exampleEvent?: unknown;
-  samples: Record<string, unknown>;
+  event: unknown;
+  /** Whether the person gave `event`; else it came with their last run. */
+  given: boolean;
   onSample: (payload: unknown) => void;
   onClear: () => void;
 }) {
   // A run by hand carries an empty one, which has no field to pick.
-  const captured = hasFields(samples.trigger);
+  const captured = holdsData(event);
+  const waitsForUse = canStartARun(event) && !given && kind !== "schedule";
   return (
     <div className="rounded-md p-2.5 space-y-1.5" style={{ border: "1px solid var(--orchestr-line)" }} data-testid="trigger-sample-section">
       <span className="block text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
         Sample event
       </span>
       {captured ? (
-        <div className="flex items-center gap-1.5 text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }} data-testid="trigger-sample-chip">
+        <div
+          ref={leaveFocusAround}
+          className="flex items-center gap-1.5 text-[10px]"
+          style={{ color: "var(--orchestr-ink-muted)" }}
+          data-testid="trigger-sample-chip"
+        >
           <Check size={11} style={{ color: "var(--orchestr-success)" }} className="shrink-0" />
-          <span>Sample loaded — later steps can pick its fields.</span>
+          <span className="min-w-0 wrap-anywhere">{sampleSaid(kind, given, event)}</span>
+          {waitsForUse && (
+            <button
+              ref={leaveFocusAround}
+              type="button"
+              onClick={() => onSample(event)}
+              className="ml-auto shrink-0 bg-transparent border-none cursor-pointer underline underline-offset-2 p-0"
+              style={{ color: "var(--orchestr-ink)" }}
+            >
+              Use for Run
+            </button>
+          )}
           <button
             type="button"
             onClick={onClear}
-            className="ml-auto shrink-0 bg-transparent border-none cursor-pointer underline underline-offset-2 p-0"
+            className={`${waitsForUse ? "" : "ml-auto"} shrink-0 bg-transparent border-none cursor-pointer underline underline-offset-2 p-0`}
             style={{ color: "var(--orchestr-ink-subtle)" }}
             data-testid="trigger-sample-clear"
           >
@@ -2558,14 +2587,22 @@ function TriggerSampleSection({
           </p>
         </div>
       )}
-      {(kind === "webhook" || kind === "app") && (
+      {kind !== "schedule" && (
         // -mx-3 rejoins TriggerCatch's own px-3 gutter to this card's padding.
         <div className="-mx-3">
-          <TriggerCatch onSample={onSample} pasteOnly={kind === "app"} />
+          <TriggerCatch onSample={onSample} pasteOnly={kind !== "webhook"} />
         </div>
       )}
     </div>
   );
+}
+
+/** Whose event the trigger holds, and what starts with it. */
+function sampleSaid(kind: TriggerKind, given: boolean, event: unknown): string {
+  if (kind === "schedule" || !canStartARun(event)) return "Sample loaded — later steps can pick its fields.";
+  if (given) return "Your sample. Run, Dry run and step tests use it.";
+  const person = personIn(event);
+  return `From your last run${person ? ` (${person})` : ""}. Only step tests use it.`;
 }
 
 /** Soft 5-field shape check for a cron expression — the service parses for real at promote. */
@@ -3436,8 +3473,7 @@ function IfEditor({
 /** What fills the list of a step's fields where a Code step has none to offer. */
 function howToListFields(s: UpstreamStep): string {
   if (s.triggerKind === "manual") return "Started by hand, it brings no data.";
-  if (s.triggerKind && TAKES_SAMPLES.has(s.triggerKind)) return "Open that step and load a sample event to list its fields.";
-  if (s.isTrigger) return "Its fields show here after a run that brings some.";
+  if (s.isTrigger) return "Open that step and load a sample event to list its fields.";
   if (s.sample !== undefined) return "What it gave has no fields.";
   return s.testable ? "Test that step to list its fields." : "Run the workflow once to list its fields.";
 }
@@ -4565,11 +4601,11 @@ export default function IrNodeInspector({
   const node = ((workflowJson?.nodes as IrNodeShape[]) ?? []).find((n) => n.id === nodeId) ?? null;
 
   // Scopes live samples to THIS document, so a prior workflow's samples can't leak in.
-  const scopeKey =
-    workflowId ?? (typeof workflowJson?.name === "string" && workflowJson.name ? workflowJson.name : "draft");
+  const scopeKey = useWorkflow(sampleScopeOf);
   const samples = useStepSamples((s) => (s.scopeKey === scopeKey ? s.samples : EMPTY_SAMPLES));
   const setSample = useStepSamples((s) => s.setSample);
   const onTriggerSample = (payload: unknown) => setSample(scopeKey, "trigger", payload);
+  const triggerGiven = useStepSamples((s) => s.scopeKey === scopeKey && s.triggerGiven);
   const clearSample = useStepSamples((s) => s.clearSample);
   const seedBackground = useStepSamples((s) => s.seedBackground);
   const pinStep = useStepSamples((s) => s.pinStep);
@@ -5185,7 +5221,7 @@ export default function IrNodeInspector({
             </div>
           </div>
         )}
-        <WarningsOfStep nodeId={node.id} />
+        <WarningsOfStep key={node.id} nodeId={node.id} />
         {schema?.description && !nodeIsTrigger(node) && (
           <p
             className="text-[11px] p-2 rounded-lg leading-relaxed"
@@ -5200,6 +5236,7 @@ export default function IrNodeInspector({
             workflowId={workflowId}
             updateIrNode={updateIrNode}
             samples={samples}
+            triggerGiven={triggerGiven}
             onTriggerSample={onTriggerSample}
             onClearTriggerSample={() => clearSample("trigger")}
           />
@@ -5417,7 +5454,7 @@ export default function IrNodeInspector({
             Use the <Braces size={11} className="inline align-[-1px]" />{" "}button on a field to insert{" "}
             {upstream.length > 0 ? (
               <>
-                an earlier step&apos;s output — or type {"{{step_id.path}}"} yourself ({"{{trigger.path}}"} for
+                an earlier step&apos;s output{hasVariables && " or a variable"} — or type {"{{step_id.path}}"} yourself ({"{{trigger.path}}"} for
                 the trigger).
               </>
             ) : (

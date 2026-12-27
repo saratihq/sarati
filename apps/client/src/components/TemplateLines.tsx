@@ -51,7 +51,8 @@ export default function TemplateLines({ templates }: { templates: LinedTemplate[
         or start from a template
       </p>
       {templates.map((template) => (
-        <Tooltip key={template.slug} content={template.outcome} side="bottom">
+        // On a narrow screen there is no room beside the names, and it would make the page wider.
+        <Tooltip key={template.slug} content={template.outcome} side="right" bubbleClassName="max-md:hidden">
           <Link
             href={`/workflows/compose?template=${encodeURIComponent(template.slug)}`}
             className="-mx-2 px-2 h-11 sm:h-8 flex items-center gap-2.5 rounded-lg text-[14px] whitespace-nowrap no-underline text-[var(--orchestr-ink-muted)] hover:text-[var(--orchestr-ink)] hover:bg-[var(--orchestr-accent-tint)] transition-colors"

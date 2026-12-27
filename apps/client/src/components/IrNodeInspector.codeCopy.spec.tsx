@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/components/CodeMirrorEditor", () => ({ default: () => null }));
@@ -32,7 +32,7 @@ const open = async (upstream: { id: string; node_type: string }, reader: string,
     edges: [{ id: "e1", source_node_id: upstream.id, target_node_id: "read" }],
   });
   const key = upstream.node_type === "orchestr:webhook" ? "trigger" : upstream.id;
-  act(() => useStepSamples.getState().setSample("Digest", key, output));
+  act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), key, output));
   render(<IrNodeInspector nodeId="read" onClose={() => {}} />);
 };
 

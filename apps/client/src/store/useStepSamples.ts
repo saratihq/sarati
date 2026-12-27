@@ -14,6 +14,8 @@ interface StepSamplesState {
   samples: Record<string, unknown>;
   /** node ids the user EXPLICITLY pinned — a Run replays their captured output. */
   pinned: Record<string, true>;
+  /** Whether `samples.trigger` is an event the person gave, which a Run starts with; one of the last run's can be a customer's. */
+  triggerGiven: boolean;
   /** Record a step's real output, rescoping (and clearing) when the workflow changed. */
   setSample: (scopeKey: string, nodeId: string, output: unknown) => void;
   /** Drop one step's sample (and unpin it) — e.g. the user clears it in the inspector. */
@@ -24,6 +26,8 @@ interface StepSamplesState {
   unpinStep: (nodeId: string) => void;
   /** Seed samples from the last real run; this-session samples win, and nothing is pinned. */
   seedBackground: (scopeKey: string, seeded: Record<string, unknown>) => void;
+  /** The workflow known as `from` goes by `to` now, as one does once it is saved. */
+  rescope: (from: string, to: string) => void;
   /** Forget every sample and pin (e.g. on leaving the editor). */
   clear: () => void;
 }
@@ -32,6 +36,7 @@ export const useStepSamples = create<StepSamplesState>((set) => ({
   scopeKey: null,
   samples: {},
   pinned: {},
+  triggerGiven: false,
   setSample: (scopeKey, nodeId, output) =>
     set((s) => {
       const sameScope = s.scopeKey === scopeKey;
@@ -39,6 +44,7 @@ export const useStepSamples = create<StepSamplesState>((set) => ({
         scopeKey,
         samples: sameScope ? { ...s.samples, [nodeId]: output } : { [nodeId]: output },
         pinned: sameScope ? s.pinned : {},
+        triggerGiven: nodeId === "trigger" || (sameScope && s.triggerGiven),
       };
     }),
   clearSample: (nodeId) =>
@@ -50,7 +56,7 @@ export const useStepSamples = create<StepSamplesState>((set) => ({
       delete samples[nodeId];
       const pinned = { ...s.pinned };
       delete pinned[nodeId];
-      return { samples, pinned };
+      return { samples, pinned, triggerGiven: s.triggerGiven && nodeId !== "trigger" };
     }),
   pinStep: (nodeId) =>
     set((s) => {
@@ -72,10 +78,16 @@ export const useStepSamples = create<StepSamplesState>((set) => ({
         scopeKey,
         samples: sameScope ? { ...seeded, ...s.samples } : { ...seeded },
         pinned: sameScope ? s.pinned : {},
+        triggerGiven: sameScope && s.triggerGiven,
       };
     }),
-  clear: () => set({ scopeKey: null, samples: {}, pinned: {} }),
+  rescope: (from, to) => set((s) => (s.scopeKey === from ? { scopeKey: to } : s)),
+  clear: () => set({ scopeKey: null, samples: {}, pinned: {}, triggerGiven: false }),
 }));
+
+/** The event the person gave the trigger of the workflow kept under `scope`; undefined without one. */
+export const givenEvent = (s: Pick<StepSamplesState, "scopeKey" | "samples" | "triggerGiven">, scope: string): unknown =>
+  s.scopeKey === scope && s.triggerGiven ? s.samples.trigger : undefined;
 
 /** The run-request pin map: captured output per EXPLICITLY pinned step; nothing else overrides execution. */
 export function runPinsFor(

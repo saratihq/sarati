@@ -54,7 +54,7 @@ export default function VariablesSettings({
         <code className="font-mono" style={{ color: "var(--orchestr-ink-muted)" }}>
           {"{{$vars.channel}}"}
         </code>{" "}
-        in a step.
+        in a step. Default is for Run and tests, no environment falls back to it.
       </p>
       <RetryRegion error={error} onRetry={load}>
         {variables === null ? (

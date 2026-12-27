@@ -4,6 +4,7 @@
 
 import type { WorkflowVersionSummary } from "@/api/client";
 import { irContentKey } from "@/lib/irCompare";
+import { UNTITLED_WORKFLOW } from "@/lib/workflowNames";
 
 /** What unsaved edits were made on: the version a save of them is checked against, and the document they changed. */
 export interface DraftBase {
@@ -28,6 +29,10 @@ export interface WorkflowDraft {
 export interface StoredDraft extends WorkflowDraft {
   key: string;
 }
+
+/** What a draft is called wherever it is named. */
+export const nameOfDraft = ({ name, ir }: WorkflowDraft): string =>
+  name.trim() || (typeof ir.name === "string" && ir.name.trim()) || UNTITLED_WORKFLOW;
 
 /** The name a new workflow's draft goes by; one from an earlier release has only its key's. */
 export const draftIdOf = (draft: StoredDraft): string => draft.id ?? (/:~([^:]+):/.exec(draft.key)?.[1] || "scratch");
@@ -124,6 +129,12 @@ export function loadDrafts(userId: string | null | undefined, workflowId: string
     .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
 }
 
+/** This account's workflows never saved, newest first; two tabs on one keep it twice, and the newer stands for both. */
+export function newWorkflowDrafts(userId: string | null | undefined): StoredDraft[] {
+  const drafts = loadDrafts(userId, null);
+  return drafts.filter((draft, i) => drafts.findIndex((d) => draftIdOf(d) === draftIdOf(draft)) === i);
+}
+
 /** A draft made on a branch the workflow no longer has. */
 export interface OrphanDraft extends StoredDraft {
   goneBranch: string;
@@ -150,21 +161,20 @@ export function dropDraftsOf(userId: string | null | undefined, workflowId: stri
   for (const key of draftKeys(store, userId!, isOfIt)) dropDraft(userId, key);
 }
 
-/** The workflows this account has unsaved edits to in this browser, newest first, each once; "" for one without a name. */
-export function unsavedWorkflows(userId: string | null | undefined): string[] {
+/** The saved workflows this account has unsaved edits to in this browser, by name, newest first, each once. */
+export function editedWorkflows(userId: string | null | undefined): string[] {
   const store = storage(userId);
   if (!store) return [];
   const names = new Map<string, string>();
-  const drafts = draftKeys(store, userId!, () => true)
+  const drafts = draftKeys(store, userId!, (slot) => slot !== "scratch")
     .map((key) => parseDraft(key, store.getItem(key)))
     .filter((draft) => draft !== null)
     .filter((draft) => !draft.base || irContentKey(draft.ir) !== irContentKey(draft.base.ir))
     .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   for (const draft of drafts) {
-    const slot = slotIn(draft.key.slice(accountPrefix(userId!).length));
-    // Two drafts of new workflows are two workflows; two of a saved one, on its branches or versions, are one.
-    const workflow = slot === "scratch" ? draft.key : slot.replace(/[@#].*$/, "");
-    if (!names.has(workflow)) names.set(workflow, draft.name.trim());
+    // Two of one workflow, on its branches or versions, are one.
+    const workflow = slotIn(draft.key.slice(accountPrefix(userId!).length)).replace(/[@#].*$/, "");
+    if (!names.has(workflow)) names.set(workflow, nameOfDraft(draft));
   }
   return [...names.values()];
 }

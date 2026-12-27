@@ -3,7 +3,8 @@ import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { useComposer } from "@/store/useComposer";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
-import { UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
+import { useWorkflow } from "@/store/useWorkflow";
+import { UNTITLED_WORKFLOW } from "@/lib/workflowNames";
 
 vi.mock("@/api/agent", async (importOriginal) => ({
   ...(await importOriginal<typeof agent>()),

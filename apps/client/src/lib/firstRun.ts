@@ -64,10 +64,10 @@ export function firstRunOf(template: TemplateDetail | null, doc: Record<string, 
   };
 }
 
-/** Whether this saved workflow ever ran for real, by hand or by its trigger; false when that can't be learned, so it is asked about once more. */
+/** Whether a real run of this saved workflow ever completed, started by hand or by its trigger; false when that can't be learned, so it is asked about once more. */
 export async function hasRunForReal(workflowId: string): Promise<boolean> {
   try {
-    return (await listRuns({ workflowId })).runs.some((run) => !run.dry_run);
+    return (await listRuns({ workflowId })).runs.some((run) => !run.dry_run && run.status === "completed");
   } catch {
     return false;
   }

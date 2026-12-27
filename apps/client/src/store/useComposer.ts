@@ -8,7 +8,8 @@ import { irCanvasKey } from "@/lib/irCompare";
 import { collectMissingRequired, hasStepBeyondTrigger } from "@/lib/workflow-validation";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
-import { mergeOntoCanvas, UNTITLED_WORKFLOW, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
+import { mergeOntoCanvas, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
+import { isUntitled } from "@/lib/workflowNames";
 
 /**
  * Composer conversation state — ONE store, because ComposerBar and the canvas node badges render the
@@ -163,7 +164,7 @@ function stopTokenRefresh(): void {
 function nameUnsavedWorkflow(suggested: string | null): void {
   const doc = useWorkflow.getState().workflowJson;
   const current = typeof doc?.name === "string" ? doc.name : "";
-  if (!suggested || (current !== "" && current !== UNTITLED_WORKFLOW)) return;
+  if (!suggested || !isUntitled(current)) return;
   useWorkflow.getState().setWorkflowDocName(suggested);
 }
 

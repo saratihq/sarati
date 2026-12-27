@@ -215,6 +215,20 @@ export function useStepAccounts(enabled = true): StepAccounts {
   return { steps, connecting, error, pending, reload };
 }
 
+/** The apps some step of the open canvas has no account for, in its order. An AI Agent's model account isn't one: that is your own credentials, chosen on the agent itself. */
+export function useUnconnectedApps(): { apps: string[]; pending: boolean } {
+  const workflowJson = useWorkflow((s) => s.workflowJson);
+  const { steps, pending } = useStepAccounts();
+  const apps = useMemo(() => {
+    const waiting = nodesOf(workflowJson).flatMap(({ id, node_type }) => {
+      const step = typeof id === "string" && typeof node_type === "string" && node_type.includes(".") ? steps[id] : null;
+      return step?.state === "none" ? [step.app] : [];
+    });
+    return [...new Set(waiting)];
+  }, [workflowJson, steps]);
+  return { apps, pending };
+}
+
 /** One step's account as its surface shows it. */
 export interface StepAccountView {
   /** What it runs as (null: no account); undefined until first answered. */

@@ -61,6 +61,41 @@ describe("an editor's own draft", () => {
   });
 });
 
+describe("the time of a draft", () => {
+  const THEN = "2026-10-01T09:00:00.000Z";
+  const times = (workflowId: string | null) => loadDrafts("user_1", workflowId).map((d) => d.savedAt);
+  const resumed = (workflowId: string | null) => {
+    const view = openEditor(edited("As it was", workflowId));
+    view.result.current.adopt({ key: "old", ir: docOf("As it was"), name: "Orders", savedAt: THEN });
+    vi.advanceTimersByTime(800);
+    return view;
+  };
+
+  it("stays that of its last change while a new workflow is only looked at, a card moved included", () => {
+    const { rerender, unmount } = resumed(null);
+    const moved = { ...docOf("As it was"), nodes: [{ id: "fetch", name: "As it was", position: { x: 9, y: 9 } }] };
+    rerender({ ...edited("As it was", null), ir: moved });
+    unmount();
+    expect(times(null)).toEqual([THEN]);
+    expect(loadDrafts("user_1", null)[0]!.ir).toEqual(moved);
+  });
+
+  it.each([
+    ["a step", { ir: docOf("Changed") }],
+    ["the name", { name: "Late orders" }],
+  ])("is now once %s changed", (_, change) => {
+    const { rerender } = resumed(null);
+    rerender({ ...edited("As it was", null), ...change });
+    vi.advanceTimersByTime(800);
+    expect(times(null)).toEqual([new Date().toISOString()]);
+  });
+
+  it("of a saved workflow is when it was kept, which says whether a save took it", () => {
+    resumed("wf_1").unmount();
+    expect(times("wf_1")).toEqual([new Date().toISOString()]);
+  });
+});
+
 describe("an editor still open in another tab when its person signs out", () => {
   const signIn = (sub: string) => writeLocalSession(`h.${btoa(JSON.stringify({ sub })).replace(/=+$/, "")}.s`, new Date(Date.now() + 3_600_000).toISOString());
   const signOutOnPurpose = () => {

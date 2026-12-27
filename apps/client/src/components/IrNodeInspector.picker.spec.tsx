@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -35,7 +35,7 @@ beforeEach(async () => {
     ],
     edges: [{ id: "e1", source_node_id: "fetch", target_node_id: "send" }],
   });
-  act(() => useStepSamples.getState().setSample("Digest", "fetch", { first: 1, second: 2, last: 3 }));
+  act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "fetch", { first: 1, second: 2, last: 3 }));
   render(
     <main data-testid="page">
       <IrNodeInspector nodeId="send" onClose={() => {}} />
@@ -159,7 +159,7 @@ describe("the picker of an earlier step's fields", () => {
   });
 
   it("has no search box while its rows are in sight", async () => {
-    act(() => useStepSamples.getState().setSample("Digest", "fetch", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, i]))));
+    act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "fetch", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, i]))));
     await openPicker();
 
     expect(rows()).toHaveLength(10);
@@ -197,8 +197,8 @@ describe("the search box of a list longer than its height", () => {
         ],
       });
       const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, i]));
-      useStepSamples.getState().setSample("Digest", "fetch", { ...many, user: { Email: "a@example.com" } });
-      useStepSamples.getState().setSample("Digest", "shape", { "first name": "Ana", userId: 5 });
+      useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "fetch", { ...many, user: { Email: "a@example.com" } });
+      useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "shape", { "first name": "Ana", userId: 5 });
     });
   });
 
@@ -218,7 +218,7 @@ describe("the search box of a list longer than its height", () => {
     expect(names()).toEqual(["first name"]);
   });
 
-  const sampled = (step: string, output: unknown) => act(() => useStepSamples.getState().setSample("Digest", step, output));
+  const sampled = (step: string, output: unknown) => act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), step, output));
   const numbered = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, i]));
 
   it("finds a field past the rows shown, at any depth, and says how many there are", async () => {

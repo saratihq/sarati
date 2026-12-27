@@ -1,31 +1,15 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
-import { useWorkflow } from "@/store/useWorkflow";
+import { useEffect } from "react";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import { appDisplayName } from "@/lib/connections";
-import { useStepAccounts } from "@/store/useStepAccounts";
+import { useUnconnectedApps } from "@/store/useStepAccounts";
 import ConnectAppButton from "./ConnectAppButton";
 import NodeIcon from "./NodeIcon";
 
-interface IrNodeShape {
-  id: string;
-  node_type?: string;
-}
-
 /** A Connect chip per app a step has no account for; never writes to the canvas, never blocks Create/Deploy. */
 export default function ConnectCaptureBanner() {
-  const workflowJson = useWorkflow((s) => s.workflowJson);
-  const nodes = useMemo(() => (workflowJson?.nodes as IrNodeShape[] | undefined) ?? [], [workflowJson]);
-  const { steps } = useStepAccounts();
-
-  // App steps only: an AI Agent's model account is your own credentials, chosen on the agent itself.
-  const unconnected = useMemo(() => {
-    const apps = nodes
-      .filter((n) => n.node_type?.includes(".") && steps[n.id]?.state === "none")
-      .map((n) => steps[n.id]!.app);
-    return [...new Set(apps)];
-  }, [steps, nodes]);
+  const { apps: unconnected } = useUnconnectedApps();
 
   useEffect(() => {
     if (unconnected.length > 0) {

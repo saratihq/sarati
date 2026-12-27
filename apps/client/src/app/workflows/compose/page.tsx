@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useS
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Rocket } from "lucide-react";
 import { useComposer } from "@/store/useComposer";
-import { blankWorkflow, UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
+import { blankWorkflow, useWorkflow } from "@/store/useWorkflow";
 import { adoptSessionForWorkflow } from "@/store/useComposer";
 import { Button } from "@/components/ui/button";
 import ComposerCanvas from "@/components/ComposerCanvas";
@@ -18,14 +18,15 @@ import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { chatOfDraft, draftIdOf, loadDrafts } from "@/lib/drafts";
+import { chatOfDraft, draftIdOf, nameOfDraft, newWorkflowDrafts } from "@/lib/drafts";
+import { isUntitled, numbered, UNTITLED_WORKFLOW } from "@/lib/workflowNames";
 import { newId } from "@/lib/newId";
 import { toast } from "@/lib/toast";
 import { useEditedVariables } from "@/lib/useEditedVariables";
 import { useWarningCheck } from "@/lib/useWarningCheck";
 import { hasStepBeyondTrigger, useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
-import { actsAsOwner, useOrgs } from "@/store/useOrgs";
+import { actsAsOwner, useOrgs, useWorkspace, type Workspace } from "@/store/useOrgs";
 import { composerCovers } from "@/lib/composerCovers";
 import { irContentKey } from "@/lib/irCompare";
 import { ApiError } from "@/api/client";
@@ -62,8 +63,6 @@ function NewWorkflowOfAddress() {
 const addressOf = (draftId: string, template: string | null) =>
   `/workflows/compose?${new URLSearchParams({ ...(template ? { template } : {}), draft: draftId })}`;
 
-const BLANK = irContentKey(blankWorkflow());
-
 /** `mayPublish` is null until it is known. */
 function whatFirstSaveDoes(mayPublish: boolean | null): string {
   if (mayPublish === null) return "Save creates its first version";
@@ -72,12 +71,12 @@ function whatFirstSaveDoes(mayPublish: boolean | null): string {
     : "what you save isn't live until an owner or admin publishes it";
 }
 
-// The line under the name: what is on the canvas, and what Save makes of it.
-function headline(fromTemplate: string | null, untouchedExample: boolean, mayPublish: boolean | null): string {
+// The line under the name: what is on the canvas, and what Save makes of it; in a team also where that is, as a draft can have been begun elsewhere.
+function headline(fromTemplate: string | null, untouchedExample: boolean, mayPublish: boolean | null, workspace: Workspace): string {
   if (untouchedExample) return "Example · not saved";
-  return fromTemplate
-    ? "From a template · not saved. Saving doesn't put it live."
-    : `New workflow · ${whatFirstSaveDoes(mayPublish)}`;
+  const team = workspace.kind === "team" ? workspace.name : null;
+  if (!fromTemplate) return `New workflow${team ? ` in ${team}` : ""} · ${whatFirstSaveDoes(mayPublish)}`;
+  return `From a template · not saved. ${team ? `Saving puts it in ${team}, not live.` : "Saving doesn't put it live."}`;
 }
 
 type TemplateLoad =
@@ -90,8 +89,15 @@ type TemplateLoad =
 function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; templateInAddress: string | null }) {
   const router = useRouter();
   const userId = useSessionUserId();
-  // The draft this address names, as it was when it opened.
-  const [kept] = useState(() => loadDrafts(userId, null).find((d) => draftIdOf(d) === draftId) ?? null);
+  // The draft this address names, as it was when it opened, and what the others are called.
+  const [{ kept, taken }] = useState(() => {
+    const drafts = newWorkflowDrafts(userId);
+    return {
+      kept: drafts.find((d) => draftIdOf(d) === draftId) ?? null,
+      taken: drafts.filter((d) => draftIdOf(d) !== draftId).map(nameOfDraft),
+    };
+  });
+  const [blank] = useState(() => blankWorkflow(numbered(UNTITLED_WORKFLOW, taken)));
   // The template to open; its draft, once there is one, is opened in its place.
   const [templateSlug, setTemplateSlug] = useState(kept ? null : templateInAddress);
   const isExample = templateSlug === EXAMPLE_SLUG;
@@ -117,17 +123,18 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
   useDocumentTitle("New workflow");
 
   const [name, setName] = useState(kept?.name ?? "");
-  // A person's own rename is final: the composer may re-plan, but it never renames over them.
-  const renamedByHand = useRef(false);
+  // A person's own rename is final: the composer may re-plan, but it never renames over them, nor over the name a draft was left with.
+  const renamedByHand = useRef(kept !== null && !isUntitled(nameOfDraft(kept)));
   // Over the canvas it would hide the template that was picked, or the steps you come back to.
   const [panelOpen, setPanelOpen] = useState(() => (!templateSlug && !hasStepBeyondTrigger(kept?.ir ?? null)) || !composerCovers());
   // Assume present while the probe is out: this page opens with the panel expanded, and flashing it
   // shut on every normal install is worse than the brief opener on one that has no composer.
   const composer = useComposerAvailable();
   const composerHere = composer?.available !== false;
+  const startBlank = () => startScratch({ name: String(blank.name), draftId });
   const openCanvas = useEffectEvent(() => {
-    if (kept) startFromTemplate(kept.ir, kept.template ?? null);
-    else if (!templateSlug) startScratch();
+    if (kept) startFromTemplate(kept.ir, kept.template ?? null, draftId);
+    else if (!templateSlug) startBlank();
   });
   useEffect(() => {
     openCanvas();
@@ -145,13 +152,16 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
   const loadTemplate = useCallback(async () => {
     if (!templateSlug) return;
     try {
-      if (templateSlug !== EXAMPLE_SLUG) return setTemplate({ state: "ready", ir: (await getTemplate(templateSlug)).workflow });
+      if (templateSlug !== EXAMPLE_SLUG) {
+        const { workflow } = await getTemplate(templateSlug);
+        return setTemplate({ state: "ready", ir: { ...workflow, name: numbered(String(workflow.name), taken) } });
+      }
       const { workflow, workflow_id } = await getExample();
       setTemplate(workflow_id ? { state: "theirs", workflowId: workflow_id } : { state: "ready", ir: workflow });
     } catch (e) {
       setTemplate(templateLoadFailure(e));
     }
-  }, [templateSlug]);
+  }, [templateSlug, taken]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loadTemplate() sets state only once it answers
@@ -165,7 +175,7 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
 
   // The composer names the plan it just described, so a save never files it as "Untitled workflow"; a template has its own name.
   const takePlanName = useEffectEvent((planName: string) => {
-    if (!renamedByHand.current && !createdId && !templateSlug && !fromTemplate) setName(planName.trim());
+    if (!renamedByHand.current && !createdId && !templateSlug && !fromTemplate) setName(numbered(planName.trim(), taken));
   });
   useEffect(() => {
     if (suggestedName) takePlanName(suggestedName);
@@ -181,6 +191,7 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
 
   // Who saves decides whether the first save goes live, and nothing else on this page asks for the workspaces.
   const mayPublish = useOrgs(actsAsOwner);
+  const workspace = useWorkspace();
   useEffect(() => void useOrgs.getState().fetchOrgs(), []);
 
   const hasSteps = hasStepBeyondTrigger(workflowJson);
@@ -197,11 +208,11 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
   useEffect(() => {
     if (!templateIr || useWorkflow.getState().workflowJson) return;
     // Unlike a template's draft, the example saves as any new workflow does.
-    startFromTemplate(templateIr, templateSlug === EXAMPLE_SLUG ? null : templateSlug);
-  }, [templateSlug, templateIr, startFromTemplate]);
+    startFromTemplate(templateIr, templateSlug === EXAMPLE_SLUG ? null : templateSlug, draftId);
+  }, [templateSlug, templateIr, startFromTemplate, draftId]);
 
   // An untouched template is no draft, nor is an empty canvas nobody has talked about.
-  const edited = seeded && irContentKey(workflowJson) !== (templateIr ? irContentKey(templateIr) : BLANK);
+  const edited = seeded && irContentKey(workflowJson) !== irContentKey(templateIr ?? blank);
   const untouchedExample = isExample && templateIr !== null && !edited;
   // Once the workflow exists, what was edited since it was sent is a draft of that workflow.
   const keepsDraft = createdId ? dirty : kept !== null || edited || hasChat;
@@ -249,7 +260,8 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
   }, []);
 
   const handleBack = () => {
-    if (keepsDraft && draft.flush()) toast.success("Draft saved");
+    const onlyLookedAt = kept !== null && kept.name === name && irContentKey(kept.ir) === irContentKey(workflowJson);
+    if (keepsDraft && draft.flush() && !onlyLookedAt) toast.success("Draft saved");
     router.push("/");
   };
 
@@ -314,7 +326,7 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
             onClick={() => {
               setTemplateSlug(null);
               window.history.replaceState(null, "", addressOf(draftId, null));
-              startScratch();
+              startBlank();
             }}
           >
             Start blank instead
@@ -355,7 +367,7 @@ function ComposeNewWorkflow({ draftId, templateInAddress }: { draftId: string; t
             />
           </div>
           <p className="text-[11px] m-0 leading-tight sm:truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {headline(fromTemplate, untouchedExample, mayPublish)}
+            {headline(fromTemplate, untouchedExample, mayPublish, workspace)}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">

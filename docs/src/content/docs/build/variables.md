@@ -14,8 +14,8 @@ and the same version posts to `#staging` on staging and to `#sales` on productio
 
 ## Add one
 
-**From v0.2.44 on**, under **Integrations**, below the environments, click **New variable**. Give it a name
-and a type, then a value under **Default** and in each environment that needs one. Before v0.2.44 there is no
+**From v0.2.45 on**, under **Integrations**, below the environments, click **New variable**. Give it a name
+and a type, then a value under **Default** and in each environment that needs one. Before v0.2.45 there is no
 screen for them, only [the API](#over-the-api).
 
 - **Name:** small letters, digits and `_`, starting with a letter, up to 50 characters.
@@ -46,7 +46,7 @@ Write `{{$vars.channel}}` in any field that can [read an earlier step](/build/da
 holds nothing else gets the value in its own type, so a number stays a number. Inside a longer text it
 becomes part of the text.
 
-**From v0.2.44 on**, the `{}` button on a field lists the variables after the data of earlier steps, each with
+**From v0.2.45 on**, the `{}` button on a field lists the variables after the data of earlier steps, each with
 its value in Default. The field keeps the name, and the line under it shows what a run from the editor would
 use: `#test-orders · with Default's value`. It also says when there is no variable of that name or it has no
 value in Default. A [**Loop**](/build/steps/#a-loops-list)'s **Items** need a list, so none is offered there.
@@ -66,13 +66,13 @@ Write it without the braces:
 return `Orders for ${$vars.channel}`;
 ```
 
-**From v0.2.44 on**, **What your code can read** lists them above the code; click one to copy it.
+**From v0.2.45 on**, **What your code can read** lists them above the code; click one to copy it.
 
 Reading one that isn't set fails the step, with the variable's name in the error. Sarati doesn't work
 out which variables your code reads, so nothing warns you earlier: a run starts, a version goes live
 and a variable can be deleted, even if a Code step needs it.
 
-**From v0.2.44 on**, Sarati names the Code steps that use `$vars` where that matters: before you delete a
+**From v0.2.45 on**, Sarati names the Code steps that use `$vars` where that matters: before you delete a
 variable or remove a value, in **Promote** and **Publish**, and in a review. Check those yourself.
 
 ## Which value a run gets
@@ -103,7 +103,7 @@ promote or restore:
 
 > production has no value for the variable "channel", which "Post to Slack" uses
 
-**From v0.2.44 on**, **Promote** and **Publish** say it before you press, with a link to where the value is
+**From v0.2.45 on**, **Promote** and **Publish** say it before you press, with a link to where the value is
 set. Come back to the tab and they check again. A [review](/version-control/reviews/#review-it) lists the
 variables its branch starts to use, and where they have no value yet.
 
@@ -137,7 +137,7 @@ It answers with the variable in the same form. `values` goes by the environment'
 | `GET /api/variables` | Lists them, values included. |
 | `PATCH /api/variables/channel` | Changes only the values you send. `null` clears one. |
 | `DELETE /api/variables/channel` | Deletes the variable and all its values. |
-| `GET /api/variables/code-steps` | From v0.2.44 on: the live Code steps that use `$vars`, which no refusal covers. |
+| `GET /api/variables/code-steps` | From v0.2.45 on: the live Code steps that use `$vars`, which no refusal covers. |
 
 Send the workspace in `X-Org-Id`. In your personal workspace an API key reads with `workflow:read` and
 changes with `workflow:deploy`; in an organization no key does either.

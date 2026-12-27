@@ -16,6 +16,8 @@ import { namesLeftBehind, referToCopies } from "@/lib/copiedReferences";
 import { freeStepId } from "@/lib/stepIds";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
+import { useStepSamples } from "@/store/useStepSamples";
+import { UNTITLED_WORKFLOW } from "@/lib/workflowNames";
 import { shownAtSteps } from "@/store/useStepWarnings";
 import type {
   ExtractionResult,
@@ -25,15 +27,13 @@ import type {
 } from "@/api/client";
 
 /** The unnamed workflow's name — the ONE place it is spelled, so "was it renamed?" has one answer. */
-export const UNTITLED_WORKFLOW = "Untitled workflow";
-
-/** The workflows a real Run of was started in this tab, one before its first save included. */
+/** The workflows a real Run of which completed in this tab, by what their samples are kept under. */
 const ranHere = new Set<string>();
 
 /** The document a new workflow starts from: a trigger, and nothing after it. */
-export const blankWorkflow = (): Record<string, unknown> => ({
+export const blankWorkflow = (name = UNTITLED_WORKFLOW): Record<string, unknown> => ({
   version: "1",
-  name: UNTITLED_WORKFLOW,
+  name,
   description: "",
   nodes: [
     {
@@ -118,6 +118,8 @@ interface WorkflowState {
   nodeCount: number;
   connectionsCount: number;
   workflowId: string | null;
+  /** What a workflow goes by until it is saved and has an id: its draft's, or one of its own each time one is opened. */
+  newWorkflowKey: string;
   workflowUrl: string | null;
   workflowName: string | null;
   /** Whether the workflow just created went live; false when a member saved it for an owner or admin to publish. */
@@ -137,9 +139,10 @@ interface WorkflowState {
   lastGeneratedJson: Record<string, unknown> | null;
   /** The template the new workflow started from; its Save makes a draft, whoever saves it. */
   templateSlug: string | null;
-  /** Whether a real Run of the workflow on the canvas is known to have started. */
+  /** Whether a real Run of the workflow on the canvas is known to have completed. */
   ranForReal: boolean;
-  noteRealRun: () => void;
+  /** One completed, of the workflow whose samples are kept under `scope`, which may have been left since. */
+  noteRealRun: (scope: string) => void;
 
   // Dashboard state
   workflows: WorkflowSummary[];
@@ -177,10 +180,10 @@ interface WorkflowState {
   // Canvas/graph editing (Review step editor)
   /** Move steps, by IR node id, as one change: one document update and one pending layout save. */
   updateNodePositions: (positions: NodePositions) => void;
-  /** Seed a fresh built-in document (trigger only) for from-scratch authoring. */
-  startScratch: () => void;
+  /** Seed a fresh built-in document (trigger only) for from-scratch authoring; `draftId` is what its draft goes by. */
+  startScratch: (as?: { name: string; draftId: string }) => void;
   /** Start a new workflow from a template's document, which is the undo floor. */
-  startFromTemplate: (ir: Record<string, unknown>, slug: string | null) => void;
+  startFromTemplate: (ir: Record<string, unknown>, slug: string | null, draftId?: string) => void;
   /** Add a catalog action / control node to the IR document, wired from the current leaf. */
   addIrNodeFromCatalog: (entry: import("@/api/client").NodeTypeEntry) => void;
   /** Patch an IR node's display name, parameters, and/or node_type (inspector). */
@@ -486,6 +489,11 @@ function keepPlaces(positions: NodePositions): void {
 // Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
 let editSession = 0;
 
+const newKey = (draftId?: string) => `new:${draftId ?? editSession}`;
+
+/** What the samples of the workflow on the canvas are kept under. */
+export const sampleScopeOf = (s: Pick<WorkflowState, "workflowId" | "newWorkflowKey">): string => s.workflowId ?? s.newWorkflowKey;
+
 const cantOpen = (reason: string): EditOpening => ({ kind: "failed", gone: false, reason, retry: false });
 const SUPERSEDED = cantOpen("Another workflow was opened.");
 
@@ -659,13 +667,16 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   nodeCount: 0,
   connectionsCount: 0,
   workflowId: null,
+  newWorkflowKey: newKey(),
   workflowUrl: null,
   workflowName: null,
   ranForReal: false,
-  noteRealRun: () => {
-    const { workflowId } = get();
-    if (workflowId) ranHere.add(workflowId);
-    set({ ranForReal: true });
+  noteRealRun: (scope) => {
+    ranHere.add(scope);
+    const { workflowId, newWorkflowKey } = get();
+    // It was started before the first save, which came first.
+    if (workflowId && scope === newWorkflowKey) ranHere.add(workflowId);
+    set({ ranForReal: ranHere.has(sampleScopeOf(get())) });
   },
   createdLive: null,
   isLoading: false,
@@ -699,7 +710,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // ─── Pipeline Actions ───
 
   deploy: async () => {
-    const { workflowJson, templateSlug } = get();
+    const { workflowJson, templateSlug, newWorkflowKey } = get();
     if (!workflowJson) return { left: false };
     const session = editSession;
     const left = () => session !== editSession;
@@ -709,8 +720,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
       const deployResult = await api.deployWorkflow(workflowJson, templateSlug ? { live: false, template: templateSlug } : {});
+      useStepSamples.getState().rescope(newWorkflowKey, deployResult.workflow_id);
       set({ highlightedWorkflowId: deployResult.workflow_id });
-      if (!left() && get().ranForReal) ranHere.add(deployResult.workflow_id);
+      if (ranHere.has(newWorkflowKey)) ranHere.add(deployResult.workflow_id);
       if (left()) {
         // The draft that leaving kept is this workflow now, unless it was edited since.
         own?.drop(workflowJson);
@@ -773,6 +785,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       nodeCount: 0,
       connectionsCount: 0,
       workflowId: null,
+      newWorkflowKey: newKey(),
       workflowUrl: null,
       workflowName: null,
       createdLive: null,
@@ -824,10 +837,11 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // All graph edits flow through lib/irGraph so untouched nodes keep object identity —
   // the canvas's incremental parser depends on it.
 
-  startScratch: () => {
+  startScratch: (as) => {
     get().reset();
-    const doc = blankWorkflow();
+    const doc = blankWorkflow(as?.name);
     set({
+      ...(as ? { newWorkflowKey: newKey(as.draftId) } : {}),
       workflowJson: doc,
       workflowIr: doc,
       editorMode: "deployed",
@@ -841,9 +855,11 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     primeHistoryBaseline(doc);
   },
 
-  startFromTemplate: (ir, slug) => {
+  startFromTemplate: (ir, slug, draftId) => {
     get().reset();
+    const newWorkflowKey = newKey(draftId);
     set({
+      newWorkflowKey,
       workflowJson: ir,
       workflowIr: ir,
       editorMode: "deployed",
@@ -853,7 +869,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       dirty: false,
       history: emptyHistory(),
       templateSlug: slug,
-      ranForReal: false,
+      ranForReal: ranHere.has(newWorkflowKey),
     });
     primeHistoryBaseline(ir);
   },

@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import type { DiffResponse } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import { listVariables, type Variable } from "@/api/variables";
 import VariablesTable from "@/components/VariablesTable";
 import { codeStepsUnchecked } from "@/lib/codeSteps";
 import { onComeBack } from "@/lib/onComeBack";
+import { VARIABLES_PAGE } from "@/lib/settingsRoutes";
 import { valueIn } from "@/lib/variableValue";
 
 const TITLE = "Variables this branch starts to use";
@@ -20,16 +22,24 @@ export interface WorkflowPlace {
 
 const itIsSet = (names: string[]) => (names.length === 1 ? "it is set" : "they are set");
 
-/** Where the branch can't go live as things stand: production and wherever else the workflow is live, each with the variables it has no value for. */
-function whatIsMissing(names: string[], variables: Variable[], { environments, liveIn }: WorkflowPlace): string[] {
+const inWords = (names: string[]) => new Intl.ListFormat("en").format(names);
+
+/** Where the branch can't go live as things stand: production and wherever else the workflow is live, each with the variables it has no value for, and what to do about it. */
+function whatIsMissing(names: string[], variables: Variable[], { environments, liveIn }: WorkflowPlace): { why: string; todo: string }[] {
   const unknown = names.filter((name) => !variables.some((variable) => variable.name === name));
   const lacking = (environments ?? [])
     .filter((env) => env.is_prod || liveIn.has(env.name))
     .map((env) => ({ env, unset: variables.filter((variable) => valueIn(variable, env) === null).map(({ name }) => name) }))
     .filter(({ unset }) => unset.length > 0);
   return [
-    ...unknown.map((name) => `This workspace has no variable ${name}, so this can't go live until there is one.`),
-    ...lacking.map(({ env, unset }) => `${env.name} has no value for ${unset.join(", ")}, so this can't go live there until ${itIsSet(unset)}.`),
+    ...unknown.map((name) => ({
+      why: `This workspace has no variable ${name}, so this can't go live until there is one.`,
+      todo: "Add it in Variables",
+    })),
+    ...lacking.map(({ env, unset }) => ({
+      why: `${env.name} has no value for ${inWords(unset)}, so this can't go live there until ${itIsSet(unset)}.`,
+      todo: unset.length === 1 ? "Set it in Variables" : "Set them in Variables",
+    })),
   ];
 }
 
@@ -80,9 +90,17 @@ function StartsToUse({ added, place }: { added: NonNullable<DiffResponse["variab
         </p>
       )}
       {variables &&
-        whatIsMissing(names, variables, place).map((line) => (
-          <p key={line} className="text-[11px] mt-1.5 mb-0 wrap-anywhere" style={{ color: "var(--orchestr-warning)" }}>
-            {line}
+        whatIsMissing(names, variables, place).map(({ why, todo }) => (
+          <p key={why} className="text-[11px] mt-1.5 mb-0 wrap-anywhere" style={{ color: "var(--orchestr-warning)" }}>
+            {why}{" "}
+            <Link
+              href={VARIABLES_PAGE}
+              target="_blank"
+              className="font-medium underline underline-offset-2 whitespace-nowrap"
+              style={{ color: "inherit" }}
+            >
+              {todo}
+            </Link>
           </p>
         ))}
     </>

@@ -69,10 +69,13 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
       if (!key || !latest?.enabled || !latest.ir) return false;
       if (signedOut()) return false;
       const { ir, name, id, template, base } = latest;
+      const before = stored();
+      // A saved workflow's draft tells by its time what a save took, so only a new one keeps the time of its last change.
+      const isLookedAt = workflowId === null && before?.name === name && irContentKey(before.ir) === irContentKey(ir);
       refused = !saveDraft(userId, key, {
         ir,
         name,
-        savedAt: new Date().toISOString(),
+        savedAt: isLookedAt ? before.savedAt : new Date().toISOString(),
         ...(id ? { id } : {}),
         ...(template ? { template } : {}),
         ...(base ? { base } : {}),

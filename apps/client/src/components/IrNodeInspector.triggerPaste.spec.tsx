@@ -5,7 +5,7 @@ import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { clearLocalSession, LOCAL_SESSION_COOKIE } from "@/lib/localSession";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -170,7 +170,7 @@ describe("the trigger's sample", () => {
     ["ping", true],
   ])("a run that carried %j counts as one: %s", async (trigger, counts) => {
     await openTrigger("orchestr:webhook");
-    act(() => useStepSamples.getState().setSample("paste", "trigger", trigger));
+    act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "trigger", trigger));
 
     expect(screen.queryByTestId("trigger-sample-chip") !== null).toBe(counts);
   });
@@ -368,5 +368,85 @@ describe("pasting a sample event on an app trigger", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("That isn't valid JSON");
     expect(triggerSample()).toBeUndefined();
+  });
+});
+
+describe("whose event a trigger holds, and what starts with it", () => {
+  const chip = () => screen.queryByTestId("trigger-sample-chip");
+  const scope = () => sampleScopeOf(useWorkflow.getState());
+  const lastRunBrought = (event: unknown) => act(() => useStepSamples.getState().seedBackground(scope(), { trigger: event }));
+
+  it("says that Run uses a pasted one", async () => {
+    sampleService();
+    await openTriggerPaste("orchestr:webhook");
+    await paste(EVENT);
+    await waitFor(() => expect(chip()).toHaveTextContent("Your sample. Run, Dry run and step tests use it.Clear"));
+    expect(useStepSamples.getState().triggerGiven).toBe(true);
+  });
+
+  it("says whose the last run's is, and Run uses that only once told to", async () => {
+    sampleService();
+    await openTrigger("orchestr:webhook");
+    lastRunBrought({ body: { customer: { name: "Omar", contact: "Omar Haddad <omar@acme.com>" } } });
+    expect(chip()).toHaveTextContent("From your last run (omar@acme.com). Only step tests use it.Use for RunClear");
+    expect(useStepSamples.getState().triggerGiven).toBe(false);
+
+    await user().click(screen.getByRole("button", { name: "Use for Run" }));
+    expect(chip()).toHaveTextContent("Your sample. Run, Dry run and step tests use it.Clear");
+    expect(useStepSamples.getState().triggerGiven).toBe(true);
+    expect(screen.queryByRole("button", { name: "Use for Run" })).toBeNull();
+    expect(chip()).toHaveFocus();
+    await user().click(screen.getByTestId("trigger-sample-clear"));
+    expect(screen.getByTestId("trigger-sample-section")).toHaveFocus();
+  });
+
+  it.each([
+    [{ customer_name: "Omar Haddad", total: 5 }, "From your last run (Omar Haddad). Only"],
+    [{ total: 5, file_name: "a.pdf" }, "From your last run. Only"],
+    [{ list: [null, 1, { deep: ["x", "y"] }] }, "From your last run. Only"],
+  ])("names a person only where the event has one: %j", async (event, says) => {
+    await openTrigger("orchestr:webhook");
+    lastRunBrought(event);
+    expect(chip()).toHaveTextContent(says);
+  });
+
+  it.each([["ping"], [["a", "b"]]])("offers no Run with an event it can't be started with: %j", async (event) => {
+    await openTrigger("orchestr:webhook");
+    lastRunBrought(event);
+    expect(chip()).toHaveTextContent("Sample loaded — later steps can pick its fields.Clear");
+  });
+
+  it("is a schedule's own matter: Run brings it nothing", async () => {
+    await openTrigger("orchestr:schedule");
+    lastRunBrought({ scheduled_at: "2026-12-27T08:00:00Z" });
+    expect(chip()).toHaveTextContent("Sample loaded — later steps can pick its fields.Clear");
+  });
+
+  it.each(["orchestr:chat", "orchestr:tool_trigger"])("takes a pasted one in the settings of %s too", async (nodeType) => {
+    const service = sampleService();
+    await openTrigger(nodeType);
+    await paste('{"chatInput": "Hello"}');
+    expect(chip()).toHaveTextContent("Your sample.");
+    expect(triggerSample()).toEqual({ chatInput: "Hello" });
+    expect(service.shaped).toHaveLength(0);
+  });
+
+  it("offers a chat's example, in the shape its run gets", async () => {
+    await openTrigger("orchestr:chat");
+    await user().click(screen.getByTestId("trigger-sample-example"));
+    expect(triggerSample()).toEqual({ chatInput: expect.any(String), sessionId: expect.any(String), action: null });
+  });
+
+  it("lets go of the event once another trigger is picked, which never sends such a one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ triggers: [{ type: "orchestr:chat", name: "Chat", description: "" }] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    await openTrigger("orchestr:webhook");
+    act(() => useStepSamples.getState().setSample(scope(), "trigger", { email: "sara@acme.com" }));
+    await user().click(screen.getByRole("button", { name: /Change/ }));
+    await user().click(await screen.findByRole("button", { name: /^Chat/ }));
+    expect(triggerSample()).toBeUndefined();
+    expect(useStepSamples.getState().triggerGiven).toBe(false);
   });
 });

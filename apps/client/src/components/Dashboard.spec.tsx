@@ -199,14 +199,47 @@ describe("Dashboard's drafts", () => {
     await userEvent.click(screen.getByRole("button", { name: "2 older drafts" }));
     expect(draftNames().map((n) => n![0])).toEqual(["a", "b", "c", "d", "e"]);
     expect(screen.queryByRole("button", { name: /older draft/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^d / })).toHaveFocus();
+  });
+
+  it("show a single older one in the place its own line would take", async () => {
+    keep(...["a", "b", "c", "d"].map((name, i) => draftOf(name, `0f0f0f0f-0000-4000-8000-00000000000${i}`, i + 1)));
+    render(<Dashboard />);
+    await screen.findByText("or continue");
+    expect(draftNames()).toHaveLength(4);
+    expect(screen.queryByRole("button", { name: /older draft/ })).toBeNull();
+  });
+
+  it("are found by name, and are neither active nor off", async () => {
+    listWorkflows.mockResolvedValue(page(["Order sync"]));
+    keep(draftOf("Late payments", LEADS, 2));
+    render(<Dashboard />);
+    await screen.findByText("Order sync");
+    const drafts = () => (screen.queryByRole("list", { name: "Drafts" }) ? draftNames().length : 0);
+    const none = () => screen.queryByText(/^No workflows match/) !== null;
+    const search = screen.getByRole("textbox", { name: "Search workflows" });
+
+    await userEvent.type(search, "PAYments");
+    expect([drafts(), none(), screen.queryByText("Order sync")]).toEqual([1, false, null]);
+    await userEvent.clear(search);
+    await userEvent.type(search, "order");
+    expect([drafts(), none()]).toEqual([0, false]);
+    await userEvent.type(search, "xyz");
+    expect([drafts(), none()]).toEqual([0, true]);
+    await userEvent.clear(search);
+
+    for (const [filter, shown] of [["Active", 0], ["Off", 0], ["Not live yet", 1], ["All", 1]] as const) {
+      await userEvent.click(screen.getByRole("button", { name: filter }));
+      expect([filter, drafts()]).toEqual([filter, shown]);
+    }
   });
 
   it("are deleted only once asked, with their chat, and hand the focus on", async () => {
     keep(draftOf("Lead list", LEADS, 2));
     render(<Dashboard />);
     await userEvent.click(await screen.findByRole("button", { name: /^Delete the draft/ }));
-    const question = screen.getByRole("dialog", { name: "Delete this draft?" });
-    expect(question).toHaveAccessibleDescription("It's only in this browser and can't be brought back.");
+    const question = screen.getByRole("dialog", { name: "Delete “Lead list”?" });
+    expect(question).toHaveAccessibleDescription("Draft from 2m ago, 2 steps. It's only in this browser and can't be brought back.");
     await userEvent.click(within(question).getByRole("button", { name: "Cancel" }));
     expect(loadDrafts("u1", null)).toHaveLength(1);
     expect(composerClear).not.toHaveBeenCalled();

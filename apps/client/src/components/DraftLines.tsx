@@ -1,17 +1,22 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
 import { Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { draftIdOf, type StoredDraft } from "@/lib/drafts";
+import { draftIdOf, nameOfDraft, type StoredDraft } from "@/lib/drafts";
 import { timeAgo } from "@/lib/format";
-import { UNTITLED_WORKFLOW } from "@/store/useWorkflow";
+import { getIrNodes } from "@/lib/irGraph";
 
 const SHOWN = 3;
 
-const nameOf = (draft: StoredDraft) => draft.name || (typeof draft.ir.name === "string" && draft.ir.name) || UNTITLED_WORKFLOW;
+/** What tells it from another draft of the same name: its age and its size. */
+function whichDraft({ savedAt, ir }: StoredDraft): string {
+  const steps = getIrNodes(ir).length;
+  return `Draft from ${timeAgo(savedAt)}, ${steps} ${steps === 1 ? "step" : "steps"}.`;
+}
 
 /** A line for each workflow never saved: pressing it goes on with it, its bin deletes it once asked. Focus goes to `returnFocusTo` when none is left. */
 export default function DraftLines({
@@ -27,8 +32,14 @@ export default function DraftLines({
   const [asked, setAsked] = useState<StoredDraft | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const bin = useRef<HTMLButtonElement>(null);
-  const shown = all ? drafts : drafts.slice(0, SHOWN);
-  const more = drafts.length - shown.length;
+  // One line for a single older draft would take the room of the draft itself.
+  const folds = !all && drafts.length > SHOWN + 1;
+  const shown = folds ? drafts.slice(0, SHOWN) : drafts;
+
+  const showAll = () => {
+    flushSync(() => setAll(true));
+    list.current?.querySelectorAll("a")[SHOWN]?.focus();
+  };
 
   return (
     <>
@@ -40,7 +51,7 @@ export default function DraftLines({
               className="-ml-2 px-2 h-11 sm:h-8 min-w-0 flex items-center gap-2.5 rounded-lg text-[14px] no-underline text-[var(--orchestr-ink-muted)] hover:text-[var(--orchestr-ink)] hover:bg-[var(--orchestr-accent-tint)] transition-colors"
             >
               <Pencil size={14} className="shrink-0" aria-hidden="true" />
-              <span className="truncate">{nameOf(draft)}</span>{" "}
+              <span className="truncate">{nameOfDraft(draft)}</span>{" "}
               <span className="shrink-0 text-[12.5px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 {`Draft, ${timeAgo(draft.savedAt)}`}
               </span>
@@ -48,7 +59,7 @@ export default function DraftLines({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label={`Delete the draft “${nameOf(draft)}”`}
+              aria-label={`Delete the draft “${nameOfDraft(draft)}”`}
               title="Delete this draft"
               onClick={(e) => {
                 bin.current = e.currentTarget;
@@ -59,18 +70,18 @@ export default function DraftLines({
             </Button>
           </li>
         ))}
-        {more > 0 && (
+        {folds && (
           <li>
-            <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setAll(true)}>
-              {more === 1 ? "1 older draft" : `${more} older drafts`}
+            <Button variant="ghost" size="sm" className="-ml-2" onClick={showAll}>
+              {drafts.length - SHOWN} older drafts
             </Button>
           </li>
         )}
       </ul>
       <ConfirmDialog
         open={asked !== null}
-        title="Delete this draft?"
-        message="It's only in this browser and can't be brought back."
+        title={asked ? `Delete “${nameOfDraft(asked)}”?` : undefined}
+        message={asked && `${whichDraft(asked)} It's only in this browser and can't be brought back.`}
         destructive
         confirmLabel="Delete"
         returnFocusTo={() => (bin.current?.isConnected ? bin.current : (list.current?.querySelector("a") ?? returnFocusTo()))}

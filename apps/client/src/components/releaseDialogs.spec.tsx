@@ -126,7 +126,7 @@ describe.each([
     const lines = within(await screen.findByRole("alert")).getAllByRole("listitem");
     expect(lines.map((line) => line.textContent)).toEqual([
       'production has no Slack account yet, so "Post to sales" can\'t run there. Assign one in Environments',
-      "production has no value for channel, which “Post to sales” uses. Set it in Variables",
+      'production has no value for channel, which "Post to sales" uses. Set it in Variables',
     ]);
     const links = lines.map((line) => within(line).getByRole("link"));
     expect(links.map((link) => [link.getAttribute("href"), link.getAttribute("target")])).toEqual([
@@ -183,7 +183,7 @@ describe.each([
   it("names the Code steps nobody could check, and holds its button for none of them", async () => {
     ask.mockResolvedValue(answer({ code_steps_with_variables: [sum] }));
     render(shown);
-    expect(await screen.findByText("Code steps aren't checked. “Sum” reads variables, and fails if one has no value in production.")).toBeInTheDocument();
+    expect(await screen.findByText('Code steps aren\'t checked. "Sum" reads variables, and fails if one has no value in production.')).toBeInTheDocument();
     expect(button()).toBeEnabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -221,7 +221,7 @@ describe.each([
     expect(button()).toBeEnabled();
 
     await act(async () => next.resolve(answer({ variables_missing: [channel] })));
-    expect(screen.getByRole("alert")).toHaveTextContent("production has no value for channel, which “Post to sales” uses. Set it in Variables");
+    expect(screen.getByRole("alert")).toHaveTextContent('production has no value for channel, which "Post to sales" uses. Set it in Variables');
     expect(button()).toBeDisabled();
   });
 
@@ -256,7 +256,7 @@ describe.each([
     [
       "a variable the workspace doesn't have",
       { variables_missing: [{ ...channel, name: "chanel", exists: false }] },
-      "This workspace has no variable chanel, which “Post to sales” uses. Add it in Variables",
+      'This workspace has no variable chanel, which "Post to sales" uses. Add it in Variables',
     ],
   ])("names %s", async (_, missing, words) => {
     ask.mockResolvedValue(answer(missing));

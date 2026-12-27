@@ -3,12 +3,16 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api/client";
 import type { TemplateSentence } from "@/api/templates";
+import ConnectAppButton from "@/components/ConnectAppButton";
 import NodeIcon from "@/components/NodeIcon";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { Button } from "@/components/ui/button";
+import { appDisplayName } from "@/lib/connections";
 import { LIST_FIELD_KINDS } from "@/lib/constants";
 import { placeIn, typedIn, type FirstRun } from "@/lib/firstRun";
-import { useStepAccounts } from "@/store/useStepAccounts";
+import type { RunStart } from "@/lib/runStart";
+import { usePlaceHeld } from "@/lib/usePlaceHeld";
+import { useStepAccounts, useUnconnectedApps } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
 
 interface StepNode {
@@ -84,16 +88,27 @@ function StepEffect({ line }: { line: FirstRun["does"][number] }) {
   );
 }
 
+/** How the run begins: as the template says it, unless it starts with something else than the template's example. */
+function beginning({ begins }: FirstRun, startsWith: RunStart["is"] | undefined): TemplateSentence | undefined {
+  if (startsWith === "sample") return { says: "Starts with the sample you gave the trigger." };
+  return begins ?? (startsWith === "empty" ? { says: "Starts with an empty event." } : undefined);
+}
+
+const notConnected = (apps: string[]) =>
+  `${new Intl.ListFormat("en").format(apps.map(appDisplayName))} ${apps.length === 1 ? "isn't" : "aren't"} connected yet.`;
+
 const RULE = { borderTop: "1px solid var(--orchestr-line)" };
 
-/** What the first real Run of a workflow from a template will do, before it does it. It takes the focus itself, so no key held down on Run starts it. */
+/** What the first real Run of a workflow from a template will do, before it does it; its button connects the apps still missing, one by one, before it runs. It takes the focus itself, so no key held down on Run starts it. */
 export default function FirstRunWindow({
   firstRun,
+  startsWith,
   blocked,
   onRun,
   onCancel,
 }: {
   firstRun: FirstRun;
+  startsWith: RunStart["is"] | undefined;
   blocked: boolean;
   onRun: () => void;
   onCancel: () => void;
@@ -101,7 +116,16 @@ export default function FirstRunWindow({
   const title = useId();
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => dialog.current?.focus({ preventScroll: true }), []);
-  const { begins, does, later, addedSteps } = firstRun;
+  usePlaceHeld(dialog);
+  const { does, later, addedSteps } = firstRun;
+  const begins = beginning(firstRun, startsWith);
+  const { apps, pending } = useUnconnectedApps();
+  const toConnect = apps[0];
+  // The button that connected the last app goes, and the focus with it.
+  useEffect(() => {
+    if (document.activeElement === document.body) dialog.current?.focus({ preventScroll: true });
+  }, [toConnect]);
+  const last = apps.length > 0 ? notConnected(apps) : later;
 
   return (
     <div
@@ -130,18 +154,22 @@ export default function FirstRunWindow({
         ))}
         {addedSteps && <Effect>Also runs the steps you added</Effect>}
       </ul>
-      {later && (
+      {last && (
         <p className="text-[11px] leading-snug m-0 pt-3" style={{ ...RULE, color: "var(--orchestr-ink-subtle)" }}>
-          {later}
+          {last}
         </p>
       )}
       <div className="flex justify-end gap-2 mt-3">
         <Button variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
-        <Button variant="ai" size="sm" onClick={onRun} disabled={blocked}>
-          Run now
-        </Button>
+        {toConnect ? (
+          <ConnectAppButton app={toConnect} appName={appDisplayName(toConnect)} variant="ai" size="sm" />
+        ) : (
+          <Button variant="ai" size="sm" onClick={onRun} disabled={blocked || pending} focusableWhenDisabled={pending}>
+            Run now
+          </Button>
+        )}
       </div>
     </div>
   );
