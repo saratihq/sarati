@@ -9,11 +9,13 @@ import {
   listBranches,
   listTriggerActivations,
   type TriggerActivationHealth,
+  type WorkflowSwitchView,
 } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/term";
 import { useNewKey } from "@/store/useNewKeys";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
+import { sayBranchGone } from "@/lib/goneBranch";
 import { hasUnpublishedVersion, type ReleaseState } from "@/lib/release";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useKeepFocus } from "@/lib/useKeepFocus";
@@ -25,6 +27,7 @@ import EnvironmentsRail from "./EnvironmentsRail";
 import ExampleStrip from "./ExampleStrip";
 import PublishDialog from "./PublishDialog";
 import TriggerActivationCard from "./TriggerActivationCard";
+import WorkflowSwitch from "./WorkflowSwitch";
 
 // The live pointer is prod's (service PROD_ENV); `live_version` mirrors that entry.
 const PROD_ENVIRONMENT = "production";
@@ -62,14 +65,23 @@ export default function WorkflowOverviewPage() {
   const handleChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   // A completed merge lands the view on the target branch — the merged-away
-  // source is a stale ?branch= context.
+  // source is a stale ?branch= context, as is any branch that is gone.
   const handleMerged = useCallback((target: string) => {
     setBranch(target);
     setRefreshKey((k) => k + 1);
   }, []);
 
+  const handleBranchGone = useCallback(
+    (gone: string) => {
+      sayBranchGone(gone);
+      handleMerged("main");
+    },
+    [handleMerged],
+  );
+
   // Save ≠ Live: what production runs against main's head, which the Publish affordance keys off.
   const [release, setRelease] = useState<ReleaseState | null>(null);
+  const [switched, setSwitched] = useState<WorkflowSwitchView | null>(null);
   const [isExample, setIsExample] = useState(false);
   // The displayed version's step nodes, for the connection-health banner.
   const [docNodes, setDocNodes] = useState<Record<string, unknown>[] | null>(
@@ -87,6 +99,7 @@ export default function WorkflowOverviewPage() {
   if (workflowId !== lastReleaseWf) {
     setLastReleaseWf(workflowId);
     setRelease(null);
+    setSwitched(null);
     setIsExample(false);
     setDocNodes(null);
     setTriggerHealth(null);
@@ -110,12 +123,19 @@ export default function WorkflowOverviewPage() {
             branchList?.branches.find((b) => b.is_default)?.head_version_id ??
             null,
         });
+        setSwitched({
+          off_since: wf.off_since ?? null,
+          off_by: wf.off_by ?? null,
+          off_made_by: wf.off_made_by ?? null,
+          can_switch: wf.can_switch ?? false,
+        });
         setIsExample(wf.source === "example");
         setDocNodes(Array.isArray(wf.nodes) ? wf.nodes : null);
       })
       .catch(() => {
         if (cancelled) return;
         setRelease(null);
+        setSwitched(null);
         setDocNodes(null);
       });
     return () => {
@@ -139,6 +159,7 @@ export default function WorkflowOverviewPage() {
   }, [workflowId, refreshKey, retries]);
 
   const hasUnpublished = hasUnpublishedVersion(release);
+  const off = Boolean(switched?.off_since);
   // What is published is always main's, whichever branch the page shows.
   const publishLabel = `Publish ${branch === "main" ? "" : "main "}v${release?.latest}`;
 
@@ -220,6 +241,21 @@ export default function WorkflowOverviewPage() {
               <Settings size={16} />
             </Link>
           </Button>
+          {switched?.can_switch && (
+            <span className="ml-auto sm:ml-1">
+              <WorkflowSwitch
+                key={workflowId}
+                workflowId={workflowId}
+                workflowName={workflowName}
+                offSince={switched.off_since}
+                allowed={canPublish}
+                onTurned={(view) => {
+                  setSwitched(view);
+                  handleChanged();
+                }}
+              />
+            </span>
+          )}
         </div>
       </div>
 
@@ -232,8 +268,10 @@ export default function WorkflowOverviewPage() {
           workflowId={workflowId}
           branch={branch}
           refreshKey={refreshKey}
+          off={off}
           onChanged={handleChanged}
           onMerged={handleMerged}
+          onBranchGone={handleBranchGone}
           onTested={() => setTests((n) => n + 1)}
           initialReviewId={initialReviewId}
           initialVersion={initialVersion}
@@ -242,6 +280,7 @@ export default function WorkflowOverviewPage() {
           <EnvironmentsRail
             workflowId={workflowId}
             refreshKey={refreshKey}
+            off={off}
             onRetry={retry}
             onRequestPublish={() => setPublishOpen(true)}
             canPublish={canPublish}
@@ -251,6 +290,7 @@ export default function WorkflowOverviewPage() {
             nodes={docNodes}
             liveVersion={release?.live ?? null}
             hasUnpublished={hasUnpublished}
+            switched={switched}
             health={triggerHealth}
           />
         </div>
@@ -263,6 +303,7 @@ export default function WorkflowOverviewPage() {
           liveVersionId={release.liveId}
           latestVersion={release.latest}
           latestVersionId={release.latestId}
+          off={off}
           onClose={() => setPublishOpen(false)}
           onPublished={() => {
             setPublishOpen(false);

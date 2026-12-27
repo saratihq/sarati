@@ -9,6 +9,9 @@ import { toast } from "@/lib/toast";
 import { releaseNote, warnOfTrigger } from "@/lib/triggerHealth";
 import DiffView from "./DiffView";
 
+/** What releasing a version of a switched-off workflow leaves. */
+export const STAYS_OFF = "Nothing starts it until it is switched on.";
+
 interface PublishDialogProps {
   workflowId: string;
   /** The version running now (null = nothing published yet — the first publish). */
@@ -19,6 +22,8 @@ interface PublishDialogProps {
   latestVersion: number;
   /** Version id of the default-branch head — the unambiguous to side of the diff. */
   latestVersionId?: string | null;
+  /** The workflow is switched off, which publishing doesn't change. */
+  off?: boolean;
   onClose: () => void;
   /** Fired after a successful publish so the parent can refetch. */
   onPublished: (liveVersion: number) => void;
@@ -31,6 +36,7 @@ export default function PublishDialog({
   liveVersionId,
   latestVersion,
   latestVersionId,
+  off = false,
   onClose,
   onPublished,
 }: PublishDialogProps) {
@@ -45,9 +51,10 @@ export default function PublishDialog({
     setPublishing(true);
     try {
       const res = await api.publishWorkflow(workflowId, latestVersion);
-      const done = `v${res.live_version} is live`;
+      const done = res.switched_off ? `Published v${res.live_version}, still off` : `v${res.live_version} is live`;
       const warned = warnOfTrigger(done, res.triggers);
       if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
+      else if (res.switched_off) toast.success(done, STAYS_OFF);
       else if (!warned) {
         const note = releaseNote("Runs and triggers now use this version.", res.triggers);
         toast.success(`Published v${res.live_version} — now live`, note);
@@ -76,8 +83,10 @@ export default function PublishDialog({
             <span className="font-mono font-semibold" style={{ color: "var(--orchestr-ink)" }}>
               v{latestVersion}
             </span>
-            .
+            .{off && ` ${STAYS_OFF}`}
           </>
+        ) : off ? (
+          `This makes v${latestVersion} the live version. ${STAYS_OFF}`
         ) : (
           `This makes v${latestVersion} the live version. Runs and triggers will start using it immediately.`
         )

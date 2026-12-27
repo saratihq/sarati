@@ -230,6 +230,7 @@ describe('env promotion (e2e, isolated DB, org owner + member signed in)', () =>
       environment: 'staging',
       version_id: v2Id,
       version_number: 2,
+      switched_off: false,
       previous_version_number: null,
       warnings: [],
       triggers: [expect.objectContaining({ environment: 'staging', listening: true, last_error: null })],
@@ -274,6 +275,7 @@ describe('env promotion (e2e, isolated DB, org owner + member signed in)', () =>
       status: 'published',
       workflow_id: wfId,
       live_version: 2,
+      switched_off: false,
       warnings: [],
       triggers: [expect.objectContaining({ environment: 'production', listening: true, last_error: null })],
     }); // parity
@@ -297,6 +299,7 @@ describe('env promotion (e2e, isolated DB, org owner + member signed in)', () =>
       status: 'restored',
       workflow_id: wfId,
       live_version: 1,
+      switched_off: false,
       warnings: [],
       triggers: [expect.objectContaining({ environment: 'production', listening: true, last_error: null })],
     });

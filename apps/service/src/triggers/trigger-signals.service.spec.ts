@@ -135,7 +135,7 @@ describe('TriggerSignalsService.settle', () => {
       if (workflowId === 'wf2') throw new Error('the database is away');
     });
     const all = ['wf0', 'wf1', 'wf2', 'wf3', 'wf4', 'wf5'];
-    expect([...(await signals.settleAll(all))].sort()).toEqual(['wf0', 'wf1', 'wf3', 'wf4', 'wf5']);
+    expect([...(await signals.settleEach(all))].sort()).toEqual(['wf0', 'wf1', 'wf3', 'wf4', 'wf5']);
     expect(most).toBe(3);
     expect(send.mock.calls.map(([, job]) => job as unknown)).toEqual([{ workflowId: 'wf2' }]);
   });
@@ -147,7 +147,7 @@ describe('TriggerSignalsService.settle', () => {
       started.push(workflowId);
       return workflowId === 'wf0' ? Promise.resolve() : new Promise(() => undefined);
     });
-    const settled = signals.settleAll(['wf0', 'wf1', 'wf2', 'wf3', 'wf4']);
+    const settled = signals.settleEach(['wf0', 'wf1', 'wf2', 'wf3', 'wf4']);
     await jest.advanceTimersByTimeAsync(10_000);
     expect([...(await settled)]).toEqual(['wf0']);
     expect(started).toEqual(['wf0', 'wf1', 'wf2', 'wf3']);

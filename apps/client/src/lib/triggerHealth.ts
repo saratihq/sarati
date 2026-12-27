@@ -1,6 +1,7 @@
 import type { RefusedKey, TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import { timeAgo } from "@/lib/format";
 import { refusedKeyText } from "@/lib/refusedKey";
+import { nextRunInWords, scheduleInWords } from "@/lib/schedule";
 import { toast } from "@/lib/toast";
 
 /** The environments some of a trigger's activations are in, and whether that is every one. */
@@ -12,8 +13,10 @@ export interface Scope {
 type Trouble = TriggerTrouble["kind"];
 
 export interface HealthView {
-  /** When the activations running unheld were last polled, sent an event or refused a call; null when nothing records any. */
+  /** When the activations running unheld last asked their app, were sent an event or refused a call; null when nothing records any. A schedule asks nobody. */
   checked: string | null;
+  /** When its schedule runs, and next; one for all environments where they agree. */
+  schedules: Array<{ environment: string | null; words: string; next: string | null }>;
   /** The environments whose account holds the trigger back or holds it, and each one's reason, which names its fix. */
   heldBack: Array<{ environment: string; reason: string }>;
   /** Your own keys it is in trouble for, each told in place of its reason, and where when there is more than one environment. */
@@ -56,7 +59,7 @@ const RELEASE_WORDS: Partial<Record<Trouble, string>> = {
 };
 
 const TROUBLES = Object.keys(CARD_WORDS) as Trouble[];
-const POLLED_KINDS = new Set<TriggerActivationHealth["kind"]>(["polling", "schedule"]);
+const CHECKED_KINDS = new Set<TriggerActivationHealth["kind"]>(["polling", "schedule"]);
 
 function scopeOf(some: TriggerActivationHealth[], all: TriggerActivationHealth[]): Scope {
   return { environments: [...new Set(some.map((h) => h.environment))], everywhere: some.length === all.length };
@@ -69,18 +72,28 @@ export function scoped(text: string, scope: Scope): string {
 
 function signOf(h: TriggerActivationHealth): { at: string; what: string } | null {
   if (h.last_refused_at) return { at: h.last_refused_at, what: "Last call refused" };
-  if (!h.last_polled_at) return null;
-  return { at: h.last_polled_at, what: POLLED_KINDS.has(h.kind) ? "Last checked" : "Last event" };
+  if (!h.last_polled_at || h.kind === "schedule") return null;
+  return { at: h.last_polled_at, what: h.kind === "polling" ? "Last checked" : "Last event" };
 }
 
-/** The latest poll, event or refused call. An accepted webhook or chat call isn't recorded here. */
+/** The latest check, event or refused call. An accepted webhook or chat call isn't recorded here. */
 function lastSign(running: TriggerActivationHealth[]): string | null {
   const signs = running.map(signOf).filter((sign) => sign !== null);
   if (signs.length > 0) {
     const latest = signs.reduce((a, b) => (a.at > b.at ? a : b));
     return `${latest.what} ${timeAgo(latest.at)}`;
   }
-  return running.some((h) => POLLED_KINDS.has(h.kind)) ? "Not polled yet" : null;
+  return running.some((h) => h.kind === "polling") ? "Not checked yet" : null;
+}
+
+function schedulesOf(active: TriggerActivationHealth[]): HealthView["schedules"] {
+  const all = active.flatMap(({ environment, schedule }) =>
+    schedule
+      ? [{ environment, words: scheduleInWords(schedule), next: schedule.next_run_at && nextRunInWords(schedule.next_run_at, schedule) }]
+      : [],
+  );
+  const agree = all.every(({ words, next }) => words === all[0].words && next === all[0].next);
+  return agree ? all.slice(0, 1).map((one) => ({ ...one, environment: null })) : all;
 }
 
 // A service from before the answer says only whether the trigger listens and whether it is held.
@@ -127,6 +140,7 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
     });
   return {
     checked: lastSign(running),
+    schedules: schedulesOf(active),
     heldBack: active
       .filter((h) => h.held_back_by_slot && !h.refused_key)
       .map((h) => ({ environment: h.environment, reason: h.last_error ?? "" })),
@@ -138,8 +152,8 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
       refusing: where(({ kind }) => kind === "refusing"),
       waiting: where(({ kind }) => kind === "waiting"),
     },
-    untilChecked: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && POLLED_KINDS.has(h.kind)),
-    untilSetUp: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && !POLLED_KINDS.has(h.kind)),
+    untilChecked: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && CHECKED_KINDS.has(h.kind)),
+    untilSetUp: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && !CHECKED_KINDS.has(h.kind)),
     untilPublished: where(({ kind, fix }) => kind === "refusing" || (kind === "failing" && fix === "version")),
     wantsAccount: active.some((h) => {
       const fix = troubleOf(h)?.fix;

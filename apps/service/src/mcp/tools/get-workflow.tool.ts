@@ -50,6 +50,11 @@ const Output = z.object({
   live_versions: z.array(
     z.object({ environment: z.string(), version_id: z.string(), version_number: z.number() }),
   ),
+  switched_off: z
+    .boolean()
+    .describe(
+      'It is switched off in every environment: no trigger, chat or call starts it until it is switched on again.',
+    ),
 });
 
 type WorkflowView = z.infer<typeof Output>;
@@ -141,6 +146,7 @@ export class GetWorkflowTool implements McpTool {
       edges: (view.head?.edges ?? []).map(edgeView),
       branches: view.branches.map(branchOut),
       live_versions: view.env_pointers,
+      switched_off: view.off_since !== null,
     };
   }
 }

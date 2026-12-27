@@ -76,17 +76,21 @@ export class TriggerSignalsService {
     return this.health && workflowIds.length > 0 ? this.health(workflowIds) : new Map();
   }
 
-  /**
-   * Reconcile `workflowId` after a pointer move and answer how its triggers in that environment (null: an org-less
-   * workflow, which has none) stand, or null while that isn't known: a set-up that takes longer, or is still going as
-   * the service stops, goes on, and one that fails outright, or comes while many are waited for or once the service
-   * stops, is queued. Never throws.
-   */
+  /** {@link settleAll}, for its triggers in that environment alone (null: an org-less workflow, which has none). */
   async settle(workflowId: string, environmentId: string | null): Promise<ActivationHealth[] | null> {
+    const health = await this.settleAll(workflowId);
+    return health && health.filter((entry) => entry.environment_id === environmentId);
+  }
+
+  /**
+   * Reconcile `workflowId` after a pointer move or its switch, and answer how its triggers stand, or null while that
+   * isn't known: a set-up that takes longer, or is still going as the service stops, goes on, and one that fails
+   * outright, or comes while many are waited for or once the service stops, is queued. Never throws.
+   */
+  async settleAll(workflowId: string): Promise<ActivationHealth[] | null> {
     try {
       if (!(await this.reconciledWithin(workflowId, SETTLE_MS))) return null;
-      const health = (await this.healthOf([workflowId])).get(workflowId) ?? [];
-      return health.filter((entry) => entry.environment_id === environmentId);
+      return (await this.healthOf([workflowId])).get(workflowId) ?? [];
     } catch (err) {
       this.logger.warn(`triggers of ${workflowId}: ${errorMessage(err)}`);
       return null;
@@ -94,7 +98,7 @@ export class TriggerSignalsService {
   }
 
   /** Reconcile each of `workflowIds`, a few at a time, and answer which of them were done in time; the rest go on, or are queued. Never throws. */
-  async settleAll(workflowIds: readonly string[]): Promise<ReadonlySet<string>> {
+  async settleEach(workflowIds: readonly string[]): Promise<ReadonlySet<string>> {
     const until = Date.now() + SETTLE_MS;
     const done = new Set<string>();
     await runBounded(workflowIds, SETTLE_TOGETHER, async (workflowId) => {

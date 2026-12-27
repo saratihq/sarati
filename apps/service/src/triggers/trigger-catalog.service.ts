@@ -50,7 +50,7 @@ const NATIVE_TRIGGERS: ReadonlyArray<Record<string, unknown>> = [
     name: 'Schedule',
     type: ORCHESTR_SCHEDULE,
     category: 'control',
-    description: 'Fires the workflow on a timer — every N minutes, or a cron expression',
+    description: 'Runs at set times: every day, on chosen weekdays or every few minutes',
     parameters: {
       interval_minutes: {
         type: 'NUMBER',

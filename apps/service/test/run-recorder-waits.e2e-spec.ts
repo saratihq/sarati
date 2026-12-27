@@ -138,13 +138,16 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     await recorder.stepFinished('r-text', 'two', null, sent);
 
     await recorder.stepStarted('r-text', 'four', 'four', 'action');
-    await recorder.stepFinished('r-text', 'four', null, sent);
-    await recorder.runUnwoundByCancel('r-text', sent);
+    await recorder.stepInterrupted('r-text', 'four');
+    await recorder.runUnwoundByCancel('r-text');
     const { rows: ended } = await db.query(
-      `SELECT DISTINCT error FROM runtime_run_steps WHERE run_id = 'r-text' AND step_key IN ('two', 'three', 'four')`,
+      `SELECT step_key, error FROM runtime_run_steps WHERE run_id = 'r-text' AND step_key IN ('two', 'three', 'four') ORDER BY step_key`,
     );
-    expect(ended).toHaveLength(1);
-    expect(ended[0]).not.toEqual({ error: kept });
+    expect(ended).toEqual([
+      { step_key: 'four', error: 'Cancelled before it finished' },
+      { step_key: 'three', error: kept },
+      { step_key: 'two', error: kept },
+    ]);
   });
 
   it('parks a wait due one window after its step started, and a replay keeps that deadline', async () => {

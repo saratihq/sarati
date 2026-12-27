@@ -96,6 +96,51 @@ const ready = async (name: string) => {
   return screen.getByRole("button", { name });
 };
 
+describe("ActivityFeed on a branch that is gone", () => {
+  const refused = new api.ApiError("Branch not found: second", 404);
+  const list = (...names: string[]) => ({ workflow_id: "wf", branches: names.map((name) => ({ id: name, name, is_default: name === "main", is_protected: false })) });
+  const onBranchGone = vi.fn();
+  const feed = (branch = "second") => (
+    <ActivityFeed workflowId="wf" branch={branch} refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} onBranchGone={onBranchGone} />
+  );
+  beforeEach(() => {
+    onBranchGone.mockReset();
+    vi.mocked(api.listVersions).mockRejectedValue(refused);
+    vi.mocked(api.listBranches).mockResolvedValue(list("main", "lane"));
+  });
+
+  it("has the page open another, and calls it no failure on the way", async () => {
+    const added = alertsAdded();
+    render(feed());
+    await waitFor(() => expect(onBranchGone).toHaveBeenCalledExactlyOnceWith("second"));
+    expect(added).toEqual([]);
+  });
+
+  it.each([
+    ["the branch is there", refused, () => list("main", "second")],
+    ["nobody can tell which there are", refused, () => Promise.reject(new Error("offline"))],
+    ["something else went wrong", new Error("Branch not found: second"), () => list("main")],
+  ])("says what failed when %s", async (_, failure, branches) => {
+    vi.mocked(api.listVersions).mockRejectedValue(failure);
+    vi.mocked(api.listBranches).mockImplementation(async () => branches());
+    render(feed());
+    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t load "second", so you can\'t review or merge it yet: Branch not found: second');
+    expect(onBranchGone).not.toHaveBeenCalled();
+  });
+
+  it("leaves the page on a branch picked while it was finding out", async () => {
+    const asked = Promise.withResolvers<ReturnType<typeof list>>();
+    vi.mocked(api.listBranches).mockReturnValue(asked.promise);
+    const { rerender } = render(feed());
+    await act(async () => {});
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
+    rerender(feed("lane"));
+    await act(async () => asked.resolve(list("main", "lane")));
+    expect(onBranchGone).not.toHaveBeenCalled();
+    expect(await ready("Merge into main")).toBeInTheDocument();
+  });
+});
+
 describe("ActivityFeed review card", () => {
   it("shows a review's whole title, and wraps the line under it, at every width", async () => {
     vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, author_name: "Ada" }] });

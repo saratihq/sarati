@@ -4,7 +4,7 @@ import { DomainError } from '../common/domain-error';
 import type { RunActionResult } from '../providers/managed-integration-provider';
 import { ComposioProvider } from './composio.provider';
 import { directOverride, type DirectToolOverride } from './composio-direct-overrides';
-import { upstreamRejection } from './composio-upstream-rejection';
+import { failureReason, upstreamRejection } from './composio-upstream-rejection';
 import { requiredConstraintsFor } from './composio-required-constraints';
 import {
   fieldName,
@@ -221,7 +221,8 @@ export class ComposioExecutionProvider {
   ): Promise<unknown> {
     const result = await this.composio.executeTool(scope, toolSlug, params);
     if (!result.successful) {
-      throw new DomainError(`${label} failed: ${result.error ?? 'the managed action reported failure'}`, 422);
+      const reason = result.error ?? failureReason(result.data) ?? 'the managed action reported failure';
+      throw new DomainError(`${label} failed: ${reason}`, 422);
     }
     // `successful` covers the HTTP call, not the API's answer to it.
     const rejected = upstreamRejection(result.data);

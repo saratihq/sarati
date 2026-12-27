@@ -10,6 +10,9 @@ const TAG_COLORS: Record<string, { bg: string; text: string }> = {
   latest: { bg: "var(--orchestr-accent-tint)", text: "var(--orchestr-ink-subtle)" },
 };
 
+/** An environment's colours while its workflow is switched off and nothing starts there. */
+export const OFF_TAG_COLOR = { bg: "var(--orchestr-accent-tint)", text: "var(--orchestr-ink-subtle)" } as const;
+
 export function getTagColor(tag: string): { bg: string; text: string } {
   return TAG_COLORS[tag] || { bg: "var(--orchestr-accent-tint)", text: "var(--orchestr-ink-muted)" };
 }

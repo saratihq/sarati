@@ -13,7 +13,12 @@ import {
   type RunLimits,
 } from '../entitlements/run-limits';
 import { withheldAccount, withheldDelay, withheldWait } from '../providers/dry-run-marker';
-import { PassThroughDurableStep, type DurableStep, type ParkHooks } from '../providers/durable-step';
+import {
+  PassThroughDurableStep,
+  RunCancelledError,
+  type DurableStep,
+  type ParkHooks,
+} from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { accountRefFields } from './account-ref';
 import {
@@ -451,7 +456,7 @@ export abstract class BasePlanInterpreter {
         // Terminal state is written HERE, not by the caller, so a DBOS crash-resume
         // that finishes the workflow also finishes the record.
         if (ctx.durable.isCancellation(err)) {
-          await ctx.record?.recorder.runUnwoundByCancel(ctx.record.runId, errorMessage(err));
+          await ctx.record?.recorder.runUnwoundByCancel(ctx.record.runId);
         } else {
           await ctx.record?.recorder.runFinished(ctx.record.runId, null, errorMessage(err));
         }
@@ -908,7 +913,10 @@ export abstract class BasePlanInterpreter {
       await recorder.stepFinished(runId, stepKey, output, null);
       return output;
     } catch (err) {
-      await recorder.stepFinished(runId, stepKey, null, errorMessage(err), refusedKeyIn(err));
+      // A workflow the step called can end with the run before this run's own substrate has heard of it.
+      const interrupted = ctx.durable.isCancellation(err) || err instanceof RunCancelledError;
+      if (interrupted) await recorder.stepInterrupted(runId, stepKey);
+      else await recorder.stepFinished(runId, stepKey, null, errorMessage(err), refusedKeyIn(err));
       throw err;
     }
   }

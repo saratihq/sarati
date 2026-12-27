@@ -209,6 +209,8 @@ interface WorkflowState {
   editFromVersion: number | null;
   /** The version production runs for the workflow open in the editor; null until it is published. */
   editLiveVersion: number | null;
+  /** The workflow open in the editor is switched off, so nothing but a person starts it. */
+  editSwitchedOff: boolean;
   /** The workflow being edited is the example, not a copy of it. */
   editIsExample: boolean;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
@@ -599,9 +601,9 @@ export async function mergeOntoCanvas(
 }
 
 /** What is left to do for a first save that put nothing live; `owner` is null while your role isn't known. */
-function whoTurnsItOn(owner: boolean | null): string {
-  if (owner === null) return "it isn't on yet";
-  return owner ? "publish it to turn it on" : "an owner or admin turns it on";
+function whoMakesItLive(owner: boolean | null): string {
+  if (owner === null) return "it isn't live yet";
+  return owner ? "publish it to make it live" : "an owner or admin makes it live";
 }
 
 export const useWorkflow = create<WorkflowState>((set, get) => ({
@@ -629,6 +631,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranchProtected: false,
   editFromVersion: null,
   editLiveVersion: null,
+  editSwitchedOff: false,
   editIsExample: false,
   baseVersionId: null,
   branchMoved: null,
@@ -682,8 +685,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         toast.success(
           templateSlug ? "Saved as a draft" : "Saved on Sarati",
           templateSlug
-            ? `"${deployResult.name}" is saved and off — set it up, then publish it`
-            : `"${deployResult.name}" v1 is saved on main — ${whoTurnsItOn(owner)}`,
+            ? `"${deployResult.name}" is saved, not live yet — set it up, then publish it`
+            : `"${deployResult.name}" v1 is saved on main — ${whoMakesItLive(owner)}`,
         );
         return { left: left() };
       }
@@ -735,6 +738,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editBranch: "main",
       editBranchProtected: false,
       editLiveVersion: null,
+      editSwitchedOff: false,
       editIsExample: false,
       baseVersionId: null,
       branchMoved: null,
@@ -1349,6 +1353,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
+        editSwitchedOff: Boolean(detail.off_since),
         editIsExample: detail.source === "example",
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
         baseVersionId: newest?.id ?? null,

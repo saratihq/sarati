@@ -256,7 +256,7 @@ export class KeyReplacementService {
     const others = same && before === 'active' ? [] : await this.connections.listeningAs(id);
     for (const workflowId of others)
       if (!waitedFor.includes(workflowId)) await this.signals.enqueue(workflowId);
-    const settled = await this.signals.settleAll(waitedFor);
+    const settled = await this.signals.settleEach(waitedFor);
 
     const webhooks = await this.signals.webhooksOf(id);
     const silent = webhooks.filter(({ listening }) => !listening);

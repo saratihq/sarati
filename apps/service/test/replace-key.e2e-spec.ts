@@ -1019,7 +1019,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     it('never start a run as another account before its triggers are set up anew', async () => {
       const notYet = (): void => {
         const signals = app.get(TriggerSignalsService);
-        jest.spyOn(signals, 'settleAll').mockResolvedValue(new Set());
+        jest.spyOn(signals, 'settleEach').mockResolvedValue(new Set());
         jest.spyOn(signals, 'enqueue').mockResolvedValue();
       };
       const base = await connect('airtable', newKey(table('usrNina')));
@@ -1184,7 +1184,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     it('that take too long are said to be still being set up', async () => {
       const id = await connect('github', newKey(person(1, 'nina')));
       const wf = await listening(id, 'slow');
-      jest.spyOn(app.get(TriggerSignalsService), 'settleAll').mockResolvedValue(new Set());
+      jest.spyOn(app.get(TriggerSignalsService), 'settleEach').mockResolvedValue(new Set());
       const { body } = await replace(id, newKey(person(1, 'nina'))).expect(200);
       expect(body.webhooks).toEqual({
         ...NO_WEBHOOKS,
@@ -1198,7 +1198,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       const id = await connect('github', newKey(person(1, 'nina')));
       const wf = await listening(id, 'stopped');
       const [hook] = hooksOf('stopped');
-      jest.spyOn(app.get(TriggerSignalsService), 'settleAll').mockRejectedValue(new Error('stopped'));
+      jest.spyOn(app.get(TriggerSignalsService), 'settleEach').mockRejectedValue(new Error('stopped'));
       const fresh = newKey(person(1, 'nina'));
       await replace(id, fresh).expect(500);
       expect(await usedKey(id)).toEqual({ value: fresh });

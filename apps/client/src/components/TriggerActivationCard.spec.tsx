@@ -56,6 +56,14 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByRole("link", { name: "Change it in the editor" })).toHaveAttribute("href", "/workflows/wf-1/edit");
   });
 
+  it("says since when it is off and by whom, a key or assistant of theirs named, and nothing its trigger last said", () => {
+    const off = { off_since: "2026-12-25T15:52:00.000Z", off_by: "Nina Vale", off_made_by: { kind: "agent", name: "Helper", client_id: "c" } } as const;
+    const health = [activation({ listening: false, last_error: "HTTP 404", trouble: trouble("not_listening") })];
+    render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished switched={off} health={health} />);
+    expect(screen.getByText(/^Off since/)).toHaveTextContent("Off since Dec 25, 3:52 PM, by Nina Vale via Assistant Helper");
+    expect(screen.queryByText(/^Live|Not listening|HTTP 404/)).toBeNull();
+  });
+
   it("says when the newest version isn't what is live", () => {
     render(<TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={1} hasUnpublished health={[activation({})]} />);
     expect(screen.getByText("Live — the newest version isn't published yet")).toBeInTheDocument();
@@ -68,7 +76,7 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByText(REFUSAL)).toBeTruthy();
     expect(screen.queryByText(/^Live/)).toBeNull();
     expect(screen.queryByText(/Trigger error/)).toBeNull();
-    expect(screen.queryByText("Not polled yet")).toBeNull();
+    expect(screen.queryByText("Not checked yet")).toBeNull();
   });
 
   it("asks its owner for a new key where theirs was refused, once for every environment, and sends anyone else to the accounts", () => {
@@ -264,12 +272,18 @@ describe("TriggerActivationCard", () => {
     const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
     const lines = () => screen.queryAllByText(/polled|checked|event/i).map((line) => line.textContent);
 
-    it.each(["polling", "schedule"] as const)("says a trigger of kind %s isn't polled yet, then when it was last checked", (kind) => {
-      const { unmount } = card([activation({ kind })]);
-      expect(lines()).toEqual(["Not polled yet"]);
+    it("says an app trigger isn't checked yet, then when it was last checked", () => {
+      const { unmount } = card([activation({ kind: "polling" })]);
+      expect(lines()).toEqual(["Not checked yet"]);
       unmount();
-      card([activation({ kind, last_polled_at: tenMinutesAgo })]);
+      card([activation({ kind: "polling", last_polled_at: tenMinutesAgo })]);
       expect(lines()).toEqual(["Last checked 10m ago"]);
+    });
+
+    it.each([null, tenMinutesAgo])("says nothing of checks for a schedule, last looked at %s", (last_polled_at) => {
+      card([activation({ kind: "schedule", last_polled_at })]);
+      expect(screen.getByText("Live")).toBeInTheDocument();
+      expect(lines()).toEqual([]);
     });
 
     it.each(["webhook", "chat", "registered_webhook", "composio_subscription"] as const)(
@@ -288,6 +302,72 @@ describe("TriggerActivationCard", () => {
       event.unmount();
       card([activation({ kind: "polling", last_polled_at: now }), activation({ kind: "composio_subscription", last_polled_at: tenMinutesAgo })]);
       expect(lines()).toEqual(["Last checked just now"]);
+    });
+  });
+
+  describe("when a schedule runs", () => {
+    const daily = { cron: "0 9 * * *", interval_minutes: null, timezone: "Asia/Dubai", next_run_at: "2099-12-28T05:00:00.000Z" };
+    const schedule = (over: Partial<TriggerActivationHealth> = {}) =>
+      activation({ kind: "schedule", trigger_type: "orchestr:schedule", schedule: daily, ...over });
+
+    it("says when it repeats and when it runs next", () => {
+      card([schedule()]);
+
+      expect(screen.getByText("Every day at 9:00 AM, Asia/Dubai")).toBeInTheDocument();
+      expect(screen.getByText("Next run Dec 28, 5:00 AM, your time")).toBeInTheDocument();
+    });
+
+    it("names no next run while its trouble keeps it from starting one", () => {
+      card([schedule({ schedule: { ...daily, next_run_at: null }, status: "error", last_error: "why", trouble: trouble("failing", "trigger") })]);
+
+      expect(screen.getByText("Every day at 9:00 AM, Asia/Dubai")).toBeInTheDocument();
+      expect(screen.queryByText(/Next run/)).toBeNull();
+    });
+
+    it("says it once for environments that agree, and names each where they don't", () => {
+      const { unmount } = card([schedule(), schedule({ environment: "staging" })]);
+      expect(screen.getAllByText(/Every day/).map((line) => line.firstChild!.textContent)).toEqual(["Every day at 9:00 AM, Asia/Dubai"]);
+      unmount();
+
+      card([schedule(), schedule({ environment: "staging", schedule: { ...daily, cron: "0 9 * * 1" } })]);
+      expect(screen.getAllByText(/ at 9:00 AM/).map((line) => line.firstChild!.textContent)).toEqual([
+        "production: Every day at 9:00 AM, Asia/Dubai",
+        "staging: Every Monday at 9:00 AM, Asia/Dubai",
+      ]);
+    });
+  });
+
+  describe("a schedule that is off", () => {
+    const off = { off_since: "2026-12-25T15:52:00.000Z", off_by: "Nina Vale", off_made_by: null };
+    const timer = (parameters?: Record<string, unknown>) => [{ id: "at", node_type: "orchestr:schedule", metadata: { trigger: true }, parameters }];
+    const offCard = (over: Partial<React.ComponentProps<typeof TriggerActivationCard>> = {}) =>
+      render(
+        <TriggerActivationCard
+          workflowId="wf-1"
+          nodes={timer({ cron: "0 9 * * 1-5", timezone: "Asia/Dubai" })}
+          liveVersion={1}
+          hasUnpublished={false}
+          switched={off}
+          health={[]}
+          {...over}
+        />,
+      );
+
+    it("keeps saying when it repeats, without a next run", () => {
+      offCard();
+      expect(screen.getByText(/^Off since/)).toBeInTheDocument();
+      expect(screen.getByText("Every Monday to Friday at 9:00 AM, Asia/Dubai")).toBeInTheDocument();
+      expect(screen.queryByText(/Next run/)).toBeNull();
+    });
+
+    it.each([
+      ["the newest version, which it reads, isn't the live one", { hasUnpublished: true }],
+      ["none is live", { liveVersion: null }],
+      ["it is on, and its health tells it", { switched: null }],
+      ["it isn't started by a schedule", { nodes: [{ ...timer({ cron: "0 9 * * *" })[0], node_type: "orchestr:webhook" }] }],
+    ])("doesn't where %s", (_, over) => {
+      offCard(over);
+      expect(screen.queryByText(/ at 9:00 AM/)).toBeNull();
     });
   });
 

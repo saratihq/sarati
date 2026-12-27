@@ -79,8 +79,9 @@ describe('a cancel racing a decision (e2e, isolated DB, DBOS on, mock auth)', ()
     await dbos.connect();
   }, 60_000);
 
+  afterEach(() => jest.restoreAllMocks());
+
   afterAll(async () => {
-    jest.restoreAllMocks();
     await app.close();
     await dbos.end();
     await db.end();
@@ -111,6 +112,28 @@ describe('a cancel racing a decision (e2e, isolated DB, DBOS on, mock auth)', ()
     expect(answer.body.detail).toBe('Run doomed is not waiting for an event');
     expect(await recorded('doomed')).toEqual({ status: 'cancelled', decided_by: null, parked: 0 });
     expect((await answered).body).toMatchObject({ code: 'run_cancelled' });
+  });
+
+  it('cancels once when pressed twice at the same moment, and tells both that it is cancelled', async () => {
+    const { answered } = await park('twice');
+    const dbos = app.get(DbosRuntime);
+    const cancelInEngine = dbos.cancelWorkflow.bind(dbos);
+    const cancel = () => http().post('/api/runs/twice/cancel');
+    let second: Promise<Response> | undefined;
+    const inEngine = jest.spyOn(dbos, 'cancelWorkflow').mockImplementationOnce(async (id: string) => {
+      second = cancel().then((res) => res);
+      await orAfter(second, 1_000, undefined);
+      await cancelInEngine(id);
+    });
+
+    const first = await cancel();
+    expect([first, await second!].map(({ status, body }) => [status, body])).toEqual([
+      [200, { status: 'cancelled' }],
+      [200, { status: 'cancelled' }],
+    ]);
+    expect(inEngine).toHaveBeenCalledTimes(1);
+    expect((await answered).body).toMatchObject({ code: 'run_cancelled' });
+    expect(await recorded('twice')).toEqual({ status: 'cancelled', decided_by: null, parked: 0 });
   });
 
   it('accepts a decision taken before a cancel, and credits nobody once the cancel stops the run taking it', async () => {

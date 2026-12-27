@@ -55,6 +55,7 @@ Other answers:
 | | |
 |---|---|
 | `404 Webhook not found` | No version carrying this trigger is live in that environment — or the id is wrong. |
+| `404 This workflow is switched off.` | Somebody [switched it off](/version-control/save-version-publish/#switching-a-workflow-off). Nothing ran, and the call isn't kept for later. |
 | `202` with `"fired": 0` | Accepted, but nothing ran: a duplicate delivery, or a handshake. Not an error. |
 | `415` | Sarati can't read the body: its `Content-Type`, `charset` or `Content-Encoding` is not one of those below. Nothing ran. See [A webhook returns 415](/operate/troubleshooting/#a-webhook-returns-415). |
 | `400 The request body is not valid JSON` | Sent as JSON, but it does not parse. Nothing ran. |
@@ -157,6 +158,7 @@ Other answers:
 |---|---|
 | `400` | There is no message in the request. |
 | `404 Chat workflow not found` | No version with a Chat trigger is live in that environment, or the id is wrong. |
+| `404 This workflow is switched off.` | Somebody [switched it off](/version-control/save-version-publish/#switching-a-workflow-off). The chat answers again once it is on. |
 | `422` with a `run_id` | The run failed, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
 | `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
@@ -203,6 +205,25 @@ conversation from one message to the next, but a workflow that saves or looks up
 The editor's **Try it** shows each tool an AI Agent calls while it works. Those steps carry what the
 tools were sent and what they returned, so only a signed-in person who may open the workflow can
 follow them. A visitor to the chat address can't, and neither can an API key.
+
+## Setting a schedule
+
+Under **Repeats**, choose how a schedule comes round:
+
+| Repeats | Runs |
+|---|---|
+| Every few minutes | At the distance you set, day and night. |
+| Every day at | Once a day, at the time you set. |
+| Every week on | At the time you set, on the days you pick. |
+| On a cron schedule | Whenever the [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) says, for anything else, such as the first of each month. |
+
+A time holds in the timezone you choose, and goes on holding there when the clocks change. On the day they go
+forward, a time that is skipped runs an hour later: 02:30 runs at 03:30, and where they change at midnight, as in
+Cairo, 00:30 runs at 01:30. On the day they go back, a time that comes twice runs once, the first time.
+
+The step on the canvas says when it runs, such as *Weekdays at 9:00 AM*, with the city behind it where the clocks
+aren't yours: *Weekdays 9:00 AM London*. Once it is live, the workflow's overview says it in full, for example
+*Every day at 9:00 AM, Asia/Dubai*, and when its next run is, by your own clock.
 
 ## Schedules and polled app triggers
 
@@ -316,7 +337,8 @@ start in the order they came, on the version that is live by then.
   same account again and assigning it, for GitHub, Gmail, Google Sheets and Google Drive. Other apps don't
   tell Sarati whose account it is, so there the events are thrown away.
 - **Changing the trigger's settings, or its account,** throws them away. The overview then says how many and
-  when. Removing the trigger or its connection, taking the workflow offline and deleting it remove them too.
+  when. Removing the trigger or its connection, [switching the workflow off](/version-control/save-version-publish/#switching-a-workflow-off),
+  taking it offline and deleting it remove them too.
 - **After 24 hours** an event is recorded as a failed run: *This event couldn't start for 24 hours.* It
   says when the event came, so you can look it up in the app, and it counts for the
   [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed).
