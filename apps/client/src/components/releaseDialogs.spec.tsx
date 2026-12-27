@@ -369,8 +369,12 @@ describe.each([
     expect(button()).toBeDisabled();
 
     ask.mockResolvedValue(answer({ accounts: [slack({ choices: [sara, account("new", "new@acme.com")] })] }));
-    fireEvent.click(shows.getByRole("button", { name: "Connect Slack" }));
+    const connect = shows.getByRole("button", { name: "Connect Slack" });
+    connect.focus();
+    fireEvent.click(connect);
     await waitFor(() => expect(button()).toBeEnabled());
+    // The button that had the focus is gone.
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
     expect(shows.getByRole("combobox", { name: "Slack account" })).toHaveDisplayValue("new@acme.com");
     fireEvent.click(button());
     expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "new", replaces: null }]]);

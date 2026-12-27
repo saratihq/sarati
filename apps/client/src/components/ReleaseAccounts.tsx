@@ -5,6 +5,7 @@ import ConnectAppButton from "@/components/ConnectAppButton";
 import { FIELD_STYLE, OPTION_STYLE } from "@/components/ListField";
 import NodeIcon from "@/components/NodeIcon";
 import { accountChoice, appDisplayName, connectionInSlot } from "@/lib/connections";
+import { leaveFocusAround } from "@/lib/focusReturn";
 import { runsAsSet, setElsewhere, type ReleaseAccount, type ReleaseAccounts as Accounts } from "@/lib/useReleaseCheck";
 
 function Named({ children }: { children: string }) {
@@ -37,7 +38,9 @@ function RunsAs({ row, accounts, busy }: { row: ReleaseAccount; accounts: Accoun
   if (!accounts.mayAssign || setElsewhere(row)) return <Quiet>{slot ? "doesn't work" : "not set"}</Quiet>;
   if (choices.length === 0) {
     return (
-      <ConnectAppButton app={app} appName={appName} variant="secondary" size="sm" disabled={busy} onConnected={(id) => accounts.connected(app, id)} />
+      <span ref={leaveFocusAround}>
+        <ConnectAppButton app={app} appName={appName} variant="secondary" size="sm" disabled={busy} onConnected={(id) => accounts.connected(app, id)} />
+      </span>
     );
   }
   if (picked && choices.length === 1) return <Named>{accountChoice(picked)}</Named>;
