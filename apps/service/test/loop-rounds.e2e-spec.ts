@@ -198,6 +198,47 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     expect(await told('skipped', { loop: 'each', rounds: [0] })).toEqual(one);
   });
 
+  it('does not know the list before the step that gives it is through, nor where the run never came as far as the loop', async () => {
+    const spare = code('spare', 'return ["spare"];');
+    const hour = (id: string) => irNode(id, 'orchestr:wait_for_duration', { amount: 1, unit: 'hours' });
+    const after = [loop('each', '{{get.orders ?? spare}}'), code('use', 'return steps.item;')];
+    const asked = { loop: 'each', rounds: [0] };
+    const unknown = { rounds: null, words: {} };
+    const parked: Array<[string, unknown[], string[]]> = [
+      ['still-out', [spare, hour('get'), ...after], ['spare', 'get', 'each', 'use']],
+      [
+        'not-begun',
+        [spare, hour('hold'), code('get', 'return {};'), ...after],
+        ['spare', 'hold', 'get', 'each', 'use'],
+      ],
+    ];
+    for (const [run_id, nodes, order] of parked) {
+      await http()
+        .post('/api/runs/async')
+        .send({ workflow_ir: ir(nodes, chain(order)), run_id })
+        .expect(201);
+      await untilWaiting(run_id);
+      expect([run_id, await told(run_id, asked)]).toEqual([run_id, unknown]);
+      await http().post(`/api/runs/${run_id}/cancel`).expect(200);
+      expect([run_id, await told(run_id, asked)]).toEqual([run_id, unknown]);
+    }
+
+    await run(
+      'never-came',
+      [spare, code('get', 'throw new Error("down");'), ...after],
+      chain(['spare', 'get', 'each', 'use']),
+    );
+    expect(await told('never-came', asked)).toEqual(unknown);
+
+    // It did fall back here, though the run failed in the first round.
+    await run(
+      'broke-inside',
+      [spare, code('get', 'return null;'), after[0], code('use', 'throw new Error("no");')],
+      chain(['spare', 'get', 'each', 'use']),
+    );
+    expect(await told('broke-inside', asked)).toEqual({ rounds: 1, words: { 0: 'spare' } });
+  }, 60_000);
+
   it('takes no other list for the one a failed step handed on instead', async () => {
     await run(
       'handed-on',

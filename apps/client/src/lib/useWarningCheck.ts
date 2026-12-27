@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useReducer, useRef } from "react";
-import { checkWorkflow } from "@/api/client";
+import { ApiError, checkWorkflow } from "@/api/client";
 import { irContentKey } from "@/lib/irCompare";
 import { onComeBack } from "@/lib/onComeBack";
 import { NO_WARNINGS, tellWarnings, useStepWarnings } from "@/store/useStepWarnings";
 
-/** How long nothing changes before the service is asked. */
-export const PAUSE_MS = 800;
+/** How long nothing changes before the service is asked, which answers 60 a minute. */
+export const PAUSE_MS = 1000;
 
 /** Keeps {@link useStepWarnings} up to date with the document being edited, null while there is none; `workflowId` is null for one never saved. */
 export function useWarningCheck(workflowId: string | null, ir: Record<string, unknown> | null): void {
@@ -32,9 +32,9 @@ export function useWarningCheck(workflowId: string | null, ir: Record<string, un
         ({ warnings }) => {
           if (!older) tellWarnings(key, warnings);
         },
-        // Nothing is claimed about a document nobody checked; the save says it then.
-        () => {
-          if (!older) useStepWarnings.setState(NO_WARNINGS);
+        // Nothing is claimed about a document nobody checked, and the save says it then; asked too often, the last answer stands.
+        (e: unknown) => {
+          if (!older) useStepWarnings.setState(e instanceof ApiError && e.status === 429 ? { asking: null } : NO_WARNINGS);
         },
       );
     }, PAUSE_MS);

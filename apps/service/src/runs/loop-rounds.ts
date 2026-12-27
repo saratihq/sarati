@@ -173,6 +173,7 @@ async function itemsOf(
     nodes,
     [...read].filter((name) => !filledIn.has(name)),
     within,
+    loop,
   );
   if (!kept) return null;
   const scope: Scope = { ...kept.get('') };
@@ -215,13 +216,14 @@ function namesReadIn(items: unknown): string[] {
   );
 }
 
-/** What the run keeps under each of `names`, by the path it ran on; null when one ran and what it gave isn't kept whole. */
+/** What the run keeps under each of `names`, by the path it ran on; null when one ran and what it gave isn't kept whole, or the run may not have come to `loop`. */
 async function keptOf(
   em: EntityManager,
   { row, startedWith, stepReturned }: RunOfLoops,
   nodes: ReadonlyMap<string, DagNode>,
   names: readonly string[],
   within: readonly Stretch[],
+  loop: DagForEachNode,
 ): Promise<Map<string, Scope> | null> {
   const start: Scope = {};
   const kept = new Map<string, Scope>([['', start]]);
@@ -236,7 +238,9 @@ async function keptOf(
     if (Object.hasOwn(scope, TRIGGER_NAME)) keep('', TRIGGER_NAME, scope[TRIGGER_NAME]);
   }
   const paths = ['', ...within.map(({ path }) => path)];
+  let gaveNothing = false;
   for (const { step_key, node_id, gave } of await stepsGave(em, row.id, [...open], paths)) {
+    gaveNothing ||= gave === null;
     const cut = truncatedValueOf(gave);
     const whole = cut && (await stepReturned(step_key));
     if (cut && (!whole || !isWholeOf(cut, whole.value))) return null;
@@ -245,7 +249,20 @@ async function keptOf(
   for (const [name, value] of Object.entries(await endedWith(em, row, [...open]))) keep('', name, value);
   const cut = Object.values(start).some((value) => truncatedValueOf(value));
   if (cut || [...open].some((name) => !isWork(nodes.get(name)))) return null;
-  return (await anyRan(em, row.id, [...open])) ? null : kept;
+  if (await anyRan(em, row.id, [...open])) return null;
+  // Past a step that gave nothing, as one still running, the list falls back only where the run came to the loop.
+  const sure = !gaveNothing || row.status === 'completed';
+  return sure || (await hasBegun(em, row.id, `${paths.at(-1)}${loop.id}#`)) ? kept : null;
+}
+
+/** Whether a step ran in the loop whose rounds' keys begin with `rounds`. */
+async function hasBegun(em: EntityManager, runId: string, rounds: string): Promise<boolean> {
+  const [found] = await rawQuery<{ begun: boolean }>(
+    em,
+    'SELECT EXISTS (SELECT 1 FROM runtime_run_steps WHERE run_id = $1 AND starts_with(step_key, $2)) AS begun',
+    [runId, rounds],
+  );
+  return found?.begun === true;
 }
 
 /** Whether `value` is what the row kept only the start of. */

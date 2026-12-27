@@ -29,7 +29,8 @@ export class WorkflowCheckController {
   ) {}
 
   /** A workflow that was never saved, judged in the workspace it would be made in. */
-  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  // The editor waits a second after each change, so one tab stays within this.
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @HttpCode(200)
   @Scope('workflow:write', 'workflow:deploy')
   @Post('check')
@@ -39,7 +40,8 @@ export class WorkflowCheckController {
     return this.checked(body, { userId: principal.user.id, orgId: principal.activeOrgId });
   }
 
-  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  // The editor waits a second after each change, so one tab stays within this.
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @HttpCode(200)
   @Scope('workflow:read')
   @Post(':workflowId/check')

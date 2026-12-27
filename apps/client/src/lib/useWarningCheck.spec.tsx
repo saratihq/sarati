@@ -85,6 +85,25 @@ describe("asking what a save would warn of", () => {
     expect(shownAtSteps(docOf("b"))).toBe(false);
   });
 
+  it("leaves the last warnings standing when it asked too often, and the new document to the save", async () => {
+    const { rerender } = open(docOf("a"));
+    await wait(PAUSE_MS);
+    checkWorkflow.mockRejectedValueOnce(new api.ApiError("Too many requests", 429));
+    rerender({ ir: docOf("b"), workflowId: "wf-1" });
+    await wait(PAUSE_MS);
+    expect(shown()).toEqual([JSON.stringify(docOf("a"))]);
+    expect(shownAtSteps(docOf("b"))).toBe(false);
+  });
+
+  it("asks 60 times a minute at most, however the person types", async () => {
+    const { rerender } = open(docOf(""));
+    for (let at = 0; at < 60_000; at += PAUSE_MS) {
+      await wait(PAUSE_MS);
+      rerender({ ir: docOf(String(at)), workflowId: "wf-1" });
+    }
+    expect(checkWorkflow.mock.calls.length).toBeLessThanOrEqual(60);
+  });
+
   it("forgets it all when the editor is left, and takes no answer after that", async () => {
     const { unmount } = open(docOf("a"));
     await wait(PAUSE_MS);
