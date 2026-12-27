@@ -88,7 +88,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
     parameters: {
       answer: {
         type: 'longText',
-        description: 'What whoever asked gets, e.g. {{answer.text}}',
+        description: 'What the visitor gets, e.g. {{answer.text}}',
         required: true,
       },
     },

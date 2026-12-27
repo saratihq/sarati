@@ -123,7 +123,7 @@ const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
     status: 409,
   },
   never_began: {
-    message: 'This run stopped before its first step. Run the earlier one again instead.',
+    message: 'This run never began. Run the earlier one again.',
     status: 409,
   },
   no_data: {
@@ -149,6 +149,8 @@ export class RunAgainService {
   private readonly logger = new Logger(RunAgainService.name);
   // A run's whole record is read into memory, so one at a time.
   private reading: Promise<unknown> = Promise.resolve();
+  // The failed runs a new run is being started for just now, one entry a press.
+  private readonly beingStarted: string[] = [];
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -185,50 +187,66 @@ export class RunAgainService {
   async start(runRef: string, principal: Principal, choice: AgainChoice): Promise<{ run_id: string }> {
     const { read, candidate, takenOver } = await this.oneAtATime(() =>
       this.chosen(runRef, principal, choice),
-    ).catch((err: unknown) => {
-      throw shapeKnownError(err) ? err : this.notStarted(runRef, err);
+    ).catch(async (err: unknown) => {
+      throw await this.toTell(err, runRef, principal);
     });
     const { row, env, start } = read;
     const runId = randomUUID();
     try {
-      await this.runs.admit(candidate.plan, {
-        externalUserId: row.userId,
-        runId,
-        initialScope: start.scope,
-        pins: start.pins,
-        workflowId: row.workflowId,
-        workflowVersionId: candidate.versionId,
-        source: row.source ?? undefined,
-        environment: env?.name ?? row.environment,
-        environmentId: env?.id ?? null,
-        orgId: row.orgId,
-        startedBy: makerOf(principal),
-        againOf: row.id,
-        takenOver,
-        variablesSeen: candidate.values,
-      });
+      await this.starting(
+        row.id,
+        this.runs.admit(candidate.plan, {
+          externalUserId: row.userId,
+          runId,
+          initialScope: start.scope,
+          pins: start.pins,
+          workflowId: row.workflowId,
+          workflowVersionId: candidate.versionId,
+          source: row.source ?? undefined,
+          environment: env?.name ?? row.environment,
+          environmentId: env?.id ?? null,
+          orgId: row.orgId,
+          startedBy: makerOf(principal),
+          againOf: row.id,
+          takenOver,
+          variablesSeen: candidate.values,
+        }),
+      );
     } catch (err) {
       if (isUniqueViolationOf(err, AGAIN_OF_INDEX)) throw await this.already(row.id);
       if (isSwitchedOff(err)) throw toAnswer('switched_off');
-      if (shapeKnownError(err) || (await this.mayHaveStarted(row.id))) throw err;
-      throw this.notStarted(runRef, err);
+      throw await this.toTell(err, runRef, principal);
     }
     return { run_id: runId };
   }
 
-  // A run refused as it started no longer counts as one that runs it again; any other does, and may go on.
-  private mayHaveStarted(scoped: string): Promise<boolean> {
-    return runAgainOf(this.dataSource.manager, scoped).then(
-      (newer) => newer !== null,
-      () => true,
-    );
+  private async starting(scoped: string, admitted: Promise<unknown>): Promise<void> {
+    this.beingStarted.push(scoped);
+    try {
+      await admitted;
+    } finally {
+      this.beingStarted.splice(this.beingStarted.indexOf(scoped), 1);
+    }
   }
 
-  private notStarted(runRef: string, cause: unknown): DomainError {
-    this.logger.error(`run ${runRef} was not run again: ${errorMessage(cause)}`);
+  /** What whoever pressed is told of `err`: that nothing was started only once a look has found it so, as an earlier press may have started a run whose answer was lost. */
+  private async toTell(err: unknown, runRef: string, principal: Principal): Promise<unknown> {
+    if (shapeKnownError(err) || (await this.mayHaveStarted(runRef, principal))) return err;
+    this.logger.error(`run ${runRef} was not run again: ${errorMessage(err)}`);
     return new DomainError("Couldn't run it again. Nothing was started.", 500, {
       code: RUN_AGAIN_NOT_STARTED,
     });
+  }
+
+  // A run refused as it started no longer counts as one that runs it again; any other does, and may go on.
+  private async mayHaveStarted(runRef: string, principal: Principal): Promise<boolean> {
+    try {
+      const row = await this.runs.actionable(runRef, await runAccessOf(principal, this.policy));
+      if (!row || this.beingStarted.includes(row.id)) return true;
+      return (await runAgainOf(this.dataSource.manager, row.id)) !== null;
+    } catch {
+      return true;
+    }
   }
 
   private async chosen(

@@ -2742,7 +2742,7 @@ describe('a workflow with a Reply step', () => {
   it('needs what to answer with', () => {
     const { errors } = save([step('reply', 'orchestr:respond', { answer: ' ' })], 'start>reply');
     expect(errors.map((e) => e.message)).toEqual([
-      expect.stringContaining('Reply "reply" needs an "answer": what whoever asked gets'),
+      expect.stringContaining('Reply "reply" needs an "answer": what the visitor gets'),
     ]);
   });
 
@@ -2813,7 +2813,7 @@ describe('a workflow with a Reply step', () => {
       ];
       expect(told(steps, 'start>ask ask>reply start>look start>log')).toEqual([
         early('look'),
-        said('may answer without "log": it uses that after ?? but doesn\'t wait for it', wireFrom('log')),
+        said('may answer without "log": it doesn\'t wait for it', wireFrom('log')),
       ]);
     });
 
@@ -2853,10 +2853,10 @@ describe('a workflow with a Reply step', () => {
       ]);
     });
 
-    it('is told that it gets nothing from a step on the other way of an If', () => {
+    it("is told that it can't use a step on the other way of an If", () => {
       const nodes = [router(), step('ask'), says('{{ask.text}}'), reply('other')];
       expect(told(nodes, 'start>if if>ask ask>other if>reply:1')).toEqual([
-        said('gets nothing from "ask": no run does both', another),
+        said('can\'t use "ask": each run does only one of the two', 'Use a step that comes before "reply".'),
       ]);
     });
 
@@ -3090,7 +3090,7 @@ describe('a drawing a run takes otherwise than it looks', () => {
     const unseen = (id: string, uses: string) =>
       elsewhere(id, `fails: it never sees what "${uses}" returned`);
     const never = (id: string, uses: string) =>
-      elsewhere(id, `gets nothing from "${uses}": no run does both`);
+      elsewhere(id, `can't use "${uses}": each run does only one of the two`);
     const unread = (id: string, uses: string, why: string, instead: string) => [
       'reads_too_soon',
       id,
@@ -3134,37 +3134,27 @@ describe('a drawing a run takes otherwise than it looks', () => {
     });
 
     it.each([
-      ['itself', 'start>get start>send get>log:0:error', '', 'get', 'log'],
+      ['itself', 'start>get start>send get>log:0:error', '"send"'],
       [
         'the step before an If',
         'start>if start>get if>send if>other:1 get>log:0:error',
         '"if", which comes before "send"',
-        'get',
-        'log',
       ],
-      [
-        'itself, a step before the one it uses failing',
-        'start>a a>get start>send a>log:0:error',
-        '',
-        'a',
-        'log',
-      ],
+      ['itself, a step before the one it uses failing', 'start>a a>get start>send a>log:0:error', '"send"'],
       [
         'itself, more than one step handling the failure',
         'start>get start>send get>a:0:error a>log',
-        '',
-        'get',
-        'log',
+        '"send"',
       ],
-    ])('names a wire from what handles a failure as well, to %s', (_what, edges, to, of, from) => {
+    ])('names a wire from what handles a failure as well, to %s', (_what, edges, to) => {
       const nodes = [
         router(),
         ...['a', 'get', 'other', 'log'].map((id) => step(id)),
         step('send', '{{get.a ?? 0}}'),
       ];
       const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
-      const and = `${to || '"send"'}, and one from "${from}" to ${to ? '"if"' : '"send"'} for when "${of}" fails`;
-      expect(told(drawn, edges)).toEqual([early('send', 'get', and)]);
+      const both = `"send" can fail: it uses "get" but doesn't wait for it. Draw wires from "get" and from "log" to ${to}.`;
+      expect(told(drawn, edges)).toEqual([['reads_too_soon', 'send', both]]);
     });
 
     it('names no wire where a failure would keep a step from running all the same', () => {

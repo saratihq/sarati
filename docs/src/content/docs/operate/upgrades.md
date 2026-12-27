@@ -72,10 +72,10 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.44 or earlier**, take the [Reply steps](#a-reply-step-answers-while-the-run-goes-on) out of your live
+- **To v0.2.45 or earlier**, take the [Reply steps](#a-reply-step-answers-while-the-run-goes-on) out of your live
   workflows. No run of one starts there. Let runs under way finish first, or cancel them.
   [This lists both](#a-reply-step-answers-while-the-run-goes-on).
-- **To v0.2.44 or earlier**, also let the runs started with [**Run again**](#a-failed-run-can-be-run-again) finish, or
+- **To v0.2.45 or earlier**, also let the runs started with [**Run again**](#a-failed-run-can-be-run-again) finish, or
   cancel them. They stand still there.
 - **To v0.2.44 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
   environment: on the version that is live, **Promote**, then **Remove from production**. The dashboard's **Off** filter
@@ -440,7 +440,7 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
-### v0.2.45
+### v0.2.46
 
 #### A Reply step answers while the run goes on
 
@@ -450,7 +450,7 @@ the workflow, at once. The steps after it go on without them. Nothing changes fo
 A script that calls `POST /api/workflows/<id>/invoke` meets a new `status` once you add one: `answered`, with the answer
 in `output`, while the run goes on.
 
-**Before you go back to v0.2.44 or earlier, take the Reply steps out of every live workflow.** No run of one starts
+**Before you go back to v0.2.45 or earlier, take the Reply steps out of every live workflow.** No run of one starts
 there, so a chat answers `422`. A run under way goes on there without its Reply step, or ends in an error when it had
 already answered: let it finish first, or cancel it. This lists the live workflows and the runs under way that have one:
 
@@ -464,12 +464,32 @@ cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c
 do. For a run that failed before the upgrade, it warns that each failed step may have worked, since that wasn't
 recorded yet.
 
-**Before you go back to v0.2.44 or earlier, let the runs started with it finish, or cancel them.** They stand still
+**Before you go back to v0.2.45 or earlier, let the runs started with it finish, or cancel them.** They stand still
 there: an approval can still be given, but the run takes it only once you come back. This lists those under way:
 
 ```bash
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, r.plan_id) AS workflow, coalesce(r.environment, 'Default') AS environment, r.status, r.started_at FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id WHERE r.again_of IS NOT NULL AND r.status IN ('running', 'waiting') ORDER BY 1, 2"
 ```
+
+#### Saving warns you about three more mistakes
+
+This is about you if you edit workflows. From v0.2.46 on, saving also warns you about a wire from the trigger that does
+nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
+[uses another one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow
+runs as before.
+
+#### Three PagerDuty actions can be used
+
+This is about you if you use PagerDuty. A workflow with *Get a trigger*, *Update a trigger* or *Add service to incident
+workflow trigger* couldn't be saved, since each counted as a second start. From v0.2.46 on they are ordinary steps.
+
+- **On the canvas there is nothing to do.** Add them from the list as any other step.
+- **A script that writes workflows uses their new types:** `pagerduty.get_a_trigger_action`,
+  `pagerduty.update_a_trigger_action` and `pagerduty.add_service_to_incident_workflow_trigger_action`.
+- **In v0.2.45 and earlier such a step fails**, since its type isn't known there.
+
+### v0.2.45
+
 #### A workflow can be switched off
 
 This is about everyone. From v0.2.45 on, a workflow's page has an on/off switch, for owners and admins. While it is
@@ -481,23 +501,6 @@ off, nothing starts the workflow, and publishing leaves it off. [What it does](/
 - **Scripts:** a webhook or chat of a workflow that is off answers `404`, and calling it over the API answers `409`, each
   with the code `workflow_off`. A workflow's `active` still says whether a version is live; `off_since` says whether it is
   switched off. Publishing and promoting answer `switched_off` as well.
-
-#### Saving warns you about three more mistakes
-
-This is about you if you edit workflows. From v0.2.45 on, saving also warns you about a wire from the trigger that does
-nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
-[uses another one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow
-runs as before.
-
-#### Three PagerDuty actions can be used
-
-This is about you if you use PagerDuty. A workflow with *Get a trigger*, *Update a trigger* or *Add service to incident
-workflow trigger* couldn't be saved, since each counted as a second start. From v0.2.45 on they are ordinary steps.
-
-- **On the canvas there is nothing to do.** Add them from the list as any other step.
-- **A script that writes workflows uses their new types:** `pagerduty.get_a_trigger_action`,
-  `pagerduty.update_a_trigger_action` and `pagerduty.add_service_to_incident_workflow_trigger_action`.
-- **In v0.2.44 and earlier such a step fails**, since its type isn't known there.
 
 #### Schedules say when they run
 

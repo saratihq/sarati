@@ -279,7 +279,9 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     });
     const { warnings, offered } = await savedAndRun(price, wires('reply'));
     expect([warnings, offered]).toEqual([
-      ['"reply" gets nothing from "agent": no run does both. Use a step that comes before "reply".'],
+      [
+        '"reply" can\'t use "agent": each run does only one of the two. Use a step that comes before "reply".',
+      ],
       [['lookup']],
     ]);
   }, 20_000);

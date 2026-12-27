@@ -33,8 +33,8 @@ interface Place {
 /** A wire that makes a step wait for another one: from that to `to`. */
 export interface WireNeeded {
   to: string;
-  /** Where a failure would keep `to` from running then: one more wire to it, from the last step that handles the failure. */
-  onFailure: { of: string; from: string } | null;
+  /** Where a failure would keep `to` from running then: the last step that handles the failure, for one more wire to `to`. */
+  alsoFrom: string | null;
 }
 
 /** What a run of a plan has done by the time it comes to each step. `agentsOf` gives the agents of each step that is only a tool. */
@@ -107,11 +107,10 @@ export class RunOrder {
   private wireTo(to: string, other: string, level: Level): WireNeeded | null {
     const canFail = [...upTo([other], level)].some((id) => isHandled(id, level));
     const failed = canFail ? this.failuresThatChange(to, [other], level) : null;
-    if (failed === null) return { to, onFailure: null };
+    if (failed === null) return { to, alsoFrom: null };
     for (const of of failed) {
       for (const from of lastHandling(of, level)) {
-        if (this.failuresThatChange(to, [other, from], level) === null)
-          return { to, onFailure: { of, from } };
+        if (this.failuresThatChange(to, [other, from], level) === null) return { to, alsoFrom: from };
       }
     }
     return null;

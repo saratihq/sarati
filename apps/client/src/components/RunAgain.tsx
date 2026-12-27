@@ -17,7 +17,7 @@ const NAMED = 5;
 /** What went wrong as it was started; only the service can know that nothing was. */
 function whyNotStarted(e: unknown): string {
   if (e instanceof api.ApiError && (e.status < 500 || e.code === "run_again_not_started")) return e.message;
-  return "Something went wrong, but it may have started. Press again to see: it never starts twice.";
+  return "It may have started already. Press Run again to check: it never starts twice.";
 }
 
 function Names({ names }: { names: string[] }) {
@@ -229,9 +229,9 @@ export function AgainUnknown({ onRetry }: { onRetry: () => Promise<void> }) {
   };
   return (
     <p role="status" className="text-[12px] m-0 my-2" style={{ color: "var(--orchestr-ink-muted)" }}>
-      Couldn&apos;t check whether this can be run again.{" "}
-      <Button variant="link" className="text-[12px] underline underline-offset-2" pending={pending} onClick={() => void retry()}>
-        Try again
+      Couldn&apos;t check whether this can run again.{" "}
+      <Button variant="link" className="h-auto p-0 text-[12px] underline underline-offset-2" pending={pending} onClick={() => void retry()}>
+        Check again
       </Button>
     </p>
   );

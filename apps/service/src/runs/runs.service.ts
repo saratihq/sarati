@@ -479,7 +479,7 @@ const startDataFrom = ({ againOf, initialScope, pins }: RunDispatchOptions): Kep
 
 /** Refuses a run whose variables have other values than whoever starts it was shown. */
 export const variablesChanged = (): DomainError =>
-  new DomainError('A variable has another value now. Look again before you run it.', 409, {
+  new DomainError('A variable just changed. Look again before you run it.', 409, {
     code: 'run_again_variables_changed',
   });
 

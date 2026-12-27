@@ -741,8 +741,8 @@ describe("WorkflowRunsPage", () => {
       const { asked, click } = await open();
       await click("a");
       await act(async () => asked[0]!.answer(answerOf("a", "error")));
-      expect(await screen.findByText(/^Couldn't check whether this can be run again\./)).toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByText(/^Couldn't check whether this can run again\./)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(await screen.findByText("Another workflow called this run: run that one again.")).toBeInTheDocument();
       expect(screen.queryByText(/^Couldn't check/)).not.toBeInTheDocument();
     });

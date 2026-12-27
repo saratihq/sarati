@@ -597,15 +597,14 @@ function repliesTooSoon(ways: ReplyWays, plan: DagPlan, order: RunOrder, nodes: 
             const wire = wireToDraw(order, reply, reply.id, other, byId);
             const instead = `Answer with a step that comes before "${name}".`;
             const finds = wire === null ? order.finds(reply.id, other.id) : 'perhaps';
+            if (finds === 'nothing') return usesOtherWay(`"${name}"`, used);
             const why = readFirst.has(other.id)
               ? {
                   perhaps: `can fail, and then nobody gets an answer: it uses ${used} but doesn't wait for it`,
-                  nothing: `gets nothing from ${used}: no run does both`,
                   never: `fails, and nobody gets an answer: it never sees what ${used} returned`,
                 }
               : {
-                  perhaps: `may answer without ${used}: it uses that after ?? but doesn't wait for it`,
-                  nothing: `gets nothing from ${used}: no run does both`,
+                  perhaps: `may answer without ${used}: it doesn't wait for it`,
                   never: `gets nothing from ${used}: it never sees what that returned`,
                 };
             return `"${name}" ${why[finds]}. ${wire ?? instead}`;
@@ -1074,6 +1073,10 @@ const namedIn =
   (id: string): string =>
     `"${stepName(byId.get(id)!)}"`;
 
+/** Whether such a run fails or goes on without the value depends on the order in which the steps were added. */
+const usesOtherWay = (name: string, used: string): string =>
+  `${name} can't use ${used}: each run does only one of the two. Use a step that comes before ${name}.`;
+
 /** What is wrong where `step`, run as `at`, uses `other` without coming after it, and what to do. */
 function whatToUse(order: RunOrder, step: DocNode, at: string, other: DocNode, byId: StepsById): string {
   const named = namedIn(byId);
@@ -1088,7 +1091,7 @@ function whatToUse(order: RunOrder, step: DocNode, at: string, other: DocNode, b
   const wire = wireToDraw(order, step, at, other, byId);
   const instead = `Use a step that comes before ${name}.`;
   const finds = wire === null ? order.finds(at, other.id) : 'perhaps';
-  if (finds === 'nothing') return `${name} gets nothing from ${used}: no run does both. ${instead}`;
+  if (finds === 'nothing') return usesOtherWay(name, used);
   return finds === 'never'
     ? `${name} fails: it never sees what ${used} returned. ${instead}`
     : `${name} can fail: it uses ${used} but doesn't wait for it. ${wire ?? instead}`;
@@ -1104,7 +1107,7 @@ function wireToDraw(
 ): string | null {
   const wire = order.whereToWire(at, other.id);
   if (wire === null) return null;
-  const { to, onFailure } = wire;
+  const { to, alsoFrom } = wire;
   const named = namedIn(byId);
   const from = (id: string): string => {
     const after = outputsOf(byId.get(id)!)?.[1];
@@ -1114,10 +1117,11 @@ function wireToDraw(
     if (order.loopsAround(at).includes(to)) return `, which ${named(step.id)} is in`;
     return `, which ${to === at ? 'uses' : 'comes before'} ${named(step.id)}`;
   };
-  const and = onFailure
-    ? `, and one from ${from(onFailure.from)} to ${named(to)} for when ${named(onFailure.of)} fails`
-    : '';
-  return `Draw a wire from ${from(other.id)} to ${named(to)}${to === step.id ? '' : how()}${and}.`;
+  const draw =
+    alsoFrom === null
+      ? `Draw a wire from ${from(other.id)}`
+      : `Draw wires from ${from(other.id)} and from ${from(alsoFrom)}`;
+  return `${draw} to ${named(to)}${to === step.id ? '' : how()}.`;
 }
 
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */

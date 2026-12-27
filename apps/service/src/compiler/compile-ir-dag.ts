@@ -1180,7 +1180,7 @@ function buildCallWorkflowNode(
 function buildReplyNode(node: IRNode, translate: (value: unknown) => unknown, guards: Guard[]): DagReplyNode {
   const { answer, onError } = node.parameters;
   if (answer === undefined || answer === null || (typeof answer === 'string' && answer.trim() === '')) {
-    throw new Error(`Reply "${node.name}" needs an "answer": what whoever asked gets`);
+    throw new Error(`Reply "${node.name}" needs an "answer": what the visitor gets`);
   }
   return {
     kind: 'reply',

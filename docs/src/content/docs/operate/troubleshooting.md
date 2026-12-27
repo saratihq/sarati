@@ -310,7 +310,7 @@ account can reach it. Then rename. See [Rename and delete](/run/environments/#re
 
 The run and the failing step both carry the reason, for example
 `http.send_request failed: HTTP 500`. Mend what it names, then press **Run again** on the run: it goes on
-from the step that failed. **From v0.2.45 on**; see [Runs](/run/runs/#when-a-step-fails).
+from the step that failed. **From v0.2.46 on**; see [Runs](/run/runs/#when-a-step-fails).
 
 ## A run is stuck `running`
 

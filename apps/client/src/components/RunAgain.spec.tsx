@@ -49,8 +49,8 @@ describe("a failed run that can't be run again", () => {
     let answer = () => {};
     const onRetry = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
     render(<AgainUnknown onRetry={onRetry} />);
-    expect(screen.getByRole("status")).toHaveTextContent(/^Couldn't check whether this can be run again\. Try again$/);
-    const retry = screen.getByRole("button", { name: "Try again" });
+    expect(screen.getByRole("status")).toHaveTextContent(/^Couldn't check whether this can run again\. Check again$/);
+    const retry = screen.getByRole("button", { name: "Check again" });
     await userEvent.setup().click(retry);
     expect(retry).toHaveAttribute("aria-busy", "true");
     await act(async () => answer());
@@ -186,8 +186,8 @@ describe("running a failed run again", () => {
 
   it.each([
     [new api.ApiError("Couldn't run it again. Nothing was started.", 500, "run_again_not_started"), "Couldn't run it again. Nothing was started."],
-    [new api.ApiError("Internal server error (ref 1a2b3c4d)", 500), "Something went wrong, but it may have started. Press again to see: it never starts twice."],
-    [new Error("Can't reach the Sarati server."), "Something went wrong, but it may have started. Press again to see: it never starts twice."],
+    [new api.ApiError("Internal server error (ref 1a2b3c4d)", 500), "It may have started already. Press Run again to check: it never starts twice."],
+    [new Error("Can't reach the Sarati server."), "It may have started already. Press Run again to check: it never starts twice."],
   ])("says that nothing was started only where that is certain", async (thrown, words) => {
     runAgain.mockRejectedValue(thrown);
     const { press } = await ask();
@@ -197,7 +197,7 @@ describe("running a failed run again", () => {
   });
 
   describe("once a variable was changed while it was open", () => {
-    const changedSince = new api.ApiError("A variable has another value now. Look again before you run it.", 409, "run_again_variables_changed");
+    const changedSince = new api.ApiError("A variable just changed. Look again before you run it.", 409, "run_again_variables_changed");
     const old = [version(3), version(2, { live: false })];
     /** Presses in vain, and is then offered `versions`. */
     async function pressAt(versions: api.AgainVersion[], choose?: string) {

@@ -95,10 +95,10 @@ it('names wires after which a step waits for the other, and every run does the s
       if (id === other || !order.isInFlow(id) || !order.isInFlow(other)) continue;
       const wire = order.before(id).has(other) ? null : order.whereToWire(id, other);
       if (wire === null) continue;
-      const { to, onFailure } = wire;
+      const { to, alsoFrom } = wire;
       seen[to === id ? 'itself' : order.loopsAround(id).includes(to) ? 'around' : 'before'] += 1;
-      if (onFailure) seen['from what handles a failure too'] += 1;
-      const from = [other, ...(onFailure ? [onFailure.from] : [])];
+      if (alsoFrom) seen['from what handles a failure too'] += 1;
+      const from = [other, ...(alsoFrom ? [alsoFrom] : [])];
       const drawn = from.map((source): Wire => [source, to, source[0] === 'l' ? 1 : 0]);
       const wired = planOf(ids, [...wires, ...drawn]);
       const about = `seed ${seed}: ${JSON.stringify(wires)}, ${id} uses ${other}, wired from ${from.join()} to ${to}`;
@@ -128,6 +128,6 @@ it('names no wire where a run can go more ways than it looks through', () => {
     );
     return order.whereToWire('user', 'get');
   };
-  expect(wireWith(4)).toEqual({ to: 'user', onFailure: { of: 'get', from: 'handler' } });
+  expect(wireWith(4)).toEqual({ to: 'user', alsoFrom: 'handler' });
   expect(wireWith(14)).toBeNull();
 });

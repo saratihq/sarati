@@ -30,10 +30,10 @@ loop run only in its rounds, an agent's tools only when the agent calls them, an
 output only after that failure. Saving warns you about such a wire: remove it. To run the step at the start
 too, connect the trigger to a copy of it.
 
-A step without a wire to it runs at the start of every run. **From v0.2.45 on**, saving warns you about one,
+A step without a wire to it runs at the start of every run. **From v0.2.46 on**, saving warns you about one,
 once the trigger is connected to another step. To start several steps at once, connect the trigger to each.
 
-A step can use what another one returned only if it waits for it. **From v0.2.45 on**, saving warns you about one that
+A step can use what another one returned only if it waits for it. **From v0.2.46 on**, saving warns you about one that
 doesn't, and names the wire to draw. That isn't always a wire to the step itself: one straight to a step behind an
 **If** would make it run whichever way the **If** goes, so the warning names the **If**. Where the step you use has an
 error output, it can name a second wire, from the end of that path, so that a failure skips nothing.

@@ -691,18 +691,59 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       expect((await linksOf(copy)).again_of).toMatchObject({ run_id: run.run_id });
     }, 60_000);
 
-    it('says that nothing was started where the run could not even be read', async () => {
-      const workflow = await deploy(doc([hook, send('unread', 'mail')], chain(['trigger', 'mail'])));
-      told.says.set('/unread/mail', 422);
-      const run = await failed(workflow);
-      const { versions } = await offered(run);
+    describe('for a reason nobody foresaw, before one could be started', () => {
       const lost = new Error('Connection terminated unexpectedly');
-      const read = jest.spyOn(app.get(RunsService), 'actionable').mockRejectedValueOnce(lost);
-      const { body } = await press(run, versions[0]!.version_id).expect(500);
-      read.mockRestore();
-      expect(body).toMatchObject({ code: 'run_again_not_started' });
-      expect(await runsOf(workflow)).toHaveLength(1);
-    }, 60_000);
+      const oneToPress = async (at: string) => {
+        const workflow = await deploy(doc([hook, send(at, 'mail')], chain(['trigger', 'mail'])));
+        told.says.set(`/${at}/mail`, 422);
+        const run = await failed(workflow);
+        const [{ version_id }] = (await offered(run)).versions as [AgainOffer['versions'][number]];
+        return { workflow, run, version_id };
+      };
+      /** Presses once while the run can't be read, `always` or only until a look for a newer one. */
+      const pressUnread = async (run: Run, version_id: string | null, always = false) => {
+        const read = jest.spyOn(app.get(RunsService), 'actionable');
+        if (always) read.mockRejectedValue(lost);
+        else read.mockRejectedValueOnce(lost);
+        try {
+          return (await press(run, version_id).expect(500)).body as { code?: string };
+        } finally {
+          read.mockRestore();
+        }
+      };
+
+      it('says that nothing was started once a look found no newer run', async () => {
+        const { workflow, run, version_id } = await oneToPress('unread');
+        expect(await pressUnread(run, version_id)).toMatchObject({ code: 'run_again_not_started' });
+        expect(await runsOf(workflow)).toHaveLength(1);
+      }, 60_000);
+
+      it('does not say so where the run can not be read for that look either', async () => {
+        const { run, version_id } = await oneToPress('unreadable');
+        expect((await pressUnread(run, version_id, true)).code).toBeUndefined();
+      }, 60_000);
+
+      it('does not say so where an earlier press started one, whose answer may have been lost', async () => {
+        const { workflow, run, version_id } = await oneToPress('answered');
+        await press(run, version_id).expect(201);
+        expect((await pressUnread(run, version_id)).code).toBeUndefined();
+        expect(await runsOf(workflow)).toHaveLength(2);
+      }, 60_000);
+
+      it('does not say so while an earlier press is still starting one', async () => {
+        const { workflow, run, version_id } = await oneToPress('starting');
+        await db.query('BEGIN; LOCK TABLE runtime_runs IN SHARE MODE');
+        const pressed = press(run, version_id).then((answer) => answer);
+        try {
+          await waitingIn(db, /INSERT INTO runtime_runs/);
+          expect((await pressUnread(run, version_id)).code).toBeUndefined();
+        } finally {
+          await db.query('COMMIT');
+        }
+        expect((await pressed).status).toBe(201);
+        expect(await runsOf(workflow)).toHaveLength(2);
+      }, 60_000);
+    });
 
     it('gives the first run its button back where the service went down with it', async () => {
       const { workflow, run, copy, body } = await pressedInVain('down', new ShuttingDown());

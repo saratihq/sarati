@@ -157,7 +157,7 @@ describe("what running a run again says", () => {
     });
     expect(saidOf("moved", "Charge").message).toBe('"Charge" was moved since, so the live v14 can\'t go on from here.');
     expect(saidOf("new_value", "Support agent").message).toBe(
-      '"Support agent" had begun, and a variable it uses was changed since, so the live v14 can\'t go on from here.',
+      'A variable of "Support agent" was changed since, so the live v14 can\'t go on from here.',
     );
     expect(saidOf("asked_again", "Ask Nina").message).toBe('The live v14 can\'t go on from here: "Ask Nina" would ask again, but a later loop has begun.');
   });
@@ -168,7 +168,7 @@ describe("why a run has no button", () => {
   const why = (refusal: AgainOffer["refusal"], over: Partial<typeof run> = {}) => whyNotAgain(offer({ refusal }), { ...run, ...over });
 
   it("says what to do next", () => {
-    expect(why("never_began")).toBe("This run stopped before its first step. Run the earlier one again instead.");
+    expect(why("never_began")).toBe("This run never began. Run the earlier one again.");
     expect(why("no_data")).toBe("This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.");
     expect(why("cannot_tell")).toBe("This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.");
     const atWork = (...at_work: string[]) => whyNotAgain(offer({ refusal: "at_work", at_work }), run);
