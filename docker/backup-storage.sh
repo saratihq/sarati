@@ -23,17 +23,21 @@ s3() {
   curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user "$KEY_ID:$KEY" -X "$method" "$@" "$BUCKET$path"
 }
 
-# start_storage <docker's network options>: a storage with one bucket, whose default lock is 6 days
-start_storage() {
-  docker run -d --name backup-storage "$@" -v /data -v /versions \
-    -e ROOT_ACCESS_KEY="$KEY_ID" -e ROOT_SECRET_KEY="$KEY" "$STORAGE" \
-    --port :7070 --health /health posix --versioning-dir /versions /data >/dev/null
+until_storage() {
   i=0
   until curl -fsS http://127.0.0.1:7070/health >/dev/null 2>&1; do
     i=$((i + 1))
     [ "$i" -le 30 ] || { docker logs backup-storage; fail 'the test storage does not start'; }
     sleep 1
   done
+}
+
+# start_storage <docker's network options>: a storage with one bucket, whose default lock is 6 days
+start_storage() {
+  docker run -d --name backup-storage "$@" -v /data -v /versions \
+    -e ROOT_ACCESS_KEY="$KEY_ID" -e ROOT_SECRET_KEY="$KEY" "$STORAGE" \
+    --port :7070 --health /health posix --versioning-dir /versions /data >/dev/null
+  until_storage
   s3 PUT '' -H 'x-amz-bucket-object-lock-enabled: true'
   lock='<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>6</Days></DefaultRetention></Rule></ObjectLockConfiguration>'
   s3 PUT '?object-lock=' -H "Content-MD5: $(printf %s "$lock" | openssl md5 -binary | base64)" --data-binary "$lock"

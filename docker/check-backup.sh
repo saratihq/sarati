@@ -216,6 +216,7 @@ fetch() {
     -q --no-cache dump --no-lock --path "/$1" latest "$1" > "/tmp/$1"
 }
 fetch keys.json
+[ "$(jq -r .folder /tmp/keys.json)" = "$(newest)" ] || fail "the newest night says it was made as $(jq -r .folder /tmp/keys.json)"
 fetch sarati.dump
 back=http://127.0.0.1:8098
 docker run -d --name backup-restored -p 127.0.0.1:8098:8080 -e "SARATI_URL=$back" \

@@ -11,7 +11,7 @@ PASSWORD=a-long-enough-passphrase
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    for name in restore-old restore-new restore-refused; do docker logs "$name" 2>&1 | grep -v '^{' | tail -40; done
+    for name in restore-old restore-first restore-new restore-refused; do docker logs "$name" 2>&1 | grep -v '^{' | tail -40; done
     docker logs backup-storage 2>&1 | tail -5
   fi
   give_back_the_clock
@@ -33,6 +33,11 @@ until_up() {
     [ "$i" -le 120 ] || fail "$1 does not come up"
     sleep 1
   done
+}
+# language <container>: how its database sorts and tells capitals from small letters, and what else was chosen when it was made
+language() {
+  sql "$1" "SELECT datcollate, datctype, pg_encoding_to_char(encoding), lower('É') FROM pg_database WHERE datname = 'sarati'"
+  sql "$1" "SELECT name, setting FROM pg_settings WHERE source = 'configuration file' ORDER BY name"
 }
 on_volume() { docker run --rm -v "$1:/data" --entrypoint ls "$image" -A "/data/${2:-}" | tr '\n' ' '; }
 
@@ -100,6 +105,7 @@ done
 install=$(docker exec restore-old node -p 'JSON.parse(require("node:fs").readFileSync("/data/backup/state.json")).install')
 night=$(docker exec restore-old node -p 'JSON.parse(require("node:fs").readFileSync("/data/backup/state.json")).lastGood.folder')
 [ "${night%/*}" = "$install" ] || fail "the night $night is not in the install's own folder"
+language restore-old > /tmp/language
 docker stop -t 30 restore-old >/dev/null
 # Three times the schedule would have run.
 take_the_clock
@@ -124,8 +130,7 @@ latest="-e SARATI_RESTORE=latest $yes"
   refused restore-empty 'the storage could not be reached' $latest
   docker start backup-storage >/dev/null
 }
-i=0
-until curl -fsS http://127.0.0.1:7070/health >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -le 30 ] || fail 'the storage does not come back'; sleep 1; done
+until_storage
 [ -z "$(on_volume restore-empty)" ] || fail "refusals leave something behind: $(on_volume restore-empty)"
 echo 'ok: eight reasons not to restore each end the start with one line, and the volume stays as it was'
 
@@ -160,6 +165,42 @@ grep -q 'was downloaded 3 times and could not be brought back' /tmp/broken.log |
 [ "$(on_volume restore-broken) $(on_volume restore-broken .restore)" = '.restore  downloads.json ' ] \
   || fail "a restore that failed leaves $(on_volume restore-broken)with $(on_volume restore-broken .restore)"
 echo 'ok: a migration that fails ends the restore, after three downloads no more follow, and only their count is left'
+
+# ---------------------------------------------------------------- two starts at once on one volume
+
+echo 'SELECT pg_sleep(10);' > /tmp/999_slow.sql
+chmod 644 /tmp/999_slow.sql
+# shellcheck disable=SC2086
+sarati -d --name restore-first -v restore-twice:/data -v /tmp/999_slow.sql:/opt/sarati/service/db/migrations/999_slow.sql:ro $latest "$image" >/dev/null
+i=0
+until docker exec restore-first test -f /data/.restore/new/db/postmaster.pid 2>/dev/null; do
+  i=$((i + 1))
+  [ "$i" -le 300 ] || fail 'the first of two starts does not begin'
+  sleep 0.1
+done
+# shellcheck disable=SC2086
+for asked in "$latest" ''; do
+  docker rm -f restore-second >/dev/null 2>&1 || true
+  sarati -d --name restore-second -v restore-twice:/data $asked "$image" >/dev/null
+  ended=$(timeout 30 docker wait restore-second) || fail 'a second start goes on beside the first'
+  [ "$ended" != 0 ] || fail 'a second start ends well beside the first'
+  docker logs restore-second 2>&1 | grep -q '^sarati restore: another start is bringing a copy back on this volume right now' \
+    || { docker logs restore-second 2>&1 | tail -5; fail 'a second start does not say why it ends'; }
+done
+if docker logs restore-first 2>&1 | grep -q 'the copy is in place'; then fail 'the first start was done before the second one came, so this proves nothing'; fi
+until_up 'the first of two starts'
+whole() { sql restore-first 'SELECT (SELECT count(*) FROM workflows), (SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL)'; }
+[ "$(whole)" = '2|0' ] || fail "the first of two starts brought back $(whole)"
+echo 'ok: a second start on the same volume ends by itself, asked to restore or not, and the first brings back everything'
+
+# Its database and keys deleted by hand, but not the note that they were brought back.
+docker stop -t 30 restore-first >/dev/null
+docker run --rm -v restore-twice:/data --entrypoint sh "$image" -c 'cd /data && rm -rf postgres secrets.env && test -f restored.json'
+docker start restore-first >/dev/null
+until_up 'a volume with nothing but the note of a restore'
+[ "$(whole)" = '2|0' ] || fail "a volume with nothing but the note of a restore comes up with $(whole)"
+echo 'ok: a note left behind without its database is not believed, and the copy is brought back again'
+docker rm -f -v restore-first restore-second >/dev/null
 
 # ---------------------------------------------------------------- the restore, killed once in the middle
 
@@ -202,6 +243,9 @@ opened=$(docker exec -w /opt/sarati/service restore-new sh -c '. /data/secrets.e
   || fail "whose the files are: $(docker exec restore-new stat -c '%n %U %a' /data/secrets.env /data/postgres /data/restored.json /data/backup/state.json)"
 [ "$(docker exec restore-new sh -c 'psql -h 127.0.0.1 -U sarati -Atqc "SHOW fsync; SHOW full_page_writes; SHOW wal_level"' | tr '\n' ' ')" = 'on on replica ' ] \
   || fail 'the database still runs as it did while the copy was loaded'
+language restore-new > /tmp/language-restored
+diff /tmp/language /tmp/language-restored || fail 'the restored database was made another way than a new one'
+echo "ok: the restored database was made like a new one: $(head -1 /tmp/language)"
 echo 'ok: killed once in the middle, the restore begins again: the password signs in, the login opens, the key and the sessions are ended, and only the workflow that is on runs, from now'
 
 # The old one's volume, whose settings and keys are the same.
@@ -236,6 +280,20 @@ until_up 'a restore whose move was cut off'
 [ "$(sql restore-new 'SELECT count(*) FROM workflows') $(docker exec restore-new sh -c 'ls -d /data/.restore 2>/dev/null; stat -c %U /data/restored.json')" = '2 root' ] \
   || fail 'a move that was cut off is not finished'
 docker start backup-storage >/dev/null
+until_storage
 echo 'ok: settings left behind stop no later start, even with the storage down, and a move that was cut off is finished'
+
+# ---------------------------------------------------------------- an old night under a newer name
+
+planted=$install/20991231T030000Z
+for file in $(docker run --rm --volumes-from backup-storage --user 0 --entrypoint sh "$image" -c "cd /data/locked/$night && find . -type f" | cut -c3-); do
+  s3 GET "/$night/$file" -o /tmp/moved
+  s3 PUT "/$planted/$file" -H "Content-MD5: $(openssl md5 -binary /tmp/moved | base64)" --data-binary @/tmp/moved
+done
+# shellcheck disable=SC2086
+for asked in "$latest" "$yes -e SARATI_RESTORE=$planted"; do
+  refused restore-empty "$planted is not what it seems: the bucket lists it as $planted, but it was made as $night: somebody with the key of the bucket has renamed it\." $asked
+done
+echo 'ok: an old night put under a newer name is not brought back, as the newest or named by hand'
 
 docker rm -f -v restore-old restore-new restore-refused restore-damaged restore-broken restore-net backup-storage >/dev/null
