@@ -1,3 +1,4 @@
+import type { RefusedKey } from '../connections/refused-key';
 import type { RunAsRefusalReason } from '../connections/run-as-account';
 
 /** Shapes for pre-merge "Test this branch", stored on `workflow_reviews.last_test`. */
@@ -60,6 +61,8 @@ export interface BlockedStep {
   reason: RunAsRefusalReason;
   /** What the run would fail with. */
   message: string;
+  /** The caller's own pasted key whose replacement puts it right. */
+  refused_key: RefusedKey | null;
 }
 
 /** What "Test this branch" already knows before it runs, for the caller and the chosen environment. */

@@ -101,6 +101,18 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     expect(await screen.findByText(/Production needs Stripe/)).toBeInTheDocument();
   });
 
+  it("says what is wrong with an account Production has, and links to Integrations", async () => {
+    const detail = "GitHub refused the key of the account for production. The owner of the GitHub key replaces it under Integrations.";
+    const refusal = refused({ steps: [{ node_id: "post", node_name: "Open an issue", app: "github", reason: "inactive_slot" }] });
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, { ...refusal!, detail }));
+    checklist();
+
+    expect(await screen.findByText(new RegExp(detail))).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Integrations" })).toHaveAttribute("href", "/integrations?picker=0");
+    expect(screen.queryByText(/Production needs GitHub/)).toBeNull();
+    expect(publish()).toBeDisabled();
+  });
+
   it("asks again when the person comes back from assigning, and Publish then takes it live", async () => {
     vi.mocked(envApi.getEnvironmentReadiness)
       .mockResolvedValueOnce(readiness(1, refused({ steps: [slackGap] })))
@@ -249,6 +261,24 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
 
 describe("SetupChecklist — your accounts for a test run", () => {
   beforeEach(() => vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null)));
+
+  it("repeats what a step with a refused key says, and never asks to connect its app again", async () => {
+    const message = 'Step "post" has no GitHub account to run as, because GitHub refused the key of yours — replace it under Integrations';
+    accounts = {
+      steps: {
+        post: {
+          ...step("post", "github", "none", message),
+          refused_key: { connection_id: "c1", app: "GitHub", account: "ana", trouble: "refused", replaced: false, note: null },
+        },
+      },
+      error: null,
+      pending: false,
+    };
+    checklist();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/Connect GitHub/)).toBeNull();
+  });
 
   it("says it is checking until every step has an answer, and never shows done meanwhile", async () => {
     accounts = { steps: {}, error: null, pending: true };

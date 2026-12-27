@@ -847,6 +847,44 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       }
     });
 
+    it('is told to them by what a branch test would refuse, before it runs', async () => {
+      const old = newKey(person(1, 'nina'));
+      const id = await connect('github', old);
+      await test(id).expect(200);
+      const wf = await live(id, 'Branch', { ...PUSH, parameters: { owner: 'e2e', repo: 'branch' } }, LIST);
+      const make = async (path: string, body: object): Promise<Record<string, unknown>> =>
+        (await as(owner, http().post(path)).set('X-Org-Id', org).send(body).expect(201)).body;
+      await make(`/api/workflows/${wf}/branches`, { name: 'reworded' });
+      const { workflow_json: flow } = await read(owner, `/api/workflows/${wf}`);
+      await make(`/api/workflows/${wf}/commit`, {
+        workflow_json: { ...flow, description: 'Reworded' },
+        branch: 'reworded',
+      });
+      const review = await make(`/api/workflows/${wf}/reviews`, {
+        source_branch: 'reworded',
+        title: 'Reworded',
+      });
+      keys.set(old, { status: 401 });
+      await test(id).expect(200);
+
+      const blockedFor = async (who: Account): Promise<unknown[]> =>
+        (
+          await read(
+            who,
+            `/api/workflows/${wf}/reviews/${review.id as string}/test/readiness?environment_id=${staging}`,
+          )
+        ).blocked;
+      const step = {
+        node_name: 'List issues',
+        reason: 'inactive_slot',
+        message: expect.stringMatching(/^GitHub refused the key of the account for staging, so /),
+      };
+      expect(await blockedFor(owner)).toMatchObject([{ ...step, refused_key: nina(id) }]);
+      const theirs = await blockedFor(other);
+      expect(theirs).toMatchObject([{ ...step, refused_key: null }]);
+      expect(JSON.stringify(theirs)).not.toMatch(NOBODY_ELSE);
+    });
+
     it('is told to them by the trigger it holds, whose environment says it is a key', async () => {
       const old = newKey(person(1, 'nina'));
       const id = await connect('github', old);

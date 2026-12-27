@@ -200,9 +200,9 @@ paste the new one. It stays the same connection, so every step, trigger and envi
 new key, and nothing has to be picked again. The form names the environments and workflows that use it.
 
 Where a workflow stops because the app refuses your key, **Replace key** is right there: on the step of the failed
-run, on the trigger's card in the overview, in the editor, and beside the account under
-**Integrations → Environments**. Everyone else in the workspace reads that the key was refused and that its owner
-replaces it, but not whose account it is.
+run, on the trigger's card in the overview, in the editor, in a review before you test its branch, and beside the
+account under **Integrations → Environments**. Everyone else in the workspace reads that the key was refused and that
+its owner replaces it, but not whose account it is.
 
 The new key is checked first, [as one for a new connection is](#is-the-key-right). If the app refuses it, nothing
 changes.

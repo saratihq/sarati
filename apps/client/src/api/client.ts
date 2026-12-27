@@ -2023,6 +2023,8 @@ export interface BlockedStep {
   reason: "empty_slot" | "wrong_app_slot" | "needs_managed_slot" | "inactive_slot" | StepAccountRefusal;
   /** What the run would fail with. */
   message: string;
+  /** Your pasted key whose replacement puts it right; absent from a service that doesn't say. */
+  refused_key?: RefusedKey | null;
 }
 
 /** What "Test this branch" already knows before it runs, for you and the chosen environment. */
