@@ -59,6 +59,46 @@ describe("DiffView", () => {
     expect(container).not.toHaveTextContent(/node_type|orchestr:/);
   });
 
+  describe("on a schedule", () => {
+    const change = (field: string, old_value?: unknown, new_value?: unknown) =>
+      entry({ target_id: "at", target_name: "Schedule trigger", path: `parameters.${field}`, old_value, new_value });
+    const shown = async (...entries: DiffEntry[]) => {
+      getVersionDiff.mockResolvedValue(response({ entries }));
+      const { container } = renderDiff();
+      await screen.findByText("Schedule trigger");
+      return container;
+    };
+
+    it.each([
+      [
+        "from minutes to a time",
+        [change("interval_minutes", 1), change("cron", undefined, "0 9 * * *"), change("timezone", undefined, "Asia/Dubai")],
+        ["Every minute", "Every day at 9:00 AM, Asia/Dubai"],
+      ],
+      ["to other days, its timezone staying", [change("cron", "0 9 * * *", "0 9 * * 1,3,5")], ["Every day at 9:00 AM", "Every Monday, Wednesday and Friday at 9:00 AM"]],
+      ["to another time and out of UTC", [change("cron", "0 9 * * *", "0 7 1 * *"), change("timezone", undefined, "Asia/Dubai")], ["Every day at 9:00 AM, UTC", "On the cron schedule 0 7 1 * *, Asia/Dubai"]],
+    ])("says it in words as one change, %s", async (_, entries, [before, after]) => {
+      const container = await shown(...entries);
+      expect(container).toHaveTextContent("1 change —");
+      expect(container).toHaveTextContent(`changedSchedule${before} ${after}`);
+      expect(container).not.toHaveTextContent("parameters.");
+    });
+
+    it.each([
+      ["reads the same in words", [change("cron", "0 9 * * *", "0 9 * * 0-6")], "parameters.cron"],
+      ["is its timezone alone", [change("timezone", "Asia/Dubai", "Europe/London")], "parameters.timezone"],
+      ["isn't one words can say", [change("interval_minutes", 5, "{{$json.every}}")], "parameters.interval_minutes"],
+    ])("leaves one as it is written that %s", async (_, entries, path) => {
+      expect(await shown(...entries)).toHaveTextContent(path);
+    });
+
+    it("leaves the step's other changes beside it", async () => {
+      const container = await shown(change("cron", "0 9 * * *", "0 7 * * *"), change("note", "a", "b"));
+      expect(container).toHaveTextContent("2 changes —");
+      expect(container).toHaveTextContent("parameters.note");
+    });
+  });
+
   it("shows a connection as the two steps it joins, with no data under it", async () => {
     const edge = { id: "e1", source_node_id: "stock", source_port: 1, target_node_id: "notify", target_port: 0, port_type: "main" };
     const connection = { path: null, old_value: null, new_value: edge, target_id: "e1", target_name: "Check stock (output 2) → Notify" };

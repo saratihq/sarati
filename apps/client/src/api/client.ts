@@ -1556,8 +1556,12 @@ export async function getWorkflow(id: string): Promise<WorkflowDetailResponse> {
   return request(`/workflows/${id}`);
 }
 
-/** What switching a workflow off now would leave running, and which waiting events it would throw away. */
-export async function getSwitchOffEffects(id: string): Promise<{ runs_under_way: number; waiting_events: number }> {
+/** What switching a workflow off now would leave running, how many waiting events it would throw away, and which workflows that are on call it. */
+export async function getSwitchOffEffects(id: string): Promise<{
+  runs_under_way: number;
+  waiting_events: number;
+  callers: Array<{ workflow_id: string; workflow_name: string }>;
+}> {
   return request(`/workflows/${id}/switch`);
 }
 

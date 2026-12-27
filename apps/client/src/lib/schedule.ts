@@ -94,30 +94,68 @@ export interface Schedule {
   timezone: string;
 }
 
+function cronInWords(cron: string): string {
+  const dayTime = dayTimeOf(cron);
+  return dayTime ? dayTimeInWords(dayTime) : `On the cron schedule ${cron}`;
+}
+
 /** "Every day at 9:00 AM, Asia/Dubai", "Every 15 minutes", or the cron itself where only it says it. */
 export function scheduleInWords({ cron, interval_minutes, timezone }: Schedule): string {
+  return cron === null ? intervalInWords(interval_minutes ?? 0) : `${cronInWords(cron)}, ${timezone}`;
+}
+
+/** The same for one side of a comparison, from the fields that differ; null where it sets no schedule, undefined where words can't say it. */
+export function scheduleChangeInWords(cron: unknown, interval: unknown, timezone: unknown): string | null | undefined {
+  if (cron == null && interval == null) return null;
+  if (cron == null) return typeof interval === "number" ? intervalInWords(interval) : undefined;
+  if (typeof cron !== "string" || interval != null) return undefined;
+  return timezone ? `${cronInWords(cron)}, ${String(timezone)}` : cronInWords(cron);
+}
+
+/** The schedule a schedule step's own parameters set; without a timezone, a cron runs in UTC. */
+export function scheduleOf({ cron, interval_minutes, timezone }: Record<string, unknown>): Schedule {
+  return {
+    cron: typeof cron === "string" ? cron : null,
+    interval_minutes: Number(interval_minutes ?? 15),
+    timezone: typeof timezone === "string" && timezone ? timezone : "UTC",
+  };
+}
+
+const shortDay = (day: number): string => dayName(day).slice(0, 3);
+
+function daysOnCard(days: number[] | null): string {
+  if (!days || days.length === WEEK.length) return "Every day";
+  if (days.length === 1) return `${dayName(days[0])}s`;
+  if (days.join() === "1,2,3,4,5") return "Weekdays";
+  return inRows(days, WEEK, shortDay, (first, last) => `${shortDay(first)} to ${shortDay(last)}`).join(", ");
+}
+
+/** The same for a schedule step's card, where little fits: only the city of a zone with other clocks than here, last, may be cut off. */
+export function scheduleOnCard({ cron, interval_minutes, timezone }: Schedule): string {
   if (cron === null) return intervalInWords(interval_minutes ?? 0);
   const dayTime = dayTimeOf(cron);
-  return dayTime ? `${dayTimeInWords(dayTime)}, ${timezone}` : `On the cron schedule ${cron}, ${timezone}`;
+  if (!dayTime) return "On a cron schedule";
+  const [days, time] = [daysOnCard(dayTime.days), formatTimeOfDay(dayTime.time)];
+  return clocksAsHere(timezone) ? `${days} at ${time}` : `${days} ${time} ${cityOf(timezone)}`;
 }
 
-/** The same for a schedule step's card, which has no room for a zone or a cron. */
-export function scheduleOnCard({ cron, interval_minutes }: Record<string, unknown>): string {
-  if (typeof cron !== "string") return intervalInWords(Number(interval_minutes ?? 15));
-  const dayTime = dayTimeOf(cron);
-  return dayTime ? dayTimeInWords(dayTime) : "On a cron schedule";
-}
+const cityOf = (timezone: string): string => timezone.slice(timezone.lastIndexOf("/") + 1).replaceAll("_", " ");
 
-/** Whether the clocks of `timezone` change within a year from now. */
-export function clocksChange(timezone: string): boolean {
+/** How far the clocks of `timezone` are from UTC in each month from now on; none for a zone this browser doesn't know. */
+function offsetsOf(timezone: string | undefined): Array<string | undefined> {
   try {
     const clock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "longOffset" });
     const offsetAt = (at: number) => clock.formatToParts(at).find(({ type }) => type === "timeZoneName")?.value;
-    return new Set(Array.from({ length: 12 }, (_, i) => offsetAt(Date.now() + i * 30 * 86_400_000))).size > 1;
+    return Array.from({ length: 12 }, (_, i) => offsetAt(Date.now() + i * 30 * 86_400_000));
   } catch {
-    return false; // a zone this browser doesn't know
+    return [];
   }
 }
+
+const clocksAsHere = (timezone: string): boolean => offsetsOf(timezone).join() === offsetsOf(undefined).join();
+
+/** Whether the clocks of `timezone` change within a year from now. */
+export const clocksChange = (timezone: string): boolean => new Set(offsetsOf(timezone)).size > 1;
 
 /** "Next run Dec 28, 9:00 AM", which names whose time that is where the schedule's zone reads another. */
 export function nextRunInWords(at: string, { cron, timezone }: Schedule): string {

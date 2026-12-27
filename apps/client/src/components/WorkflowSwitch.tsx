@@ -28,6 +28,15 @@ function waitingText(count: number): string {
     : `${formatCount(count)} events are waiting to start runs. They are thrown away.`;
 }
 
+// The first two by name.
+function callersText(callers: Effects["callers"]): string {
+  const names = callers.slice(0, 2).map(({ workflow_name }) => `"${workflow_name}"`);
+  if (callers.length === 1) return `${names[0]} calls this workflow and fails there while it's off.`;
+  const more = callers.length - names.length;
+  const who = more > 0 ? `${names.join(", ")} and ${formatCount(more)} more` : names.join(" and ");
+  return `${who} call this workflow and fail there while it's off.`;
+}
+
 /** The workflow's one on/off switch, for all its environments. Off is asked about first; on takes effect at once. */
 export default function WorkflowSwitch({
   workflowId,
@@ -104,7 +113,7 @@ export default function WorkflowSwitch({
       <ConfirmDialog
         open={asking !== null}
         title={`Switch off ${workflowName}?`}
-        message="Nothing starts it until you switch it on again, and what comes in while it's off isn't run. You can still run it by hand."
+        message="Nothing starts it until you switch it on again. What it misses isn't run later. You can still run it by hand."
         destructive
         confirmLabel={busy ? "Switching off…" : "Switch off"}
         busy={busy}
@@ -113,6 +122,7 @@ export default function WorkflowSwitch({
       >
         {asking && (
           <div className="mt-3 flex flex-col gap-1.5 text-[12.5px] empty:hidden" style={{ color: "var(--orchestr-ink)" }}>
+            {asking.callers.length > 0 && <p className="m-0 [overflow-wrap:anywhere]">{callersText(asking.callers)}</p>}
             {asking.waiting_events > 0 && <p className="m-0">{waitingText(asking.waiting_events)}</p>}
             {asking.runs_under_way > 0 && (
               <p className="m-0">
