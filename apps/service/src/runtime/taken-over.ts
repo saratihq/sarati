@@ -8,10 +8,10 @@ import { heldVariables, withVariables } from './run-names';
 import type { VariableValue } from './variable-rules';
 import type { Sent } from './what-was-sent';
 
-/** What a step's op came to: what it returned, or the failure the run went on from. */
+/** What a step's op came to: what it returned, or the failure the run went on from, `sent` absent where some of what it sent may have worked. */
 export type TakenOp =
   | { output: unknown }
-  | { error: { message: string; status?: number; details?: Record<string, unknown> } };
+  | { error: { message: string; status?: number; details?: Record<string, unknown>; sent?: Sent } };
 
 /** A step an earlier run left unfinished, as the run that goes on from there runs it again. */
 export interface BegunBefore {
@@ -61,8 +61,10 @@ export const routeTaken = (taken: TakenOver | undefined, key: string): number | 
   own(taken?.routes, key);
 
 /** The output `key` has to leave by for the steps taken over behind it, where it is decided anew. */
-export const routeHeld = (taken: TakenOver | undefined, key: string): { port: number; name: string } | undefined =>
-  own(taken?.held, key);
+export const routeHeld = (
+  taken: TakenOver | undefined,
+  key: string,
+): { port: number; name: string } | undefined => own(taken?.held, key);
 
 /** What the loop `key` makes its list with: `scope`, with the variables of the run it began in. */
 export function listScope(
@@ -90,7 +92,12 @@ export class LoopsBegun {
 }
 
 /** The key a request for the step goes out with: the one an earlier run sent, where that one got no answer and this one is the same. */
-export function requestKey(taken: TakenOver | undefined, stepKey: string, fresh: string, fields: () => string): string {
+export function requestKey(
+  taken: TakenOver | undefined,
+  stepKey: string,
+  fresh: string,
+  fields: () => string,
+): string {
   const before = own(taken?.begun, stepKey);
   if (before?.sent !== 'unanswered' || !before.request) return fresh;
   return before.request.fields === fields() ? before.request.key : fresh;
@@ -125,6 +132,14 @@ export class TakenOverDurableStep extends ForwardingDurableStep {
   }
 }
 
-function failureOf({ message, status, details }: { message: string; status?: number; details?: Record<string, unknown> }): Error {
+function failureOf({
+  message,
+  status,
+  details,
+}: {
+  message: string;
+  status?: number;
+  details?: Record<string, unknown>;
+}): Error {
   return typeof status === 'number' ? new DomainError(message, status, details) : new Error(message);
 }

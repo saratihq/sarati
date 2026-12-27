@@ -10,7 +10,12 @@ const node = (id: string, parameters: Record<string, unknown> = {}, node_type = 
   ...{ id, name: id, node_type, type_version: 1, parameters },
   ...{ position: { x: 0, y: 0 }, metadata: {} },
 });
-const wire = (from: string, to: string, source_port = 0, port_type: IREdge['port_type'] = 'main'): IREdge => ({
+const wire = (
+  from: string,
+  to: string,
+  source_port = 0,
+  port_type: IREdge['port_type'] = 'main',
+): IREdge => ({
   id: `${from}->${to}:${source_port}:${port_type}`,
   ...{ source_node_id: from, source_port, target_node_id: to, target_port: 0, port_type },
 });
@@ -42,7 +47,14 @@ function ran(
   ops: WalkedRun['ops'] = {},
 ): WalkedRun {
   const kinds = kindsIn(version.plan);
-  const walked: WalkedRun = { steps: new Map(), ops: { ...ops }, routes, loops: new LoopsBegun(), begun: {} };
+  const walked: WalkedRun = {
+    steps: new Map(),
+    ops: { ...ops },
+    routes,
+    loops: new LoopsBegun(),
+    begun: {},
+    sent: new Map(),
+  };
   for (const [key, state] of Object.entries(steps)) {
     const nodeId = key.slice(key.lastIndexOf('/') + 1);
     walked.steps.set(key, { nodeId, kind: kinds.get(nodeId) as WalkedStep['kind'], state });
@@ -106,19 +118,27 @@ describe('what another version takes over of a run', () => {
   });
 
   describe('of a step whose failure led on', () => {
-    const lane = (from: IREdge): WorkflowIR => drawn([hook, node('a'), node('caught')], [wire('trigger', 'a'), from]);
+    const lane = (from: IREdge): WorkflowIR =>
+      drawn([hook, node('a'), node('caught')], [wire('trigger', 'a'), from]);
     const before = versionOf(lane(wire('a', 'caught', 0, 'error')));
     const walked = ran(before, { a: 'handled', caught: 'open' });
 
     it('its failure, as long as that leads on still', () => {
       const going = on(before, before.ir, walked) as GoingOn;
       expect(going.takenOver.ops).toEqual({ a: { error: { message: 'no' } } });
-      const goesOnAnyway = drawn([hook, node('a', { onError: 'continue' }), node('caught')], before.ir.edges.slice(0, 1));
+      const goesOnAnyway = drawn(
+        [hook, node('a', { onError: 'continue' }), node('caught')],
+        before.ir.edges.slice(0, 1),
+      );
       expect(on(before, goesOnAnyway, walked)).toHaveProperty('takenOver');
     });
 
     it('nothing where it would end the run now', () => {
-      expect(told(on(before, lane(wire('a', 'caught')), walked))).toEqual({ why: 'changed', step: 'a', rounds: null });
+      expect(told(on(before, lane(wire('a', 'caught')), walked))).toEqual({
+        why: 'changed',
+        step: 'a',
+        rounds: null,
+      });
     });
   });
 
@@ -126,7 +146,12 @@ describe('what another version takes over of a run', () => {
     const drawing = (right: string, ...more: IRNode[]): WorkflowIR =>
       drawn(
         [hook, ifNode('check', right), node('yes'), node('no'), ...more],
-        [wire('trigger', 'check'), wire('check', 'yes'), wire('check', 'no', 1), ...more.map(({ id }) => wire('no', id))],
+        [
+          wire('trigger', 'check'),
+          wire('check', 'yes'),
+          wire('check', 'no', 1),
+          ...more.map(({ id }) => wire('no', id)),
+        ],
       );
     const before = versionOf(drawing('a'));
 
@@ -157,7 +182,12 @@ describe('what another version takes over of a run', () => {
         [wire('trigger', 'each'), ...inARow('each', ...body.map(({ id }) => id)), wire('each', 'after', 1)],
       );
     const before = versionOf(drawing([node('a'), node('b')]));
-    const second = ran(before, { 'each#0/a': 'done', 'each#0/b': 'done', 'each#1/a': 'done', 'each#1/b': 'open' });
+    const second = ran(before, {
+      'each#0/a': 'done',
+      'each#0/b': 'done',
+      'each#1/a': 'done',
+      'each#1/b': 'open',
+    });
     const first = ran(before, { 'each#0/a': 'done', 'each#0/b': 'open' });
 
     it('its rounds that are done, though a step of it was changed', () => {
@@ -188,7 +218,9 @@ describe('what another version takes over of a run', () => {
 
     it('the turns it had, unless it or a tool of it was changed', () => {
       const walked = ran(before, { agent: 'open' }, {}, turn);
-      expect(isModelTurn(Object.keys((on(before, before.ir, walked) as GoingOn).takenOver.ops)[0]!)).toBe(true);
+      expect(isModelTurn(Object.keys((on(before, before.ir, walked) as GoingOn).takenOver.ops)[0]!)).toBe(
+        true,
+      );
       const inTheWay = { why: 'changed', step: 'agent', rounds: null };
       expect(told(on(before, drawing('stop'), walked))).toEqual(inTheWay);
       expect(told(on(before, drawing('go', node('tool', { separator: '-' })), walked))).toEqual(inTheWay);
@@ -238,18 +270,29 @@ describe('what another version takes over of a run', () => {
 
     it('holds an If behind it to the way it left by, where steps behind that are done', () => {
       const routed = (last: IRNode): WorkflowIR =>
-        drawn([hook, wait('ok'), ifNode('check'), node('yes'), last], inARow('trigger', 'ok', 'check', 'yes', 'last'));
+        drawn(
+          [hook, wait('ok'), ifNode('check'), node('yes'), last],
+          inARow('trigger', 'ok', 'check', 'yes', 'last'),
+        );
       const then = versionOf(routed(node('last')));
       const walked = ran(then, { ok: 'done', yes: 'done', last: 'open' }, { check: 0 });
       const going = on(then, routed(node('last', { separator: '-' })), walked) as GoingOn;
       expect(told(going)).toEqual({ ...NOTHING, askedAgain: ['ok'] });
-      expect(going.takenOver).toMatchObject({ routes: {}, held: { check: { port: 0, name: 'CHECK' } }, steps: ['yes'] });
+      expect(going.takenOver).toMatchObject({
+        routes: {},
+        held: { check: { port: 0, name: 'CHECK' } },
+        steps: ['yes'],
+      });
     });
   });
 });
 
 describe('startAlike', () => {
-  const by = (...types: string[]): WorkflowIR => drawn(types.map((type, i) => node(`t${i}`, {}, type)), []);
+  const by = (...types: string[]): WorkflowIR =>
+    drawn(
+      types.map((type, i) => node(`t${i}`, {}, type)),
+      [],
+    );
 
   it('says whether one event starts both versions', () => {
     expect(startAlike(by('orchestr:webhook'), by('orchestr:webhook'))).toBe(true);

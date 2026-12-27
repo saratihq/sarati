@@ -1,6 +1,8 @@
 import { appName } from '../connections/app-name';
 import { isModelTurn, type WalkedRun, type WalkedStep } from '../dbos/run-walk';
-import type { ModelTurn } from '../runtime/agent';
+import type { DagAgentTool, ModelTurn } from '../runtime/agent';
+import type { TakenOp } from '../runtime/taken-over';
+import type { Sent } from '../runtime/what-was-sent';
 import type { DagNode, DagPlan } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import type { InTheWay } from './going-on';
@@ -113,15 +115,37 @@ function nodesOf(plan: DagPlan, into = new Map<string, DagNode>()): Map<string, 
   return into;
 }
 
-// What the finished calls of an AI Agent's turns were to.
-function callsMade(key: string, { ops }: WalkedRun): string[] {
-  return Object.entries(ops).flatMap(([op, kept]) => {
-    if (!op.startsWith(`${key}#`) || !isModelTurn(op) || !('output' in kept)) return [];
-    const round = op.slice(0, -'model'.length);
-    const calls = (kept.output as ModelTurn).toolCalls ?? [];
-    return calls.filter(({ id }) => Object.hasOwn(ops, `${round}tool:${id}`)).map(({ name }) => name);
+/** A call an AI Agent's model asked for: the tool it was to, and what came of it; null where it never ended. */
+interface CallMade {
+  name: string;
+  app: string | null;
+  op: TakenOp | null;
+  sent: Sent | undefined;
+}
+
+function callsMade(key: string, tools: readonly DagAgentTool[], { ops, sent }: WalkedRun): CallMade[] {
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  return Object.entries(ops).flatMap(([turn, kept]) => {
+    if (!turn.startsWith(`${key}#`) || !isModelTurn(turn) || !('output' in kept)) return [];
+    const round = turn.slice(0, -'model'.length);
+    return ((kept.output as ModelTurn).toolCalls ?? []).map(({ id, name }): CallMade => {
+      const at = `${round}tool:${id}`;
+      const op = Object.hasOwn(ops, at) ? ops[at]! : null;
+      const failed = op && 'error' in op ? op.error.sent : undefined;
+      const tool = byName.get(name);
+      return {
+        name: (tool?.kind === 'action' && tool.stepName) || name,
+        app: tool?.kind === 'action' ? appOf(tool.actionId) : null,
+        op,
+        sent: op ? failed : sent.has(at) ? sent.get(at) : 'nothing',
+      };
+    });
   });
 }
+
+const appOf = (actionId: string): string => appName(actionId.split('.')[0]!);
+
+const mayHaveWorked = (sent: Sent | null | undefined): boolean => sent !== 'nothing' && sent !== 'refused';
 
 /** What the walk says of a run, in names; `partsOf` gives the steps a called workflow finished, by the key of the step that called it. */
 export function whatHappened(
@@ -134,12 +158,19 @@ export function whatHappened(
   const open = [...walked.steps].filter(([, step]) => !isOver(step));
   const [first] = open;
   const round = first && outerRound(first[0])?.round;
+  const callsOf = (key: string): CallMade[] => {
+    const node = nodes.get(walked.steps.get(key)!.nodeId);
+    return node?.kind === 'agent' ? callsMade(key, node.tools, walked) : [];
+  };
   const unsure = open.flatMap(([key, { nodeId, kind }]): UnsureStep[] => {
-    const sent = walked.begun[key]?.sent;
-    if (sent === undefined || sent === 'nothing' || sent === 'refused') return [];
+    const calls = callsOf(key).filter(({ op, sent }) => !(op && 'output' in op) && mayHaveWorked(sent));
+    const named = calls.map(({ name, app, sent }) => ({ name, app, no_answer: sent === 'unanswered' }));
+    const begun = walked.begun[key];
+    // The call cut off is what the step itself is unsure of; one an earlier run cut off has no name here.
+    if (!begun || !mayHaveWorked(begun.sent) || calls.some(({ op }) => op === null)) return named;
     const node = nodes.get(nodeId);
-    const app = kind === 'action' && node?.kind === 'action' ? appName(node.actionId.split('.')[0]!) : null;
-    return [{ name: nameOf(nodeId), app, no_answer: sent === 'unanswered' }];
+    const app = kind === 'action' && node?.kind === 'action' ? appOf(node.actionId) : null;
+    return [...named, { name: nameOf(nodeId), app, no_answer: begun.sent === 'unanswered' }];
   });
   const inPart = (kind: WalkedStep['kind'], parts: (key: string) => string[]): PartDone[] =>
     open
@@ -151,6 +182,8 @@ export function whatHappened(
     from: first ? { name: nameOf(first[1].nodeId), round: round && round > 1 ? round : null } : null,
     unsure,
     called: inPart('callWorkflow', (key) => partsOf.get(key) ?? []),
-    agents: inPart('agent', (key) => callsMade(key, walked)),
+    agents: inPart('agent', (key) =>
+      callsOf(key).flatMap(({ name, op }) => (op && 'output' in op ? [name] : [])),
+    ),
   };
 }

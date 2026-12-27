@@ -90,10 +90,16 @@ const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
   test: { message: "A test can't be run again from here: start it anew.", status: 409 },
   no_right: { message: 'Running a run again takes the right to edit its workflow.', status: 403 },
   no_workflow: { message: 'The workflow of this run was deleted.', status: 409 },
-  personal: { message: 'This run uses the accounts of the person who started it, so only they can run it again.', status: 403 },
+  personal: {
+    message: 'This run uses the accounts of the person who started it, so only they can run it again.',
+    status: 403,
+  },
   environment_deleted: { message: 'Its environment was deleted.', status: 409 },
   no_data: { message: "This run can't be run again: its data wasn't stored.", status: 409 },
-  cannot_tell: { message: "This run can't be run again: what it did can't be told for certain.", status: 409 },
+  cannot_tell: {
+    message: "This run can't be run again: what it did can't be told for certain.",
+    status: 409,
+  },
 };
 
 /** Runs a failed run again as a new run: from where it stopped, with what it did taken over, or from the beginning. */
@@ -118,7 +124,11 @@ export class RunAgainService {
     return this.oneAtATime(async () => {
       try {
         const read = await this.read(runRef, principal);
-        return { refusal: null, ...(await this.told(read)), versions: read.candidates.map((c) => versionOf(c, read)) };
+        return {
+          refusal: null,
+          ...(await this.told(read)),
+          versions: read.candidates.map((c) => versionOf(c, read)),
+        };
       } catch (err) {
         if (err instanceof NotAgain) return refused(err.refusal);
         throw err;
@@ -128,7 +138,9 @@ export class RunAgainService {
 
   /** Runs it again as a new run, whose id this answers; one that was run again already answers 409 with that run's id. */
   async start(runRef: string, principal: Principal, choice: AgainChoice): Promise<{ run_id: string }> {
-    const { read, candidate, takenOver } = await this.oneAtATime(() => this.chosen(runRef, principal, choice));
+    const { read, candidate, takenOver } = await this.oneAtATime(() =>
+      this.chosen(runRef, principal, choice),
+    );
     const { row, env, start } = read;
     const runId = randomUUID();
     try {
@@ -173,6 +185,9 @@ export class RunAgainService {
         code: 'run_again_version_changed',
       });
     }
+    if (candidate.cannotStart !== null) {
+      throw new DomainError(candidate.cannotStart, 409, { code: 'run_again_cannot_start' });
+    }
     if (from === 'beginning') return { read, candidate };
     const { on } = candidate;
     if (!on || isInTheWay(on)) {
@@ -203,7 +218,8 @@ export class RunAgainService {
     const wf = await this.assertMay(row, principal);
     const newer = await runAgainOf(em, row.id);
     if (newer) {
-      const neverBegan = newer.status === 'error' && !newer.began && !(await this.dbos.holdsWorkflow(newer.id));
+      const neverBegan =
+        newer.status === 'error' && !newer.began && !(await this.dbos.holdsWorkflow(newer.id));
       if (!neverBegan && toStart) throw await this.already(row.id);
       if (!neverBegan) throw new NotAgain('again');
       if (toStart) await forgetAgain(em, newer.id);
@@ -222,7 +238,12 @@ export class RunAgainService {
         select: { nodeId: true, status: true, continued: true, error: true },
         where: { runId: row.id, status: 'error', continued: false },
       });
-      const steps = failed.map(({ nodeId, status, continued, error }) => ({ node_id: nodeId, status, continued, error }));
+      const steps = failed.map(({ nodeId, status, continued, error }) => ({
+        node_id: nodeId,
+        status,
+        continued,
+        error,
+      }));
       if (failedNodeIdOf(steps) === null) throw new NotAgain('not_failed');
     }
     const wf = row.workflowId
@@ -267,7 +288,15 @@ export class RunAgainService {
     const plan = record?.args.plan ?? null;
     const candidates: Candidate[] = [];
     let nameOf = (id: string): string => stepNameIn(names, id) ?? nameIn(before?.ir, id) ?? id;
-    const judged = { row, wf, env, plan, before, walked, vars: heldVariables(record?.args.initialScope ?? {}) };
+    const judged = {
+      row,
+      wf,
+      env,
+      plan,
+      before,
+      walked,
+      vars: heldVariables(record?.args.initialScope ?? {}),
+    };
     const live = await this.liveVersion(wf, env, row);
     if (live && live.row.id !== before?.row.id && before && !start.pins && startAlike(before.ir, live.ir)) {
       const then = nameOf;
@@ -275,14 +304,26 @@ export class RunAgainService {
       candidates.push(await this.candidate(judged, live, true, nameOf));
     }
     const beforeIsLive = live !== null && live.row.id === before?.row.id;
-    const mayPick = beforeIsLive || env === null || (await this.envPointers.promoteRightMissing(em, wf.orgId, principal)) === null;
-    if (mayPick && (plan || before)) candidates.push(await this.candidate(judged, before, beforeIsLive, nameOf));
+    const mayPick =
+      beforeIsLive ||
+      env === null ||
+      (await this.envPointers.promoteRightMissing(em, wf.orgId, principal)) === null;
+    if (mayPick && (plan || before))
+      candidates.push(await this.candidate(judged, before, beforeIsLive, nameOf));
     if (candidates.length === 0) throw new NotAgain(before || plan ? 'no_right' : 'no_data');
     return { row, start, walked, plan, env, candidates, nameOf };
   }
 
   private async candidate(
-    { row, wf, env, plan, before, walked, vars }: {
+    {
+      row,
+      wf,
+      env,
+      plan,
+      before,
+      walked,
+      vars,
+    }: {
       row: RuntimeRunEntity;
       wf: WorkflowEntity;
       env: EnvironmentEntity | null;
@@ -296,7 +337,11 @@ export class RunAgainService {
     nameOf: (id: string) => string,
   ): Promise<Candidate> {
     const asBefore = version?.row.id === before?.row.id;
-    const place = { orgId: row.orgId, environment: env?.name ?? row.environment, environmentId: env?.id ?? null };
+    const place = {
+      orgId: row.orgId,
+      environment: env?.name ?? row.environment,
+      environmentId: env?.id ?? null,
+    };
     let started: DagPlan;
     let cannotStart: string | null = null;
     const variables: string[] = [];
@@ -316,8 +361,17 @@ export class RunAgainService {
       };
     }
     return {
-      ...{ versionId: version?.row.id ?? null, number: version?.row.versionNumber ?? null, live, plan: started },
-      ...{ on: this.goingOn(row.id, { before, plan }, version, started, walked, nameOf), variables, cannotStart },
+      ...{
+        versionId: version?.row.id ?? null,
+        number: version?.row.versionNumber ?? null,
+        live,
+        plan: started,
+      },
+      ...{
+        on: this.goingOn(row.id, { before, plan }, version, started, walked, nameOf),
+        variables,
+        cannotStart,
+      },
     };
   }
 
@@ -353,7 +407,9 @@ export class RunAgainService {
 
   private async versionRow(id: string | null, wf: WorkflowEntity): Promise<LoadedVersion | null> {
     if (!id) return null;
-    const row = await this.dataSource.manager.findOne(WorkflowVersionEntity, { where: { id, workflowId: wf.id } });
+    const row = await this.dataSource.manager.findOne(WorkflowVersionEntity, {
+      where: { id, workflowId: wf.id },
+    });
     return row?.workflowIr ? { row, ir: row.workflowIr as unknown as WorkflowIR } : null;
   }
 
@@ -378,13 +434,26 @@ export class RunAgainService {
     });
   }
 
-  private async told({ row, walked, plan, nameOf }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'versions'>> {
+  private async told({
+    row,
+    walked,
+    plan,
+    nameOf,
+  }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'versions'>> {
     if (!walked || !plan) {
       const { done, from, unsure, called, agents } = refused('no_data');
       return { done, from, unsure, called, agents };
     }
-    const calls = [...walked.steps].filter(([, { kind, state }]) => kind === 'callWorkflow' && state === 'open');
-    const parts = calls.length > 0 ? await this.partsOfCalls(row.id, calls.map(([key]) => key)) : new Map();
+    const calls = [...walked.steps].filter(
+      ([, { kind, state }]) => kind === 'callWorkflow' && state === 'open',
+    );
+    const parts =
+      calls.length > 0
+        ? await this.partsOfCalls(
+            row.id,
+            calls.map(([key]) => key),
+          )
+        : new Map();
     return whatHappened(walked, plan, nameOf, parts);
   }
 
@@ -424,7 +493,10 @@ const nameIn = (ir: WorkflowIR | undefined, id: string): string | null =>
 
 const upperFirst = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
-function versionOf({ versionId, number, live, on, variables, cannotStart }: Candidate, { nameOf }: ReadRun): AgainVersion {
+function versionOf(
+  { versionId, number, live, on, variables, cannotStart }: Candidate,
+  { nameOf }: ReadRun,
+): AgainVersion {
   const names = (ids: string[]): string[] => ids.map(nameOf);
   const goesOn = on && !isInTheWay(on) ? on : null;
   const way = on && isInTheWay(on) ? on : null;

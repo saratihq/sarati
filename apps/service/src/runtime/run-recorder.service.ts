@@ -172,7 +172,7 @@ export interface RunStartMeta {
   vars?: Record<string, VariableValue> | null;
   /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
   startedBy?: Maker | null;
-  /** The run this one runs again. */
+  /** The run this one runs again; whoever asked keeps the answer that one gave, so no Reply step answers a second time. */
   againOf?: string | null;
 }
 
@@ -418,7 +418,19 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     // It leaves the run it would have run again as it is, to be run again.
     const refused = { ...meta, againOf: null };
     const em = this.dataSource.manager;
-    return this.insertRun('runRefused', scopedRunId, runId, userId, null, refused, error, failOpen, null, em, startData);
+    return this.insertRun(
+      'runRefused',
+      scopedRunId,
+      runId,
+      userId,
+      null,
+      refused,
+      error,
+      failOpen,
+      null,
+      em,
+      startData,
+    );
   }
 
   private async insertRun(
@@ -438,14 +450,15 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name, again_of, start_data)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name, again_of, answered_by, start_data)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
                ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
                ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')},
-               ${starterSql('started_by_name', '$22::varchar')}, $23, CAST($24 AS json))
+               ${starterSql('started_by_name', '$22::varchar')}, $23::varchar,
+               (SELECT earlier.answered_by FROM runtime_runs earlier WHERE earlier.id = $23::varchar), CAST($24 AS json))
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -458,7 +471,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               vars = EXCLUDED.vars,
               started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id,
               started_by_name = EXCLUDED.started_by_name, again_of = EXCLUDED.again_of,
-              start_data = EXCLUDED.start_data
+              answered_by = EXCLUDED.answered_by, start_data = EXCLUDED.start_data
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -1057,9 +1070,10 @@ export async function runAgainOf(
 
 /** Leaves the run that `scopedRunId` was to run again to be run again by another: `scopedRunId` ended before it began. */
 export async function forgetAgain(em: EntityManager, scopedRunId: string): Promise<void> {
-  await em.query(`UPDATE runtime_runs SET again_of = NULL WHERE id = $1 AND status = 'error' AND ${NO_STEP}`, [
-    scopedRunId,
-  ]);
+  await em.query(
+    `UPDATE runtime_runs SET again_of = NULL WHERE id = $1 AND status = 'error' AND ${NO_STEP}`,
+    [scopedRunId],
+  );
 }
 
 /** What the refused run `scopedRunId` would have started with; null where that wasn't kept. */

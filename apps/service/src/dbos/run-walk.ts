@@ -50,6 +50,8 @@ export interface WalkedRun {
   loops: LoopsBegun;
   /** What is known of each step that is open. */
   begun: Record<string, BegunBefore>;
+  /** What is known of what each op of this run that didn't succeed sent. */
+  sent: ReadonlyMap<string, Sent | undefined>;
 }
 
 /** The end of the record: the walk can't go on, and nothing it met since is done. */
@@ -168,8 +170,18 @@ class WalkingStep extends SequencedDurableStep {
   }
 }
 
-function failureKept({ message, status, details }: { message: string; status?: number; details?: Record<string, unknown> }) {
-  return { message, ...(typeof status === 'number' ? { status, details } : {}) };
+function failureKept({
+  message,
+  status,
+  details,
+  sent,
+}: {
+  message: string;
+  status?: number;
+  details?: Record<string, unknown>;
+  sent?: Sent;
+}) {
+  return { message, ...(typeof status === 'number' ? { status, details } : {}), ...(sent ? { sent } : {}) };
 }
 
 /** Keeps what the walk is told of each step, in place of a run's rows. */
@@ -244,12 +256,12 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
     undefined,
     undefined,
     { run: REFUSED } as unknown as ConstructorParameters<typeof DagInterpreter>[3],
-    { call: REFUSED, askAgainIn: REFUSED } as unknown as ConstructorParameters<typeof DagInterpreter>[4],
+    { call: REFUSED, askAgainIn: REFUSED },
     undefined,
     undefined,
     stepMaxBytes,
   );
-  interpreter.setSubWorkflowRunner({ run: REFUSED } as never);
+  interpreter.setSubWorkflowRunner({ run: REFUSED });
   const ended = await interpreter
     .run(args.plan, {
       externalUserId: args.externalUserId,
@@ -279,7 +291,14 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
     if (spoiled(key, step, done, ops.sent)) step.state = 'spoiled';
     else begun[key] = openStep(key, step, ops.sent, done, requests.get(key), args.takenOver?.begun[key]);
   }
-  return { steps: walked.steps, ops: done, routes: { ...args.takenOver?.routes, ...routes }, loops, begun };
+  return {
+    steps: walked.steps,
+    ops: done,
+    routes: { ...args.takenOver?.routes, ...routes },
+    loops,
+    begun,
+    sent: ops.sent,
+  };
 }
 
 /** All a run of the same plan takes over from the run `runId`, which `walked` followed. */
@@ -341,7 +360,7 @@ const sends = (kind: RuntimeStepKind): boolean => kind === 'action' || kind === 
 /** Whether `op` is an agent's question to its model, by its key. */
 export const isModelTurn = (op: string): boolean => op.endsWith(':model');
 
-// An agent's model changes nothing, and what a tool of its answered it goes on from: only a call cut off may have worked.
+// An agent's model changes nothing, and what a tool of its answered it goes on from: only a call cut off is made again.
 function cutCall(
   key: string,
   sent: ReadonlyMap<string, Sent | undefined>,

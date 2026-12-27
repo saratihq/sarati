@@ -11,7 +11,12 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import type { AgainOffer } from '../src/run-again/offer';
-import { AGENT_MODEL_CALL, type AgentModelPort, type ModelCallRequest, type ModelTurn } from '../src/runtime/agent';
+import {
+  AGENT_MODEL_CALL,
+  type AgentModelPort,
+  type ModelCallRequest,
+  type ModelTurn,
+} from '../src/runtime/agent';
 import { type Account, addMember, insertAccount } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { ir, irNode } from './support/golden-docs';
@@ -107,12 +112,14 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     run_id: string;
     status: string;
     source: string;
-    started_by_name: string | null;
+    started_by_kind: string | null;
+    started_by_id: string | null;
+    answered_by: string | null;
   }
   const runsOf = async (workflow: string): Promise<Run[]> =>
     (
       await db.query<Run>(
-        `SELECT id, run_id, status, source, started_by_name FROM runtime_runs WHERE workflow_id = $1 ORDER BY started_at, id`,
+        `SELECT id, run_id, status, source, started_by_kind, started_by_id, answered_by FROM runtime_runs WHERE workflow_id = $1 ORDER BY started_at, id`,
         [workflow],
       )
     ).rows;
@@ -121,16 +128,16 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     return (await runsOf(workflow))[nth]!;
   };
   /** Sends the workflow an event and gives the run it failed in. */
-  const failed = async (workflow: string, event: object = {}): Promise<Run> => {
+  const failed = async (workflow: string, event: object = {}, answer = 202): Promise<Run> => {
     const nth = (await runsOf(workflow)).length;
-    await http().post(`/api/hooks/${workflow}/production`).send(event).expect(202);
+    await http().post(`/api/hooks/${workflow}/production`).send(event).expect(answer);
     return reaches(workflow, 'error', nth);
   };
 
   const offered = async (run: Run, who = owner.session): Promise<AgainOffer> =>
-    (await get(`/api/runs/${run.run_id}/again`, who).expect(200)).body as AgainOffer;
+    (await get(`/api/runs/${encodeURIComponent(run.id)}/again`, who).expect(200)).body as AgainOffer;
   const press = (run: Run, version: string | null, from = 'failure', who = owner.session): request.Test =>
-    post(`/api/runs/${run.run_id}/again`, { version_id: version, from }, who);
+    post(`/api/runs/${encodeURIComponent(run.id)}/again`, { version_id: version, from }, who);
   /** Goes on with the version offered first, and gives the new run once it has `status`. */
   const goesOn = async (workflow: string, run: Run, status = 'completed', nth = 1): Promise<Run> => {
     const { versions } = await offered(run);
@@ -140,7 +147,9 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
   const stepsOf = async (run: Run): Promise<Record<string, { status: string; taken_over: boolean }>> => {
     const { body } = await get(`/api/runs/${run.run_id}`).expect(200);
     const steps = body.steps as Array<{ step_key: string; status: string; taken_over: boolean }>;
-    return Object.fromEntries(steps.map(({ step_key, status, taken_over }) => [step_key, { status, taken_over }]));
+    return Object.fromEntries(
+      steps.map(({ step_key, status, taken_over }) => [step_key, { status, taken_over }]),
+    );
   };
   const PLAIN = { changed: [], added: [], gone: [], asked_again: [] };
 
@@ -195,7 +204,12 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
   it('goes on from the step that failed, and does nothing twice that was done', async () => {
     const workflow = await deploy(
       doc(
-        [hook, send('plain', 'read'), send('plain', 'charge'), send('plain', 'mail', { to: '{{charge.data.at}}' })],
+        [
+          hook,
+          send('plain', 'read'),
+          send('plain', 'charge'),
+          send('plain', 'mail', { to: '{{charge.body.at}}' }),
+        ],
         chain(['trigger', 'read', 'charge', 'mail']),
       ),
     );
@@ -223,7 +237,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const next = await goesOn(workflow, run);
     expect(['read', 'charge', 'mail'].map((id) => told.count(`/plain/${id}`))).toEqual([1, 1, 2]);
     expect(told.bodies.get('/plain/mail')).toEqual([{ to: '/plain/charge' }, { to: '/plain/charge' }]);
-    expect(next).toMatchObject({ source: 'webhook', started_by_name: expect.any(String) as string });
+    expect(next).toMatchObject({ source: 'webhook', started_by_kind: 'person', started_by_id: owner.id });
     expect(await stepsOf(next)).toEqual({
       read: { status: 'completed', taken_over: true },
       charge: { status: 'completed', taken_over: true },
@@ -254,7 +268,10 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
 
   it('takes over what the run before the last one did too', async () => {
     const workflow = await deploy(
-      doc([hook, send('thrice', 'a'), send('thrice', 'b'), send('thrice', 'c')], chain(['trigger', 'a', 'b', 'c'])),
+      doc(
+        [hook, send('thrice', 'a'), send('thrice', 'b'), send('thrice', 'c')],
+        chain(['trigger', 'a', 'b', 'c']),
+      ),
     );
     told.says.set('/thrice/b', 422).set('/thrice/c', 422);
     const first = await failed(workflow);
@@ -295,7 +312,9 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     told.says.delete('/anew/mail');
     const [version] = (await offered(run)).versions;
     await press(run, version!.version_id, 'beginning').expect(201);
-    expect(await stepsOf(await reaches(workflow, 'completed', 1))).toMatchObject({ say: { taken_over: false } });
+    expect(await stepsOf(await reaches(workflow, 'completed', 1))).toMatchObject({
+      say: { taken_over: false },
+    });
     expect(told.bodies.get('/anew/say')).toEqual([{ order: 7 }, { order: 7 }]);
   }, 60_000);
 
@@ -329,7 +348,10 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       from: { name: 'send', round: 3 },
     });
     told.says.delete('/loop/c');
-    await publish(workflow, doc([hook, { ...loop, parameters: { items: '{{trigger.body.others}}' } }, ...nodes.slice(2)], wires));
+    await publish(
+      workflow,
+      doc([hook, { ...loop, parameters: { items: '{{trigger.body.others}}' } }, ...nodes.slice(2)], wires),
+    );
     const { versions } = await offered(run);
     expect(versions).toMatchObject([
       { live: true, goes_on: null, in_the_way: { why: 'changed', step: 'each', rounds: 3 } },
@@ -344,32 +366,42 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
 
   it('goes on in the middle of an AI Agent, whose finished calls are not made again', async () => {
     const agent = irNode('agent', 'orchestr:agent', {
-      provider: 'openai',
-      model: 'any',
-      prompt: 'go',
+      model: { provider: 'openai', model: 'any' },
+      input: 'go',
       max_steps: 5,
     });
-    const tools = ['ticket', 'invite'].map((id) => edgeOn('agent', id, 0, 'tool'));
-    const nodes = [hook, agent, send('agent', 'ticket'), send('agent', 'invite')];
-    const workflow = await deploy(doc(nodes, [edgeOn('trigger', 'agent'), ...tools]));
+    const tools = ['ticket', 'lost', 'refused', 'invite'];
+    const nodes = [hook, agent, ...tools.map((id) => send('agent', id))];
+    told.says.set('/agent/lost', HANGS_UP).set('/agent/refused', 422);
+    const workflow = await deploy(
+      doc(nodes, [edgeOn('trigger', 'agent'), ...tools.map((id) => edgeOn('agent', id, 0, 'tool'))]),
+    );
     model.down = true;
     const run = await failed(workflow);
     const { agents, unsure, from } = await offered(run);
     expect(from).toEqual({ name: 'agent', round: null });
-    expect(unsure).toEqual([]);
+    expect(unsure).toEqual([{ name: 'lost', app: 'HTTP', no_answer: true }]);
     expect(agents).toEqual([{ name: 'agent', parts: ['ticket', 'invite'] }]);
     model.down = false;
     const askedBefore = model.asked.length;
     await goesOn(workflow, run);
-    expect(['ticket', 'invite'].map((id) => told.count(`/agent/${id}`))).toEqual([1, 1]);
+    expect(tools.map((id) => told.count(`/agent/${id}`))).toEqual([1, 1, 1, 1]);
     expect(model.asked.length - askedBefore).toBe(1);
-    expect(model.asked.at(-1)!.messages.filter(({ role }) => role === 'tool')).toHaveLength(2);
+    expect(model.asked.at(-1)!.messages.filter(({ role }) => role === 'tool')).toHaveLength(4);
   }, 60_000);
 
   it('says which steps of a called workflow happen twice, for that one starts over', async () => {
-    const tool = irNode('trigger', 'orchestr:tool_trigger', { tool_name: 'receipt', description: 'Sends it', inputs: [] });
+    const tool = irNode('trigger', 'orchestr:tool_trigger', {
+      tool_name: 'receipt',
+      description: 'Sends it',
+      inputs: [],
+    });
     const called = await deploy(
-      doc([tool, send('called', 'pdf'), send('called', 'mail')], chain(['trigger', 'pdf', 'mail']), 'Send receipt'),
+      doc(
+        [tool, send('called', 'pdf'), send('called', 'mail')],
+        chain(['trigger', 'pdf', 'mail']),
+        'Send receipt',
+      ),
     );
     const call = irNode('receipt', 'orchestr:call_workflow', { workflow_id: called, arguments: {} });
     const workflow = await deploy(doc([hook, call], chain(['trigger', 'receipt'])));
@@ -412,7 +444,14 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       irNode('check', 'orchestr:if', { left: '{{trigger.body.kind}}', op: 'eq', right });
     const drawn = (right: string) =>
       doc(
-        [hook, send('ways', 'try'), send('ways', 'caught'), check(right), send('ways', 'yes'), send('ways', 'last')],
+        [
+          hook,
+          send('ways', 'try'),
+          send('ways', 'caught'),
+          check(right),
+          send('ways', 'yes'),
+          send('ways', 'last'),
+        ],
         [
           ...[edgeOn('trigger', 'try'), edgeOn('try', 'caught', 0, 'error'), edgeOn('caught', 'check')],
           ...[edgeOn('check', 'yes'), edgeOn('yes', 'last')],
@@ -471,7 +510,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     it('without a value refuses the run, which can be run again with its event once it has one', async () => {
       const workflow = await deploy(says('unset'));
       await db.query(`DELETE FROM workspace_var_values WHERE org_id = $1 AND name = 'channel'`, [org]);
-      const run = await failed(workflow, { order: 9 });
+      const run = await failed(workflow, { order: 9 }, 422);
       expect(told.count('/unset/first')).toBe(0);
       const before = await offered(run);
       expect(before).toMatchObject({ refusal: null, done: [], from: null });
@@ -479,7 +518,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
         goes_on: null,
         cannot_start: expect.stringContaining('has no value for the variable "channel"') as string,
       });
-      const early = await press(run, before.versions[0]!.version_id, 'beginning').expect(422);
+      const early = await press(run, before.versions[0]!.version_id, 'beginning').expect(409);
       expect(JSON.stringify(early.body)).toContain('has no value for the variable');
       expect(await runsOf(workflow)).toHaveLength(1);
 
@@ -490,6 +529,27 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       expect(told.bodies.get('/unset/say')).toEqual([{ to: '#set', order: 9 }]);
     }, 60_000);
   });
+
+  it('never answers a second time, whichever step would now', async () => {
+    const chat = irNode('trigger', 'orchestr:chat', {});
+    const reply = (id: string) => irNode(id, 'orchestr:respond', { answer: id });
+    const mail = send('answered', 'mail');
+    const workflow = await deploy(doc([chat, reply('soon'), mail], chain(['trigger', 'soon', 'mail'])));
+    told.says.set('/answered/mail', 422);
+    const asked = await http().post(`/api/chat/${workflow}/production`).send({ chatInput: 'Hi' }).expect(200);
+    expect(asked.body).toMatchObject({ reply: 'soon' });
+    const run = await reaches(workflow, 'error');
+    expect(run.answered_by).toBe('soon');
+    told.says.delete('/answered/mail');
+    await publish(workflow, doc([chat, mail, reply('late')], chain(['trigger', 'mail', 'late'])));
+    const next = await goesOn(workflow, run);
+    expect(next.answered_by).toBe('soon');
+    const { body } = await get(`/api/runs/${next.run_id}`).expect(200);
+    expect((body.steps as object[]).at(-1)).toMatchObject({
+      step_key: 'late',
+      warnings: ['This run had already answered, so nobody gets this reply.'],
+    });
+  }, 60_000);
 
   it('gives the button back once the run that ran it again is cancelled', async () => {
     const wait = irNode('ok', 'orchestr:wait_for_event', { topic: 'go', timeout_ms: 600_000 });

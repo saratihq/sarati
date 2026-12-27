@@ -46,12 +46,18 @@ interface Place {
 
 type Layout = ReadonlyMap<string, Place>;
 
-function layoutOf(plan: DagPlan, inside = '', around: string[] = [], into = new Map<string, Place>()): Layout {
+function layoutOf(
+  plan: DagPlan,
+  inside = '',
+  around: string[] = [],
+  into = new Map<string, Place>(),
+): Layout {
   for (const node of plan.nodes) {
     // A step that stands behind several error outputs is in the plan once for each: the first place stands for it.
     if (!into.has(node.id)) into.set(node.id, { node, inside, around, scope: plan });
     const within = [...around, node.id];
-    if (node.kind === 'forEach' || node.kind === 'while') layoutOf(node.body, `${inside}${node.id}#/`, within, into);
+    if (node.kind === 'forEach' || node.kind === 'while')
+      layoutOf(node.body, `${inside}${node.id}#/`, within, into);
     if (node.kind === 'parallel') {
       node.branches.forEach((branch, i) => layoutOf(branch, `${inside}${node.id}|${i}/`, within, into));
     }
@@ -96,7 +102,8 @@ function changesBetween(before: WorkflowIR, now: WorkflowIR): Changes {
 
 /** Whether both versions are started by the same kind of event, so that the one's data fits the other. */
 export function startAlike(before: WorkflowIR, now: WorkflowIR): boolean {
-  const kinds = ({ nodes }: WorkflowIR): string[] => nodes.filter(isTriggerNode).map((node) => node.node_type);
+  const kinds = ({ nodes }: WorkflowIR): string[] =>
+    nodes.filter(isTriggerNode).map((node) => node.node_type);
   const [then, since] = [kinds(before), kinds(now)];
   return then.length === 0 ? since.length === 0 : then.some((kind) => since.includes(kind));
 }
@@ -126,7 +133,8 @@ function behind(layout: Layout, id: string): Set<string> {
     const reached = new Set([from]);
     // A plan lists each step after the ones it follows.
     for (const node of plan.nodes) {
-      if (node.id === from || !node.guards.some(({ source }) => reached.has(failureOf(source) ?? source))) continue;
+      if (node.id === from || !node.guards.some(({ source }) => reached.has(failureOf(source) ?? source)))
+        continue;
       reached.add(node.id);
       found.add(node.id);
     }
@@ -183,7 +191,8 @@ class Judge {
   inTheWay(): InTheWay | null {
     const { steps, routes, ops } = this.walked;
     for (const [loop, rounds] of this.rounds) {
-      if (this.since.has(loop) && this.loopChanged(loop, rounds)) return { why: 'changed', step: loop, rounds };
+      if (this.since.has(loop) && this.loopChanged(loop, rounds))
+        return { why: 'changed', step: loop, rounds };
     }
     for (const [key, step] of steps) {
       const { nodeId } = step;
@@ -194,7 +203,8 @@ class Judge {
         if (now.inside !== then.inside) return { why: 'moved', step: nodeId, rounds: null };
         // Its failure would end the new run too, before anything runs.
         const unhandled = step.state === 'handled' && !handlesFailure(now);
-        if (now.node.kind !== then.node.kind || unhandled) return { why: 'changed', step: nodeId, rounds: null };
+        if (now.node.kind !== then.node.kind || unhandled)
+          return { why: 'changed', step: nodeId, rounds: null };
       } else if (this.changes.steps.has(nodeId) && Object.keys(ops).some((op) => op.startsWith(`${key}#`))) {
         // An AI Agent's earlier turns would go on under other instructions.
         return { why: 'changed', step: nodeId, rounds: null };
@@ -203,7 +213,9 @@ class Judge {
     for (const id of new Set(Object.keys(routes).map(nodeIdIn))) {
       if (this.routerChanged(id) && this.hasDoneBehind(id)) return { why: 'changed', step: id, rounds: null };
     }
-    const again = this.askedAgain().find((id) => [...this.rounds.keys()].some((loop) => this.behindThen(id).has(loop)));
+    const again = this.askedAgain().find((id) =>
+      [...this.rounds.keys()].some((loop) => this.behindThen(id).has(loop)),
+    );
     return again === undefined ? null : { why: 'asked_again', step: again, rounds: null };
   }
 
@@ -234,7 +246,14 @@ class Judge {
   askedAgain(): string[] {
     const answered = [...this.walked.steps].filter(([key, { nodeId, kind, state }]) => {
       const took = this.walked.ops[waitOp(key)];
-      return kind === 'waitForEvent' && state === 'done' && took && 'output' in took && took.output !== null && this.since.has(nodeId);
+      return (
+        kind === 'waitForEvent' &&
+        state === 'done' &&
+        took &&
+        'output' in took &&
+        took.output !== null &&
+        this.since.has(nodeId)
+      );
     });
     const runsNow = (id: string): boolean => this.open.has(id) || !this.over.has(id) || this.rounds.size > 0;
     const isOther = (id: string): boolean => this.changes.steps.has(id) || !this.then.has(id);
@@ -253,9 +272,7 @@ class Judge {
 
   added(): string[] {
     const dead = this.neverReached();
-    return [...this.since.keys()].filter(
-      (id) => !isScopeStart(id) && !this.then.has(id) && !dead.has(id),
-    );
+    return [...this.since.keys()].filter((id) => !isScopeStart(id) && !this.then.has(id) && !dead.has(id));
   }
 
   // The steps of the version no way that is still open leads to, by the outputs its routers left by.
