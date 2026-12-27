@@ -5,16 +5,20 @@ import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
+import { getDataSourceToken } from '@nestjs/typeorm';
 import { Client } from 'pg';
 import request from 'supertest';
+import type { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { WorkflowEntity } from '../src/database/entities/workflow.entity';
 import { RunRecorderService } from '../src/runtime/run-recorder.service';
 import { SubWorkflowRunnerService } from '../src/sub-workflow/sub-workflow-runner.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { SCHEDULE_CURSOR_KEY } from '../src/triggers/schedule';
 import { TriggersService } from '../src/triggers/triggers.service';
+import { VersionsWriteService } from '../src/workflows/versions-write.service';
 import { type Account, addMember, insertAccount } from './support/accounts';
 import { insertAgent, insertApiKey } from './support/api-keys';
 import { ir, irEdge, irNode } from './support/golden-docs';
@@ -224,6 +228,17 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
     expect(await runsOf(wf)).toEqual([]);
   });
 
+  it('a run recorded before the switch is acknowledged when it is sent again, and starts no second one', async () => {
+    const wf = await deploy(webhook('Sent twice'));
+    const recorder = app.get(RunRecorderService);
+    const spy = jest.spyOn(recorder, 'runsAdmitted');
+    await call(wf).expect(202);
+    const [sent] = spy.mock.calls;
+    await turn(wf, false).expect(200);
+    await expect(recorder.runsAdmitted(...sent!)).resolves.toEqual([false]);
+    expect(await runsOf(wf)).toHaveLength(1);
+  });
+
   it('a call from outside is refused 409 with its own code, and the workflow is in no list of what can be called', async () => {
     const wf = await deploy(callable('Says it', 'say_it'));
     const key = await insertApiKey(db, owner.id, owner.personalOrg);
@@ -364,8 +379,15 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
     );
     // What its app still has to be told takes a while, or fails: the row stays, and is passed over.
     jest.spyOn(app.get(TriggerReconcilerService), 'reconcile').mockResolvedValue();
+    const nextRun = async () => {
+      const res = await as(owner, http().get(`/api/triggers/activations?workflow_id=${wf}`)).expect(200);
+      const [health] = res.body.activations as Array<{ schedule: { next_run_at: string | null } }>;
+      return health!.schedule.next_run_at;
+    };
+    expect(await nextRun()).not.toBeNull();
     await turn(wf, false).expect(200);
     expect(await activationsOf(wf)).toEqual([before]);
+    expect(await nextRun()).toBeNull();
     await triggers.checkSchedules();
     expect(await runsOf(wf)).toEqual([]);
     jest.restoreAllMocks();
@@ -521,12 +543,19 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
     expect(head.body).toMatchObject({ off_since: listed.off_since as string });
   });
 
-  it('a first branch made while it is switched off writes nothing over the switch', async () => {
+  it('a first branch made by who read the workflow while it was on writes nothing over the switch', async () => {
     const wf = await deploy(webhook('No branch yet'));
-    await turn(wf, false).expect(200);
     await db.query(`UPDATE workflows SET default_branch_id = NULL WHERE id = $1`, [wf]);
-    await as(owner, http().get(`/api/workflows/${wf}`)).expect(200);
-    await as(owner, http().post(`/api/workflows/${wf}/publish`).send({ version_number: 1 }));
+    await db.query(
+      `UPDATE workflow_branches SET name = 'earlier', is_default = false WHERE workflow_id = $1`,
+      [wf],
+    );
+    const { manager } = app.get<DataSource>(getDataSourceToken());
+    const readWhileOn = await manager.findOneByOrFail(WorkflowEntity, { id: wf });
+    await turn(wf, false).expect(200);
+    const branch = await app.get(VersionsWriteService).ensureDefaultBranch(manager, readWhileOn);
+    const [row] = (await db.query(`SELECT default_branch_id FROM workflows WHERE id = $1`, [wf])).rows;
+    expect(row).toEqual({ default_branch_id: branch.id });
     expect(await detail(wf)).toMatchObject({ off_since: expect.any(String) });
   });
 });
