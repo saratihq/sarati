@@ -30,7 +30,11 @@ starting: see [When a step fails](#when-a-step-fails).
 
 Some steps belong to another one, and a wire from the trigger as well doesn't change that. The steps of a
 loop run only in its rounds, an agent's tools only when the agent calls them, and the steps of an error
-output only after that failure.
+output only after that failure. Saving warns you about such a wire: remove it, or connect the trigger to a
+copy of the step.
+
+A step without a wire to it runs at the start of every run. **From v0.2.45 on**, saving warns you about one,
+once the trigger is connected to another step. To start several steps at once, connect the trigger to each.
 
 With a loop inside another, a wire from the outer loop straight to a step of the inner one isn't
 followed: that step runs only in the inner loop's rounds. Saving warns you about it.

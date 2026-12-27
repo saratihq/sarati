@@ -37,6 +37,10 @@ return steps.fetch_rows["user.name"];
 A step's id is shown under its name in the inspector — for example `fetch_top_stories`. It is the
 step's identity and does not change when you rename the step.
 
+A step can use only the steps before it. One beside it or after it may not be done yet, and then the run
+fails, also where a `??` says what to use instead. What the steps of a loop return can be used only in
+the same round. **From v0.2.45 on**, saving warns you about a step that uses another one without waiting for it.
+
 Only a reference written in the workflow is filled in. Text that comes in with a run — a form, a chat
 message, an app's answer — is used exactly as it came, braces included, and so is what an AI Agent's
 model writes for its tools.

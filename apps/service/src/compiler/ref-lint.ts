@@ -26,7 +26,7 @@ import { varsLeftAsText } from './vars-used';
  */
 
 // Control nodes that ROUTE: they write no output, so a `{{<id>.…}}` ref to one never resolves.
-const NO_OUTPUT_TYPES = new Set(['orchestr:if', 'orchestr:switch']);
+export const NO_OUTPUT_TYPES: ReadonlySet<string> = new Set(['orchestr:if', 'orchestr:switch']);
 
 interface LintNode {
   id: string;
@@ -132,6 +132,10 @@ export function lintDataRefs(
 /** What the references in `values` start with: a step's id, or a name a run gives. */
 export const rootsReadIn = (values: unknown): ReadonlySet<string> =>
   new Set(rootsIn(values).map(({ root }) => root));
+
+/** What the references in `values` start with, but for what a `??` names: whether a step has returned something is asked of the first alone. */
+export const rootsReadFirst = (values: unknown): ReadonlySet<string> =>
+  new Set(rootsIn(values).flatMap(({ root, isFallback }) => (isFallback ? [] : [root])));
 
 /** What each alternative of each reference starts with; a fixed value names nothing. */
 function rootsIn(filled: unknown): Array<{ ref: string; root: string; isFallback: boolean }> {

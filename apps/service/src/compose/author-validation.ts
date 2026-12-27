@@ -1,10 +1,16 @@
 import { isReplyNode, isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
-import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
+import {
+  AGENT_TOOL_PORT_TYPE,
+  ROUTED_PORT_TYPES,
+  ToolInTheFlow,
+  valuesFilledIn,
+} from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs, rootsReadIn, writtenIn } from '../compiler/ref-lint';
+import { lintDataRefs, NO_OUTPUT_TYPES, rootsReadFirst, rootsReadIn, writtenIn } from '../compiler/ref-lint';
+import { RunOrder } from '../compiler/run-order';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
@@ -28,7 +34,13 @@ import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { usesText } from '../runtime/reference-grammar';
 import { wholeReference } from '../runtime/reference-scan';
-import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
+import {
+  clashMessage,
+  namesFilledInBy,
+  nameClashes,
+  neverFinishes,
+  TRIGGER_NAME,
+} from '../runtime/run-names';
 import { ReplyWays, repliesInLoops, type Turn } from '../runtime/reply-ways';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
@@ -937,6 +949,103 @@ function loopsIn(plan: DagPlan): { loopsOf: Map<string, string[]>; followed: Set
   return { loopsOf, followed };
 }
 
+/** What of the drawing a run takes otherwise than it looks: a wire from the trigger that does nothing, a step nothing leads to, and one that uses another without waiting for it. `ofReplies` is what is told of the Reply steps. */
+function outOfOrder(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  lost: LostTools[],
+  nodes: DocNode[],
+  ofReplies: Told[],
+): Told[] {
+  const order = new RunOrder(plan, onlyTools(ir as unknown as WorkflowIR, plan, lost));
+  const early = readsTooSoon(ir, order, nodes);
+  const named = new Set([...early, ...ofReplies].flatMap(([{ node_id }, about]) => [node_id, about].flat()));
+  return [
+    ...triggerWiresNotFollowed(ir, order, nodes),
+    ...stepsNothingLeadsTo(ir, plan, nodes).filter(([{ node_id }]) => !named.has(node_id)),
+    ...early,
+  ];
+}
+
+/** Each wire from the trigger to a step that runs only after another one fails, or in the rounds of a loop. */
+function triggerWiresNotFollowed(ir: Record<string, unknown>, order: RunOrder, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const does = (id: string): string | null => {
+    const [loop] = order.loopsAround(id);
+    if (loop !== undefined) return `runs in the rounds of ${named(loop)}`;
+    const failing = order.failuresBefore(id).map(named);
+    return failing.length > 0 ? `runs only after ${oneOf(failing)} fails` : null;
+  };
+  return wiresOfTrigger(ir, byId).flatMap(({ edge, trigger, target }) => {
+    const instead = order.isInFlow(target.id) ? does(target.id) : null;
+    if (instead === null) return [];
+    const step = named(target.id);
+    return wireWarning(
+      edge,
+      trigger,
+      'wire_not_followed',
+      () =>
+        `The wire from the trigger to ${step} does nothing: ${step} ${instead}. Remove the wire, or connect the trigger to a copy of ${step}.`,
+    );
+  });
+}
+
+/** Each step without a wire to it, in a workflow whose trigger is wired to another one. */
+function stepsNothingLeadsTo(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  if (wiresOfTrigger(ir, byId).length === 0) return [];
+  const ledTo = new Set(edgesOf(ir).map((edge) => edge.target_node_id));
+  const inFlow = new Set(plan.nodes.map(({ id }) => id));
+  return warnAt(
+    nodes.filter(({ id }) => inFlow.has(id) && !ledTo.has(id)),
+    'nothing_leads_here',
+    (name) =>
+      `Nothing leads to "${name}", so it runs at the start of every run. Connect it to a step, or delete it.`,
+  ).map((warning) => [warning, null]);
+}
+
+function wiresOfTrigger(
+  ir: Record<string, unknown>,
+  byId: ReadonlyMap<string, DocNode>,
+): Array<{ edge: Record<string, unknown>; trigger: DocNode; target: DocNode }> {
+  return edgesOf(ir).flatMap((edge) => {
+    const trigger = byId.get(String(edge.source_node_id));
+    const target = byId.get(String(edge.target_node_id));
+    if (!trigger || !target || !isTriggerNode(trigger) || isTriggerNode(target)) return [];
+    return edgePortType(edge) === MAIN_PORT_TYPE ? [{ edge, trigger, target }] : [];
+  });
+}
+
+/** Each step that uses what another one returns and doesn't come after it; a Reply step has a warning of its own, {@link repliesTooSoon}. */
+function readsTooSoon(ir: Record<string, unknown>, order: RunOrder, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const returns = (id: string): boolean => {
+    const node = byId.get(id);
+    return node !== undefined && !isTriggerNode(node) && !NO_OUTPUT_TYPES.has(node.node_type);
+  };
+  return valuesFilledIn(ir).flatMap(({ node: { id }, values }) => {
+    const step = byId.get(id);
+    if (!step || isReplyNode(step) || !order.has(id)) return [];
+    const filled = [
+      TRIGGER_NAME,
+      ...order.loopsAround(id).flatMap((loop) => namesFilledInBy(byId.get(loop)!)),
+    ];
+    const before = order.before(id);
+    const early = [...rootsReadFirst(values)].filter(
+      (other) => other !== id && !filled.includes(other) && returns(other) && !before.has(other),
+    );
+    return early.flatMap((other) =>
+      warnAt([step], 'reads_too_soon', (name) => {
+        const [used, late] = [stepName(byId.get(other)!), order.whatToMove(id, other)];
+        return late === null
+          ? `"${name}" uses "${used}" but never sees what that returned, so it fails. Use a step that comes before "${name}".`
+          : `"${name}" uses "${used}" but doesn't wait for it, so it can fail. Put "${stepName(byId.get(late)!)}" after "${used}".`;
+      }).map((warning): Told => [warning, other]),
+    );
+  });
+}
+
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
 function toolsNotGiven(plan: DagPlan, lost: LostTools[], nodes: DocNode[]): Told[] {
   if (lost.length === 0) return [];
@@ -987,6 +1096,15 @@ function doesInstead(
 }
 
 const untilThen = (does: string[]): string => (does.length > 0 ? ` Until then ${inOneSentence(does)}.` : '');
+
+const MOST_NAMED = 3;
+
+/** `"A", "B" or "C"`, the ones past the first few counted. */
+function oneOf(names: string[]): string {
+  const more = names.length - MOST_NAMED;
+  const shown = more > 1 ? [...names.slice(0, MOST_NAMED), `one of ${counted(more)} more`] : names;
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} or ${shown.at(-1)}`;
+}
 
 const inOneSentence = (parts: string[]): string =>
   parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
@@ -1309,6 +1427,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const [intoTools, notGiven] = plan
     ? [wiresIntoTools(ir, plan, lost, nodes), toolsNotGiven(plan, lost, nodes)]
     : [[], []];
+  const ofReplies = plan ? repliesAstray(ir, plan, nodes) : [];
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
@@ -1318,9 +1437,10 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
           ...toolWiresWithoutAgent(ir, nodes),
           ...intoTools,
           ...wiresIntoInnerLoops(ir, plan, nodes),
+          ...outOfOrder(ir, plan, lost, nodes, ofReplies),
           ...notGiven,
           ...racingAnswers(ir, plan, nodes),
-          ...repliesAstray(ir, plan, nodes),
+          ...ofReplies,
         ]
       : [],
   );

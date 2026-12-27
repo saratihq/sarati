@@ -482,6 +482,12 @@ off, nothing starts the workflow, and publishing leaves it off. [What it does](/
   with the code `workflow_off`. A workflow's `active` still says whether a version is live; `off_since` says whether it is
   switched off. Publishing and promoting answer `switched_off` as well.
 
+#### Saving warns you about three more mistakes
+
+This is about you if you edit workflows. From v0.2.45 on, saving also warns you about a wire from the trigger that does
+nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
+[uses another one](/build/data/) without waiting for it. Nothing is refused, and every workflow runs as before.
+
 #### Schedules say when they run
 
 This is about you if a workflow runs on a schedule. From v0.2.45 on, its overview says when it runs and when its next
