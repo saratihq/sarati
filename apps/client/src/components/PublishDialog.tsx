@@ -103,7 +103,7 @@ export default function PublishDialog({
       confirmDisabled={held}
       refusal={
         <>
-          <ReleaseAccounts environment={findings.environment} accounts={accounts} busy={publishing} />
+          <ReleaseAccounts accounts={accounts} busy={publishing} />
           <ReleaseBlockedNote {...findings} />
         </>
       }

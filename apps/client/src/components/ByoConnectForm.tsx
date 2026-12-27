@@ -355,7 +355,7 @@ export function AppCredentialForm({
     if (check && check.status !== "active") {
       const removed = before && (await deleteConnection(connection.id).then(() => true, () => false));
       if (removed) return refuse(before, check.detail);
-      const text = [check.detail, !replaces && "It takes this one's place."].filter(Boolean).join(" ");
+      const text = [check.detail && sentenced(check.detail), !replaces && "It takes this one's place."].filter(Boolean).join(" ");
       return remember({ ...saved, outcome: { kind: "error", title: `${app.name} is saved, but doesn't work`, text } });
     }
     const why = check?.detail ?? "It couldn't be checked just now. Test it under Connected.";

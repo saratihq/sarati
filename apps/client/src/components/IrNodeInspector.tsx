@@ -2955,7 +2955,7 @@ function AppTriggerConfig({
             <AlertTriangle size={11} className="shrink-0 mt-[1px]" />
             <span>
               Production has no {appDisplayName(app ?? "")}
-              {" account yet — this trigger can't go live until one is assigned under "}
+              {" account yet. One is picked when this is published, or now under "}
               <Link href="/integrations" target="_blank" className="underline" style={{ color: "inherit" }}>
                 Integrations
               </Link>

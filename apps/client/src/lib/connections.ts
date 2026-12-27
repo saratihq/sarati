@@ -1,6 +1,6 @@
 import type { AccountIdentity, Connection } from "@/api/client";
 import type { EnvironmentSlot } from "@/api/environments";
-import { formatDate, formatExactTime } from "@/lib/format";
+import { formatDate, formatExactTime, formatShortMoment } from "@/lib/format";
 
 /**
  * Only rows a step can actually run as. A pending/expired/failed row hard-errors at run time, so every
@@ -67,11 +67,27 @@ export function connectionLabel(c: Connection, among: Connection[] = []): string
   return alike ? [short(c), ...connectionDetails(c, among)].join(" · ") : short(c);
 }
 
-/** `c` in a list that says its app beside it: its name and account, and the day where one of `among` reads the same. */
+/** When `c` was connected, for one that has no name or that another of `among` is `called` the same as; null where that is enough. */
+function toldByMoment(c: Connection, among: Connection[], called: (o: Connection) => string | null): string | null {
+  const alike = among.filter((o) => o.id !== c.id && called(o) === called(c));
+  if (!c.created_at || (connectionName(c) && alike.length === 0)) return null;
+  const moment = formatShortMoment(c.created_at);
+  return alike.some((o) => formatShortMoment(o.created_at) === moment) ? formatShortMoment(c.created_at, true) : moment;
+}
+
+/** `c` in a list that says its app beside it: its name and account, or when it was connected where that doesn't tell it apart from `among`. */
 export function accountChoice(c: Connection, among: Connection[] = []): string {
-  const parts = [c.display_name, c.account && accountLabel(c.account)].filter(Boolean);
-  const day = parts.length === 0 ? connectedOn(c, among) : connectedWhereAlike(c, among);
-  return [...new Set([...parts, day].filter(Boolean))].join(", ") || "An unnamed account";
+  const called = (o: Connection) => [connectionName(o), accountBesideName(o)].join("\n");
+  const parts = [c.display_name, c.account && accountLabel(c.account), toldByMoment(c, among, called)];
+  return [...new Set(parts.filter(Boolean))].join(", ") || "An unnamed account";
+}
+
+/** `c` as a sentence about its app calls it: "Head office", or "the account from Dec 28, 12:04". */
+export function accountCalled(c: Connection, among: Connection[] = []): string {
+  const name = connectionName(c);
+  const moment = toldByMoment(c, among, connectionName);
+  if (name) return moment ? `${name} from ${moment}` : name;
+  return moment ? `the account from ${moment}` : "the account set there";
 }
 
 /** `c` in a sentence that names its app itself. */

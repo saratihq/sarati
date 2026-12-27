@@ -41,6 +41,23 @@ export function formatTimeOfDay(time: string): string {
   return new Date(`2000-01-01T${time}Z`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
 }
 
+/** "Dec 28, 12:04" — the day and the time on a 24-hour clock, for a narrow place; `exact` with the seconds. */
+export function formatShortMoment(iso: string | null | undefined, exact = false): string {
+  const d = parse(iso);
+  if (!d) return DASH;
+  const second = exact ? "2-digit" : undefined;
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second, hourCycle: "h23" });
+}
+
+const NAMED = 3;
+
+/** "a, b and c", and "a, b, c and 2 more" for five. */
+export function listed(names: string[]): string {
+  const more = names.length - NAMED;
+  if (more > 0) return `${names.slice(0, NAMED).join(", ")} and ${more} more`;
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
 /** "25,000" */
 export function formatCount(n: number): string {
   return n.toLocaleString("en-US");

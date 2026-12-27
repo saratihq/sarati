@@ -56,6 +56,14 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByRole("link", { name: "Change it in the editor" })).toHaveAttribute("href", "/workflows/wf-1/edit");
   });
 
+  it("says of one that isn't live what to do, and to someone who may not publish who does it", () => {
+    const shown = (canPublish: boolean) => <TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={null} hasUnpublished health={[]} canPublish={canPublish} />;
+    const { rerender } = render(shown(true));
+    expect(screen.getByText("Not live yet — publish a version to start it")).toBeInTheDocument();
+    rerender(shown(false));
+    expect(screen.getByText("Not live yet. An owner or admin publishes it.")).toBeInTheDocument();
+  });
+
   it("says since when it is off and by whom, a key or assistant of theirs named, and nothing its trigger last said", () => {
     const off = { off_since: "2026-12-25T15:52:00.000Z", off_by: "Nina Vale", off_made_by: { kind: "agent", name: "Helper", client_id: "c" } } as const;
     const health = [activation({ listening: false, last_error: "HTTP 404", trouble: trouble("not_listening") })];

@@ -506,7 +506,7 @@ describe("an app trigger's account", () => {
   it("is asked for where production has none, and for the list of choices", async () => {
     openTrigger([]);
     expect(await screen.findByTestId("trigger-slot-missing")).toHaveTextContent(
-      /^Production has no Slack account yet — this trigger can't go live until one is assigned under Integrations\.$/,
+      /^Production has no Slack account yet\. One is picked when this is published, or now under Integrations\.$/,
     );
     expect(
       await screen.findByText("Assign an account for Slack to production (or connect one) to pick from a list instead of typing an id."),

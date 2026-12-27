@@ -27,7 +27,7 @@ const lines = (workflow: Record<string, unknown>) => firstRunOf(template(), work
 
 describe("firstRunOf", () => {
   it("is what the template says while its workflow is as it brought it", () => {
-    expect(firstRunOf(template(), doc(form, row, post))).toEqual({ ...said, blanks: [sheet, channel], addedSteps: false });
+    expect(firstRunOf(template(), doc(form, row, post))).toEqual({ ...said, blanks: [sheet, channel], addedSteps: false, removedSteps: false });
   });
 
   it("is nothing without a template that says anything", () => {
@@ -41,7 +41,7 @@ describe("firstRunOf", () => {
   });
 
   it("starts with nothing, and says nothing of the start, once the template's trigger is replaced", () => {
-    expect(firstRunOf(template(), doc(node("form", "orchestr:schedule"), row, post))).toEqual({ does: said.does, blanks: [sheet, channel], addedSteps: false });
+    expect(firstRunOf(template(), doc(node("form", "orchestr:schedule"), row, post))).toEqual({ does: said.does, blanks: [sheet, channel], addedSteps: false, removedSteps: false });
   });
 
   it("has the blanks that must be filled, of the steps still there", () => {
@@ -53,6 +53,12 @@ describe("firstRunOf", () => {
   it("knows a step the template didn't bring, and takes no trigger for one", () => {
     expect(firstRunOf(template(), doc(form, row, post, node("mail", "gmail.send_email")))?.addedSteps).toBe(true);
     expect(firstRunOf(template(), doc({ ...form, id: "trigger", node_type: "orchestr:schedule" }, row, post))?.addedSteps).toBe(false);
+  });
+
+  it("knows that a step one of its lines tells of is gone", () => {
+    expect(firstRunOf(template(), doc(form, row))?.removedSteps).toBe(true);
+    expect(firstRunOf(template(), doc(form))?.removedSteps).toBe(true);
+    expect(firstRunOf(template(), doc(row, post))?.removedSteps).toBe(false);
   });
 });
 
@@ -155,11 +161,11 @@ describe("firstRunOf a template on a schedule", () => {
   });
 
   it("is the only trigger that says something by itself", () => {
-    expect(firstRunOf(template({ does: [] }), doc(form, row, post))).toEqual({ does: [], blanks: [sheet, channel], addedSteps: false });
+    expect(firstRunOf(template({ does: [] }), doc(form, row, post))).toEqual({ does: [], blanks: [sheet, channel], addedSteps: false, removedSteps: false });
   });
 
   it("says nothing of a schedule somebody put in the place of the template's trigger", () => {
-    expect(firstRunOf(template(), doc(every({ cron: "0 8 * * *" }), row, post))).toEqual({ does: said.does, blanks: [sheet, channel], addedSteps: false });
+    expect(firstRunOf(template(), doc(every({ cron: "0 8 * * *" }), row, post))).toEqual({ does: said.does, blanks: [sheet, channel], addedSteps: false, removedSteps: false });
   });
 });
 

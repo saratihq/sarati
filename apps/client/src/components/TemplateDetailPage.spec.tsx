@@ -7,6 +7,7 @@ import * as templatesApi from "@/api/templates";
 import type { TemplateDetail } from "@/api/templates";
 import TemplateDetailPage from "@/components/TemplateDetailPage";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
+import { useOrgs } from "@/store/useOrgs";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -54,6 +55,7 @@ const detail = (over: Partial<TemplateDetail> = {}): TemplateDetail => ({
 beforeEach(() => {
   getTemplate.mockReset();
   push.mockReset();
+  useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
 });
 
 describe("TemplateDetailPage", () => {
@@ -69,6 +71,16 @@ describe("TemplateDetailPage", () => {
     expect(screen.getByText("Post to Slack")).toBeInTheDocument();
     expect(screen.getByText(/The channel to post in/)).toBeInTheDocument();
     expect(screen.getByText(/revision 2/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["owner", "When you publish it, you pick the accounts it runs with."],
+    ["member", "An owner or admin publishes it, and picks the accounts it runs with."],
+  ] as const)("says to an %s who picks the accounts it runs with, and when", async (role, words) => {
+    useOrgs.setState({ orgs: [{ id: "o1", name: "Acme", is_personal: false, role }], loaded: true, activeOrgId: "o1" });
+    getTemplate.mockResolvedValue(detail());
+    render(<TemplateDetailPage />);
+    expect(await screen.findByText(`Test runs use your own accounts. ${words}`)).toBeInTheDocument();
   });
 
   it("separates what must be filled in before it saves from what may be changed", async () => {

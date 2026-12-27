@@ -53,9 +53,9 @@ const CODE_STOPPED = "The code stopped with an error: ";
 /** A template's own code step stops a run with a reason written for whoever runs it. */
 export const reasonAlone = (error: string): string => (error.startsWith(CODE_STOPPED) ? error.slice(CODE_STOPPED.length) : error);
 
-/** What a completed run came to: the text its step returned, else the template's own words, which hold only where each of its `lines` was done. */
-export function resultOf({ result }: FirstRun, outputs: Record<string, unknown> | undefined, lines: readonly ToldLine[]): string | undefined {
-  const says = lines.every((line) => line.mark === "done") ? result?.says : undefined;
+/** What a completed run came to: the text its step returned, else the template's own words, which hold only where each of its `lines` is still there and was done. */
+export function resultOf({ result, removedSteps }: FirstRun, outputs: Record<string, unknown> | undefined, lines: readonly ToldLine[]): string | undefined {
+  const says = !removedSteps && lines.every((line) => line.mark === "done") ? result?.says : undefined;
   if (!result?.from) return says;
   const returned = own(outputs ?? {}, result.from.node_id) as Record<string, unknown> | null | undefined;
   const text = returned && typeof returned === "object" ? own(returned, result.from.field) : undefined;

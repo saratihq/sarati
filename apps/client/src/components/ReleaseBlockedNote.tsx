@@ -3,10 +3,8 @@ import Link from "next/link";
 import type { AccountGap, MissingVariable } from "@/api/environments";
 import { RefusalNote } from "@/components/ui/refusal-note";
 import { codeStepsUnchecked } from "@/lib/codeSteps";
-import { VARIABLES_PAGE } from "@/lib/settingsRoutes";
+import { ENVIRONMENTS_PAGE, VARIABLES_PAGE } from "@/lib/settingsRoutes";
 import type { ReleaseFindings } from "@/lib/useReleaseCheck";
-
-const ENVIRONMENTS = "/integrations?picker=0#environments";
 
 interface Reason {
   key: string;
@@ -18,11 +16,11 @@ interface Reason {
 const accountReason = ({ app, reason, why }: AccountGap): Reason => ({
   key: `${app} ${reason}`,
   why,
-  go: { href: ENVIRONMENTS, todo: reason === "empty_slot" ? "Assign one in Environments" : "Assign another in Environments" },
+  go: { href: ENVIRONMENTS_PAGE, todo: reason === "empty_slot" ? "Assign one in Environments" : "Assign another in Environments" },
 });
 
 const GO = {
-  accounts: { href: ENVIRONMENTS, todo: "Open Environments" },
+  accounts: { href: ENVIRONMENTS_PAGE, todo: "Open Environments" },
   variables: { href: VARIABLES_PAGE, todo: "Open Variables" },
   changed: undefined,
 } as const;

@@ -17,6 +17,8 @@ export interface ReleaseFindings {
 /** One app of the version, and the account of yours the release sets for it; null where one is set already, or none is chosen. */
 export interface ReleaseAccount extends VersionAccount {
   picked: Connection | null;
+  /** The steps and triggers the account that is set can't run, by name. */
+  unserved: string[];
 }
 
 /** What the environment runs the version's apps as once it is released. */
@@ -31,27 +33,32 @@ export interface ReleaseAccounts {
 }
 
 const NOTHING = { accounts: [], variables: [], said: null, codeSteps: [] };
-const ACCOUNT_CHANGED = "environment_account_changed";
+// What refuses an account the window offered: the next answer says how things stand now.
+const OUTDATED = new Set(["environment_account_changed", "environment_account_in_use"]);
 
 const isEnvironmentRefusal = (e: ApiError) =>
-  e.code === "variables_not_set" || e.code === ACCOUNT_CHANGED || Boolean(e.code?.startsWith("environment_slots_"));
+  e.code === "variables_not_set" || OUTDATED.has(e.code ?? "") || Boolean(e.code?.startsWith("environment_slots_"));
 
 function aboutOf({ code }: ApiError): NonNullable<ReleaseFindings["said"]>["about"] {
-  if (code === ACCOUNT_CHANGED) return "changed";
+  if (OUTDATED.has(code ?? "")) return "changed";
   return code === "variables_not_set" ? "variables" : "accounts";
 }
 
-/** `found` with the service's own sentence, which stands for what it says is missing. */
-function withRefusal(found: ReleaseFindings, e: ApiError): ReleaseFindings {
+/** `found` with the service's own sentence, which stands for what it says is missing, or where a row says it by now, that it came about meanwhile. */
+function withRefusal(found: ReleaseFindings, e: ApiError, rows: ReleaseAccount[]): ReleaseFindings {
   const about = aboutOf(e);
-  return { ...found, ...(about === "changed" ? {} : { accounts: [], variables: [] }), said: { words: e.message, about } };
+  const words = e.code === "environment_account_in_use" && rows.some(inUse) ? "This changed while the window was open, so nothing went live." : e.message;
+  return { ...found, ...(about === "changed" ? {} : { accounts: [], variables: [] }), said: { words, about } };
 }
 
 /** Whether the environment runs the version's `app` as it is set there now. */
 export const runsAsSet = ({ slot, why }: VersionAccount): boolean => slot !== null && why === null;
 
+/** Whether the account that is set works, but can't run the version, and no release may take it from the other workflows that run on it. */
+export const inUse = ({ slot, why, other_workflows }: VersionAccount): boolean => slot?.status === "active" && why !== null && other_workflows > 0;
+
 /** Whether the dialog can't help with an app: nothing of yours serves it, and a sign-in wouldn't make one that does. */
-export const setElsewhere = (row: ReleaseAccount): boolean => !runsAsSet(row) && row.choices.length === 0 && row.own_credentials;
+export const setElsewhere = (row: ReleaseAccount): boolean => !runsAsSet(row) && !inUse(row) && row.choices.length === 0 && row.own_credentials;
 
 function answerAs(answer: EnvironmentReadiness, rows: ReleaseAccount[]): ReleaseFindings {
   const elsewhere = new Set(answer.may_assign ? rows.filter(setElsewhere).map((row) => row.app) : []);
@@ -64,9 +71,14 @@ function answerAs(answer: EnvironmentReadiness, rows: ReleaseAccount[]): Release
   };
 }
 
-function rowOf(account: VersionAccount, picked: string | undefined): ReleaseAccount {
+function rowOf(account: VersionAccount, picked: string | undefined, refusal: EnvironmentReadiness["refusal"]): ReleaseAccount {
   const mine = (id: string | null | undefined) => account.choices.find((choice) => choice.id === id);
-  return { ...account, picked: runsAsSet(account) ? null : (mine(picked) ?? mine(account.chosen) ?? null) };
+  const refused = [...(refusal?.triggers ?? []), ...(refusal?.steps ?? [])].filter(({ app }) => app === account.app);
+  return {
+    ...account,
+    picked: runsAsSet(account) ? null : (mine(picked) ?? mine(account.chosen) ?? null),
+    unserved: refused.map(({ node_name }) => node_name),
+  };
 }
 
 /** What a dialog that releases a version says and asks before the press: its button is held while the environment is asked about and while something is missing there, and never by a question that got no answer, since the service decides then. */
@@ -87,17 +99,17 @@ export function useReleaseCheck(
   const [refused, setRefused] = useState<{ error: ApiError; after: EnvironmentReadiness | null } | null>(null);
   const [picks, setPicks] = useState<Readonly<Record<string, string>>>({});
   const answer = last && versionId && last.version_id !== versionId ? null : last;
-  const rows = answer ? answer.accounts.map((account) => rowOf(account, picks[account.app])) : [];
+  const rows = answer ? answer.accounts.map((account) => rowOf(account, picks[account.app], answer.refusal)) : [];
   const found: ReleaseFindings = answer ? answerAs(answer, rows) : { ...NOTHING, environment: environment.name };
   const lacks = found.variables.length > 0 || rows.some((row) => !runsAsSet(row) && row.picked === null);
   const unanswered = skip || error !== null || overdue;
   const checking = !unanswered && answer === null;
   const pick = (app: string, connectionId: string) => setPicks((prev) => ({ ...prev, [app]: connectionId }));
-  const changed = refused?.error.code === ACCOUNT_CHANGED;
+  const changed = OUTDATED.has(refused?.error.code ?? "");
   return {
     checking,
     held: checking || (!unanswered && lacks),
-    findings: refused && (changed || refused.after === last) ? withRefusal(found, refused.error) : found,
+    findings: refused && (changed || refused.after === last) ? withRefusal(found, refused.error, rows) : found,
     accounts: {
       rows,
       mayAssign: answer?.may_assign ?? false,

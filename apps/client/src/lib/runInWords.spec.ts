@@ -12,6 +12,7 @@ const plan: FirstRun = {
   ],
   blanks: [],
   addedSteps: false,
+  removedSteps: false,
 };
 const told = (steps: RunStepInfo[], completed: boolean) =>
   linesOf(plan, steps, completed, (id) => id.toUpperCase()).map(({ mark, sentence }) => [mark, sentence.says]);
@@ -89,6 +90,12 @@ describe("what a run came to", () => {
     ["a text far too long", { tally: { next: "x".repeat(301) } }],
   ])("is the template's own words for %s", (_, outputs) => {
     expect(resultOf(from, outputs, done)).toBe("It is in your sheet.");
+  });
+
+  it("is nothing instead of the template's own words once a step it tells of was taken out", () => {
+    expect(resultOf({ ...from, does: [], removedSteps: true }, {}, [])).toBeUndefined();
+    expect(resultOf({ ...from, removedSteps: true }, {}, done)).toBeUndefined();
+    expect(resultOf({ ...from, removedSteps: true }, { tally: { next: "50 judged." } }, done)).toBe("50 judged.");
   });
 
   it("is nothing where the template says nothing of it", () => {

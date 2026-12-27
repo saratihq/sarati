@@ -1,14 +1,8 @@
 import type { StepSaid } from "@/api/environments";
 import type { LiveCodeStep } from "@/api/variables";
+import { listed } from "@/lib/format";
 
-const NAMED = 3;
 const UNCHECKED = "Code steps aren't checked.";
-
-function listed(names: string[]): string {
-  const more = names.length - NAMED;
-  if (more > 0) return `${names.slice(0, NAMED).join(", ")} and ${more} more`;
-  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-}
 
 /** What is said of a version's Code steps that mention `$vars`, since nobody can tell which names those read; null with none. */
 export function codeStepsUnchecked(steps: StepSaid[], environment?: string): string | null {

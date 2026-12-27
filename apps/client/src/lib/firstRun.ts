@@ -24,6 +24,8 @@ export interface FirstRun {
   blanks: TemplateSetupNote[];
   /** There are steps the template didn't bring, which it can say nothing of. */
   addedSteps: boolean;
+  /** A step one of the template's lines tells of is gone, so what it says of the whole no longer holds. */
+  removedSteps: boolean;
 }
 
 const templates = new Map<string, Promise<TemplateDetail | null>>();
@@ -109,8 +111,9 @@ export function firstRunOf(
   const isThere = (step: StepNode | null | undefined) => !!step && now.some((n) => same(n, step));
   const trigger = findTriggerNode(now);
   const own = trigger ? saidBySchedule(trigger) : {};
+  const bringer = (line: TemplateFirstRun["does"][number]) => brought.find((n) => n.id === line.node_id);
   const does = said.does.flatMap((line) => {
-    const step = brought.find((n) => n.id === line.node_id);
+    const step = bringer(line);
     const here = step && now.find((n) => same(n, step));
     if (!here) return [];
     const says = saidByCanvas(template, doc!, here, pinned);
@@ -127,6 +130,7 @@ export function firstRunOf(
     next: next && stillNext(next, brought, now),
     blanks: template.setup.filter((note) => note.blocks_save && isThere(brought.find((n) => n.id === note.node_id))),
     addedSteps: now.some((n) => n !== trigger && !brought.some((b) => same(n, b))),
+    removedSteps: !said.does.every((line) => isThere(bringer(line))),
   };
 }
 

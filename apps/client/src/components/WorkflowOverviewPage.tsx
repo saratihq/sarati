@@ -289,6 +289,7 @@ export default function WorkflowOverviewPage() {
             hasUnpublished={hasUnpublished}
             switched={switched}
             health={triggerHealth}
+            canPublish={canPublish}
           />
         </div>
       </div>
