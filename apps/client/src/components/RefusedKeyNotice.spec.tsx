@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -6,6 +6,7 @@ import * as envApi from "@/api/environments";
 import RefusedKeyNotice from "@/components/RefusedKeyNotice";
 import { loadByoApps } from "@/lib/byoConnect";
 import { refusedKeyText } from "@/lib/refusedKey";
+import { announceNewKey, onNewKey, useNewKeys } from "@/store/useNewKeys";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -21,6 +22,7 @@ vi.mock("@/lib/byoConnect", async (importOriginal) => ({ ...(await importOrigina
 
 const REFUSED: api.RefusedKey = {
   connection_id: "c1",
+  key_revision: 3,
   app: "GitHub",
   account: "ana@example.com",
   trouble: "refused",
@@ -37,6 +39,7 @@ const KEY = {
 } as api.Connection;
 const replaced: api.KeyReplaced = {
   connection: KEY,
+  key_revision: 4,
   detail: null,
   same_account: true,
   events: null,
@@ -44,6 +47,7 @@ const replaced: api.KeyReplaced = {
 };
 
 beforeEach(() => {
+  useNewKeys.setState({}, true);
   vi.mocked(api.listConnections).mockResolvedValue({ connections: [KEY] });
   vi.mocked(api.replaceKey).mockReset().mockResolvedValue(replaced);
   vi.mocked(loadByoApps).mockResolvedValue([{ slug: "github", name: "GitHub", scheme: { type: "apiKey", name: "Authorization", in: "header" } }] as never);
@@ -65,40 +69,62 @@ describe("refusedKeyText", () => {
 describe("RefusedKeyNotice", () => {
   const open = async () => {
     const user = userEvent.setup();
-    const onReplaced = vi.fn();
-    render(<RefusedKeyNotice refused={REFUSED} where="staging" onReplaced={onReplaced} />);
+    render(<RefusedKeyNotice refused={REFUSED} where="staging" />);
     await user.click(screen.getByRole("button", { name: "Replace key" }));
     await screen.findByRole("dialog", { name: "Replace GitHub key" });
-    return { user, onReplaced };
+    return user;
   };
 
-  it("leads to the form for that very key, and once it is replaced says so and tells its place", async () => {
-    const { user, onReplaced } = await open();
+  it("leads to the form for that very key, and once it is replaced says so and tells the page, when that was read", async () => {
+    const told = vi.fn();
+    const stop = onNewKey(told);
+    const user = await open();
     expect(screen.getByTestId("refused-key")).toHaveTextContent("staging: GitHub refused the key of ana@example.com. Replace keyHTTP 401: Bad credentials");
     await user.type(await screen.findByTestId("byo-token"), "made-up-key{Enter}");
     expect(api.replaceKey).toHaveBeenCalledExactlyOnceWith("c1", { credential: { value: "made-up-key" }, confirmed: undefined });
     expect(await screen.findByTestId("byo-outcome")).toHaveTextContent("Key of “ana@example.com” replaced");
-    expect(onReplaced).not.toHaveBeenCalled();
+    expect(told).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(onReplaced).toHaveBeenCalledTimes(1);
+    expect(told).toHaveBeenCalledTimes(1);
+    stop();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByTestId("refused-key")).toHaveTextContent(/^staging: GitHub refused the key used here\. It has been replaced since\.$/);
   });
 
+  it("knows a refusal read before its key was replaced from one of the new key, whenever it is shown", () => {
+    announceNewKey("c1", 4);
+    const { rerender } = render(<RefusedKeyNotice refused={REFUSED} />);
+    expect(screen.getByTestId("refused-key")).toHaveTextContent("It has been replaced since.");
+    for (const other of [{ key_revision: 4 }, { connection_id: "c2" }]) {
+      rerender(<RefusedKeyNotice refused={{ ...REFUSED, ...other }} />);
+      expect(screen.getByTestId("refused-key")).toHaveTextContent("GitHub refused the key of ana@example.com. Replace key");
+    }
+  });
+
+  it("tells the page of a key replaced after the form was left", async () => {
+    const answer = Promise.withResolvers<api.KeyReplaced>();
+    vi.mocked(api.replaceKey).mockReturnValue(answer.promise);
+    const user = await open();
+    await user.type(await screen.findByTestId("byo-token"), "made-up-key{Enter}");
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("refused-key")).toHaveTextContent("Replace key");
+    await act(async () => answer.resolve(replaced));
+    expect(screen.getByTestId("refused-key")).toHaveTextContent("It has been replaced since.");
+  });
+
   it("is as before when the form is left, with focus on the way back to it", async () => {
-    const { user, onReplaced } = await open();
+    const user = await open();
     await user.type(await screen.findByTestId("byo-token"), "half-a-key");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Replace key" })).toHaveFocus();
     expect(api.replaceKey).not.toHaveBeenCalled();
-    expect(onReplaced).not.toHaveBeenCalled();
   });
 
   it("says so where the connection is gone, instead of a form that can't work", async () => {
     vi.mocked(api.listConnections).mockResolvedValue({ connections: [] });
-    const { user } = await open();
+    const user = await open();
     await waitFor(() => expect(screen.getByTestId("byo-outcome")).toHaveTextContent("This connection was removed"));
     expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Done" }));

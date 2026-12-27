@@ -11,6 +11,7 @@ import NodeIcon from "@/components/NodeIcon";
 import { PageHeader } from "@/components/ui/page-header";
 import { activeConnections } from "@/lib/connections";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useNewKey } from "@/store/useNewKeys";
 import { useNodeIcons } from "@/store/useNodeIcons";
 
 /** Integrations surface: default connection pool + per-env slots; `?picker=0` skips auto-open. */
@@ -68,6 +69,7 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
   useEffect(() => {
     load();
   }, [load, epoch]);
+  useNewKey(load);
 
   const apps = [...new Set((connections ?? []).map((c) => c.provider))];
   const shown = apps.slice(0, 6);

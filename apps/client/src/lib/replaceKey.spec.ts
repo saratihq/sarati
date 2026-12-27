@@ -49,6 +49,7 @@ describe("keyReplacedText", () => {
     keyReplacedText({
       connection: { id: "c1", provider: "stripe", display_name: "Sales" } as never,
       detail: null,
+      key_revision: 1,
       same_account: true,
       events: null,
       ...more,

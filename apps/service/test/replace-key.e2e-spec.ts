@@ -407,6 +407,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
         never_checked: false,
         account: { subject: 'user', id: '1', handle: 'nina', email: 'nina@e2e.local', name: null },
       }),
+      key_revision: 1,
       detail: null,
       same_account: true,
       events: null,
@@ -761,6 +762,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     const NOBODY_ELSE = /nina/;
     const nina = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
       connection_id: id,
+      key_revision: 0,
       app: 'GitHub',
       account: 'nina@e2e.local',
       trouble: 'refused',
@@ -801,14 +803,20 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
           /^GitHub refused the key of the account for staging \(.*Bad credentials.*\), so "List issues" can't run there\. The owner of the GitHub key replaces it under Integrations\.$/,
         ),
         refused_key: nina(id, { note: said }),
+        fix: 'key',
       });
       const listed = await read(other, `/api/runs?workflow_id=${wf}`);
       const theirs = await read(other, `/api/runs/${encodeURIComponent(listed.runs[0].id as string)}`);
-      expect(theirs.steps.at(-1)).toMatchObject({ error: mine.steps.at(-1).error, refused_key: null });
+      expect(theirs.steps.at(-1)).toMatchObject({
+        error: mine.steps.at(-1).error,
+        refused_key: null,
+        fix: 'key',
+      });
       for (const told of [theirs, listed, await read(owner, '/api/runs')])
         expect(JSON.stringify(told)).not.toMatch(NOBODY_ELSE);
 
-      await replace(id, newKey(person(1, 'nina'))).expect(200);
+      const { body } = await replace(id, newKey(person(1, 'nina'))).expect(200);
+      expect(body.key_revision).toBe(mine.steps.at(-1).refused_key.key_revision + 1);
       expect((await read(owner, run)).steps.at(-1).refused_key).toEqual(
         nina(id, { account: null, replaced: true, note: said }),
       );

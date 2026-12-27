@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as api from "@/api/client";
 import type { Connection, KeyQuestion } from "@/api/client";
@@ -10,6 +10,7 @@ import { pointAt } from "@/lib/replaceConnection";
 import { keyQuestionText, keyReplacedText, startsTriggers, whereUsed } from "@/lib/replaceKey";
 import { toast } from "@/lib/toast";
 import { useShown } from "@/lib/useShown";
+import { announceNewKey } from "@/store/useNewKeys";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CredentialFields, CredentialForm, Hint, NOTHING_ENTERED, OutcomeNote, type Outcome } from "./CredentialForm";
@@ -54,7 +55,8 @@ export default function ReplaceKeyForm({
 }: {
   app: ByoApp;
   connection: Connection;
-  onReplaced: () => void;
+  /** At once, for what stands behind the form and stays there. */
+  onReplaced?: () => void;
   /** It isn't as it was last listed. */
   onChanged?: () => void;
   onDone: () => void;
@@ -67,6 +69,14 @@ export default function ReplaceKeyForm({
   const [use, setUse] = useState<ConnectionUse | "unknown" | null>(null);
   const shown = useShown();
   const { id } = connection;
+
+  // Told as the form is left: a place it was opened from drops its refusal on hearing this, and the form with it.
+  const untold = useRef<number | null>(null);
+  const tell = useCallback(() => {
+    if (untold.current !== null) announceNewKey(id, untold.current);
+    untold.current = null;
+  }, [id]);
+  useEffect(() => tell, [tell]);
 
   useEffect(() => {
     let left = false;
@@ -94,7 +104,9 @@ export default function ReplaceKeyForm({
     setQuestion(null);
     try {
       const replaced = await api.replaceKey(id, { credential, confirmed });
-      onReplaced();
+      untold.current = replaced.key_revision;
+      if (!shown.current) tell();
+      onReplaced?.();
       setEnded(true);
       say(keyReplacedText(replaced));
     } catch (e) {

@@ -95,7 +95,7 @@ function refusedKeysOf(active: TriggerActivationHealth[], multiEnv: boolean): He
   const byKey = new Map<string, { environments: string[]; refused: RefusedKey }>();
   for (const { environment, refused_key: refused } of active) {
     if (!refused) continue;
-    const key = JSON.stringify(refused);
+    const key = JSON.stringify({ ...refused, key_revision: undefined });
     const same = byKey.get(key);
     if (same) same.environments.push(environment);
     else byKey.set(key, { environments: [environment], refused });

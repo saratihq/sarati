@@ -243,7 +243,6 @@ export default function EnvironmentsSettings() {
         <ReplaceKeyDialog
           connectionId={replacingKey.connection_id}
           appName={appDisplayName(replacingKey.app)}
-          onReplaced={() => void load()}
           onClose={() => {
             setReplacingKey(null);
             void load();
@@ -523,6 +522,7 @@ function EnvironmentRow({
                   <AssignPicker
                     env={env}
                     app={app}
+                    refused={wantsNewKey(slot) ? slot.connection_id : undefined}
                     pool={pool}
                     onPick={(c) => onPick(app, c)}
                     onConnectedNew={(id) => onConnectedNew(app, id)}
@@ -680,6 +680,11 @@ function EnvName({
 }
 
 // One slot: the assigned account with its way out of trouble, another one or none in its place, or an empty slot with Assign.
+/** Whether a slot's account works again once its owner pastes a new key. */
+function wantsNewKey(slot: EnvironmentSlot | null): slot is EnvironmentSlot {
+  return slot?.pasted_key === true && slot.status !== "active";
+}
+
 function SlotRow({
   env,
   app,
@@ -704,8 +709,7 @@ function SlotRow({
 }) {
   const appName = appDisplayName(app);
   const yours = pool.some((c) => c.id === slot?.connection_id);
-  const wantsNewKey = slot !== null && slot.pasted_key === true && slot.status !== "active";
-  const wayOut = !wantsNewKey ? null : yours ? (
+  const wayOut = !wantsNewKey(slot) ? null : yours ? (
     <button
       type="button"
       onClick={onReplaceKey}
@@ -781,6 +785,7 @@ function SlotRow({
 function AssignPicker({
   env,
   app,
+  refused,
   pool,
   onPick,
   onConnectedNew,
@@ -788,6 +793,8 @@ function AssignPicker({
 }: {
   env: Environment;
   app: string;
+  /** The connection in the slot whose key was refused: it is replaced there, never picked again. */
+  refused?: string;
   pool: Connection[];
   onPick: (connection: Connection) => void;
   onConnectedNew: (connectionId: string) => void;
@@ -803,12 +810,12 @@ function AssignPicker({
     try {
       const { connections } = await api.listConnections(app);
       if (ask !== asked.current) return;
-      setOptions(connections);
+      setOptions(connections.filter((c) => c.id !== refused));
       setOptionsError(null);
     } catch (e) {
       if (ask === asked.current) setOptionsError(e instanceof Error ? e.message : `Couldn't load your ${appName} accounts`);
     }
-  }, [app, appName]);
+  }, [app, appName, refused]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
     void load();
@@ -844,7 +851,7 @@ function AssignPicker({
           </p>
         ) : options.length === 0 ? (
           <p className="text-[11px] m-0 px-1 pb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            No {appName} accounts in Default yet.
+            {refused ? `No other ${appName} account in Default yet.` : `No ${appName} accounts in Default yet.`}
           </p>
         ) : (
           <div className="space-y-0.5 mb-1.5">

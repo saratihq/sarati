@@ -5,6 +5,7 @@ import { create } from "zustand";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
 import { isAppTriggerNode } from "@/lib/constants";
+import { onNewKey } from "@/store/useNewKeys";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const SETTLE_MS = 300;
@@ -138,6 +139,8 @@ function retain(): () => void {
 export function reloadStepAccounts(): Promise<void> {
   return users > 0 ? ask() : Promise.resolve();
 }
+
+onNewKey(() => void reloadStepAccounts());
 
 function nodesOf(doc: Record<string, unknown> | null): CanvasNode[] {
   return Array.isArray(doc?.nodes) ? (doc.nodes as CanvasNode[]) : [];

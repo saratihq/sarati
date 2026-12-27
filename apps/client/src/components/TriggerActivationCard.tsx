@@ -8,6 +8,7 @@ import type { TriggerActivationHealth } from "@/api/client";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
+import OpenEnvironmentsLink from "./OpenEnvironmentsLink";
 import RefusedKeyNotice from "./RefusedKeyNotice";
 
 // Live, in trouble in some or every environment, or not live yet.
@@ -87,15 +88,12 @@ export default function TriggerActivationCard({
   liveVersion,
   hasUnpublished,
   health,
-  onKeyReplaced,
 }: {
   workflowId: string;
   nodes: Array<Record<string, unknown>> | null;
   liveVersion: number | null;
   hasUnpublished: boolean;
   health?: TriggerActivationHealth[] | null;
-  /** Its health isn't as it was last read. */
-  onKeyReplaced?: () => void;
 }) {
   const trigger = findTriggerNode(nodes);
   const place = useRef<HTMLElement>(null);
@@ -187,18 +185,10 @@ export default function TriggerActivationCard({
               className="text-[11px] leading-snug"
               style={{ color: "var(--orchestr-danger)" }}
             >
-              <RefusedKeyNotice refused={refused} where={environments?.join(", ")} onReplaced={onKeyReplaced} />
+              <RefusedKeyNotice refused={refused} where={environments?.join(", ")} />
             </div>
           ))}
-          {runtime.wantsAccount && (
-            <Link
-              href="/integrations?picker=0"
-              className="text-[11px] self-start underline underline-offset-2"
-              style={{ color: "var(--orchestr-ink)" }}
-            >
-              Open Environments
-            </Link>
-          )}
+          {runtime.wantsAccount && <OpenEnvironmentsLink className="text-[11px] self-start" />}
           {runtime.checked && (
             <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {runtime.checked}

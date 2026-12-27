@@ -44,6 +44,8 @@ export interface RefusedKeyMark {
 /** A refused key as its owner alone is told of it. */
 export interface RefusedKey {
   connection_id: string;
+  /** Which of the connection's keys it was, by how often that was replaced. */
+  key_revision: number;
   app: string;
   /** What its owner knows the account by; null when nothing names it, and once replaced, as the new key may be another account's. */
   account: string | null;
@@ -122,6 +124,7 @@ export async function refusedKeysToldTo(
     const account = replaced ? null : storedAccount(row.account);
     return {
       connection_id: row.id,
+      key_revision: mark.key_revision,
       app: appName(row.provider),
       account: account ? accountLabel(account) : replaced ? null : row.display_name,
       trouble: mark.trouble,

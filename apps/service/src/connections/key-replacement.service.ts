@@ -62,6 +62,8 @@ export interface WebhookAfterKey {
 
 export interface KeyReplaced {
   connection: ConnectionSummary;
+  /** How often its key was replaced, this time included: a refusal of an earlier one is over. */
+  key_revision: number;
   /** What the check of the new key left open; null when the app accepts it. */
   detail: string | null;
   /** Whether the new key is known to belong to the same account as the old one. */
@@ -123,6 +125,7 @@ export class KeyReplacementService {
     const replaced = await this.store(principal, row, credential, answer, change.same);
     return {
       connection: toSummary(replaced),
+      key_revision: replaced.keyRevision,
       detail: replaced.statusReason ?? (answer ? null : NOTE_KEY_NOT_ASKED),
       same_account: change.same,
       events: await this.eventsAfter(row, change.same),

@@ -19,12 +19,10 @@ import { RetryRegion } from "./ui/retry-region";
 export default function ReplaceKeyDialog({
   connectionId,
   appName,
-  onReplaced,
   onClose,
 }: {
   connectionId: string;
   appName: string;
-  onReplaced: () => void;
   onClose: () => void;
 }) {
   const [found, setFound] = useState<{ connection: Connection | null; app: ByoApp } | null>(null);
@@ -106,7 +104,7 @@ export default function ReplaceKeyDialog({
                 <SaratiLoader size={28} />
               </div>
             ) : found.connection ? (
-              <ReplaceKeyForm app={found.app} connection={found.connection} onReplaced={onReplaced} onDone={onClose} />
+              <ReplaceKeyForm app={found.app} connection={found.connection} onDone={onClose} />
             ) : (
               <KeyGone app={appName} onDone={onClose} />
             )}

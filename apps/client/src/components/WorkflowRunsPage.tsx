@@ -21,6 +21,7 @@ import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
+import OpenEnvironmentsLink from "./OpenEnvironmentsLink";
 import RefusedKeyNotice from "./RefusedKeyNotice";
 import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
@@ -79,7 +80,7 @@ function stepDuration(step: RunStepInfo): string | null {
   return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
 }
 
-function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
+function StepRow({ step, runId, inEnvironment }: { step: RunStepInfo; runId: string; inEnvironment: boolean }) {
   const [open, setOpen] = useState(false);
   const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
   const withheld = step.withheld ?? null;
@@ -151,6 +152,7 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
         {step.error && (
           <div className="text-[12px] mt-1 break-words" style={{ color: "var(--orchestr-danger)" }}>
             {step.refused_key ? <RefusedKeyNotice refused={step.refused_key} /> : step.error}
+            {inEnvironment && step.fix === "key" && !step.refused_key && <OpenEnvironmentsLink className="block w-fit mt-1" />}
           </div>
         )}
         {withheld && (
@@ -285,7 +287,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
         ) : (
           <ul className="list-none m-0 p-0 divide-y divide-white/5">
             {detail.steps.map((step) => (
-              <StepRow key={step.step_key} step={step} runId={runId} />
+              <StepRow key={step.step_key} step={step} runId={runId} inEnvironment={Boolean(detail.environment)} />
             ))}
           </ul>
         )}

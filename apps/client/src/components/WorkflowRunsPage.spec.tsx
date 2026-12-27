@@ -357,8 +357,8 @@ describe("WorkflowRunsPage", () => {
     const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
     listRuns.mockResolvedValue({ runs: [run({ status: "error", error })] });
     const step = { step_key: "post", node_id: "post", status: "error", error } as api.RunStepInfo;
-    for (const told of [refused_key, null]) {
-      getRun.mockResolvedValue({ ...run({ status: "error", error }), steps: [{ ...step, refused_key: told }] });
+    for (const [told, environment] of [[refused_key, "production"], [null, "production"], [null, null]] as const) {
+      getRun.mockResolvedValue({ ...run({ status: "error", error }), environment, steps: [{ ...step, refused_key: told, fix: "key" }] });
       const { unmount } = render(<WorkflowRunsPage />);
       await userEvent.setup().click(await screen.findByRole("button", { expanded: false }));
       if (told) expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of me@example.com. Replace key");
@@ -366,6 +366,9 @@ describe("WorkflowRunsPage", () => {
         await waitFor(() => expect(screen.getAllByText(error).length).toBeGreaterThan(1));
         expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
       }
+      const link = screen.queryByRole("link", { name: "Open Environments" });
+      if (told || !environment) expect(link).not.toBeInTheDocument();
+      else expect(link).toHaveAttribute("href", "/integrations?picker=0");
       unmount();
     }
   });

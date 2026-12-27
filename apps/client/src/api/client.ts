@@ -2352,6 +2352,8 @@ export interface RunStepInfo {
   error?: string | null;
   /** The pasted key it failed for, told to that key's owner only. */
   refused_key?: RefusedKey | null;
+  /** What puts it right: `key` a new one from its owner, whoever reads this; absent from a service that doesn't say. */
+  fix?: "key" | null;
   /** Non-fatal honesty warnings: inputs the action ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[] | null;
   /** Set while this step is parked — a run can wait on several steps at once. */
@@ -2733,6 +2735,8 @@ export type StepAccountRefusal = "none" | "several" | "stale" | "inactive" | "wr
 /** A pasted key of yours that its app refused, or that can no longer be read. */
 export interface RefusedKey {
   connection_id: string;
+  /** Which of the connection's keys it was, by how often that was replaced; absent from a service that doesn't say. */
+  key_revision?: number;
   /** The app's name, as people read it. */
   app: string;
   /** What you know the account by; null when nothing names it, and once the key was replaced. */
@@ -2838,6 +2842,8 @@ export interface WebhookAfterKey {
 /** POST /connections/:id/key: the connection with its new key, and what became of its triggers. */
 export interface KeyReplaced {
   connection: Connection;
+  /** Which of the connection's keys the new one is: a {@link RefusedKey} of a lower one is over. */
+  key_revision: number;
   /** What the check of the new key left open; null when the app accepts it. */
   detail: string | null;
   same_account: boolean;

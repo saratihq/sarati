@@ -42,7 +42,7 @@ async function onlyAccountBroken(steps: StepAccount[]): Promise<Connection[]> {
 }
 
 /** Warns when a step would run as a connection that isn't active — one it chose, or its only one, as the run-as rule answers. */
-export default function ConnectionHealthBanner({ nodes, onKeyReplaced }: { nodes: Nodes | null; onKeyReplaced?: () => void }) {
+export default function ConnectionHealthBanner({ nodes }: { nodes: Nodes | null }) {
   const [found, setFound] = useState<{ nodes: Nodes; broken: Connection[]; refused: RefusedKey[] } | null>(null);
   useEffect(() => {
     if (!nodes) return;
@@ -68,7 +68,7 @@ export default function ConnectionHealthBanner({ nodes, onKeyReplaced }: { nodes
     <>
       {found.refused.map((key) => (
         <Warning key={key.connection_id}>
-          <RefusedKeyNotice refused={key} onReplaced={onKeyReplaced} />
+          <RefusedKeyNotice refused={key} />
         </Warning>
       ))}
       {found.broken.length > 0 && <Broken connections={found.broken} />}

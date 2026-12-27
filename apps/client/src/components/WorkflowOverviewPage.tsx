@@ -12,6 +12,7 @@ import {
 } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/term";
+import { useNewKey } from "@/store/useNewKeys";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { hasUnpublishedVersion, type ReleaseState } from "@/lib/release";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
@@ -55,6 +56,8 @@ export default function WorkflowOverviewPage() {
   // Bumped after any mutation so the feed and the environments rail refetch.
   const [refreshKey, setRefreshKey] = useState(0);
   const [retries, setRetries] = useState(0);
+  const retry = useCallback(() => setRetries((n) => n + 1), []);
+  useNewKey(retry);
   const [tests, setTests] = useState(0);
   const handleChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
 
@@ -221,7 +224,7 @@ export default function WorkflowOverviewPage() {
       </div>
 
       {/* Heads-up when a step references a broken/expired connection, before a run fails on it. */}
-      <ConnectionHealthBanner nodes={docNodes} onKeyReplaced={() => setRetries((n) => n + 1)} />
+      <ConnectionHealthBanner nodes={docNodes} />
 
       {/* Two columns: activity feed | environments rail — min widths keep the rail from crushing. */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(340px,62fr)_minmax(240px,38fr)] gap-6 items-start">
@@ -239,7 +242,7 @@ export default function WorkflowOverviewPage() {
           <EnvironmentsRail
             workflowId={workflowId}
             refreshKey={refreshKey}
-            onRetry={() => setRetries((n) => n + 1)}
+            onRetry={retry}
             onRequestPublish={() => setPublishOpen(true)}
             canPublish={canPublish}
           />
@@ -249,7 +252,6 @@ export default function WorkflowOverviewPage() {
             liveVersion={release?.live ?? null}
             hasUnpublished={hasUnpublished}
             health={triggerHealth}
-            onKeyReplaced={() => setRetries((n) => n + 1)}
           />
         </div>
       </div>

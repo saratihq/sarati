@@ -1569,6 +1569,7 @@ export class RunsService implements OnApplicationShutdown {
         ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
         withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
         refused_key: refused[i] ?? null,
+        fix: marks[i] ? 'key' : null,
       })),
       ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
       ...facts,

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, FlaskConical, XCircle } from "lucide-react";
 import * as api from "@/api/client";
 import type { NamedVersion, ReviewTestReadiness, ReviewTestRun, ReviewTestSummary, ShownVersions } from "@/api/client";
@@ -15,6 +15,7 @@ import { readableJson } from "@/lib/changedValue";
 import { timeAgo } from "@/lib/format";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { toast } from "@/lib/toast";
+import { useNewKey } from "@/store/useNewKeys";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 
 // Sentinel for the "Default (your connections)" option — an empty string can
@@ -139,12 +140,10 @@ function TestReadiness({
   readiness,
   workflowId,
   sourceBranch,
-  onReplaced,
 }: {
   readiness: ReviewTestReadiness;
   workflowId: string;
   sourceBranch: string;
-  onReplaced: () => void;
 }) {
   const { blocked } = readiness;
   if (blocked.length === 0) return null;
@@ -165,7 +164,7 @@ function TestReadiness({
     >
       {blocked.map((step) =>
         step.refused_key ? (
-          <RefusedKeyNotice key={step.node_id} refused={step.refused_key} where={step.node_name} onReplaced={onReplaced} />
+          <RefusedKeyNotice key={step.node_id} refused={step.refused_key} where={step.node_name} />
         ) : (
           <div key={step.node_id}>{step.message}</div>
         ),
@@ -354,15 +353,15 @@ export default function ReviewTestPanel({
     { asked: string; value: ReviewTestReadiness } | { asked: string; error: string } | null
   >(null);
   const [checks, setChecks] = useState(0);
-  const checkAgain = () => setChecks((n) => n + 1);
+  const checkAgain = useCallback(() => setChecks((n) => n + 1), []);
+  useNewKey(checkAgain);
 
   useEffect(() => {
     if (!canRun) return;
     // A slot assigned or a step picked in another tab is seen once this one has focus back.
-    const askAgain = () => setChecks((n) => n + 1);
-    window.addEventListener("focus", askAgain);
-    return () => window.removeEventListener("focus", askAgain);
-  }, [canRun]);
+    window.addEventListener("focus", checkAgain);
+    return () => window.removeEventListener("focus", checkAgain);
+  }, [canRun, checkAgain]);
 
   const loaded = shown !== null;
   const sourceHead = shown?.source;
@@ -554,12 +553,7 @@ export default function ReviewTestPanel({
           )}
 
           {ready && (
-            <TestReadiness
-              readiness={ready}
-              workflowId={workflowId}
-              sourceBranch={sourceBranch}
-              onReplaced={checkAgain}
-            />
+            <TestReadiness readiness={ready} workflowId={workflowId} sourceBranch={sourceBranch} />
           )}
           {readinessError && (
             <div className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>

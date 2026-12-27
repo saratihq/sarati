@@ -3857,7 +3857,7 @@ function ConnectionSelectField({
             )}
             {settled?.refused_key && (
               <div className="text-[11px] mt-1.5 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
-                <RefusedKeyNotice refused={settled.refused_key} onReplaced={onConnected} />
+                <RefusedKeyNotice refused={settled.refused_key} />
               </div>
             )}
             {runAs && !settled?.refused_key && (
@@ -5688,7 +5688,7 @@ export default function IrNodeInspector({
                   }}
                   data-testid="test-step-error"
                 >
-                  {test.refused ? <RefusedKeyNotice refused={test.refused} onReplaced={handleConnected} /> : test.message}
+                  {test.refused ? <RefusedKeyNotice refused={test.refused} /> : test.message}
                 </div>
                 {/* The input shows even on failure — that's where the reason usually is. */}
                 {Object.keys(test.input ?? {}).length > 0 && (

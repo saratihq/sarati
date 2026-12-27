@@ -41,6 +41,7 @@ const KEY: api.Connection = { id: "c1", provider: "airtable", display_name: "Sal
 
 const answered = (more: Partial<api.KeyReplaced> = {}): api.KeyReplaced => ({
   connection: KEY,
+  key_revision: 1,
   detail: null,
   same_account: true,
   events: null,
