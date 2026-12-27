@@ -229,6 +229,9 @@ Connect that account as a new one.
 
 A webhook the new key may not delete stays at the app, and Sarati deletes it once a later key may.
 
+A workflow that is [switched off](/version-control/save-version-publish/#switching-a-workflow-off) stays off. Its
+triggers are set up with the new key once it is on again.
+
 Nobody in the workspaces that use the connection is told. No page shows it either: Sarati only records
 `connection.key_replaced`, without the key, in the instance's database, where its operator can read it.
 

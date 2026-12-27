@@ -1168,6 +1168,92 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       expect(sent).toEqual([]);
     });
 
+    describe('of a workflow that is switched off', () => {
+      const turn = async (wf: string, on: boolean): Promise<unknown> => {
+        const { body } = await as(owner, http().put(`/api/workflows/${wf}/switch`))
+          .set('X-Org-Id', org)
+          .send({ on })
+          .expect(200);
+        return (body.triggers as { environment: string }[]).find((t) => t.environment === 'staging');
+      };
+      const activations = async (wf: string): Promise<{ key_revision: number }[]> =>
+        (
+          await db.query<{ key_revision: number }>(
+            `SELECT key_revision FROM runtime_trigger_activations WHERE workflow_id = $1 AND connection_id IS NOT NULL`,
+            [wf],
+          )
+        ).rows;
+      const switchedOff = async (wf: string): Promise<void> => {
+        await turn(wf, false);
+        await app.get(TriggerReconcilerService).reconcile(wf);
+        expect(await activations(wf)).toEqual([]);
+      };
+
+      it.each([
+        ['the same account', 1],
+        ['another account', 2],
+      ])(
+        'are not set up by a new key of %s, and with that key once it is switched on',
+        async (whose, person_) => {
+          const repo = `off-${person_}`;
+          const id = await connect('github', newKey(person(1, 'nina')));
+          await test(id).expect(200);
+          const off = await listening(id, repo);
+          const on = await listening(id, `on-${person_}`);
+          await switchedOff(off);
+          expect(hooksOf(repo)).toEqual([]);
+
+          sent = [];
+          const fresh = newKey(person(person_, person_ === 1 ? 'nina' : 'omar'));
+          const { body } = whose === 'the same account' ? await replace(id, fresh) : await agreed(id, fresh);
+          expect(body.webhooks).toEqual({ ...NO_WEBHOOKS, listening: 1 });
+          expect(await standing(on)).toMatchObject({ listening: true });
+          const reconciler = app.get(TriggerReconcilerService);
+          await reconciler.reconcile(off);
+          await reconciler.sweepAll();
+          await reconciler.reconcileStale();
+          expect(sent.filter(({ url }) => url.includes(`/${repo}/`))).toEqual([]);
+          expect(await activations(off)).toEqual([]);
+
+          expect(await turn(off, true)).toMatchObject({ listening: true, trouble: null });
+          expect(sent.filter(({ url }) => url.includes(`/${repo}/`))).toMatchObject([
+            { method: 'POST', key: fresh },
+          ]);
+          expect(await activations(off)).toEqual([{ key_revision: 1 }]);
+          expect((await push(off, repo)).status).toBe(202);
+          expect(await runsOf(off)).toBe(1);
+        },
+      );
+
+      it('are deleted with the new key where the old one no longer could, and still not set up', async () => {
+        const old = newKey(person(1, 'nina'));
+        const id = await connect('github', old);
+        await test(id).expect(200);
+        const wf = await listening(id, 'off-dead');
+        const [hook] = hooksOf('off-dead');
+        keys.set(old, { ...person(1, 'nina'), status: 401, mayHook: false });
+        await test(id).expect(200);
+        await switchedOff(wf);
+        expect(hooksOf('off-dead')).toEqual([hook]);
+        expect(await pendingDeletes(wf)).toHaveLength(1);
+
+        sent = [];
+        const fresh = newKey(person(1, 'nina'));
+        expect((await replace(id, fresh).expect(200)).body.webhooks).toEqual(NO_WEBHOOKS);
+        await app.get(TriggerReconcilerService).reconcile(wf);
+        await app.get(TriggerReconcilerService).retriesSettled();
+        expect(
+          sent.filter(({ url }) => url.includes('/off-dead/')).map(({ method, key }) => [method, key]),
+        ).toEqual([['DELETE', fresh]]);
+        expect(hooksOf('off-dead')).toEqual([]);
+        expect(await pendingDeletes(wf)).toEqual([]);
+
+        await turn(wf, true);
+        expect(await standing(wf)).toMatchObject({ listening: true, last_error: null, trouble: null });
+        expect(hooksOf('off-dead')).toHaveLength(1);
+      });
+    });
+
     it("are counted, not named, in a workflow the person can't open", async () => {
       const id = await connect('github', newKey(person(1, 'nina')));
       const wf = await listening(id, 'left');
