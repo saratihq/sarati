@@ -179,8 +179,8 @@ round](/build/steps/#without-one). Of the
 other steps, `reply` holds only what the step that answers puts into it, so look at that step before you give
 the address to anyone:
 
-- **An AI Agent's answer comes without the tool calls it made.** A text that holds the whole answer,
-  `{{agent}}`, has them in it: write `{{agent.text}}`.
+- **An AI Agent's answer comes without the tool calls it made.** With other words around it, `{{agent}}` becomes a
+  text that has them in it: write `{{agent.text}}` there.
 - **A step that failed and is set to *Continue* reads `{"__errored":true}`**, without its error. The
   error does reach the visitor when you write it into a text, as `{{risky}}` does, or copy it into
   something new in a Code step.
