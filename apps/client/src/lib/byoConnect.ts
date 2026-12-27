@@ -32,10 +32,17 @@ const PERSONAL_TOKENS: Record<string, PersonalToken> = {
   },
 };
 
-/** Where the key of an app is made, for one that asks what the key may do. */
+/** Where the key of an app is made, for one that asks what the key may do or is paid for apart from the app itself. */
 const KEY_HINTS: Record<string, string> = {
   buffer:
     "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures. Pick the longest time; after it the key stops working.",
+  claude:
+    "Make a key at https://platform.claude.com/keys/api-keys. What it uses is billed there, separately from a Claude subscription.",
+  gemini:
+    "Make a key at https://aistudio.google.com/apikey. Google lets you use some models free up to a limit; anything more is billed by Google.",
+  mistral: "Make a key at https://console.mistral.ai/api-keys. What it uses is billed by Mistral.",
+  openai:
+    "Make a key at https://platform.openai.com/api-keys. What it uses is billed there, separately from a ChatGPT subscription.",
 };
 
 export function keyHintOf({ slug }: ByoApp): string | undefined {

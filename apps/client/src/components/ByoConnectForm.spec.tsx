@@ -65,6 +65,18 @@ describe("ByoConnectForm, an API key", () => {
     expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["claude", "Claude", "platform.claude.com/keys/api-keys", /billed there, separately from a Claude subscription\.$/],
+    ["openai", "OpenAI", "platform.openai.com/api-keys", /billed there, separately from a ChatGPT subscription\.$/],
+    ["gemini", "Google Gemini", "aistudio.google.com/apikey", /free up to a limit; anything more is billed by Google\.$/],
+    ["mistral", "Mistral", "console.mistral.ai/api-keys", /billed by Mistral\.$/],
+  ])("links to where the key of %s is made, and says who is paid for its use", async (slug, name, address, paid) => {
+    await openForm(key(slug, name));
+    expect(screen.getByRole("link", { name: address })).toHaveAttribute("href", `https://${address}`);
+    expect(screen.getByLabelText("API key")).toHaveAccessibleDescription(paid);
+    expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
+  });
+
   it("says how it is sent where nothing more is known of it", async () => {
     await openForm(key("acme", "Acme"));
     expect(screen.getByLabelText("API key")).not.toHaveAttribute("aria-describedby");
