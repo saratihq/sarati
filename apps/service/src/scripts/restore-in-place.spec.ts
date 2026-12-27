@@ -55,7 +55,7 @@ describe("the one-container image's restore, before anything else starts", () =>
   };
   /** A start: what it printed, and whether it went on. */
   const start = (env: Record<string, string> = {}, before = ''): { on: boolean; said: string } => {
-    const run = spawnSync('/bin/sh', scriptOf(before), { ...opts(env), encoding: 'utf8' });
+    const run = spawnSync('/bin/sh', scriptOf(before), { ...opts(env), encoding: 'utf8', timeout: 5_000 });
     return { on: run.stdout.endsWith('ON\n'), said: run.stdout };
   };
   /** A start that is left running, in a process group of its own, once `file` is there. */
@@ -132,7 +132,7 @@ describe("the one-container image's restore, before anything else starts", () =>
   it('lets no other start near the volume while one brings a copy back, asked to or not', async () => {
     writeFileSync(
       at('restore'),
-      `mkdir -p "$1/new"; echo mine > "$1/new/half"; while [ ! -e "${at('go')}" ]; do sleep 0.05; done; ${GETS_READY}`,
+      `mkdir -p "$1/new"; echo mine > "$1/new/half"; while [ -e "${at('bin')}" ] && [ ! -e "${at('go')}" ]; do sleep 0.05; done; ${GETS_READY}`,
     );
     const first = await startUntil('data/.restore/new/half');
     const ended = endOf(first);
@@ -152,8 +152,8 @@ describe("the one-container image's restore, before anything else starts", () =>
   });
 
   it('begins again after a start that was killed halfway, even when something that one had started runs on', async () => {
-    const leaves = `const { pid } = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
-      require('node:fs').writeFileSync('${at('left')}', String(pid)); setInterval(() => {}, 1000);`;
+    const leaves = `const { pid } = require('node:child_process').spawn('sleep', ['20'], { detached: true, stdio: 'ignore' });
+      require('node:fs').writeFileSync('${at('left')}', String(pid)); setTimeout(() => {}, 20_000);`;
     writeFileSync(at('killed.js'), leaves);
     writeFileSync(at('restore'), `exec "${process.execPath}" "${at('killed.js')}"`);
     const killed = await startUntil('left');
