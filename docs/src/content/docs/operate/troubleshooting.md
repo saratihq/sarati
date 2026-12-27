@@ -506,18 +506,17 @@ log: free some space first.
 ## The composer is not there
 
 Without an Anthropic key the composer is absent, not broken: **New workflow** opens a bare canvas and
-the editor has no Composer panel. An organization's empty dashboard says which of the two reasons it
-is; in your personal workspace, look for a missing key first.
+the editor has no Composer panel. There are two reasons; look for a missing key first. Up to v0.2.43 an
+organization's empty dashboard says which one it is.
 
-**"AI composer needs an Anthropic API key — add one under Settings"**, or in an organization
-**"… for Acme — an owner or admin adds it in Settings"** — the workspace you are in has no key. An
+**The workspace you are in has no key.** Up to v0.2.43: *"AI composer needs an Anthropic API key"*. An
 organization uses its own key, never yours: an owner or admin adds one under **Provider keys** on its page in
 Settings. In your personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
 other tab that was already open.
 
-**"AI composer isn't configured on this instance — see docs"** — the agent container is missing the
-shared secret, so it can neither verify your session nor read the stored key. `docker compose` passes
-it for you; a hand-rolled deployment has to. Check it landed:
+**The agent container has no shared secret.** Up to v0.2.43: *"AI composer isn't configured on this instance"*. Without
+it the agent can neither verify your session nor read the stored key. `docker compose` passes it for you; a
+hand-rolled deployment has to. Check it landed:
 
 ```bash
 docker compose exec agent printenv SECRET_KEY

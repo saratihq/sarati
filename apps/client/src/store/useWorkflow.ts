@@ -849,6 +849,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       dirty: false,
       history: emptyHistory(),
       templateSlug: slug,
+      ranForReal: false,
     });
     primeHistoryBaseline(ir);
   },

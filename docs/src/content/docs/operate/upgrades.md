@@ -467,11 +467,26 @@ Runs from before the upgrade show this way too. The API lists the steps as it di
 
 There is nothing to do.
 
+#### The dashboard is quieter, and shows what you haven't saved
+
+- Workflows you never saved stand on the dashboard, one line each, with a bin.
+  [**New workflow**](/build/canvas/#edits-you-have-not-saved) opens an empty canvas at once and no longer asks about
+  them. Drafts you have today show there too.
+- Each unsaved workflow has its own conversation with the composer. Until now they all shared one, so a new workflow
+  opened with the talk about the last. Deleting such a workflow deletes its conversation as well, and so does signing
+  out.
+- The three number boxes at the top are gone, and so is what the empty dashboard said beside **New workflow**.
+  **Open the example** is under **Help**.
+
+There is nothing to do. A conversation about an unsaved workflow stays with its draft. Where this browser has no draft
+of it, it no longer shows.
+
+If you go back to v0.2.43, **New workflow** asks about your drafts again, and shows one of their conversations. None is
+lost: each is back with its draft once you upgrade again.
+
 #### Smaller things in the editor
 
 - A workflow's newest version has an **Open in the editor** button. Clicking the version still opens it too.
-- Leaving a new workflow you haven't saved says where its [draft](/build/canvas/#edits-you-have-not-saved) is, and the
-  question about a draft names it and says that **Start fresh** deletes it.
 - Beside the save button, *Fill in to save* leads the fields that are still empty.
 - Searching for a step no longer finds words inside web addresses, and what an app says of a step and its fields shows
   as plain words, without the code of links.

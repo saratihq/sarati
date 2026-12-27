@@ -306,12 +306,12 @@ describe("deploy: a draft is asked for only from a template", () => {
     expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, {});
   });
 
-  it("a create from a template asks for a draft, and says it saved one", async () => {
+  it("a create from a template asks to stay off, names the template, and says it isn't live yet", async () => {
     useWorkflow.setState({ templateSlug: "daily-digest" });
     deployWorkflow.mockResolvedValue(result({ is_live: false }));
     await useWorkflow.getState().deploy();
-    expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, { live: false });
-    expect(useToasts.getState().toasts.at(-1)?.title).toBe("Saved as a draft");
+    expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, { live: false, template: "daily-digest" });
+    expect(useToasts.getState().toasts.at(-1)?.title).toBe("Saved, not live yet");
     useWorkflow.setState({ templateSlug: null });
   });
 });

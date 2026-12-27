@@ -312,7 +312,7 @@ describe("WorkflowEditPage on a branch that is gone", () => {
     search = address;
     const { rerender } = render(<WorkflowEditPage />);
     await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith("/workflows/wf-1/edit"));
-    expect(info).toHaveBeenCalledExactlyOnceWith("“second” is gone; this is main");
+    expect(info).toHaveBeenCalledExactlyOnceWith("There is no branch “second” now; this is main");
     expect(screen.queryByRole("button", { name: /Save/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText("Opening the editor…")).toBeInTheDocument();
 

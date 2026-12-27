@@ -122,7 +122,7 @@ export default function Dashboard() {
 
   if (loaded && !failed && workflows.length === 0) {
     return (
-      <div className="max-w-[1200px] mx-auto px-6">
+      <div ref={list} role="group" aria-label="Your workflows" className="max-w-[1200px] mx-auto px-6 rounded-xl">
         <FirstWorkflow
           title={workspace.kind === "team" ? `Build the first workflow${workspace.name ? ` in ${workspace.name}` : ""}` : "Build your first workflow"}
           onNew={newWorkflow}
@@ -142,29 +142,29 @@ export default function Dashboard() {
     <div className="max-w-[1200px] mx-auto py-8 px-6">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 mb-6">
-          <h2
-            className="text-[22px] font-semibold m-0"
-            style={{ color: "var(--orchestr-ink)" }}
-          >
-            Workflows
-            {workspace.kind === "team" && (
-              <span
-                className="font-normal text-[15px]"
-                style={{ color: "var(--orchestr-ink-muted)" }}
-              >
-                {" "}
-                ·{" "}
-                {workspace.name ?? (
-                  <span
-                    role="status"
-                    aria-label="Loading your team's name"
-                    className="inline-block align-middle h-3 w-20 rounded animate-pulse"
-                    style={{ background: "var(--orchestr-accent-tint)" }}
-                  />
-                )}
-              </span>
-            )}
-          </h2>
+        <h2
+          className="text-[22px] font-semibold m-0"
+          style={{ color: "var(--orchestr-ink)" }}
+        >
+          Workflows
+          {workspace.kind === "team" && (
+            <span
+              className="font-normal text-[15px]"
+              style={{ color: "var(--orchestr-ink-muted)" }}
+            >
+              {" "}
+              ·{" "}
+              {workspace.name ?? (
+                <span
+                  role="status"
+                  aria-label="Loading your team's name"
+                  className="inline-block align-middle h-3 w-20 rounded animate-pulse"
+                  style={{ background: "var(--orchestr-accent-tint)" }}
+                />
+              )}
+            </span>
+          )}
+        </h2>
         {(workflows.length > 0 || failed) && (
           <Button ref={newButton} variant="ai" className="shrink-0" onClick={newWorkflow}>
             <Plus size={14} />

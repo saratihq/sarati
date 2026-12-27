@@ -41,7 +41,7 @@ describe("BranchSelector on a branch that is gone", () => {
     expect(said()).toEqual([]);
     await act(async () => answer(withLane));
     expect(onBranchChange).toHaveBeenCalledExactlyOnceWith("main");
-    expect(said()).toEqual(["“second” is gone; this is main"]);
+    expect(said()).toEqual(["There is no branch “second” now; this is main"]);
   });
 
   it.each([

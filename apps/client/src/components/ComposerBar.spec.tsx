@@ -118,9 +118,9 @@ describe("ComposerBar save offer", () => {
     expect(await offerFor("not known")).toBe("Save");
   });
 
-  it("offers a draft, never to turn it on, for a new workflow started from a template", async () => {
+  it("offers only to save, never to turn it on, a new workflow started from a template", async () => {
     useWorkflow.setState({ templateSlug: "daily-digest" });
-    expect(await offerFor("owner")).toBe("Save draft");
+    expect(await offerFor("owner")).toBe("Save");
     useWorkflow.setState({ templateSlug: null });
   });
 });

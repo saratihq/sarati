@@ -169,9 +169,9 @@ They are kept as a draft in this browser, and offered when you open the workflow
 draft** or **Start fresh**. The draft stays when a save fails after you left, or when your session
 ends. Each tab keeps its own. It goes once nothing is unsaved, or when the workflow is deleted.
 
-The draft of a workflow you never saved is offered by **New workflow**. **From v0.2.44 on**, the question names the
-draft and says when it last changed. **Start fresh** deletes that draft. If you have several, the next one is offered
-once this one is saved or deleted.
+**From v0.2.44 on**, workflows you never saved stand on the dashboard, one line each: click one to go on with it, or
+its bin to delete it. **New workflow** always opens an empty canvas, and each unsaved workflow has its own conversation
+with the composer. Up to v0.2.43, **New workflow** asks about the newest of them first, and **Start fresh** deletes it.
 
 Edits you made on a branch, or starting from an older version, are offered only when you open that
 branch or that version again. If the branch has been deleted since, they are offered on main.

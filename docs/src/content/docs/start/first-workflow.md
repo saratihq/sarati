@@ -10,10 +10,9 @@ Follow it on [your own install](/start/install/) or on [try.sarati.io](https://t
 free demo. The demo supplies no AI model (AI steps need your own provider key), allows 50 app actions
 a month on one-click connections, and keeps no backups. This guide needs none of the three.
 
-**From v0.2.40 on**, you can see where this leads first: while your personal workspace is empty, its
-dashboard offers **Open the example**, a small workflow that opens on the canvas unsaved. Press **Save** to
-keep it, and it comes with a change waiting in review: run it, click **Review the change**, approve it and
-merge it. It is under **Help** as well, wherever you are.
+You can see where this leads first: **Help → Open the example** opens a small workflow on the canvas, unsaved.
+Press **Save** to keep it, and it comes with a change waiting in review: run it, click **Review the change**,
+approve it and merge it. Up to v0.2.43 the dashboard of an empty personal workspace offers it as well.
 
 ## 1. Create your account
 
