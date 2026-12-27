@@ -16,8 +16,9 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 // docker/all-in-one/restore.sh runs it before anything else starts, and moves what it gets ready into place.
 async function main(): Promise<void> {
   Logger.overrideLogger(false);
-  const [work, record, holds] = process.argv.slice(2);
-  await prepareRestore(process.env, { work: work!, record: record!, holds: holds || null }, log);
+  const [work, record, database, keys] = process.argv.slice(2);
+  const volume = { work: work!, record: record!, database: database || null, keys: keys || null };
+  await prepareRestore(process.env, volume, log);
 }
 
 main().catch((err: unknown) => {

@@ -193,9 +193,14 @@ whole() { sql restore-first 'SELECT (SELECT count(*) FROM workflows), (SELECT co
 [ "$(whole)" = '2|0' ] || fail "the first of two starts brought back $(whole)"
 echo 'ok: a second start on the same volume ends by itself, asked to restore or not, and the first brings back everything'
 
-# Its database and keys deleted by hand, but not the note that they were brought back.
+# Its database deleted by hand, then its keys too, but not the note that they were brought back.
 docker stop -t 30 restore-first >/dev/null
-docker run --rm -v restore-twice:/data --entrypoint sh "$image" -c 'cd /data && rm -rf postgres secrets.env && test -f restored.json'
+docker run --rm -v restore-twice:/data --entrypoint sh "$image" -c 'cd /data && rm -rf postgres && test -f secrets.env && test -f restored.json'
+docker start restore-first >/dev/null
+ended=$(timeout 90 docker wait restore-first) || fail 'a volume with keys and the note of a restore, but no database, comes up'
+[ "$ended" != 0 ] || fail 'a volume with keys, but no database, ends well'
+docker logs restore-first 2>&1 | grep -q '^sarati restore: the volume already holds a Sarati (/data/secrets\.env)' || fail 'keys without their database are not named'
+docker run --rm -v restore-twice:/data --entrypoint sh "$image" -c 'cd /data && test ! -e postgres && rm secrets.env && test -f restored.json'
 docker start restore-first >/dev/null
 until_up 'a volume with nothing but the note of a restore'
 [ "$(whole)" = '2|0' ] || fail "a volume with nothing but the note of a restore comes up with $(whole)"
@@ -300,7 +305,8 @@ for file in $files; do
 done
 # shellcheck disable=SC2086
 for asked in "$latest" "$yes -e SARATI_RESTORE=$planted"; do
-  refused restore-empty "$planted is not what it seems: the bucket lists it as $planted, but it was made as $night: somebody with the key of the bucket has renamed it\." $asked
+  refused restore-empty "$planted is not what it seems: the bucket lists it as $planted, but it was made as $night: somebody with the key of the bucket has renamed it\. Name another copy\. There are:" $asked
+  docker logs restore-refused 2>&1 | grep -q "^  $night  " || fail 'the copies there are to choose from are not listed'
 done
 echo 'ok: an old night put under a newer name is not brought back, as the newest or named by hand'
 

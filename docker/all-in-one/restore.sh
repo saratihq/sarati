@@ -20,14 +20,15 @@ bring_back() {
     return 0
   fi
   rmdir "$2" 2>/dev/null || true
-  holds=
-  for held in "$3" "$2"; do if [ -e "$held" ]; then holds=$held; fi; done
+  database='' keys=''
+  if [ -e "$2" ]; then database=$2; fi
+  if [ -e "$3" ]; then keys=$3; fi
   mkdir -p "$work"
   chown backup:backup "$work"
   chmod 700 "$work"
   chown -R backup:backup /run/sarati-backup
   su-exec backup sh -c '. /run/sarati-backup/settings && cd /opt/sarati/service && exec node dist/scripts/restore.cli.js "$@"' \
-    sh "$work" "$1/restored.json" "$holds" || { rmdir "$work" 2>/dev/null; return 1; }
+    sh "$work" "$1/restored.json" "$database" "$keys" || { rmdir "$work" 2>/dev/null; return 1; }
   if [ -f "$work/ready.json" ]; then put_in_place "$1" "$2" "$3"; fi
   rm -rf "$work"
 }
@@ -37,7 +38,7 @@ put_in_place() {
   new=$1/.restore/new
   if [ -d "$new/db" ]; then
     rmdir "$2" 2>/dev/null || true
-    [ ! -e "$2" ] || { echo "sarati restore: $2 is in the way of the copy."; return 1; }
+    [ ! -e "$2" ] || { echo "sarati restore: $2 is in the way of the copy. To keep the database that is there, delete $1/.restore."; return 1; }
     chown -R postgres:postgres "$new/db"
     mv "$new/db" "$2"
   fi

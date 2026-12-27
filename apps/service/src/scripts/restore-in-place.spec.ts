@@ -95,7 +95,7 @@ describe("the one-container image's restore, before anything else starts", () =>
     mkdirSync(at('data/postgres'));
     writeFileSync(
       at('restore'),
-      `echo "[$3]" > "${at('holds')}"; mkdir -p "$1/new/db"; echo 16 > "$1/new/db/PG_VERSION"; echo K > "$1/new/secrets.env"; echo S > "$1/new/state.json"; echo R > "$1/ready.json"`,
+      `echo "[$3$4]" > "${at('holds')}"; mkdir -p "$1/new/db"; echo 16 > "$1/new/db/PG_VERSION"; echo K > "$1/new/secrets.env"; echo S > "$1/new/state.json"; echo R > "$1/ready.json"`,
     );
     const { on, said } = start(ASKED);
     expect([on, said]).toEqual([
@@ -112,9 +112,10 @@ describe("the one-container image's restore, before anything else starts", () =>
   it.each(['postgres/PG_VERSION', 'secrets.env'])('says that the volume holds %s already', (held) => {
     mkdirSync(at('data/postgres'));
     writeFileSync(at('data', held), 'mine');
-    writeFileSync(at('restore'), `echo "$3" > "${at('holds')}"; exit 1`);
+    writeFileSync(at('restore'), `echo "database: $3, keys: $4" > "${at('holds')}"; exit 1`);
     expect(start(ASKED).on).toBe(false);
-    expect(read('holds')).toBe(`${at('data', held.split('/')[0]!)}\n`);
+    const [database, keys] = held === 'secrets.env' ? ['', at('data', held)] : [at('data/postgres'), ''];
+    expect(read('holds')).toBe(`database: ${database}, keys: ${keys}\n`);
     expect(existsSync(at('data/.restore'))).toBe(false);
     expect(read('data', held)).toBe('mine');
   });
@@ -184,8 +185,11 @@ describe("the one-container image's restore, before anything else starts", () =>
     mkdirSync(at('data/postgres'));
     writeFileSync(at('data/postgres/PG_VERSION'), 'mine');
     const { on, said } = start();
-    expect([on, said]).toEqual([false, expect.stringContaining('is in the way of the copy')]);
+    const wayOut = `is in the way of the copy. To keep the database that is there, delete ${at('data/.restore')}.`;
+    expect([on, said]).toEqual([false, expect.stringContaining(wayOut)]);
     expect(read('data/postgres/PG_VERSION')).toBe('mine');
+    rmSync(at('data/.restore'), { recursive: true });
+    expect([start().on, read('data/postgres/PG_VERSION')]).toEqual([true, 'mine']);
   });
 
   it('trusts no folder that another user made, or a link to one', () => {

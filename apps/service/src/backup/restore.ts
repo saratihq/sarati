@@ -51,23 +51,25 @@ export interface Volume {
   work: string;
   /** Where the last finished restore is noted down. */
   record: string;
-  /** A database or keys the volume holds already. */
-  holds: string | null;
+  /** The database the volume holds already. */
+  database: string | null;
+  /** The keys it holds already. */
+  keys: string | null;
 }
 
 /** Get the night `SARATI_RESTORE` names ready in `volume.work`, whose files the start then moves into place; false when it was brought back before. Throws {@link Refused} with the volume as it was. */
 export async function prepareRestore(env: Env, volume: Volume, log: Log): Promise<boolean> {
   const asked = env.SARATI_RESTORE?.trim() ?? '';
   const before = await readJson<Restored>(volume.record);
-  if (before?.asked === asked && volume.holds) {
+  if (before?.asked === asked && volume.database) {
     log(`${before.folder} is in place already. Remove SARATI_RESTORE and SARATI_ORIGINAL_IS_GONE.`);
     return false;
   }
-  const settings = allowed(env, volume.holds);
-  const night = await listed(settings, asked);
+  const settings = allowed(env, volume.database ?? volume.keys);
+  const { night, others } = await listed(settings, asked);
   const limit = AbortSignal.timeout(LIMIT_MS);
   const restic = new Restic(settings, night.folder, limit);
-  const copy = await opened(restic, night);
+  const copy = await opened(restic, night, others);
   assertFits(copy, env);
   if (!(await hasRoom(volume.work, copy.checked))) {
     throw new Refused(
@@ -92,7 +94,7 @@ export async function prepareRestore(env: Env, volume: Volume, log: Log): Promis
     const done = await withCluster(
       { dir: fresh, encoding: copy.checked.encoding, keep: true },
       limit,
-      (urlOf) => fill(restic, copy, { dir: fresh, urlOf }, limit),
+      (urlOf, socket) => fill(restic, copy, { dir: fresh, urlOf, socket }, limit),
     );
     for (const line of told(done)) log(line);
     const { SECRET_KEY, FERNET_KEY } = copy.keys;
@@ -131,14 +133,16 @@ function allowed(env: Env, holds: string | null): BackupSettings {
   return settings;
 }
 
-async function listed(settings: BackupSettings, asked: string): Promise<Night> {
+async function listed(settings: BackupSettings, asked: string): Promise<{ night: Night; others: Night[] }> {
   const now = new Date();
   const { to, keyId, key } = settings;
   const storage = new BackupStorage(to, keyId, key, AbortSignal.timeout(LIMIT_MS));
   const versions = await storage.versions().catch((err: unknown) => {
     throw new Refused(`${errorMessage(err)}.`);
   });
-  return nightAsked(nightsIn(versions, now), asked);
+  const nights = nightsIn(versions, now);
+  const night = nightAsked(nights, asked);
+  return { night, others: nights.filter((other) => other.complete && other !== night) };
 }
 
 /** The complete night `asked` names, by its folder or its time alone, or with `latest` the newest one, as long as there is no doubt which one is meant. */
@@ -167,7 +171,7 @@ export function nightAsked(nights: Night[], asked: string): Night {
 const choiceOf = (nights: Night[]): string =>
   `There are:\n${nights.map((n) => `  ${n.folder}  ${moment(n.startedAt)}, ${inWords(n.bytes)}`).join('\n')}`;
 
-async function opened(restic: Restic, night: Night): Promise<Copy> {
+async function opened(restic: Restic, night: Night, others: Night[]): Promise<Copy> {
   try {
     return await readCopy(restic);
   } catch (err) {
@@ -175,7 +179,10 @@ async function opened(restic: Restic, night: Night): Promise<Copy> {
       throw new Refused(`SARATI_BACKUP_PASSPHRASE does not open ${night.folder}.`);
     }
     if (err instanceof BadCopy) {
-      throw new Refused(`${night.folder} is not what it seems: ${err.message}. Name another copy.`);
+      const next = others.length
+        ? `Name another copy. ${choiceOf(others)}`
+        : 'The bucket holds no other complete copy.';
+      throw new Refused(`${night.folder} is not what it seems: ${err.message}. ${next}`);
     }
     throw new Refused(`${night.folder} can't be read: ${errorMessage(err)}.`);
   }
@@ -210,7 +217,7 @@ async function countDownload(work: string, asked: string, { folder }: Night): Pr
 async function fill(
   restic: Restic,
   copy: Copy,
-  { dir, urlOf }: { dir: string; urlOf: (database: string) => string },
+  { dir, urlOf, socket }: { dir: string; urlOf: (database: string) => string; socket: string },
   limit: AbortSignal,
 ): Promise<FromNow> {
   const admin = await openDatabase(urlOf('postgres'));
@@ -221,21 +228,21 @@ async function fill(
   }
   await loadCopy(restic, copy, urlOf(DATABASE), limit);
   await migrate(urlOf(DATABASE), limit);
-  return fromNow(dir);
+  return fromNow(socket, dataIn(dir));
 }
 
-/** Take the step "from now" in the database whose socket is in `dir`, and in no other. */
-export async function fromNow(dir: string): Promise<FromNow> {
+/** Take the step "from now" in the database whose socket is in `socket` and whose files are in `data`, and in no other. */
+export async function fromNow(socket: string, data: string): Promise<FromNow> {
   const db = await new DataSource({
     type: 'postgres',
-    host: dir,
+    host: socket,
     username: DATABASE,
     database: DATABASE,
     entities: [RuntimeRunStepEntity],
   }).initialize();
   try {
     return await db.transaction((em) => {
-      return startFromNow(em, dataIn(dir));
+      return startFromNow(em, data);
     });
   } finally {
     await db.destroy();

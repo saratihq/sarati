@@ -132,7 +132,7 @@ describe('the step "from now" of a restore (e2e)', () => {
     refused = await db.transaction((em) => startFromNow(em, own)).catch((err: unknown) => err);
     expect(await ledger()).toEqual(alive);
     process.env.DATABASE_URL = url;
-    await expect(fromNow(own)).rejects.toThrow('ENOENT');
+    await expect(fromNow(own, join(own, 'db'))).rejects.toThrow('ENOENT');
     expect(await ledger()).toEqual(alive);
 
     const [server] = await rows<{ data_directory: string }>('SHOW data_directory');

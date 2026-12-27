@@ -1,4 +1,4 @@
-import { statfs } from 'node:fs/promises';
+import { mkdtemp, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -94,21 +94,23 @@ export function assertWell(what: string, { code, stderr }: Ended): void {
   if (code !== 0) throw new Error(firstError(stderr) ?? `${what} ended with ${code ?? 'a signal'}`);
 }
 
-/** Where {@link withCluster} keeps the data of the Postgres whose socket is in `dir`. */
+/** Where {@link withCluster} keeps the data of the Postgres it runs in `dir`. */
 export const dataIn = (dir: string): string => join(dir, 'db');
 
 /** Run `work` with a Postgres nobody else can reach, whose data goes to {@link dataIn} `dir`; with `keep`, all of it is on the disk once this resolves. */
 export async function withCluster<T>(
   { dir, encoding, keep }: { dir: string; encoding: string; keep: boolean },
   limit: AbortSignal,
-  work: (urlOf: (database: string) => string) => Promise<T>,
+  work: (urlOf: (database: string) => string, socket: string) => Promise<T>,
 ): Promise<T> {
   const data = dataIn(dir);
   const initdb = ['-D', data, '-U', USER, '-A', 'trust', '-E', encoding, '--no-sync'];
   assertWell('initdb', await runProgram('initdb', initdb, { env: { ...env(), ...localeOf() }, limit }));
+  // A name of its own: a Postgres left over from a killed start deletes its socket by its path when it ends.
+  const socket = await mkdtemp(join(dir, 'pg-'));
   const settings = {
     listen_addresses: '',
-    unix_socket_directories: dir,
+    unix_socket_directories: socket,
     max_connections: '5',
     shared_buffers: '32MB',
     maintenance_work_mem: '32MB',
@@ -132,11 +134,12 @@ export async function withCluster<T>(
     postgres.child.kill(signal);
     return postgres.ended;
   };
-  const urlOf = (database: string): string => `postgresql://${USER}@${encodeURIComponent(dir)}/${database}`;
+  const urlOf = (database: string): string =>
+    `postgresql://${USER}@${encodeURIComponent(socket)}/${database}`;
   let result: T;
   try {
     await answers(urlOf('postgres'), postgres.child, limit);
-    result = await work(urlOf);
+    result = await work(urlOf, socket);
   } catch (err) {
     await stop('SIGQUIT');
     throw err;

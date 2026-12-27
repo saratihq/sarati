@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 import { ago, prepareRestore, type Volume } from '../src/backup/restore';
 import { MadeUpBucket } from './support/made-up-bucket';
@@ -38,7 +38,7 @@ describe('getting a nightly copy ready (e2e)', () => {
     const [work, bin] = [join(dir, 'work'), join(dir, 'bin')];
     await mkdir(work);
     await mkdir(bin);
-    volume = { work, record: join(dir, 'restored.json'), holds: null };
+    volume = { work, record: join(dir, 'restored.json'), database: null, keys: null };
     logged = [];
     bucket.down = false;
     bucket.files = ['data/ab/abcd', ...['0', '1', '2'].map((n) => `snapshots/${n.repeat(64)}`)].map(
@@ -90,9 +90,13 @@ esac
   });
 
   it('refuses a volume that holds a Sarati, and one too small for the copy', async () => {
-    volume.holds = '/data/postgres';
+    volume.keys = '/data/secrets.env';
+    await expect(prepare()).rejects.toThrow(
+      'already holds a Sarati (/data/secrets.env). Attach a new, empty',
+    );
+    volume.database = '/data/postgres';
     await expect(prepare()).rejects.toThrow('already holds a Sarati (/data/postgres). Attach a new, empty');
-    volume.holds = null;
+    volume.database = volume.keys = null;
     await holds({ checked: { databaseBytes: 1e18 } });
     await expect(prepare()).rejects.toThrow('the volume is too small for the copy');
     expect(await readdir(volume.work)).toEqual([]);
@@ -117,9 +121,14 @@ esac
       await holds({ keys: { folder: other } });
       for (const asked of ['latest', folder]) {
         await expect(prepare({ SARATI_RESTORE: asked })).rejects.toThrow(
-          `${folder} is not what it seems: the bucket lists it as ${folder}, but it was made as ${other}: somebody with the key of the bucket has renamed it. Name another copy.`,
+          `${folder} is not what it seems: the bucket lists it as ${folder}, but it was made as ${other}: somebody with the key of the bucket has renamed it. The bucket holds no other complete copy.`,
         );
       }
+      const older = `${install}/20270107T030000Z`;
+      bucket.files.push(...bucket.files.map((file) => ({ ...file, key: file.key.replace(folder, older) })));
+      await expect(prepare()).rejects.toThrow(
+        `has renamed it. Name another copy. There are:\n  ${older}  Thursday 7 January, 03:00 UTC, 160 MB`,
+      );
       expect([logged, await readdir(volume.work)]).toEqual([[], []]);
     },
   );
@@ -143,9 +152,9 @@ esac
     });
   });
 
-  it('does nothing for a night brought back before, whatever the volume holds and the storage does', async () => {
+  it('does nothing for a night brought back before, whatever the storage does', async () => {
     await writeFile(volume.record, JSON.stringify({ asked: 'latest', folder, restoredAt: 'then' }));
-    volume.holds = '/data/postgres';
+    volume.database = '/data/postgres';
     bucket.down = true;
     expect(await prepare({ SARATI_ORIGINAL_IS_GONE: '' })).toBe(false);
     expect(logged).toEqual([
@@ -153,8 +162,21 @@ esac
     ]);
   });
 
-  it('believes no note about a night brought back before once the volume holds nothing any more', async () => {
+  it('believes no note about a night brought back before once its database is gone', async () => {
     await writeFile(volume.record, JSON.stringify({ asked: 'latest', folder, restoredAt: 'then' }));
+    volume.keys = '/data/secrets.env';
+    await expect(prepare()).rejects.toThrow('already holds a Sarati (/data/secrets.env)');
+    volume.keys = null;
     await expect(prepare()).rejects.toThrow(`${folder} could not be brought back: initdb`);
+  });
+
+  it('gives the Postgres of every start a socket of its own, which one left over from an earlier start cannot delete', async () => {
+    const script = `#!/bin/sh\nprintf '%s\\n' "$@" | sed -n 's/^unix_socket_directories=//p' >> '${dir}/sockets'\nexit 1\n`;
+    await writeFile(join(dir, 'bin/postgres'), script, { mode: 0o755 });
+    await writeFile(join(dir, 'bin/initdb'), '#!/bin/sh\n', { mode: 0o755 });
+    for (let i = 0; i < 2; i += 1) await expect(prepare()).rejects.toThrow('could not be brought back');
+    const sockets = (await readFile(join(dir, 'sockets'), 'utf8')).trim().split('\n');
+    expect([sockets.length, new Set(sockets).size]).toEqual([2, 2]);
+    expect(sockets.map((socket) => dirname(socket))).toEqual(Array(2).fill(join(volume.work, 'new')));
   });
 });
