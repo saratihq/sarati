@@ -13,7 +13,7 @@ const version = (number: number, over: Partial<api.AgainVersion> = {}): api.Agai
   ...over,
 });
 const offer = (over: Partial<api.AgainOffer> = {}): api.AgainOffer => ({
-  ...{ refusal: null, versions: [version(3)], done: [{ name: "Charge", rounds: null }] },
+  ...{ refusal: null, versions: [version(3)], done: [{ name: "Charge", rounds: null }], failed: [] },
   ...{ from: { name: "Post to Slack", round: null }, unsure: [], called: [], agents: [] },
   ...over,
 });
@@ -61,6 +61,26 @@ describe("running a failed run again", () => {
     const { press } = await ask({ done: [], from: null, versions: [version(3, { goes_on: null })] });
     expect(screen.queryByRole("button", { name: "From the beginning" })).not.toBeInTheDocument();
     await press("Run again");
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+  });
+
+  it("asks which way where a step failed and led on, though none is done", async () => {
+    const failed = [{ name: "Charge", app: "HTTP", may_have_worked: true, no_answer: true, parts: [] }];
+    const { press } = await ask({ done: [], failed });
+    expect(screen.getByTestId("run-again-notes")).toHaveTextContent('"Charge" failed and won\'t run again, though it may have worked.');
+    expect(screen.queryByTestId("run-again-twice")).not.toBeInTheDocument();
+    await press("From the beginning");
+    expect(screen.getByTestId("run-again-twice")).toHaveTextContent(/^"Charge" got no answer, but it may have worked\. Check that first\.$/);
+    await press("Run all again");
+    expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
+  });
+
+  it("only starts over where a step's result was too large to keep, and says that it worked", async () => {
+    const { press } = await ask({ from: null, versions: [version(3, { goes_on: null, in_the_way: { why: "too_large", step: "Charge", rounds: null } })] });
+    const dialog = screen.getByRole("dialog", { name: "Run again from the beginning?" });
+    expect(dialog).toHaveTextContent('"Charge" worked, but its result was too large to keep, so this run can\'t go on from here.');
+    expect(screen.getByTestId("run-again-twice")).toHaveTextContent("This one happens twice: Charge");
+    await press("Run all again");
     expect(runAgain).toHaveBeenCalledExactlyOnceWith("u-ada:old", { version_id: "v3", from: "beginning" });
   });
 

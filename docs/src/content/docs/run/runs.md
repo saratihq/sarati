@@ -177,7 +177,7 @@ often, decide beforehand what a failure does:
 
 **From v0.2.44 on**, open a failed run and press **Run again**. A new run goes on from the step that failed: what the
 earlier one finished isn't done again, and the steps behind it get its results. The two runs link to each other. A
-cancelled run in which a step had failed can be run again too.
+cancelled run in which a step had failed can be run again too, once no step of it is still working.
 
 The dialog names what is done and stays so, and warns of what may happen twice:
 
@@ -187,13 +187,17 @@ The dialog names what is done and stays so, and warns of what may happen twice:
   connected with one click doesn't get it. A run that failed before the upgrade says it of every step that failed.
 - **A called workflow** starts over, with the steps of it that were done.
 
+A step that failed and led on, by its error output or by *Continue*, stays failed. The dialog says so, and says when it
+may have worked. A step that worked but returned [more than a run may hold](#limits) counts as done, but no run
+can go on after it: only **From the beginning** is left.
+
 **From the beginning** runs every step again, with the event the first run had. It asks once more, and names what
 happens twice.
 
 What is live now counts:
 
 - **The live version** goes on. A step that was changed since and is done keeps its old result; an added one runs.
-  An approval is asked again when a step behind it was changed. Where the live version can't go on from there, for
+  An approval is asked again when a step behind it was changed, or uses a variable that has another value now. Where the live version can't go on from there, for
   example because the loop it stopped in was changed, the dialog says why and offers the version the run had. Choosing
   that one, when it isn't live any more, takes the right to promote to the environment.
 - **Variables** have the value of today in the steps still to run. A loop that had begun goes on over the same list.
@@ -201,7 +205,8 @@ What is live now counts:
 - **An answer is given once.** A chat visitor or a caller who already had one gets no second.
 
 The new run is listed with what started the first one, and with who pressed the button, when a teammate did. A run can
-be run again once. If the new one fails, go on from there; if it is cancelled, the first has the button back.
+be run again once. If the new one fails or is cancelled, go on from there: it knows what all the runs before it did. Only
+a new run that was cancelled before it began a step itself gives the button back to the first.
 
 Not every failed run has the button. In its place it says why: its data isn't stored (a finished run is kept
 [14 days](#how-long-runs-are-kept)), it isn't certain which steps are done, its environment was deleted, or it uses the

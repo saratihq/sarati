@@ -1331,7 +1331,7 @@ CREATE INDEX ix_runtime_runs_failures_uncounted ON public.runtime_runs USING btr
 -- Name: uq_runtime_runs_again_of; Type: INDEX; Schema: public; Owner: orchestr
 --
 
-CREATE UNIQUE INDEX uq_runtime_runs_again_of ON public.runtime_runs USING btree (again_of) WHERE again_of IS NOT NULL AND status <> 'cancelled';
+CREATE UNIQUE INDEX uq_runtime_runs_again_of ON public.runtime_runs USING btree (again_of) WHERE again_of IS NOT NULL;
 
 
 --

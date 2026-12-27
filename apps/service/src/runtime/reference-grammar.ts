@@ -81,6 +81,15 @@ export const readingInPlan = (content: string): Reading => read(content, pieceAs
 /** A variable as the compiler writes it into a plan. */
 export const variableInPlan = (name: string): string => `${VARS_NAME}.${name}`;
 
+/** The variables `value`, a part of a plan, may read; a text that only looks like one counts too. */
+export const variablesInPlan = (value: unknown): Set<string> =>
+  new Set(
+    JSON.stringify(value)
+      .split(variableInPlan(''))
+      .slice(1)
+      .map((rest) => /^\w*/.exec(rest)![0]),
+  );
+
 /** `content`, which names no variable, as the compiler writes it: a person's own `vars$.` gets a space, so that no run takes it for {@link variableInPlan}. One that begins with `$` is sent as text, so it stays. */
 export const textInPlan = (content: string): string =>
   content.trimStart().startsWith('$')

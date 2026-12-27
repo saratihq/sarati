@@ -7,10 +7,11 @@ import type { DagNode, DagPlan } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import type { InTheWay } from './going-on';
 
-/** Why a run can't be run again; `not_failed`, `again`, `test` and `no_right` go without saying. `no_promote`: they may edit, and only a version that isn't live is left. */
+/** Why a run can't be run again; `at_work`: not yet. `not_failed`, `again`, `test` and `no_right` go without saying. `no_promote`: they may edit, and only a version that isn't live is left. */
 export type AgainRefusal =
   | 'not_failed'
   | 'again'
+  | 'at_work'
   | 'called'
   | 'test'
   | 'no_right'
@@ -33,6 +34,17 @@ export interface UnsureStep {
   app: string | null;
   /** Whether it is known that no answer came; else it failed in a way that doesn't tell. */
   no_answer: boolean;
+}
+
+/** A step that failed and that the run went on from: it stays failed, unless the run starts from the beginning. */
+export interface FailedPart {
+  name: string;
+  app: string | null;
+  /** Whether it may have worked all the same; `no_answer` as in {@link UnsureStep}. */
+  may_have_worked: boolean;
+  no_answer: boolean;
+  /** What of it is done: an AI Agent's calls, or the steps of a called workflow. */
+  parts: string[];
 }
 
 /** An unfinished step that did a part of its work: a called workflow does it again, an AI Agent doesn't. */
@@ -61,6 +73,7 @@ export interface AgainOffer {
   /** The version that is live first. */
   versions: AgainVersion[];
   done: DonePart[];
+  failed: FailedPart[];
   /** The step it goes on from, and the round of its loop; null where no step was left unfinished. */
   from: { name: string; round: number | null } | null;
   unsure: UnsureStep[];
@@ -71,6 +84,7 @@ export interface AgainOffer {
 const NOTHING: Omit<AgainOffer, 'refusal'> = {
   versions: [],
   done: [],
+  failed: [],
   from: null,
   unsure: [],
   called: [],
@@ -87,7 +101,7 @@ function outerRound(key: string): { loop: string; round: number } | null {
   return found ? { loop: found[1]!, round: Number(found[2]) + 1 } : null;
 }
 
-/** The steps that are over: the rounds of a loop that were whole as one part, then those of the round it stopped in. */
+/** The steps that are done: the rounds of a loop that were whole as one part, then those of the round it stopped in. */
 function doneParts(steps: WalkedRun['steps'], nameOf: (id: string) => string): DonePart[] {
   const begun = new Map<string, { last: number; open: boolean }>();
   for (const [key, step] of steps) {
@@ -98,12 +112,12 @@ function doneParts(steps: WalkedRun['steps'], nameOf: (id: string) => string): D
   }
   const parts = new Map<string, DonePart>();
   for (const [key, step] of steps) {
-    if (!isOver(step)) continue;
+    if (step.state === 'open') continue;
     const at = outerRound(key);
     const loop = at && begun.get(at.loop)!;
     const whole = loop ? loop.last - (loop.open ? 1 : 0) : 0;
     if (at && at.round <= whole) parts.set(`loop ${at.loop}`, { name: nameOf(at.loop), rounds: whole });
-    else parts.set(step.nodeId, { name: nameOf(step.nodeId), rounds: null });
+    else if (step.state !== 'handled') parts.set(step.nodeId, { name: nameOf(step.nodeId), rounds: null });
   }
   return [...parts.values()];
 }
@@ -156,23 +170,38 @@ export function whatHappened(
   partsOf: ReadonlyMap<string, string[]>,
 ): Omit<AgainOffer, 'refusal' | 'versions'> {
   const nodes = nodesOf(plan);
-  const open = [...walked.steps].filter(([, step]) => !isOver(step));
+  const open = [...walked.steps].filter(([, { state }]) => state === 'open');
   const [first] = open;
   const round = first && outerRound(first[0])?.round;
   const callsOf = (key: string): CallMade[] => {
     const node = nodes.get(walked.steps.get(key)!.nodeId);
     return node?.kind === 'agent' ? callsMade(key, node.tools, walked) : [];
   };
-  const unsure = open.flatMap(([key, { nodeId, kind }]): UnsureStep[] => {
-    const calls = callsOf(key).filter(({ op, sent }) => !(op && 'output' in op) && mayHaveWorked(sent));
+  const unsureCalls = (key: string): CallMade[] =>
+    callsOf(key).filter(({ op, sent }) => !(op && 'output' in op) && mayHaveWorked(sent));
+  const doneCalls = (key: string): string[] =>
+    callsOf(key).flatMap(({ name, op }) => (op && 'output' in op ? [name] : []));
+  const appAt = (nodeId: string): string | null => {
+    const node = nodes.get(nodeId);
+    return node?.kind === 'action' ? appOf(node.actionId) : null;
+  };
+  const unsure = open.flatMap(([key, { nodeId }]): UnsureStep[] => {
+    const calls = unsureCalls(key);
     const named = calls.map(({ name, app, sent }) => ({ name, app, no_answer: sent === 'unanswered' }));
     const begun = walked.begun[key];
     // The call cut off is what the step itself is unsure of; one an earlier run cut off has no name here.
     if (!begun || !mayHaveWorked(begun.sent) || calls.some(({ op }) => op === null)) return named;
-    const node = nodes.get(nodeId);
-    const app = kind === 'action' && node?.kind === 'action' ? appOf(node.actionId) : null;
-    return [...named, { name: nameOf(nodeId), app, no_answer: begun.sent === 'unanswered' }];
+    return [...named, { name: nameOf(nodeId), app: appAt(nodeId), no_answer: begun.sent === 'unanswered' }];
   });
+  // One entry for a step, however many rounds it failed in.
+  const failed = new Map<string, { sent: Array<Sent | null | undefined>; parts: string[] }>();
+  for (const [key, { nodeId, kind, state, sent }] of walked.steps) {
+    if (state !== 'handled') continue;
+    const of = failed.get(nodeId) ?? { sent: [], parts: [] };
+    failed.set(nodeId, of);
+    of.sent.push(...[sent, ...unsureCalls(key).map((call) => call.sent)].filter(mayHaveWorked));
+    of.parts.push(...(kind === 'callWorkflow' ? (partsOf.get(key) ?? []) : doneCalls(key)));
+  }
   const inPart = (kind: WalkedStep['kind'], parts: (key: string) => string[]): PartDone[] =>
     open
       .filter(([, step]) => step.kind === kind)
@@ -180,11 +209,14 @@ export function whatHappened(
       .filter((step) => step.parts.length > 0);
   return {
     done: doneParts(walked.steps, nameOf),
+    failed: [...failed].map(([nodeId, { sent, parts }]) => ({
+      ...{ name: nameOf(nodeId), app: appAt(nodeId), may_have_worked: sent.length > 0 },
+      no_answer: sent.length > 0 && sent.every((what) => what === 'unanswered'),
+      parts: [...new Set(parts)],
+    })),
     from: first ? { name: nameOf(first[1].nodeId), round: round && round > 1 ? round : null } : null,
     unsure,
     called: inPart('callWorkflow', (key) => partsOf.get(key) ?? []),
-    agents: inPart('agent', (key) =>
-      callsOf(key).flatMap(({ name, op }) => (op && 'output' in op ? [name] : [])),
-    ),
+    agents: inPart('agent', doneCalls),
   };
 }

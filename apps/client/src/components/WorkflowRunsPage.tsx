@@ -611,13 +611,25 @@ export default function WorkflowRunsPage() {
     setAgain(null);
     if (!expanded || !mayRunAgain) return;
     let cancelled = false;
-    api.getRunAgainOffer(expanded).then(
-      (offer) => !cancelled && setAgain(offer),
-      // Without an answer the run reads as it did before it could be run again.
-      () => undefined,
-    );
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const ask = async (atWork: boolean) => {
+      try {
+        const offer = await api.getRunAgainOffer(expanded);
+        // The step that was at work has ended since, or another has.
+        const now = atWork ? await api.getRun(expanded, { stepOutputs: false }) : null;
+        if (cancelled) return;
+        if (now) setDetail(now);
+        setAgain(offer);
+        atWork = offer.refusal === "at_work";
+      } catch {
+        // Without an answer the run reads as it did before.
+      }
+      if (atWork && !cancelled) next = setTimeout(() => void ask(true), LIST_POLL_MS);
+    };
+    void ask(false);
     return () => {
       cancelled = true;
+      clearTimeout(next);
     };
   }, [expanded, mayRunAgain]);
 

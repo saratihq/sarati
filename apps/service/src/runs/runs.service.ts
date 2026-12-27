@@ -62,6 +62,7 @@ import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
 import type { DryRun } from '../runtime/dry-run';
 import { rawQuery } from '../database/raw-query';
 import {
+  cancelledIdleSql,
   descendantsInFlight,
   lockRunRow,
   overActiveTime,
@@ -1710,7 +1711,7 @@ export class RunsService implements OnApplicationShutdown {
       em,
       `SELECT r.id, r.run_id, r.status, r.started_at
          FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id
-        WHERE (r.id = $1 OR (r.again_of = $2 AND r.status <> 'cancelled')) AND ${runReachSql(3, 4)}`,
+        WHERE (r.id = $1 OR (r.again_of = $2 AND NOT ${cancelledIdleSql('r')})) AND ${runReachSql(3, 4)}`,
       [againOf, id, access.orgIds, access.pinned],
     );
     const link = (row: (typeof rows)[number]): RunLink => ({

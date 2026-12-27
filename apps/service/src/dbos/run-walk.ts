@@ -2,6 +2,7 @@ import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { isRunLimitReached } from '../entitlements/run-limits';
 import { DeterminismError } from '../providers/durable-step';
 import type { RunFollower } from '../runtime/base-plan-interpreter';
+import type { ModelTurn } from '../runtime/agent';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { RunRecorder } from '../runtime/run-recorder.service';
 import {
@@ -23,15 +24,23 @@ export interface WalkedStep {
   kind: RuntimeStepKind;
   /** `done`: it is over, and `handled` where it failed and the run went on. `spoiled`: what it did is done, and yet it failed. `open`: it failed, or was cut off. */
   state: 'done' | 'handled' | 'spoiled' | 'open';
+  /** Of one that is `handled`: what is known of what every run sent for it; null where some of it may have worked. */
+  sent?: Sent | null;
+  /** Of one that is `open`: whether this run's record, or a run before it, holds anything it did. */
+  recorded?: boolean;
 }
 
 /** What an ended run did, as its record proves it. */
 export interface WalkedRun {
-  /** Its steps by key, in the order they began. */
+  /** Its steps by key, in the order they began, with those of the runs before it that it never came to: the finished ones first, the open ones last. */
   steps: Map<string, WalkedStep>;
   ops: Record<string, TakenOp>;
   routes: Record<string, number>;
   loops: LoopsBegun;
+  /** The Ifs and Switches it was to decide by the steps taken over behind them, and never came to. */
+  held: NonNullable<TakenOver['held']>;
+  /** What it had taken over itself. */
+  taken?: TakenOver;
   /** What is known of each step that is open. */
   begun: Record<string, BegunBefore>;
   /** What is known of what each op of this run that didn't succeed sent. */
@@ -51,6 +60,8 @@ class RecordedOps implements SequencedOps {
   readonly done: Record<string, TakenOp> = {};
   /** What is known of what each op that didn't succeed sent. */
   readonly sent = new Map<string, Sent | undefined>();
+  /** The names of the ops that have a record. */
+  readonly recorded = new Set<string>();
   private readonly byId: Map<number, RecordedOp>;
   private readonly open: Array<(reason: Error) => void> = [];
   private readonly deadlines = new Map<string, number>();
@@ -117,6 +128,7 @@ class RecordedOps implements SequencedOps {
     if (record && record.name !== name) {
       throw new DeterminismError(`op ${id} is recorded as "${record.name}", and the walk came to "${name}"`);
     }
+    if (record) this.recorded.add(name);
     if (record && name.startsWith('deadline|')) {
       this.deadlines.set(name, (record.output as { deadline: number }).deadline);
     }
@@ -268,25 +280,71 @@ export async function walkRun(run: RecordedRun, stepMaxBytes: number): Promise<W
     );
   if (ended instanceof DeterminismError) return null;
 
-  const done = { ...args.takenOver?.ops, ...ops.done };
+  const { takenOver: taken } = args;
+  const done = { ...taken?.ops, ...ops.done };
   const begun: Record<string, BegunBefore> = {};
   for (const [key, step] of walked.steps) {
-    if (step.state !== 'open') continue;
-    if (spoiled(key, step, done, ops.sent)) step.state = 'spoiled';
-    else begun[key] = openStep(key, step, ops.sent, done, requests.get(key), args.takenOver?.begun[key]);
+    if (step.state === 'done') continue;
+    const before = taken?.begun[key];
+    if (step.state === 'handled') {
+      const over = taken?.steps[key]?.failed;
+      step.sent = over ? over.sent : sentInAll(before, sentNow(key, step, ops.sent, done));
+    } else if (spoiled(key, step, done)) step.state = 'spoiled';
+    else {
+      step.recorded = before !== undefined || isRecorded(ops.recorded, args.plan.id, key);
+      begun[key] = openStep(key, step, ops.sent, done, requests.get(key), before);
+    }
   }
+  loops.carry(taken);
+  const left = Object.entries(taken?.begun ?? {}).filter(([key]) => !walked.steps.has(key));
+  const held = Object.entries(taken?.held ?? {}).filter(([key]) => !Object.hasOwn(routes, key));
   return {
-    steps: walked.steps,
+    steps: withThoseBefore(walked.steps, taken, left),
     ops: done,
-    routes: { ...args.takenOver?.routes, ...routes },
+    routes: { ...taken?.routes, ...routes },
     loops,
-    begun,
+    held: Object.fromEntries(held),
+    ...(taken ? { taken } : {}),
+    begun: { ...begun, ...Object.fromEntries(left) },
     sent: ops.sent,
   };
 }
 
+function withThoseBefore(
+  steps: ReadonlyMap<string, WalkedStep>,
+  taken: TakenOver | undefined,
+  left: ReadonlyArray<readonly [string, BegunBefore]>,
+): Map<string, WalkedStep> {
+  const over = Object.entries(taken?.steps ?? {}).filter(([key]) => !steps.has(key));
+  return new Map([
+    ...over.map(([key, { kind, failed }]): [string, WalkedStep] => [
+      key,
+      { nodeId: nodeIdIn(key), kind, ...(failed ? { state: 'handled', ...failed } : { state: 'done' }) },
+    ]),
+    ...steps,
+    ...left.map(([key, { kind }]): [string, WalkedStep] => [
+      key,
+      { nodeId: nodeIdIn(key), kind, state: 'open', recorded: true },
+    ]),
+  ]);
+}
+
+/** The id of the step a key is of. */
+export const nodeIdIn = (key: string): string => key.slice(key.lastIndexOf('/') + 1);
+
+function isRecorded(recorded: ReadonlySet<string>, planId: string, key: string): boolean {
+  const op = `step|${planId}:${key}`;
+  return (
+    [op, waitOp(key), delayOp(key)].some((name) => recorded.has(name)) ||
+    [...recorded].some((name) => name.startsWith(`${op}#`))
+  );
+}
+
 /** All a run of the same plan takes over from the run `runId`, which `walked` followed. */
-export function takenOverFrom(runId: string, { steps, ops, routes, loops, begun }: WalkedRun): TakenOver {
+export function takenOverFrom(
+  runId: string,
+  { steps, ops, routes, loops, held, begun, taken }: WalkedRun,
+): TakenOver {
   const kept = { ...ops };
   for (const key of Object.keys(begun)) {
     const failed = (op: string): boolean => 'error' in kept[op]!;
@@ -295,44 +353,70 @@ export function takenOverFrom(runId: string, { steps, ops, routes, loops, begun 
       if ((op === key || (op.startsWith(`${key}#`) && isModelTurn(op))) && failed(op)) delete kept[op];
     }
   }
-  const over = [...steps].filter(([, { state }]) => state === 'done' || state === 'handled');
+  const over: TakenOver['steps'] = {};
+  for (const [key, { kind, state, sent = null }] of steps) {
+    if (state === 'done') over[key] = { kind };
+    else if (state === 'handled') over[key] = { kind, failed: { sent } };
+  }
   const lists = loops.vars.length > 0 ? { loops: loops.loops, vars: loops.vars } : {};
-  return { runId, ops: kept, routes, ...lists, steps: over.map(([key]) => key), begun };
+  const holds = Object.keys(held).length > 0 ? { held } : {};
+  const runs = [runId, ...(taken?.runs ?? [])];
+  return { runs, ops: kept, routes, ...holds, ...lists, steps: over, begun };
 }
 
 // A step's op ended well, and the step failed all the same: its run's data grew too large with it.
-function spoiled(
-  key: string,
-  { kind }: WalkedStep,
-  done: Record<string, TakenOp>,
-  sent: ReadonlyMap<string, unknown>,
-): boolean {
+function spoiled(key: string, { kind }: WalkedStep, done: Record<string, TakenOp>): boolean {
   if (kind === 'waitForEvent') return Object.hasOwn(done, waitOp(key));
   if (kind === 'delay') return Object.hasOwn(done, delayOp(key));
   if (kind !== 'agent') return Object.hasOwn(done, key) && 'output' in done[key]!;
-  const part = (op: string): boolean => op.startsWith(`${key}#`);
-  const kept = Object.keys(done).filter(part);
-  const failed = (op: string): boolean => isModelTurn(op) && 'error' in done[op]!;
-  return kept.length > 0 && !kept.some(failed) && ![...sent.keys()].some((op) => part(op) && !(op in done));
+  return Object.entries(done).some(
+    ([op, kept]) =>
+      op.startsWith(`${key}#`) && isModelTurn(op) && 'output' in kept && isLastTurn(op, kept.output),
+  );
 }
+
+// An agent has its answer once its model calls no tool.
+const isLastTurn = (op: string, turn: unknown): boolean =>
+  op.endsWith('#final:model') || (turn as ModelTurn).toolCalls.length === 0;
 
 function openStep(
   key: string,
-  { kind }: WalkedStep,
+  step: WalkedStep,
   sent: ReadonlyMap<string, Sent | undefined>,
   done: Record<string, TakenOp>,
   request: { key: string; fields: () => string } | undefined,
   before: BegunBefore | undefined,
 ): BegunBefore {
-  const now = kind === 'agent' ? cutCall(key, sent, done) : sends(kind) ? sentBy(sent, key) : 'nothing';
-  const all = before ? bothSent(before.sent ?? undefined, now) : now;
-  if (all !== 'unanswered') return { sent: all ?? null };
+  const { kind } = step;
+  const now = sentNow(key, step, sent, done);
+  // The request that went out is the earlier one still.
+  if (before && now === 'nothing') return before;
+  const all = sentInAll(before, now);
+  if (all !== 'unanswered') return { kind, sent: all };
   try {
-    return { sent: all, ...(request ? { request: { key: request.key, fields: request.fields() } } : {}) };
+    return {
+      ...{ kind, sent: all },
+      ...(request ? { request: { key: request.key, fields: request.fields() } } : {}),
+    };
   } catch {
     // Too large to fill in, it never went out.
-    return { sent: all };
+    return { kind, sent: all };
   }
+}
+
+const sentInAll = (before: BegunBefore | undefined, now: Sent | undefined): Sent | null =>
+  (before ? bothSent(before.sent ?? undefined, now) : now) ?? null;
+
+function sentNow(
+  key: string,
+  { kind }: WalkedStep,
+  sent: ReadonlyMap<string, Sent | undefined>,
+  done: Record<string, TakenOp>,
+): Sent | undefined {
+  if (kind === 'agent') return cutCall(key, sent, done);
+  if (!sends(kind)) return 'nothing';
+  const op = Object.hasOwn(done, key) ? done[key] : undefined;
+  return op && 'output' in op ? undefined : sentBy(sent, key);
 }
 
 // A step that met no op never got as far as its request.

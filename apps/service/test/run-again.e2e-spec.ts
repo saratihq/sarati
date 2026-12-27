@@ -28,9 +28,10 @@ import { ADMIN_URL, createE2eDatabase, withDatabase } from './support/test-db';
 const SECRET_KEY = 'an-e2e-secret-key-for-running-again';
 const HANGS_UP = -1;
 
-/** An app that answers 200, or what `says` holds for a path, and counts what it was sent. */
+/** An app that answers 200, or what `says` holds for a path, once what `holds` has for it is over, and counts what it was sent. */
 class App {
   readonly says = new Map<string, number>();
+  readonly holds = new Map<string, Promise<void>>();
   readonly bodies = new Map<string, unknown[]>();
   readonly keys = new Map<string, unknown[]>();
   private readonly server = createServer((req, res) => {
@@ -42,7 +43,9 @@ class App {
       this.keys.set(path, [...(this.keys.get(path) ?? []), req.headers['idempotency-key']]);
       const status = this.says.get(path) ?? 200;
       if (status === HANGS_UP) return void req.socket.destroy();
-      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ at: path }));
+      const answer = () =>
+        res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ at: path }));
+      void (this.holds.get(path) ?? Promise.resolve()).then(answer);
     });
   });
 
@@ -233,9 +236,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
         { name: 'charge', rounds: null },
       ],
       from: { name: 'mail', round: null },
-      unsure: [],
-      called: [],
-      agents: [],
+      ...{ failed: [], unsure: [], called: [], agents: [] },
     });
 
     told.says.delete('/plain/mail');
@@ -286,6 +287,30 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect((await offered(second)).done.map(({ name }) => name)).toEqual(['a', 'b']);
     await goesOn(workflow, second, 'completed', 2);
     expect(['a', 'b', 'c'].map((id) => told.count(`/thrice/${id}`))).toEqual([1, 2, 2]);
+  }, 60_000);
+
+  it('names what the run before the last one began, though the last never came to it, and asks for no more', async () => {
+    const old = ['a', 'charge', 'mail'];
+    const drawn = (...ids: string[]) =>
+      doc(
+        [hook, ...ids.map((id) => send('third', id))],
+        chain(['trigger', ...ids.filter((id) => id !== 'charge')]).concat(edgeOn('a', 'charge')),
+      );
+    const workflow = await deploy(drawn(...old));
+    told.says.set('/third/charge', HANGS_UP).set('/third/mail', 422).set('/third/new', 422);
+    const first = await failed(workflow);
+    const unsure = [{ name: 'charge', app: 'HTTP', no_answer: true }];
+    expect(await offered(first)).toMatchObject({ done: [{ name: 'a' }], unsure });
+    await publish(workflow, drawn('new', ...old));
+    const second = await goesOn(workflow, first, 'error');
+    const sent = told.count('/third/charge');
+    expect(await offered(second)).toMatchObject({ done: [{ name: 'a' }], from: { name: 'new' }, unsure });
+    for (const id of ['new', ...old]) told.says.delete(`/third/${id}`);
+    await goesOn(workflow, second, 'completed', 2);
+    expect(['a', 'new', 'mail'].map((id) => told.count(`/third/${id}`))).toEqual([1, 2, 2]);
+    // Asked again, and as the same request: the app can tell that it has it.
+    expect(told.count('/third/charge')).toBe(sent + 1);
+    expect(new Set(told.keys.get('/third/charge')).size).toBe(1);
   }, 60_000);
 
   it('goes on with the version that is live now, and says what was changed since', async () => {
@@ -368,11 +393,12 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       [run.id],
     );
     expect(rowCount).toBe(1);
-    const { refusal, versions } = await offered(run);
-    expect({ refusal, goesOn: versions.map(({ goes_on }) => goes_on) }).toEqual({
-      refusal: null,
-      goesOn: [null],
-    });
+    const { versions, ...rest } = await offered(run);
+    // It did its work, so it happens twice.
+    expect(rest).toMatchObject({ refusal: null, done: [{ name: 'first' }, { name: 'large' }], from: null });
+    expect(versions).toMatchObject([
+      { goes_on: null, in_the_way: { why: 'too_large', step: 'large', rounds: null } },
+    ]);
     const answer = await press(run, versions[0]!.version_id).expect(409);
     expect(answer.body).toMatchObject({ code: 'run_again_cannot_go_on' });
   }, 60_000);
@@ -555,7 +581,11 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const workflow = await deploy(drawn('new'));
     told.says.set('/ways/try', 422).set('/ways/last', 422);
     const run = await failed(workflow, { kind: 'new' });
-    expect((await offered(run)).done.map(({ name }) => name)).toEqual(['try', 'caught', 'yes']);
+    const { done, failed: over } = await offered(run);
+    expect(done.map(({ name }) => name)).toEqual(['caught', 'yes']);
+    expect(over).toEqual([
+      { ...{ name: 'try', app: 'HTTP', may_have_worked: false, no_answer: false }, parts: [] },
+    ]);
     await publish(workflow, drawn('old'));
     const { versions } = await offered(run);
     expect(versions).toMatchObject([
@@ -649,35 +679,112 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     });
   }, 60_000);
 
-  it('gives the button back once the run that ran it again is cancelled', async () => {
+  describe('and cancelling', () => {
     const wait = irNode('ok', 'orchestr:wait_for_event', { topic: 'go', timeout_ms: 600_000 });
-    const nodes = [hook, send('back', 'mail'), wait];
-    const workflow = await deploy(doc(nodes, chain(['trigger', 'mail', 'ok'])));
-    told.says.set('/back/mail', 422);
-    const run = await failed(workflow);
-    told.says.delete('/back/mail');
-    const next = await goesOn(workflow, run, 'waiting');
-    expect((await offered(run)).refusal).toBe('again');
-    await post(`/api/runs/${next.run_id}/cancel`, {}).expect(200);
-    await reaches(workflow, 'cancelled', 1);
-    expect((await offered(run)).refusal).toBeNull();
-    expect((await get(`/api/runs/${run.run_id}`)).body).toMatchObject({ run_again: null });
-    // Cancelled with no step that failed, it is no run to go on from.
-    expect((await offered(next)).refusal).toBe('not_failed');
-  }, 60_000);
+    const cancel = (run: Run) => post(`/api/runs/${run.run_id}/cancel`, {}).expect(200);
+    const stepRow = async (run: Run, step: string) =>
+      (
+        await db.query<{ status: string; error: string | null }>(
+          `SELECT status, error FROM runtime_run_steps WHERE run_id = $1 AND step_key = $2`,
+          [run.id, step],
+        )
+      ).rows[0]!;
+    // A wait notices only as it next looks, some seconds later.
+    const ended = (run: Run, step: string) =>
+      until(async () => (await stepRow(run, step)).status !== 'running', `${step} to end`, 30_000);
+    const linkOf = async ({ run_id }: Run) => (await get(`/api/runs/${run_id}`)).body.run_again as object;
 
-  it('runs a cancelled run again that had a failed step', async () => {
-    const wait = irNode('ok', 'orchestr:wait_for_event', { topic: 'go', timeout_ms: 600_000 });
-    const nodes = [hook, send('beside', 'mail'), wait];
-    const workflow = await deploy(doc(nodes, [edgeOn('trigger', 'mail'), edgeOn('trigger', 'ok')]));
-    told.says.set('/beside/mail', 422);
-    await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
-    const waiting = await reaches(workflow, 'waiting');
-    await until(async () => (await stepsOf(waiting)).mail?.status === 'error', 'the failed step');
-    await post(`/api/runs/${waiting.run_id}/cancel`, {}).expect(200);
-    const run = await reaches(workflow, 'cancelled');
-    expect(await offered(run)).toMatchObject({ refusal: null, from: { name: 'mail' } });
-  }, 60_000);
+    it('the run that ran it again leaves the button with that one, once it did something', async () => {
+      const nodes = [hook, send('back', 'mail'), wait];
+      const workflow = await deploy(doc(nodes, chain(['trigger', 'mail', 'ok'])));
+      told.says.set('/back/mail', 422);
+      const run = await failed(workflow);
+      told.says.delete('/back/mail');
+      const next = await goesOn(workflow, run, 'waiting');
+      await cancel(next);
+      expect((await offered(run)).refusal).toBe('again');
+      await ended(next, 'ok');
+      expect((await offered(run)).refusal).toBe('again');
+      expect(await linkOf(run)).toMatchObject({ run_id: next.run_id, status: 'cancelled' });
+      const twice = await press(run, (await offered(next)).versions[0]!.version_id).expect(409);
+      expect(twice.body).toMatchObject({ code: 'run_again_already', run_id: next.run_id });
+
+      expect(await offered(next)).toMatchObject({
+        ...{ refusal: null, done: [{ name: 'mail' }], failed: [], from: { name: 'ok' }, unsure: [] },
+      });
+      const last = await goesOn(workflow, next, 'waiting', 2);
+      await post(`/api/runs/${last.run_id}/events`, { topic: 'go', payload: {} }).expect(200);
+      await reaches(workflow, 'completed', 2);
+      expect(told.count('/back/mail')).toBe(2);
+      expect((await offered(next)).refusal).toBe('again');
+    }, 90_000);
+
+    it('one that did nothing itself gives the button back', async () => {
+      const nodes = [hook, send('idle', 'a'), send('idle', 'mail')];
+      const workflow = await deploy(doc(nodes, chain(['trigger', 'a', 'mail'])));
+      told.says.set('/idle/mail', 422);
+      const run = await failed(workflow);
+      const next = await goesOn(workflow, run, 'error');
+      expect((await offered(run)).refusal).toBe('again');
+      // As a cancel leaves one that had just taken over what was done.
+      await db.query(`UPDATE runtime_runs SET status = 'cancelled', error = NULL WHERE id = $1`, [next.id]);
+      expect((await offered(run)).refusal).toBe('again');
+      await db.query(`DELETE FROM runtime_run_steps WHERE run_id = $1 AND NOT taken_over`, [next.id]);
+      expect((await offered(next)).refusal).toBe('not_failed');
+      expect(await linkOf(run)).toBeNull();
+      told.says.delete('/idle/mail');
+      await goesOn(workflow, run, 'completed', 2);
+      expect(told.count('/idle/a')).toBe(1);
+      expect((await offered(next)).refusal).toBe('not_failed');
+      const { rows } = await db.query(`SELECT again_of FROM runtime_runs WHERE workflow_id = $1`, [workflow]);
+      expect(rows.filter(({ again_of }) => again_of === run.id)).toHaveLength(1);
+    }, 60_000);
+
+    it('a run without a step that failed ends it, also once its wait has stopped', async () => {
+      const nodes = [hook, send('only', 'mail'), wait];
+      const workflow = await deploy(doc(nodes, chain(['trigger', 'mail', 'ok'])));
+      await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
+      const run = await reaches(workflow, 'waiting');
+      await cancel(run);
+      expect((await offered(run)).refusal).toBe('not_failed');
+      await ended(run, 'ok');
+      expect(await stepRow(run, 'ok')).toEqual({ status: 'error', error: 'Cancelled before it finished' });
+      expect((await offered(run)).refusal).toBe('not_failed');
+      await press(run, null, 'beginning').expect(409);
+    }, 60_000);
+
+    it('a run with a step that failed lets it run again, and not while another is at work', async () => {
+      const nodes = [hook, send('beside', 'mail'), send('beside', 'slow')];
+      const workflow = await deploy(doc(nodes, [edgeOn('trigger', 'mail'), edgeOn('trigger', 'slow')]));
+      told.says.set('/beside/mail', 422);
+      let answer = (): void => undefined;
+      told.holds.set('/beside/slow', new Promise((go) => (answer = go)));
+      await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
+      const run = await reaches(workflow, 'running');
+      await until(async () => (await stepsOf(run)).mail?.status === 'error', 'the failed step');
+      await until(() => Promise.resolve(told.count('/beside/slow') === 1), 'the slow step');
+      await cancel(run);
+      expect((await offered(run)).refusal).toBe('at_work');
+      const early = await press(run, null).expect(409);
+      expect(early.body).toMatchObject({ code: 'run_again_at_work' });
+
+      // Had the service gone down with it, nobody would end that row.
+      const begunIn = (by: number) =>
+        db.query(`UPDATE runtime_run_steps SET begun_in = begun_in + $2 WHERE run_id = $1`, [run.id, by]);
+      await begunIn(-1);
+      expect(await offered(run)).toMatchObject({ refusal: null, unsure: [{ name: 'slow', app: 'HTTP' }] });
+      await begunIn(1);
+
+      answer();
+      await ended(run, 'slow');
+      expect(await offered(run)).toMatchObject({
+        ...{ refusal: null, done: [{ name: 'slow' }], from: { name: 'mail' }, unsure: [] },
+      });
+      told.says.delete('/beside/mail');
+      await goesOn(workflow, run);
+      expect(['mail', 'slow'].map((id) => told.count(`/beside/${id}`))).toEqual([2, 1]);
+    }, 60_000);
+  });
 
   describe('who may', () => {
     let workflow: string;

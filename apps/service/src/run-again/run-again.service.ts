@@ -18,7 +18,7 @@ import { WorkflowVersionEntity } from '../database/entities/workflow-version.ent
 import { isUniqueViolationOf } from '../database/pg-errors';
 import { rawQuery } from '../database/raw-query';
 import { DbosRuntime } from '../dbos/dbos-runtime';
-import { takenOverFrom, type WalkedRun, walkRun } from '../dbos/run-walk';
+import { type WalkedRun, walkRun } from '../dbos/run-walk';
 import { EnvironmentsService } from '../environments/environments.service';
 import { isValueMissing, type PlacedValues, valuesAt, valuesGiven } from '../environments/run-values';
 import { PolicyService } from '../policy/policy.service';
@@ -31,6 +31,7 @@ import {
   AGAIN_OF_INDEX,
   forgetAgain,
   runAgainOf,
+  RunRecorderService,
   startDataOf,
   type StartData,
   stepNameIn,
@@ -41,7 +42,7 @@ import type { TakenOver } from '../runtime/taken-over';
 import type { VariableValue } from '../runtime/variable-rules';
 import { EnvPointersService } from '../workflows/env-pointers.service';
 import { WorkflowAccessService } from '../workflows/workflow-access.service';
-import { goOn, type GoingOn, type InTheWay, startAlike } from './going-on';
+import { goOn, goOnWith, type GoingOn, type InTheWay, startAlike } from './going-on';
 import { type AgainOffer, type AgainRefusal, type AgainVersion, refused, whatHappened } from './offer';
 
 /** What a person chose: the version as the offer named it, and where the run starts. */
@@ -87,6 +88,10 @@ const isInTheWay = (on: GoingOn | InTheWay): on is InTheWay => 'why' in on;
 const REFUSED: Record<AgainRefusal, { message: string; status: number }> = {
   not_failed: { message: 'Only a run that failed can be run again.', status: 409 },
   again: { message: 'This run was run again already.', status: 409 },
+  at_work: {
+    message: 'A step of this run is still working. You can run it again once that is done.',
+    status: 409,
+  },
   called: { message: 'Another workflow called this run: run that one again.', status: 409 },
   test: { message: "A test can't be run again from here: start it anew.", status: 409 },
   no_right: { message: 'Running a run again takes the right to edit its workflow.', status: 403 },
@@ -126,6 +131,7 @@ export class RunAgainService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly runs: RunsService,
     private readonly dbos: DbosRuntime,
+    private readonly recorder: RunRecorderService,
     private readonly compiler: RuntimeCompiler,
     private readonly envPointers: EnvPointersService,
     private readonly environments: EnvironmentsService,
@@ -233,12 +239,13 @@ export class RunAgainService {
     const wf = await this.assertMay(row, principal);
     const newer = await runAgainOf(em, row.id);
     if (newer) {
-      const neverBegan =
-        newer.status === 'error' && !newer.began && !(await this.dbos.holdsWorkflow(newer.id));
+      const neverBegan = newer.idle || (newer.unbegun && !(await this.dbos.holdsWorkflow(newer.id)));
       if (!neverBegan && toStart) throw await this.already(row.id);
       if (!neverBegan) throw new NotAgain('again');
       if (toStart) await forgetAgain(em, newer.id);
     }
+    // What it sends may work yet, and its record doesn't have it.
+    if (await this.recorder.isStillAtWork(row.id)) throw new NotAgain('at_work');
     const env = await this.environmentOf(row);
     return this.readRecord(row, wf, env, principal);
   }
@@ -247,7 +254,8 @@ export class RunAgainService {
   private async assertMay(row: RuntimeRunEntity, principal: Principal): Promise<WorkflowEntity> {
     if (row.status !== 'error' && row.status !== 'cancelled') throw new NotAgain('not_failed');
     if (row.dryRun || row.reviewId) throw new NotAgain('test');
-    if (row.status === 'cancelled') {
+    // One that ran another again has its button, once it did something itself.
+    if (row.status === 'cancelled' && !(await this.carriesOn(row))) {
       const failed = await this.dataSource.manager.find(RuntimeRunStepEntity, {
         select: { nodeId: true, status: true, continued: true, error: true },
         where: { runId: row.id, status: 'error', continued: false },
@@ -264,6 +272,10 @@ export class RunAgainService {
     if (row.parentRunId) throw new NotAgain('called');
     if (row.environment === null && row.userId !== principal.user.id) throw new NotAgain('personal');
     return wf;
+  }
+
+  private async carriesOn({ againOf }: RuntimeRunEntity): Promise<boolean> {
+    return againOf !== null && (await runAgainOf(this.dataSource.manager, againOf))?.idle === false;
   }
 
   private async editable(workflowId: string | null, principal: Principal): Promise<WorkflowEntity> {
@@ -306,7 +318,8 @@ export class RunAgainService {
     const names = row.plan?.step_names;
     const plan = record?.args.plan ?? null;
     const candidates: Candidate[] = [];
-    let nameOf = (id: string): string => stepNameIn(names, id) ?? nameIn(before?.ir, id) ?? id;
+    let nameOf = (id: string): string =>
+      stepNameIn(names, id) ?? nameIn(before?.ir, id) ?? walked?.taken?.names?.[id] ?? id;
     const judged = {
       row,
       wf,
@@ -379,6 +392,14 @@ export class RunAgainService {
         cannotStart: isValueMissing(err) ? upperFirst(errorMessage(err)) : errorMessage(err),
       };
     }
+    let on: Candidate['on'] = null;
+    if (walked && plan) {
+      const run = { runId: row.id, walked, newValues: new Set(variables), nameOf };
+      on =
+        started === plan
+          ? goOnWith(plan, plan, run)
+          : goOn({ ir: before!.ir, plan }, { ir: version!.ir, plan: started }, run);
+    }
     return {
       ...{
         versionId: version?.row.id ?? null,
@@ -387,27 +408,11 @@ export class RunAgainService {
         plan: started,
       },
       ...{
-        on: this.goingOn(row.id, { before, plan }, version, started, walked, nameOf),
+        on,
         variables,
         cannotStart,
       },
     };
-  }
-
-  private goingOn(
-    runId: string,
-    { before, plan }: { before: LoadedVersion | null; plan: DagPlan | null },
-    version: LoadedVersion | null,
-    started: DagPlan,
-    walked: WalkedRun | null,
-    nameOf: (id: string) => string,
-  ): GoingOn | InTheWay | null {
-    // A step that did its work and failed all the same can neither be taken over nor be done again.
-    if (!walked || !plan || [...walked.steps.values()].some(({ state }) => state === 'spoiled')) return null;
-    if (started === plan) {
-      return { takenOver: takenOverFrom(runId, walked), changed: [], added: [], gone: [], askedAgain: [] };
-    }
-    return goOn({ ir: before!.ir, plan }, { ir: version!.ir, plan: started }, walked, runId, nameOf);
   }
 
   private async liveVersion(
@@ -432,7 +437,7 @@ export class RunAgainService {
     return row?.workflowIr ? { row, ir: row.workflowIr as unknown as WorkflowIR } : null;
   }
 
-  // Whether every step the run page shows as done is done by the record too; a step without a row never began.
+  // Whether every step the run page shows as done is done by the record too; a step without a row or a record never began.
   private async agrees(scoped: string, walked: WalkedRun): Promise<boolean> {
     const rows = await rawQuery<{ step_key: string; kind: string; over: boolean }>(
       this.dataSource.manager,
@@ -441,7 +446,7 @@ export class RunAgainService {
     );
     const shown = new Map(rows.map((row) => [row.step_key, row]));
     for (const [key, step] of walked.steps) {
-      if (step.state === 'open' && !shown.has(key)) {
+      if (step.state === 'open' && !step.recorded && !shown.has(key)) {
         walked.steps.delete(key);
         delete walked.begun[key];
       }
@@ -460,16 +465,16 @@ export class RunAgainService {
     nameOf,
   }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'versions'>> {
     if (!walked || !plan) {
-      const { done, from, unsure, called, agents } = refused('no_data');
-      return { done, from, unsure, called, agents };
+      const { done, failed, from, unsure, called, agents } = refused('no_data');
+      return { done, failed, from, unsure, called, agents };
     }
     const calls = [...walked.steps].filter(
-      ([, { kind, state }]) => kind === 'callWorkflow' && state === 'open',
+      ([, { kind, state }]) => kind === 'callWorkflow' && (state === 'open' || state === 'handled'),
     );
     const parts =
       calls.length > 0
         ? await this.partsOfCalls(
-            row.id,
+            [row.id, ...(walked.taken?.runs ?? [])],
             calls.map(([key]) => key),
           )
         : new Map();
@@ -477,12 +482,12 @@ export class RunAgainService {
   }
 
   // The steps of the workflows it called that do something, each with those of the workflows they called themselves.
-  private async partsOfCalls(scoped: string, keys: string[]): Promise<Map<string, string[]>> {
+  private async partsOfCalls(runs: string[], keys: string[]): Promise<Map<string, string[]>> {
     const rows = await rawQuery<{ call: string; node_id: string; step_names: unknown }>(
       this.dataSource.manager,
       `WITH RECURSIVE called AS (
          SELECT r.id, r.parent_step_key AS call, r.plan -> 'step_names' AS step_names
-           FROM runtime_runs r WHERE r.parent_run_id = $1 AND r.parent_step_key = ANY($2)
+           FROM runtime_runs r WHERE r.parent_run_id = ANY($1) AND r.parent_step_key = ANY($2)
          UNION ALL
          SELECT r.id, c.call, r.plan -> 'step_names'
            FROM runtime_runs r JOIN called c ON r.parent_run_id = c.id
@@ -491,7 +496,7 @@ export class RunAgainService {
          FROM called c JOIN runtime_run_steps s ON s.run_id = c.id
         WHERE s.status = 'completed' AND s.kind IN ('action', 'agent') AND NOT s.pinned
         ORDER BY s.started_at`,
-      [scoped, keys],
+      [runs, keys],
     );
     const parts = new Map<string, string[]>();
     for (const { call, node_id, step_names } of rows) {

@@ -499,7 +499,7 @@ export abstract class BasePlanInterpreter {
       answeredBy: null,
       begunBefore: new Set(),
       opsBegunBefore,
-      taken: over ? { over, steps: new Set(over.steps) } : null,
+      taken: over ? { over, steps: new Set(Object.keys(over.steps)) } : null,
       follower: opts.follower ?? null,
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };

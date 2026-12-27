@@ -35,7 +35,7 @@ const MAX_STORED_JSON_CHARS = 16_000;
 /** How much of an oversized value's JSON is kept as a readable head. */
 const TRUNCATED_HEAD_CHARS = 2_000;
 /** What a step reads as when a cancel interrupted it, in place of the engine's own wording. */
-const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
+export const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
 // What a step reads as when a stop for a limit interrupted it.
 const STOPPED_STEP_ERROR = 'Stopped before it finished — the run reached a limit.';
 const CUT_OFF_STEP_ERROR =
@@ -122,6 +122,10 @@ export const REFUSED_RUN_ERROR_PREFIX = "Workflow can't run: ";
 
 // A run that took no step: its workflow never began, so nothing it did is undone or repeated.
 const NO_STEP = 'NOT EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = runtime_runs.id)';
+
+/** SQL for whether the run `run`, a table, was cancelled before it began a step itself: a step's row is written before it sends anything. */
+export const cancelledIdleSql = (run: string): string =>
+  `(${run}.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = ${run}.id AND NOT s.taken_over))`;
 
 /** An oversized stored value: the head of its JSON, plus the size it actually had. */
 export interface TruncatedValue {
@@ -888,6 +892,17 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   }
 
   /** The outputs a run's row holds; throws when they can't be read. */
+  /** Whether a step of a run that ended is at work still, as a cancel lets it be; one that the service went down with is not. */
+  async isStillAtWork(scopedRunId: string): Promise<boolean> {
+    const rows = await rawQuery(
+      this.dataSource.manager,
+      `SELECT 1 FROM runtime_run_steps
+        WHERE run_id = $1 AND status = 'running' AND ($2::bigint IS NULL OR COALESCE(begun_in, 0) >= $2::bigint) LIMIT 1`,
+      [scopedRunId, this.ends.thisStart],
+    );
+    return rows.length > 0;
+  }
+
   async runOutputs(scopedRunId: string): Promise<Record<string, unknown>> {
     const [row] = await rawQuery<{ outputs: Record<string, unknown> | null }>(
       this.dataSource.manager,
@@ -1061,23 +1076,25 @@ export async function refuseUnstarted(
   );
 }
 
-/** The run that runs `scopedRunId` again; none that was cancelled counts. */
+/** The run that runs `scopedRunId` again: `idle` where it was cancelled before it began a step itself, `unbegun` where it failed before any. */
 export async function runAgainOf(
   em: EntityManager,
   scopedRunId: string,
-): Promise<{ id: string; run_id: string; status: string; began: boolean } | null> {
-  const [row] = await rawQuery<{ id: string; run_id: string; status: string; began: boolean }>(
+): Promise<{ id: string; run_id: string; idle: boolean; unbegun: boolean } | null> {
+  const [row] = await rawQuery<{ id: string; run_id: string; idle: boolean; unbegun: boolean }>(
     em,
-    `SELECT id, run_id, status, NOT ${NO_STEP} AS began FROM runtime_runs WHERE again_of = $1 AND status <> 'cancelled'`,
+    `SELECT id, run_id, ${cancelledIdleSql('runtime_runs')} AS idle, status = 'error' AND ${NO_STEP} AS unbegun
+       FROM runtime_runs WHERE again_of = $1`,
     [scopedRunId],
   );
   return row ?? null;
 }
 
-/** Leaves the run that `scopedRunId` was to run again to be run again by another: `scopedRunId` ended before it began. */
+/** Leaves the run that `scopedRunId` was to run again to be run again by another: `scopedRunId` ended before it did anything. */
 export async function forgetAgain(em: EntityManager, scopedRunId: string): Promise<void> {
   await em.query(
-    `UPDATE runtime_runs SET again_of = NULL WHERE id = $1 AND status = 'error' AND ${NO_STEP}`,
+    `UPDATE runtime_runs SET again_of = NULL
+      WHERE id = $1 AND ((status = 'error' AND ${NO_STEP}) OR ${cancelledIdleSql('runtime_runs')})`,
     [scopedRunId],
   );
 }

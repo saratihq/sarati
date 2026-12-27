@@ -1,6 +1,7 @@
 import type { DagAgentTool } from './agent';
 import type { CompareOp, Condition } from './condition';
 import { type DagNode, type DagPlan, errorPortOf, failureOf, type Guard } from './dag-plan';
+import { childPlans } from './event-wait';
 import { frozen } from './frozen.testkit';
 
 /** Test support, not in the production bundle: seeded random DAG plans covering every shape a durable replay meets. */
@@ -177,6 +178,43 @@ export function randomDagPlan(rand: () => number, id = 'fuzz', mix: PlanMix = FU
     features: builder.features,
     fatal: builder.fatal,
   };
+}
+
+/** `plan` as somebody may have changed it: with the new step `step` before one of its steps, without a step nothing else needs, or both. */
+export function changedPlan(plan: DagPlan, rand: () => number, step: string): DagPlan {
+  const next = structuredClone(plan);
+  const scopes: DagPlan[] = [];
+  const collect = (scope: DagPlan): void => {
+    scopes.push(scope);
+    scope.nodes.flatMap(childPlans).forEach(collect);
+  };
+  collect(next);
+  const one = <T>(of: T[]): T => of[Math.floor(rand() * of.length)]!;
+  const adds = rand() < 0.8;
+  if (!adds || rand() < 0.4) {
+    const mentions = (id: string): number => JSON.stringify(next).split(new RegExp(`\\b${id}\\b`)).length - 1;
+    const loose = scopes.flatMap((scope) =>
+      scope.nodes.length > 1
+        ? scope.nodes.filter(({ id }) => mentions(id) === 1).map((node) => ({ scope, node }))
+        : [],
+    );
+    if (loose.length > 0) {
+      const { scope, node } = one(loose);
+      scope.nodes.splice(scope.nodes.indexOf(node), 1);
+    }
+  }
+  if (adds) {
+    const { nodes } = one(scopes);
+    const at = Math.floor(rand() * nodes.length);
+    const { guards } = nodes[at]!;
+    const props: FuzzActionProps = { latencyMs: 5, behaviour: rand() < 0.7 ? 'fails' : 'ok' };
+    nodes[at]!.guards = [{ source: step, port: 0 }];
+    nodes.splice(at, 0, {
+      ...{ kind: 'action', id: step, actionId: FUZZ_ACTION },
+      ...{ props: { ...props }, guards },
+    });
+  }
+  return frozen(next);
 }
 
 class PlanBuilder {

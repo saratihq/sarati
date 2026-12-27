@@ -2,7 +2,7 @@ import { heldVariables, withVariables } from './run-names';
 import { listScope, LoopsBegun, requestKey, routeHeld, type TakenOver } from './taken-over';
 
 const taken = (rest: Partial<TakenOver> = {}): TakenOver => ({
-  ...{ runId: 'u:old', ops: {}, routes: {}, steps: [], begun: {} },
+  ...{ runs: ['u:old'], ops: {}, routes: {}, steps: {}, begun: {} },
   ...rest,
 });
 
@@ -11,11 +11,13 @@ describe('what a run takes over from the one it goes on from', () => {
     const request = { key: 'u:old:mail', fields: 'as before' };
     const keyOf = (over: TakenOver | undefined, fields: string): string =>
       requestKey(over, 'mail', 'u:new:mail', () => fields);
-    const unanswered = taken({ begun: { mail: { sent: 'unanswered', request } } });
+    const unanswered = taken({ begun: { mail: { kind: 'action', sent: 'unanswered', request } } });
     expect(keyOf(unanswered, 'as before')).toBe('u:old:mail');
     expect(keyOf(unanswered, 'changed')).toBe('u:new:mail');
     for (const sent of ['refused', 'nothing', null] as const) {
-      expect(keyOf(taken({ begun: { mail: { sent, request } } }), 'as before')).toBe('u:new:mail');
+      expect(keyOf(taken({ begun: { mail: { kind: 'action', sent, request } } }), 'as before')).toBe(
+        'u:new:mail',
+      );
     }
     expect(keyOf(undefined, 'as before')).toBe('u:new:mail');
   });

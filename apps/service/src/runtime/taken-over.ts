@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { DomainError } from '../common/domain-error';
+import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { type EventWait, ForwardingDurableStep, type ParkHooks, type Pause } from '../providers/durable-step';
 import type { DurableStep } from '../providers/durable-step';
 import { PARK_DELAY_ABOVE_MS } from './timer-wait';
@@ -15,16 +16,24 @@ export type TakenOp =
 
 /** A step an earlier run left unfinished, as the run that goes on from there runs it again. */
 export interface BegunBefore {
+  kind: RuntimeStepKind;
   /** What is known of what every run before this one sent for it; null where some of it may have worked. */
   sent: Sent | null;
   /** The key its first request went out with, and what it was filled in with: the same request goes out with the same key. */
   request?: { key: string; fields: string };
 }
 
+/** A step an earlier run finished. */
+export interface StepOver {
+  kind: RuntimeStepKind;
+  /** Set where it failed and the run went on: what is known of what every run sent for it; null where some of it may have worked. */
+  failed?: { sent: Sent | null };
+}
+
 /** What a run takes over from the run it goes on from; plain data, kept in the run's durable arguments. */
 export interface TakenOver {
-  /** The run it goes on from. */
-  runId: string;
+  /** The run it goes on from, and before it each one that one went on from. */
+  runs: string[];
   /** What each op came to, by its step's key, an agent's turn or call included, or by {@link waitOp} or {@link delayOp}. */
   ops: Record<string, TakenOp>;
   /** The output each If and Switch left by, and whether each round of a While was followed by another (0) or the last (1), by key. */
@@ -34,10 +43,12 @@ export interface TakenOver {
   /** The variables the loops over items made their lists with, by key as a place in `vars`: a loop that had begun goes over the same list. */
   loops?: Record<string, number>;
   vars?: Array<Record<string, VariableValue>>;
-  /** The keys of the steps that are over. */
-  steps: string[];
+  /** The steps that are over, by key. */
+  steps: Record<string, StepOver>;
   /** The steps that had begun and run again, by key. */
   begun: Record<string, BegunBefore>;
+  /** What each of those steps is called that the run's own version doesn't have, by id. */
+  names?: Record<string, string>;
 }
 
 /** The op an event a wait took is kept under. */
@@ -86,6 +97,18 @@ export class LoopsBegun {
   add(key: string, scope: Record<string, unknown>): void {
     const vars = heldVariables(scope);
     if (Object.keys(vars).length === 0) return;
+    this.keep(key, vars);
+  }
+
+  /** The loops `taken` holds that this run never came to begin as they had. */
+  carry(taken: TakenOver | undefined): void {
+    for (const [key, at] of Object.entries(taken?.loops ?? {})) {
+      const vars = taken?.vars?.[at];
+      if (vars && !Object.hasOwn(this.loops, key)) this.keep(key, vars);
+    }
+  }
+
+  private keep(key: string, vars: Record<string, VariableValue>): void {
     const at = this.vars.indexOf(vars);
     this.loops[key] = at < 0 ? this.vars.push(vars) - 1 : at;
   }

@@ -6,7 +6,7 @@ import { CornerDownRight, CornerUpLeft } from "lucide-react";
 import * as api from "@/api/client";
 import type { AgainOffer, AgainVersion, RunDetail, RunLink } from "@/api/client";
 import { timeAgo } from "@/lib/format";
-import { type AgainNote, type AgainWords, goesOnWith, goingOnWords, isAnythingDone, startingOverWords, versionLabel } from "@/lib/runAgain";
+import { type AgainNote, type AgainWords, goesOnWith, goingOnWords, isAnythingOver, startingOverWords, versionLabel } from "@/lib/runAgain";
 import { Button } from "./ui/button";
 import { ChipGroup } from "./ui/chip-group";
 import { ConfirmDialog } from "./ui/confirm-dialog";
@@ -116,7 +116,7 @@ function RunAgainDialog({
   const { versions } = offer;
   const going = goesOnWith(offer);
   // With nothing done there is nothing to repeat, so it is asked once.
-  const [startsOver, setStartsOver] = useState(going === null && isAnythingDone(offer));
+  const [startsOver, setStartsOver] = useState(going === null && isAnythingOver(offer));
   const [version, setVersion] = useState(going ?? versions[0]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +152,7 @@ function RunAgainDialog({
       consequence={error ?? undefined}
       returnFocusTo={() => opener.current}
       alt={
-        !startsOver && isAnythingDone(offer)
+        !startsOver && isAnythingOver(offer)
           ? {
               label: "From the beginning",
               onClick: () => {

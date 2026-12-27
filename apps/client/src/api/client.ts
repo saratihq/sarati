@@ -2436,7 +2436,7 @@ export interface AgainVersion {
   /** What is different in going on from where the run stopped; null where it can only start over. */
   goes_on: { changed: string[]; added: string[]; gone: string[]; asked_again: string[] } | null;
   /** The step this version can't go on for. */
-  in_the_way: { why: "changed" | "moved" | "asked_again"; step: string; rounds: number | null } | null;
+  in_the_way: { why: "changed" | "moved" | "asked_again" | "too_large"; step: string; rounds: number | null } | null;
   /** The variables whose values are others than the run had. */
   variables: string[];
   /** Why no run of it can start now. */
@@ -2448,6 +2448,7 @@ export interface AgainOffer {
   refusal:
     | "not_failed"
     | "again"
+    | "at_work"
     | "called"
     | "test"
     | "no_right"
@@ -2462,6 +2463,8 @@ export interface AgainOffer {
   versions: AgainVersion[];
   /** What is done, in the order it began: a step, or so many rounds of a loop. */
   done: { name: string; rounds: number | null }[];
+  /** The steps that failed and that the run went on from: only a run from the beginning runs them again. `parts` is what of them is done. */
+  failed: { name: string; app: string | null; may_have_worked: boolean; no_answer: boolean; parts: string[] }[];
   /** The step it goes on from, and the round of its loop. */
   from: { name: string; round: number | null } | null;
   /** The unfinished steps that may have worked all the same; `app` is what they write to. */

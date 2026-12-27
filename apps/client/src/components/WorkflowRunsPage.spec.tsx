@@ -12,6 +12,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getRun: vi.fn(),
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
+  getRunAgainOffer: vi.fn(),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -25,6 +26,7 @@ vi.mock("@/components/WorkflowDetail", () => ({
 const listRuns = vi.mocked(api.listRuns);
 const getRun = vi.mocked(api.getRun);
 const getStepOutput = vi.mocked(api.getStepOutput);
+const getRunAgainOffer = vi.mocked(api.getRunAgainOffer);
 
 const ME = "u-me";
 const run = (over: Partial<api.ListedRun>): api.ListedRun => ({
@@ -47,6 +49,7 @@ describe("WorkflowRunsPage", () => {
     vi.useRealTimers();
     getRun.mockReset();
     getStepOutput.mockReset();
+    getRunAgainOffer.mockReset();
     useAuth.setState({ user: null });
   });
 
@@ -726,6 +729,33 @@ describe("WorkflowRunsPage", () => {
       await click("b");
       await later();
       expect(asked).toHaveLength(4);
+    });
+
+    it("that was cancelled gets its button once the step still at work has ended, and shows that step's end", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const refused = (refusal: api.AgainOffer["refusal"]): api.AgainOffer => ({
+        ...{ refusal, versions: [], done: [], failed: [], from: null },
+        ...{ unsure: [], called: [], agents: [] },
+      });
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      const offer = { ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] };
+      getRunAgainOffer.mockResolvedValueOnce(refused("at_work")).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(offer);
+      const { asked, click, steps } = await open();
+      const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
+      expect(await screen.findByText("A step of this run is still working. You can run it again once that is done.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+      await later();
+      const ended = answerOf("a", "cancelled");
+      await waitFor(() => expect(asked).toHaveLength(2));
+      await act(async () => asked[1]!.answer({ ...ended, steps: [{ ...ended.steps[0]!, node_id: "ended" }] }));
+      expect(screen.getByRole("button", { name: "Run again" })).toBeInTheDocument();
+      expect(steps()).toEqual(["ended"]);
+      const count = getRunAgainOffer.mock.calls.length;
+      await later();
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(count);
+      expect(asked).toHaveLength(2);
     });
   });
 });

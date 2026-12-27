@@ -1,9 +1,9 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import type { WalkedRun, WalkedStep } from '../dbos/run-walk';
-import { takenOverFrom } from '../dbos/run-walk';
+import { nodeIdIn, takenOverFrom, type WalkedRun, type WalkedStep } from '../dbos/run-walk';
 import { computeDiff } from '../ir/diff';
 import { edgePortType, type IREdge, type WorkflowIR } from '../ir/models';
 import { type DagNode, type DagPlan, failureOf, isScopeStart } from '../runtime/dag-plan';
+import { variablesInPlan } from '../runtime/reference-grammar';
 import { type TakenOver, waitOp } from '../runtime/taken-over';
 
 /** One version of a workflow, with the plan a run of it starts on. */
@@ -14,8 +14,8 @@ export interface RunVersion {
 
 /** Why a version can't go on from where a run stopped: the step in its way, and what is with it. */
 export interface InTheWay {
-  /** `changed`: it, or a step in it, was changed though it had begun. `moved`: it is done, and stands elsewhere now. `asked_again`: it would have to be answered again, and a loop behind it has begun. */
-  why: 'changed' | 'moved' | 'asked_again';
+  /** `changed`: it, or a step in it, was changed though it had begun. `moved`: it is done, and stands elsewhere now. `asked_again`: it would have to be answered again, and a loop behind it has begun. `too_large`: it did its work, and what it returned was too large to keep. */
+  why: 'changed' | 'moved' | 'asked_again' | 'too_large';
   step: string;
   /** The rounds of it that had begun, where it is a loop. */
   rounds: number | null;
@@ -30,7 +30,7 @@ export interface GoingOn {
   added: string[];
   /** The unfinished steps this version no longer has. */
   gone: string[];
-  /** The answered steps that are asked again, because a step behind them is new or was changed. */
+  /** The answered steps that are asked again, because a step behind them is new, was changed or uses a variable that was. */
   askedAgain: string[];
 }
 
@@ -39,6 +39,8 @@ interface Place {
   node: DagNode;
   /** The loops, branches and error lanes around it, outermost first. */
   inside: string;
+  /** `inside` of every place it has: one that stands behind several error outputs is in the plan once for each. */
+  places: Set<string>;
   /** The ids of the steps around it, outermost first. */
   around: string[];
   scope: DagPlan;
@@ -53,8 +55,9 @@ function layoutOf(
   into = new Map<string, Place>(),
 ): Layout {
   for (const node of plan.nodes) {
-    // A step that stands behind several error outputs is in the plan once for each: the first place stands for it.
-    if (!into.has(node.id)) into.set(node.id, { node, inside, around, scope: plan });
+    const first = into.get(node.id);
+    if (first) first.places.add(inside);
+    else into.set(node.id, { node, inside, places: new Set([inside]), around, scope: plan });
     const within = [...around, node.id];
     if (node.kind === 'forEach' || node.kind === 'while')
       layoutOf(node.body, `${inside}${node.id}#/`, within, into);
@@ -74,6 +77,8 @@ interface Changes {
   /** The connections added or removed, by the ids of their two steps. */
   wires: ReadonlyArray<readonly [string, string]>;
 }
+
+const NO_CHANGES: Changes = { steps: new Set(), wires: [] };
 
 const LAYOUT_ONLY = new Set(['name', 'position', 'metadata']);
 
@@ -122,7 +127,17 @@ function roundsIn(key: string): Array<{ loop: string; round: number }> {
     });
 }
 
-const nodeIdIn = (key: string): string => key.slice(key.lastIndexOf('/') + 1);
+/** `inside` of the place the step of `key` ran in, whatever the round. */
+const placeOf = (key: string): string => key.slice(0, key.lastIndexOf('/') + 1).replaceAll(/#\d+\//g, '#/');
+
+/** Whether `node` itself, not a step inside it, may read one of `variables`. Which of them a called workflow or a Code step reads, nobody can tell. */
+function mayRead(node: DagNode, variables: ReadonlySet<string>): boolean {
+  if (variables.size === 0) return false;
+  if (node.kind === 'callWorkflow' || (node.kind === 'code' && node.takesVars)) return true;
+  if (node.kind === 'agent' && node.tools.some(({ kind }) => kind === 'workflow')) return true;
+  const own = { ...node, body: undefined, branches: undefined, onErrorBranch: undefined };
+  return [...variablesInPlan(own)].some((name) => variables.has(name));
+}
 
 const isOver = ({ state }: WalkedStep): boolean => state === 'done' || state === 'handled';
 
@@ -156,7 +171,6 @@ const handlesFailure = ({ node, scope }: Place): boolean =>
 class Judge {
   private readonly then: Layout;
   private readonly since: Layout;
-  private readonly changes: Changes;
   /** The steps that are over in any round, by id. */
   private readonly over = new Set<string>();
   /** The steps that are not over in some round, by id. */
@@ -165,13 +179,15 @@ class Judge {
   private readonly rounds = new Map<string, number>();
 
   constructor(
-    before: RunVersion,
-    now: RunVersion,
+    before: DagPlan,
+    now: DagPlan,
+    private readonly changes: Changes,
     private readonly walked: WalkedRun,
+    /** The variables whose values are others now. */
+    private readonly newValues: ReadonlySet<string>,
   ) {
-    this.then = layoutOf(before.plan);
-    this.since = layoutOf(now.plan);
-    this.changes = changesBetween(before.ir, now.ir);
+    this.then = layoutOf(before);
+    this.since = layoutOf(now);
     for (const [key, step] of walked.steps) {
       (isOver(step) ? this.over : this.open).add(step.nodeId);
       this.countRounds(key);
@@ -198,13 +214,11 @@ class Judge {
       const { nodeId } = step;
       const now = this.since.get(nodeId);
       if (!now) continue;
-      const then = this.then.get(nodeId)!;
       if (isOver(step)) {
-        if (now.inside !== then.inside) return { why: 'moved', step: nodeId, rounds: null };
+        if (!now.places.has(placeOf(key))) return { why: 'moved', step: nodeId, rounds: null };
         // Its failure would end the new run too, before anything runs.
         const unhandled = step.state === 'handled' && !handlesFailure(now);
-        if (now.node.kind !== then.node.kind || unhandled)
-          return { why: 'changed', step: nodeId, rounds: null };
+        if (now.node.kind !== step.kind || unhandled) return { why: 'changed', step: nodeId, rounds: null };
       } else if (this.changes.steps.has(nodeId) && Object.keys(ops).some((op) => op.startsWith(`${key}#`))) {
         // An AI Agent's earlier turns would go on under other instructions.
         return { why: 'changed', step: nodeId, rounds: null };
@@ -242,7 +256,7 @@ class Judge {
   private readonly hasDoneBehind = (id: string): boolean =>
     [...this.behindThen(id)].some((step) => this.over.has(step));
 
-  /** The answered waits with a step behind them that still has to run, and is new or was changed. */
+  /** The answered waits with a step behind them that still has to run, and is new, was changed or has another value now. */
   askedAgain(): string[] {
     const answered = [...this.walked.steps].filter(([key, { nodeId, kind, state }]) => {
       const took = this.walked.ops[waitOp(key)];
@@ -256,10 +270,19 @@ class Judge {
       );
     });
     const runsNow = (id: string): boolean => this.open.has(id) || !this.over.has(id) || this.rounds.size > 0;
-    const isOther = (id: string): boolean => this.changes.steps.has(id) || !this.then.has(id);
+    const isOther = (id: string): boolean =>
+      this.changes.steps.has(id) || !this.then.has(id) || this.hasNewValue(id);
     return [...new Set(answered.map(([, { nodeId }]) => nodeId))].filter((id) =>
       [...behind(this.since, id)].some((step) => isOther(step) && runsNow(step)),
     );
+  }
+
+  // A loop that had begun goes over its old list, and an If that had decided stays with that.
+  private hasNewValue(id: string): boolean {
+    const { node } = this.since.get(id)!;
+    if (node.kind === 'forEach' && this.rounds.has(id)) return false;
+    const decided = this.rounds.size === 0 && Object.hasOwn(this.walked.routes, id);
+    return !decided && mayRead(node, this.newValues);
   }
 
   changed(): string[] {
@@ -272,7 +295,9 @@ class Judge {
 
   added(): string[] {
     const dead = this.neverReached();
-    return [...this.since.keys()].filter((id) => !isScopeStart(id) && !this.then.has(id) && !dead.has(id));
+    return [...this.since.keys()].filter(
+      (id) => !isScopeStart(id) && !this.then.has(id) && !this.over.has(id) && !dead.has(id),
+    );
   }
 
   // The steps of the version no way that is still open leads to, by the outputs its routers left by.
@@ -298,30 +323,59 @@ class Judge {
     const over = takenOverFrom(runId, this.walked);
     const again = new Set(this.askedAgain());
     const ops = { ...over.ops };
-    const steps = over.steps.filter((key) => !again.has(this.walked.steps.get(key)!.nodeId));
-    for (const key of over.steps) if (again.has(nodeIdIn(key))) delete ops[waitOp(key)];
+    const steps = { ...over.steps };
+    for (const key of Object.keys(steps)) {
+      if (!again.has(nodeIdIn(key))) continue;
+      delete steps[key];
+      delete ops[waitOp(key)];
+    }
     const asked = new Set([...again].flatMap((id) => [...this.behindThen(id)]));
     const routes = { ...over.routes };
-    const held: NonNullable<TakenOver['held']> = {};
+    const held = { ...over.held };
     for (const [key, port] of Object.entries(over.routes)) {
       const id = nodeIdIn(key);
       if (!asked.has(id) && !this.routerChanged(id)) continue;
       delete routes[key];
       if (asked.has(id) && this.hasDoneBehind(id)) held[key] = { port, name: nameOf(id) };
     }
-    return { ...over, ops, steps, routes, ...(Object.keys(held).length > 0 ? { held } : {}) };
+    const names = this.namesGone([...Object.keys(steps), ...Object.keys(over.begun)], nameOf);
+    return {
+      ...{ ...over, ops, steps, routes },
+      ...(Object.keys(held).length > 0 ? { held } : {}),
+      ...(Object.keys(names).length > 0 ? { names } : {}),
+    };
+  }
+
+  private namesGone(keys: string[], nameOf: (id: string) => string): Record<string, string> {
+    const ids = keys.flatMap((key) => [nodeIdIn(key), ...roundsIn(key).map(({ loop }) => loop)]);
+    const gone = [...new Set(ids)].filter((id) => !this.since.has(id));
+    return Object.fromEntries(gone.map((id) => [id, nameOf(id)]));
   }
 }
 
-/** What a run of `now` takes over from the run `runId` of `before`, which `walked` followed, or what is in its way. */
-export function goOn(
-  before: RunVersion,
-  now: RunVersion,
-  walked: WalkedRun,
-  runId: string,
-  nameOf: (id: string) => string,
+/** The run to go on from, as `walked` followed it, and the names of the variables whose values are others now. */
+export interface StoppedRun {
+  runId: string;
+  walked: WalkedRun;
+  newValues: ReadonlySet<string>;
+  nameOf: (id: string) => string;
+}
+
+/** What a run of `now` takes over from a run of `before`, or what is in its way. */
+export const goOn = (before: RunVersion, now: RunVersion, run: StoppedRun): GoingOn | InTheWay =>
+  goOnWith(before.plan, now.plan, run, changesBetween(before.ir, now.ir));
+
+/** {@link goOn} for two plans alone; `changes` are those of the settings and connections, none for the plan the run had. */
+export function goOnWith(
+  before: DagPlan,
+  now: DagPlan,
+  { runId, walked, newValues, nameOf }: StoppedRun,
+  changes: Changes = NO_CHANGES,
 ): GoingOn | InTheWay {
-  const judge = new Judge(before, now, walked);
+  // It did its work, so it can't be done again, and what it returned is gone.
+  const lost = [...walked.steps.values()].find(({ state }) => state === 'spoiled');
+  if (lost) return { why: 'too_large', step: lost.nodeId, rounds: null };
+  const judge = new Judge(before, now, changes, walked, newValues);
   const inTheWay = judge.inTheWay();
   if (inTheWay) return inTheWay;
   return {

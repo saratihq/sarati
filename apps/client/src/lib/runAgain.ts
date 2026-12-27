@@ -38,23 +38,28 @@ export const versionLabel = (version: AgainVersion): string => `${version.live ?
 const partName = ({ name, rounds }: AgainOffer["done"][number]): string =>
   rounds === null ? name : `${formatCount(rounds)} ${rounds === 1 ? "round" : "rounds"} of ${name}`;
 
-/** Whether anything is done that going on keeps. */
-export const isAnythingDone = ({ done, agents }: AgainOffer): boolean => done.length > 0 || agents.length > 0;
+const isWorkDone = ({ done, agents }: AgainOffer): boolean => done.length > 0 || agents.length > 0;
+
+/** Whether anything is over that going on leaves as it is. */
+export const isAnythingOver = (offer: AgainOffer): boolean => isWorkDone(offer) || offer.failed.length > 0;
 
 /** The version a run goes on with unless another is chosen: the live one, else the one it had; null where none can. */
 export const goesOnWith = ({ versions }: AgainOffer): AgainVersion | null => versions.find(({ goes_on }) => goes_on) ?? null;
 
-/** Why the live version can't go on, where it can't. */
-function inTheWayOf({ versions }: AgainOffer): string | null {
-  const live = versions.find((version) => version.live && version.in_the_way);
-  if (!live?.in_the_way) return null;
-  const { why, step } = live.in_the_way;
-  const cannot = `the live ${versionName(live)} can't go on from here`;
+/** Why the live version can't go on, where it can't, or none can. */
+function inTheWayOf(offer: AgainOffer): string | null {
+  const stopped = offer.versions.filter(({ in_the_way }) => in_the_way);
+  const version = stopped.find(({ live }) => live) ?? (goesOnWith(offer) ? undefined : stopped[0]);
+  if (!version?.in_the_way) return null;
+  const { why, step } = version.in_the_way;
+  if (why === "too_large") return `${quoted(step)} worked, but its result was too large to keep, so this run can't go on from here.`;
+  const cannot = `${version.live ? "the live " : ""}${versionName(version)} can't go on from here`;
   if (why === "asked_again") return `${upperFirst(cannot)}: ${quoted(step)} would ask again, but a later loop has begun.`;
   return `${quoted(step)} was ${why === "moved" ? "moved" : "changed"} since, so ${cannot}.`;
 }
 
-function introOf({ done, agents }: AgainOffer): string {
+function introOf({ done, agents, failed }: AgainOffer): string {
+  if (done.length === 0 && agents.length === 0) return failed.length > 0 ? "No step is done yet." : "No step is done yet, so every step runs.";
   if (done.some(({ rounds }) => rounds !== null) || agents.length > 0) return "This is done and won't run again:";
   return done.length === 1 ? "This step is done and won't run again:" : `These ${done.length} steps are done and won't run again:`;
 }
@@ -75,8 +80,8 @@ function titleOf(offer: AgainOffer, version: AgainVersion): string {
   return from.round === null ? `Run again from ${quoted(from.name)}?` : `Run again from round ${formatCount(from.round)}?`;
 }
 
-function mayHaveWorked({ unsure }: AgainOffer): AgainNote[] {
-  const lines = unsure.map(({ name, app, no_answer }) => {
+function mayHaveWorked(steps: AgainOffer["unsure"]): AgainNote[] {
+  const lines = steps.map(({ name, app, no_answer }) => {
     // "HTTP" is nobody to look at.
     const who = app === null || app === "HTTP" ? quoted(name) : app;
     if (!no_answer || app === null) return `${quoted(name)} may have worked before it failed. Check that first.`;
@@ -87,6 +92,14 @@ function mayHaveWorked({ unsure }: AgainOffer): AgainNote[] {
 
 const runsTwice = (parts: AgainPart[], words: (step: string, these: string) => string): AgainNote[] =>
   parts.map(({ name, parts: names }) => ({ text: words(quoted(name), names.length === 1 ? "This runs" : "These run"), names }));
+
+function stayFailed({ failed }: AgainOffer): AgainNote[] {
+  const said = (may: boolean, though: (they: string) => string): AgainNote[] => {
+    const names = failed.filter(({ may_have_worked }) => may_have_worked === may).map(({ name }) => quoted(name));
+    return names.length === 0 ? [] : [{ text: `${listed(names)} failed and won't run again${though(names.length === 1 ? "it" : "they")}.`, names: [] }];
+  };
+  return [...said(false, () => ""), ...said(true, (they) => `, though ${they} may have worked`)];
+}
 
 function changedSince(names: string[]): AgainNote[] {
   if (names.length === 0) return [];
@@ -106,31 +119,32 @@ const cannotStart = ({ cannot_start }: AgainVersion): AgainNote[] => (cannot_sta
 export function goingOnWords(offer: AgainOffer, version: AgainVersion): AgainWords {
   const { changed = [], added = [], gone = [], asked_again = [] } = version.goes_on ?? {};
   const inTheWay = inTheWayOf(offer);
-  const anything = isAnythingDone(offer);
-  const intro = anything ? introOf(offer) : "No step is done yet, so every step runs.";
+  const intro = introOf(offer);
   return {
-    title: anything ? titleOf(offer, version) : "Run again?",
+    title: isAnythingOver(offer) ? titleOf(offer, version) : "Run again?",
     message: inTheWay ?? intro,
     intro: inTheWay ? intro : null,
     done: doneNames(offer),
     notes: [
+      ...stayFailed(offer),
       ...changedSince(changed),
       ...(added.length > 0 ? [{ text: "Added since, will run too:", names: added }] : []),
       ...gone.map((name) => ({ text: `${quoted(name)} is no longer in the workflow.`, names: [] })),
-      ...asked_again.map((name) => ({ text: `${quoted(name)} will ask again, because a later step was changed.`, names: [] })),
+      ...asked_again.map((name) => ({ text: `${quoted(name)} will ask again, because something after it was changed.`, names: [] })),
       ...newValues(version.variables, "the remaining steps use"),
       ...cannotStart(version),
     ],
-    twice: [...mayHaveWorked(offer), ...runsTwice(offer.called, (step, these) => `${step} starts over. ${these} twice:`)],
+    twice: [...mayHaveWorked(offer.unsure), ...runsTwice(offer.called, (step, these) => `${step} starts over. ${these} twice:`)],
   };
 }
 
 function happensTwice(offer: AgainOffer): AgainNote[] {
-  if (!isAnythingDone(offer)) return [];
-  const { done, agents } = offer;
+  const { done, agents, called, failed } = offer;
   const counted = done.every(({ rounds }) => rounds === null) && agents.length === 0;
   const text = !counted ? "This happens twice:" : done.length === 1 ? "This one happens twice:" : `These ${done.length} happen twice:`;
-  return [{ text, names: doneNames(offer) }];
+  const inside = [...called, ...failed].filter(({ parts }) => parts.length > 0);
+  if (!isWorkDone(offer)) return runsTwice(inside, (step) => `This happens twice, inside ${step}:`);
+  return [{ text, names: doneNames(offer) }, ...runsTwice(inside, (step) => `Also twice, inside ${step}:`)];
 }
 
 /** What starting over does, with `version`. */
@@ -143,11 +157,7 @@ export function startingOverWords(offer: AgainOffer, version: AgainVersion): Aga
     intro: inTheWay ? all : null,
     done: [],
     notes: [...newValues(version.variables, "the new run uses"), ...cannotStart(version)],
-    twice: [
-      ...happensTwice(offer),
-      ...mayHaveWorked(offer),
-      ...runsTwice(offer.called, (step) => `Also twice, inside ${step}:`),
-    ],
+    twice: [...happensTwice(offer), ...mayHaveWorked([...offer.failed.filter(({ may_have_worked }) => may_have_worked), ...offer.unsure])],
   };
 }
 
@@ -156,6 +166,7 @@ type Refusal = NonNullable<AgainOffer["refusal"]>;
 const WHY_NOT: Partial<Record<Refusal, (run: AgainRun) => string>> = {
   no_data: () => "This run can't be run again: its data isn't stored. To repeat all of it, start it the way it started before.",
   cannot_tell: () => "This run can't be run again: it isn't certain which steps are done. Check the apps it uses before you start it anew.",
+  at_work: () => "A step of this run is still working. You can run it again once that is done.",
   environment_deleted: () => "This run can't be run again: its environment was deleted. Promote the workflow to another one and start it there.",
   personal: ({ triggered_by: { name } }) =>
     name
