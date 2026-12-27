@@ -29,6 +29,8 @@ import { WriteLog } from './write-log';
 /** Test-only fetch in place of the network hop: the SDK's SSRF-guarded one for a direct credential, `composioFetch`'s for a managed one. */
 export const SDK_ACTIONS_FETCH = Symbol('SDK_ACTIONS_FETCH');
 
+const HTTP_REQUEST = 'http.send_request';
+
 /**
  * Runs OUR clean-room SDK actions IN-PROCESS — the first rail in the router's resolution priority. Owns credential
  * resolution and the SDK glue; a run-but-fails outcome is a STRUCTURED 422, never an opaque 500. A delegate of
@@ -59,7 +61,7 @@ export class SdkActionsProvider {
     }
     // Only a run names a step; an account check (the identity probe) runs none, so its failure names none.
     const decided = input.stepName ? { step: actionStep(input), where: input } : undefined;
-    const writes = new WriteLog();
+    const writes = new WriteLog({ readsMayAct: input.actionId === HTTP_REQUEST });
     try {
       const auth = await beforeSending(() =>
         this.authFor(input, input.actionId, input.auth, action.auth, decided, writes),
