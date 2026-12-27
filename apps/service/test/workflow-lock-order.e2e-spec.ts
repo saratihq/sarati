@@ -2490,6 +2490,8 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
     it('an environment delete un-promoting when a rename of it starts goes first, and the rename, waiting at the environment row, then lands before the delete removes it', async () => {
       const crossing = await crossed('Environment delete then rename');
       const holder = await holdMiddle(crossing);
+      // The delete un-promotes in one transaction and removes the environment in a second, which could overtake the waiting rename.
+      const removing = holdQuery(/^SELECT 1 FROM environments WHERE id = \$1 FOR UPDATE$/);
       const before = await deadlocks();
       try {
         const deleting = statusOf(removeEnv(crossing.org, crossing.env));
@@ -2498,11 +2500,43 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
         await lockWaiters(2);
         expect(await rowWaits()).toEqual(['environments', 'workflow_env_pointers']);
         await holder.query('COMMIT');
-        expect({ delete: await deleting, rename: await renaming }).toEqual({ delete: 200, rename: 200 });
+        expect(await orAfter(renaming, 5_000, 'still waiting')).toBe(200);
+        removing.release();
+        expect(await deleting).toBe(200);
       } finally {
+        removing.restore();
         await holder.end();
       }
       expect(await leftBehind(crossing)).toEqual(bothLanded);
+      expect(await deadlocksSince(before)).toBe(0);
+    });
+
+    it('an environment delete removing the environment when a rename of it starts goes first, and the rename, waiting at the environment row, answers 404 and leaves nothing', async () => {
+      const org = await workspace('Environment delete ahead of a rename');
+      const envName = `removed-${suffix()}`;
+      const env = await createEnv(org, envName);
+      const wfId = await deploy(org, 'removed while renamed', manualDoc('removed while renamed'));
+      const [v1] = await versions(org, wfId);
+      await promote(org, wfId, envName, v1!.id).expect(201);
+      const removed = gateEmits('environment.deleted');
+      const before = await deadlocks();
+      try {
+        const deleting = statusOf(removeEnv(org, env));
+        await removed.arrived(0);
+        // Every write under an org locks its row first, and the rename is the only one started here.
+        const renamer = backendOf(/^SELECT 1 FROM organizations WHERE id = \$1 FOR KEY SHARE$/, org);
+        const renaming = renameEnv(org, env);
+        expect(await rowWaitsOf(await renamer)).toEqual(['environments']);
+        removed.release(0);
+        expect({ delete: await deleting, rename: await renaming }).toEqual({ delete: 200, rename: 404 });
+      } finally {
+        removed.restore();
+      }
+      expect(await leftBehind({ org, env, order: [wfId] })).toEqual({
+        environment: false,
+        pointers: 0,
+        events: { 'environment.deleted': 1, 'workflow.unpromoted': 1 },
+      });
       expect(await deadlocksSince(before)).toBe(0);
     });
 
