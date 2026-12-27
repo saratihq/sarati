@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Param, Post, Req, type RawBodyRequest } from '@nestjs/common';
+import { Body, Controller, Header, HttpCode, Param, Post, Req, type RawBodyRequest } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
@@ -57,6 +57,8 @@ export class HooksController {
    */
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @HttpCode(202)
+  // The page a form is on may be anywhere, and has to read whether it was taken.
+  @Header('Access-Control-Allow-Origin', '*')
   @CapabilityPath()
   @Post(':workflowId/:env')
   async fireEnv(
