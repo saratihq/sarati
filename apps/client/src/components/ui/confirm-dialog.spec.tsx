@@ -112,6 +112,50 @@ function FieldOfItsOwn({ close }: { close: () => void }) {
   );
 }
 
+describe("ConfirmDialog: in a window lower than it is", () => {
+  const long = (more: { contents: number; room: number }) => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(more.contents);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(more.room);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly tell: () => void) {}
+        observe = () => this.tell();
+        disconnect = () => undefined;
+      },
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    render(
+      <ConfirmDialog open destructive title="Delete it?" message="It is deleted." consequence="For good." nameEcho="Orders" onConfirm={vi.fn()} onCancel={vi.fn()}>
+        <ul aria-label="Steps" />
+      </ConfirmDialog>,
+    );
+    return screen.getByRole("dialog", { name: "Delete it?" });
+  };
+
+  it("never outgrows the window: all between its title and its buttons scrolls, as a region the keyboard reaches", async () => {
+    const user = userEvent.setup();
+    const dialog = long({ contents: 400, room: 120 });
+    const between = within(dialog).getByRole("region", { name: "Delete it?" });
+
+    expect(dialog).toHaveClass("max-h-[calc(100dvh-2rem)]", "flex-col");
+    expect(between).toHaveClass("overflow-y-auto", "min-h-0");
+    for (const inside of [screen.getByText("It is deleted."), screen.getByRole("list"), screen.getByText("For good."), screen.getByRole("textbox")]) expect(between).toContainElement(inside);
+    expect(between).not.toContainElement(within(dialog).getByRole("heading"));
+    expect(between).not.toContainElement(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(between).toHaveFocus();
+  });
+
+  it("has no such stop while all of it shows", () => {
+    const dialog = long({ contents: 120, room: 120 });
+    expect(within(dialog).queryByRole("region")).not.toBeInTheDocument();
+    expect(dialog.querySelectorAll('[tabindex="0"]')).toHaveLength(0);
+  });
+});
+
 describe("ConfirmDialog: growing upwards, for its buttons to stay where they are", () => {
   it("does so from its height once it can be confirmed, and only as far as the window has room", () => {
     const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
@@ -120,7 +164,7 @@ describe("ConfirmDialog: growing upwards, for its buttons to stay where they are
     const { rerender } = render(asks(true));
     expect(screen.getByRole("dialog").style.translate || "none").toBe("none");
     rerender(asks(false));
-    expect(screen.getByRole("dialog").style.translate).toMatch(/300px.*50dvh/);
+    expect(screen.getByRole("dialog").style.translate).toMatch(/clamp\(.*50dvh.*300px.*50dvh/);
   });
 });
 

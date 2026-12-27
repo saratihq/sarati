@@ -331,6 +331,11 @@ describe("WorkflowRunsPage", () => {
         "Failed: “Tell Slack”.Stops waiting for a decision: “Ask Maya”.",
       ],
       [
+        "the same under what is done",
+        { status: "waiting", steps: [steps[0]!, { step_key: "a", node_id: "a", name: "Tell Slack", status: "error", continued: false }, steps[1]!] },
+        "Done, and stays doneSend inviteFailed: “Tell Slack”.Stops waiting for a decision: “Ask Maya”.",
+      ],
+      [
         "that a test run has only replayed",
         { steps: [{ ...steps[0]!, pinned: true }] },
         "It has only replayed pinned data so far.",

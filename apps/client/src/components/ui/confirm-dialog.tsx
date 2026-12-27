@@ -64,6 +64,19 @@ function insideOf(dialog: HTMLElement | null): HTMLElement | null {
   return focused instanceof HTMLElement && dialog?.contains(focused) ? focused : null;
 }
 
+/** Whether the element the returned ref is on has more than it shows, as the window and what is in it change. */
+function useScrolls(): [boolean, (element: HTMLElement | null) => void] {
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setScrolls(box.scrollHeight > box.clientHeight));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [box]);
+  return [scrolls, setBox];
+}
+
 /** THE confirm dialog: blur backdrop, Escape/backdrop cancel unless held, Tab kept inside, optional type-the-name gate that Enter submits. */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   // Body is a separate component so its state mounts fresh on every open.
@@ -101,6 +114,7 @@ function ConfirmDialogBody({
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const landed = useRef<HTMLElement | null>(null);
+  const [scrolls, bodyRef] = useScrolls();
 
   const dismiss = () => {
     if (dismissible && !busy) onCancel();
@@ -136,12 +150,55 @@ function ConfirmDialogBody({
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (growsUp && !confirmBlocked && dialog) dialog.style.translate = `0 max((${dialog.offsetHeight}px - 100%) / 2, min(0px, 1rem - 50dvh + 50%))`;
+    if (growsUp && !confirmBlocked && dialog) dialog.style.translate = `0 clamp(1rem - 50dvh + 50%, (${dialog.offsetHeight}px - 100%) / 2, 50dvh - 1rem - 50%)`;
   }, [growsUp, confirmBlocked]);
 
   const confirm = () => {
     if (!confirmBlocked && !busy) onConfirm(echo);
   };
+
+  const says = (
+    <p id={messageId} className="text-[13px] m-0 leading-relaxed break-words" style={{ color: "var(--orchestr-ink-muted)" }}>
+      {message}
+    </p>
+  );
+  const asks = (
+    <>
+      {consequence && (
+        <p className="text-xs mt-2 m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
+          {consequence}
+        </p>
+      )}
+      {nameEcho && (
+        <div className="mt-4">
+          <label className="block text-xs mb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            Type{" "}
+            <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
+              {nameEcho}
+            </span>{" "}
+            to confirm
+          </label>
+          <input
+            value={echo}
+            onChange={(e) => setEcho(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              confirm();
+            }}
+            autoFocus
+            className="w-full py-2 px-3 rounded-lg text-sm outline-none"
+            style={{
+              background: "var(--orchestr-accent-tint)",
+              border: "1px solid var(--orchestr-line)",
+              color: "var(--orchestr-ink)",
+            }}
+            placeholder={nameEcho}
+          />
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -159,7 +216,7 @@ function ConfirmDialogBody({
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
-        className={`rounded-2xl p-6 w-full mx-4 outline-none ${wide ? "max-w-[560px] max-h-[85vh] flex flex-col" : "max-w-[400px]"}`}
+        className={`rounded-2xl p-6 w-full mx-4 outline-none flex flex-col ${wide ? "max-w-[560px] max-h-[85vh]" : "max-w-[400px] max-h-[calc(100dvh-2rem)]"}`}
         style={{
           background: "var(--orchestr-surface-raised)",
           border: "1px solid var(--orchestr-line-strong)",
@@ -175,53 +232,30 @@ function ConfirmDialogBody({
         <h2 className="text-[15px] font-semibold m-0 mb-2" style={{ color: "var(--orchestr-ink)" }}>
           {title}
         </h2>
-        <p id={messageId} className="text-[13px] m-0 leading-relaxed break-words" style={{ color: "var(--orchestr-ink-muted)" }}>
-          {message}
-        </p>
         {wide ? (
+          <>
+            {says}
+            <div
+              role="region"
+              aria-label={wide}
+              tabIndex={0}
+              className="mt-3 -mx-6 px-6 flex-1 min-h-0 overflow-y-auto"
+              style={{ outlineOffset: -2 }}
+            >
+              {children}
+            </div>
+            {asks}
+          </>
+        ) : (
           <div
-            role="region"
-            aria-label={wide}
-            tabIndex={0}
-            className="mt-3 -mx-6 px-6 flex-1 min-h-0 overflow-y-auto"
+            ref={bodyRef}
+            {...(scrolls && { role: "region", "aria-label": title, tabIndex: 0 })}
+            className="-mx-6 px-6 -mb-1 pb-1 min-h-0 overflow-y-auto"
             style={{ outlineOffset: -2 }}
           >
+            {says}
             {children}
-          </div>
-        ) : (
-          children
-        )}
-        {consequence && (
-          <p className="text-xs mt-2 m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
-            {consequence}
-          </p>
-        )}
-        {nameEcho && (
-          <div className="mt-4">
-            <label className="block text-xs mb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              Type{" "}
-              <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-                {nameEcho}
-              </span>{" "}
-              to confirm
-            </label>
-            <input
-              value={echo}
-              onChange={(e) => setEcho(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter") return;
-                e.preventDefault();
-                confirm();
-              }}
-              autoFocus
-              className="w-full py-2 px-3 rounded-lg text-sm outline-none"
-              style={{
-                background: "var(--orchestr-accent-tint)",
-                border: "1px solid var(--orchestr-line)",
-                color: "var(--orchestr-ink)",
-              }}
-              placeholder={nameEcho}
-            />
+            {asks}
           </div>
         )}
         <DialogActions
