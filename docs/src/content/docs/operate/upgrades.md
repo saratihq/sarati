@@ -446,6 +446,16 @@ off, nothing starts the workflow, and publishing leaves it off. [What it does](/
   with the code `workflow_off`. A workflow's `active` still says whether a version is live; `off_since` says whether it is
   switched off. Publishing and promoting answer `switched_off` as well.
 
+#### Schedules say when they run
+
+This is about you if a workflow runs on a schedule. From v0.2.44 on, its overview says when it runs and when its next
+run is, instead of when it was last checked. *Every day at* and *Every week on* are new choices for a schedule, so that
+few need a cron expression. [How to set one](/build/triggers/#setting-a-schedule).
+
+- **There is nothing to do.** Every schedule runs as before. A cron that says a time each day, or on days of the week,
+  opens as one of the new choices, and stays as it is until you change it.
+- **Scripts:** `GET /api/triggers/activations` answers `schedule` as well, with `next_run_at`.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

@@ -206,6 +206,24 @@ The editor's **Try it** shows each tool an AI Agent calls while it works. Those 
 tools were sent and what they returned, so only a signed-in person who may open the workflow can
 follow them. A visitor to the chat address can't, and neither can an API key.
 
+## Setting a schedule
+
+Under **Repeats**, choose how a schedule comes round:
+
+| Repeats | Runs |
+|---|---|
+| Every N minutes | At that distance, day and night. |
+| Every day at | Once a day, at the time you set. |
+| Every week on | At the time you set, on the days you pick. |
+| On a cron schedule | Whenever the [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) says, for anything else, such as the first of each month. |
+
+A time holds in the timezone you choose, and goes on holding there when the clocks change. On the day they go
+forward, a time that is skipped runs an hour later: 02:30 runs at 03:30. On the day they go back, a time that
+comes twice runs once, the first time.
+
+Once it is live, the workflow's overview says when it runs, for example *Every day at 09:00, Asia/Dubai*, and
+when its next run is, by your own clock.
+
 ## Schedules and polled app triggers
 
 A schedule, or an app trigger that checks a feed, moves on (past the time it fired, or past the items
