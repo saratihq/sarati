@@ -105,6 +105,13 @@ export interface ConnectionReference {
   workflows_affected: number;
 }
 
+/** An account a release sets in its environment; `replaces` is what its person was shown there, null for none. */
+export interface SlotChange {
+  app: string;
+  connectionId: string;
+  replaces: string | null;
+}
+
 /** What refers to a connection, as far as the caller may know it. */
 export interface ConnectionReferences {
   references: ConnectionReference[];
@@ -143,7 +150,20 @@ export class EnvironmentsService {
         ORDER BY e.is_prod DESC, e.name`,
       [orgId],
     );
-    const slots = await rawQuery<{
+    const slots = await this.slotsOf(em, orgId);
+    return envs.map((e) => ({
+      id: e.id,
+      name: e.name,
+      is_prod: e.is_prod,
+      slots: slots.get(e.id) ?? [],
+      pointer_count: e.pointer_count,
+      trigger_count: e.trigger_count,
+    }));
+  }
+
+  /** What each environment of the org has set, by the environment's id. */
+  async slotsOf(em: EntityManager, orgId: string): Promise<Map<string, SlotView[]>> {
+    const rows = await rawQuery<{
       environment_id: string;
       app: string;
       connection_id: string;
@@ -170,27 +190,24 @@ export class EnvironmentsService {
         ORDER BY ec.app`,
       [orgId],
     );
-    return envs.map((e) => ({
-      id: e.id,
-      name: e.name,
-      is_prod: e.is_prod,
-      slots: slots
-        .filter((s) => s.environment_id === e.id)
-        .map((s) => ({
-          app: s.app,
-          connection_id: s.connection_id,
-          account_label: labelOf(s),
-          owner_user_id: s.owner_user_id,
-          owner_label: s.owner_email ?? s.owner_user_id,
-          status: s.status,
-          status_reason: s.status_reason,
-          checkable: checkable(s.provider, s.auth_type),
-          never_checked: neverChecked({ ...s, authType: s.auth_type, lastCheckedAt: s.last_checked_at }),
-          connected_at: s.created_at?.toISOString() ?? null,
-        })),
-      pointer_count: e.pointer_count,
-      trigger_count: e.trigger_count,
-    }));
+    const views = new Map<string, SlotView[]>();
+    for (const s of rows) {
+      const its = views.get(s.environment_id) ?? [];
+      its.push({
+        app: s.app,
+        connection_id: s.connection_id,
+        account_label: labelOf(s),
+        owner_user_id: s.owner_user_id,
+        owner_label: s.owner_email ?? s.owner_user_id,
+        status: s.status,
+        status_reason: s.status_reason,
+        checkable: checkable(s.provider, s.auth_type),
+        never_checked: neverChecked({ ...s, authType: s.auth_type, lastCheckedAt: s.last_checked_at }),
+        connected_at: s.created_at?.toISOString() ?? null,
+      });
+      views.set(s.environment_id, its);
+    }
+    return views;
   }
 
   async create(orgId: string, rawName: string, actor: Principal): Promise<{ id: string; name: string }> {
@@ -352,26 +369,9 @@ export class EnvironmentsService {
     const result = await this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
       const env = await this.byIdForOrg(em, orgId, envId, 'for_key_share');
-      // Visibility = ownership: a foreign or malformed-id connection is an indistinguishable 404.
-      const notFound = new DomainError('Connection not found', 404);
-      if (!isIdShape(connectionId)) throw notFound;
-      const conn = await em.findOne(ConnectionEntity, {
-        where: { id: connectionId },
-        lock: { mode: 'for_key_share' },
-      });
-      if (!conn || conn.userId !== callerUserId) throw notFound;
-      if (!providersServing(app).includes(conn.provider)) {
-        throw new DomainError(
-          `That account is for ${appName(conn.provider)}, not ${appName(app)} — pick one for ${appName(app)}`,
-          422,
-        );
-      }
+      const conn = await this.ownAccountFor(em, app, connectionId, callerUserId);
 
-      const existing = await rawQuery<{ connection_id: string }>(
-        em,
-        `SELECT connection_id FROM environment_connections WHERE environment_id = $1 AND app = $2`,
-        [env.id, app],
-      );
+      const replaced = await heldBy(em, env.id, app);
       await em.query(
         `INSERT INTO environment_connections (environment_id, app, connection_id)
          VALUES ($1, $2, $3)
@@ -388,7 +388,6 @@ export class EnvironmentsService {
           ORDER BY e.name`,
         [conn.id, orgId, env.id],
       );
-      const replaced = existing[0]?.connection_id ?? null;
       return {
         replaced_connection_id: replaced === conn.id ? null : replaced,
         also_in_environments: also.map((r) => r.name),
@@ -397,6 +396,55 @@ export class EnvironmentsService {
     // A slot swap changes what a promoted activation runs AS — reconcile this env's workflows.
     await this.enqueueEnvWorkflows(envId);
     return result;
+  }
+
+  /** Sets the accounts a release brings, in its transaction, which holds the org and `env` (#20): each fills an empty slot, or one in `replaceable` that still holds what it `replaces`; one set as asked already stays, and any other refuses them all (409). Answers whether a slot changed. */
+  async fillSlots(
+    em: EntityManager,
+    env: EnvironmentEntity,
+    changes: readonly SlotChange[],
+    callerUserId: string,
+    replaceable: ReadonlySet<string>,
+  ): Promise<boolean> {
+    for (const { app, connectionId } of inOrder(changes, (change) => change.connectionId)) {
+      await this.ownAccountFor(em, app, connectionId, callerUserId);
+    }
+    let changed = false;
+    for (const change of inOrder(changes, ({ app }) => app)) {
+      if (replaceable.has(change.app) && (await fillSlot(em, env.id, change))) changed = true;
+      else if ((await heldBy(em, env.id, change.app)) !== change.connectionId) {
+        throw new DomainError(
+          `The ${appName(change.app)} account for ${env.name} was changed a moment ago. Look at it again before you go on.`,
+          409,
+          { code: 'environment_account_changed', app: change.app },
+        );
+      }
+    }
+    return changed;
+  }
+
+  // The caller's own connection for `app`, held FOR KEY SHARE until commit, so its delete waits.
+  private async ownAccountFor(
+    em: EntityManager,
+    app: string,
+    connectionId: string,
+    callerUserId: string,
+  ): Promise<ConnectionEntity> {
+    // Visibility = ownership: a foreign or malformed-id connection is an indistinguishable 404.
+    const notFound = new DomainError('Connection not found', 404);
+    if (!isIdShape(connectionId)) throw notFound;
+    const conn = await em.findOne(ConnectionEntity, {
+      where: { id: connectionId },
+      lock: { mode: 'for_key_share' },
+    });
+    if (!conn || conn.userId !== callerUserId) throw notFound;
+    if (!providersServing(app).includes(conn.provider)) {
+      throw new DomainError(
+        `That account is for ${appName(conn.provider)}, not ${appName(app)} — pick one for ${appName(app)}`,
+        422,
+      );
+    }
+    return conn;
   }
 
   /** Empty a slot — "<env> runs will fail on <app> until reassigned" (honest skip). */
@@ -512,7 +560,7 @@ export class EnvironmentsService {
   }
 
   /** Enqueue a trigger-activation reconcile for every workflow promoted to this env. */
-  private async enqueueEnvWorkflows(envId: string): Promise<void> {
+  async enqueueEnvWorkflows(envId: string): Promise<void> {
     const rows = await rawQuery<{ workflow_id: string }>(
       this.dataSource.manager,
       `SELECT DISTINCT workflow_id FROM workflow_env_pointers WHERE environment_id = $1`,
@@ -602,4 +650,41 @@ function heldWebhooksFact(environment: string, held: HeldWebhook[]): string {
     (w) => `"${w.node_name}" in "${w.workflow_name}" (${appName(w.app)} account ${w.account_label})`,
   );
   return `${leaves}, because the accounts they were registered with no longer work: ${named.join(', ')}`;
+}
+
+// By code unit, one order for every release, so two never wait for each other.
+function inOrder<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
+  return [...items].sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : 1));
+}
+
+// False where the slot no longer holds what the change replaces: another release or assignment came first.
+async function fillSlot(em: EntityManager, envId: string, change: SlotChange): Promise<boolean> {
+  const { app, connectionId, replaces } = change;
+  const written =
+    replaces === null
+      ? await rawMutateReturning(
+          em,
+          `INSERT INTO environment_connections (environment_id, app, connection_id)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (environment_id, app) DO NOTHING
+           RETURNING app`,
+          [envId, app, connectionId],
+        )
+      : await rawMutateReturning(
+          em,
+          `UPDATE environment_connections SET connection_id = $3, created_at = now()
+            WHERE environment_id = $1 AND app = $2 AND connection_id = $4
+           RETURNING app`,
+          [envId, app, connectionId, replaces],
+        );
+  return written.length > 0;
+}
+
+async function heldBy(em: EntityManager, envId: string, app: string): Promise<string | null> {
+  const [slot] = await rawQuery<{ connection_id: string }>(
+    em,
+    `SELECT connection_id FROM environment_connections WHERE environment_id = $1 AND app = $2`,
+    [envId, app],
+  );
+  return slot?.connection_id ?? null;
 }

@@ -2612,10 +2612,18 @@ export async function checkWorkflow(
   );
 }
 
-/** Move the live pointer to a version (default: head). Returns the now-live number. */
+/** An account a release sets in its environment; `replaces` is the one shown as set there, null for none. */
+export interface AccountToSet {
+  app: string;
+  connection_id: string;
+  replaces: string | null;
+}
+
+/** Move the live pointer to a version (default: head), setting `accounts` in production with it or neither. Returns the now-live number. */
 export async function publishWorkflow(
   workflowId: string,
   versionNumber?: number,
+  accounts: AccountToSet[] = [],
 ): Promise<{
   status: string;
   workflow_id: string;
@@ -2628,17 +2636,19 @@ export async function publishWorkflow(
 }> {
   return request(`/workflows/${workflowId}/publish`, {
     method: "POST",
-    body: JSON.stringify(
-      versionNumber != null ? { version_number: versionNumber } : {},
-    ),
+    body: JSON.stringify({
+      ...(versionNumber != null ? { version_number: versionNumber } : {}),
+      ...(accounts.length > 0 ? { accounts } : {}),
+    }),
   });
 }
 
-/** Point an environment the workspace has at a version (publish ≡ promote-to-prod); 404 once it is gone. Idempotent. */
+/** Point an environment the workspace has at a version (publish ≡ promote-to-prod), setting `accounts` there with it or neither; 404 once it is gone. Idempotent. */
 export async function promoteToEnvironment(
   workflowId: string,
   target: { environment_id: string } | { environment: string },
   versionId: string,
+  accounts: AccountToSet[] = [],
 ): Promise<{
   status: string;
   workflow_id: string;
@@ -2655,7 +2665,7 @@ export async function promoteToEnvironment(
 }> {
   return request(`/workflows/${workflowId}/promote`, {
     method: "POST",
-    body: JSON.stringify({ ...target, version_id: versionId }),
+    body: JSON.stringify({ ...target, version_id: versionId, ...(accounts.length > 0 ? { accounts } : {}) }),
   });
 }
 

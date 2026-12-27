@@ -27,6 +27,9 @@ const READY: envApi.EnvironmentReadiness = {
   accounts_missing: [],
   variables_missing: [],
   code_steps_with_variables: [],
+  accounts: [],
+  may_assign: true,
+  shared: false,
 };
 type Promoted = Awaited<ReturnType<typeof api.promoteToEnvironment>>;
 

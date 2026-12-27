@@ -67,6 +67,13 @@ export function connectionLabel(c: Connection, among: Connection[] = []): string
   return alike ? [short(c), ...connectionDetails(c, among)].join(" · ") : short(c);
 }
 
+/** `c` in a list that says its app beside it: its name and account, and the day where one of `among` reads the same. */
+export function accountChoice(c: Connection, among: Connection[] = []): string {
+  const parts = [c.display_name, c.account && accountLabel(c.account)].filter(Boolean);
+  const day = parts.length === 0 ? connectedOn(c, among) : connectedWhereAlike(c, among);
+  return [...new Set([...parts, day].filter(Boolean))].join(", ") || "An unnamed account";
+}
+
 /** `c` in a sentence that names its app itself. */
 export function accountInWords(c: Connection, among: Connection[] = []): string {
   const name = c.display_name ? `“${c.display_name}”` : connectionName(c);

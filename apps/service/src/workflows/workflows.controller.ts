@@ -154,9 +154,10 @@ export class WorkflowsController {
     @Param('environmentId') environmentId: string,
     @Query('version_id') versionId?: string,
   ): Promise<Record<string, unknown>> {
-    requireScopeToo(requirePrincipal(req), 'connection:read');
+    const principal = requirePrincipal(req);
+    requireScopeToo(principal, 'connection:read');
     const wf = await this.authorizeRead(req, workflowId);
-    return { ...(await this.envReadiness.readiness(wf, environmentId, versionId)) };
+    return { ...(await this.envReadiness.readiness(wf, environmentId, principal, versionId)) };
   }
 
   /** 404 unknown, 403 not-yours; a NULL owner AND NULL org denies. */

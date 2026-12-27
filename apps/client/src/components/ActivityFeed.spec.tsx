@@ -661,7 +661,7 @@ describe("ActivityFeed promote menu", () => {
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment_id: "env-staging" }, "v-lane");
+    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment_id: "env-staging" }, "v-lane", []);
   });
 
   it("lists the environments of the workflow's own workspace, not the active one", async () => {
@@ -697,7 +697,7 @@ describe("ActivityFeed promote menu", () => {
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment: "staging" }, "v-lane");
+    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment: "staging" }, "v-lane", []);
   });
 
   const askTwice = async () => {

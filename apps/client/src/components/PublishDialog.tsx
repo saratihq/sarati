@@ -9,6 +9,7 @@ import { toast } from "@/lib/toast";
 import { releaseNote, warnOfTrigger } from "@/lib/triggerHealth";
 import { useReleaseCheck } from "@/lib/useReleaseCheck";
 import DiffView from "./DiffView";
+import ReleaseAccounts from "./ReleaseAccounts";
 import ReleaseBlockedNote from "./ReleaseBlockedNote";
 
 /** What releasing a version of a switched-off workflow leaves. */
@@ -43,7 +44,7 @@ export default function PublishDialog({
   onPublished,
 }: PublishDialogProps) {
   const [publishing, setPublishing] = useState(false);
-  const { checking, held, findings, refusedBy } = useReleaseCheck(workflowId, {
+  const { checking, held, findings, accounts, toSet, refusedBy } = useReleaseCheck(workflowId, {
     environment: { name: "production" },
     versionId: latestVersionId ?? undefined,
   });
@@ -56,7 +57,7 @@ export default function PublishDialog({
   const handlePublish = async () => {
     setPublishing(true);
     try {
-      const res = await api.publishWorkflow(workflowId, latestVersion);
+      const res = await api.publishWorkflow(workflowId, latestVersion, toSet);
       const done = res.switched_off ? `Published v${res.live_version}, still off` : `v${res.live_version} is live`;
       const warned = warnOfTrigger(done, res.triggers);
       if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
@@ -100,7 +101,12 @@ export default function PublishDialog({
       }
       confirmLabel={publishing ? "Publishing…" : checking ? "Checking…" : `Publish v${latestVersion}`}
       confirmDisabled={held}
-      refusal={<ReleaseBlockedNote {...findings} />}
+      refusal={
+        <>
+          <ReleaseAccounts environment={findings.environment} accounts={accounts} busy={publishing} />
+          <ReleaseBlockedNote {...findings} />
+        </>
+      }
       confirmIcon={<Rocket size={13} />}
       busy={publishing}
       onConfirm={() => void handlePublish()}

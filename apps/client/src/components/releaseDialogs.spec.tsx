@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
-import type { AccountGap, EnvironmentReadiness, MissingVariable } from "@/api/environments";
+import type { AccountGap, EnvironmentReadiness, EnvironmentSlot, MissingVariable, VersionAccount } from "@/api/environments";
 import PromoteDialog from "@/components/PromoteDialog";
 import PublishDialog from "@/components/PublishDialog";
 import { READINESS_WAIT_MS } from "@/lib/useReadiness";
@@ -10,6 +10,13 @@ import { toast } from "@/lib/toast";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/components/DiffView", () => ({ default: () => null }));
+vi.mock("@/components/ConnectAppButton", () => ({
+  default: ({ appName, onConnected }: { appName: string; onConnected: (id: string) => void }) => (
+    <button type="button" onClick={() => onConnected("new")}>
+      Connect {appName}
+    </button>
+  ),
+}));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   promoteToEnvironment: vi.fn(),
@@ -28,6 +35,39 @@ const noSlack: AccountGap = {
   reason: "empty_slot",
   why: 'production has no Slack account yet, so "Post to sales" can\'t run there.',
 };
+const account = (id: string, email: string, over: Partial<api.Connection> = {}): api.Connection => ({
+  id,
+  provider: "slack",
+  display_name: null,
+  auth_type: "managed",
+  status: "active",
+  account: { subject: "user", id: null, email, name: null, handle: null },
+  created_at: "2026-12-20T10:00:00.000Z",
+  ...over,
+});
+const [sara, team] = [account("sara", "sara@acme.com"), account("team", "team@acme.com")];
+const slack = (over: Partial<VersionAccount> = {}): VersionAccount => ({
+  app: "slack",
+  slot: null,
+  why: noSlack.why,
+  choices: [],
+  chosen: null,
+  steps_differ: false,
+  own_credentials: false,
+  other_workflows: 0,
+  ...over,
+});
+const slot = (app: string, label: string): EnvironmentSlot => ({
+  app,
+  connection_id: `set-${app}`,
+  account_label: label,
+  owner_user_id: "u-2",
+  owner_label: "lea@acme.com",
+  status: "active",
+  status_reason: null,
+  connected_at: "2026-12-01T10:00:00.000Z",
+});
+const sheetsSet = slack({ app: "google-sheets", slot: slot("google-sheets", "books@acme.com"), why: null });
 const channel: MissingVariable = { name: "channel", node_id: "post", node_name: "Post to sales", exists: true };
 const answer = (over: Partial<EnvironmentReadiness> = {}): EnvironmentReadiness => ({
   environment: { id: "env-prod", name: "production" },
@@ -37,6 +77,9 @@ const answer = (over: Partial<EnvironmentReadiness> = {}): EnvironmentReadiness 
   accounts_missing: [],
   variables_missing: [],
   code_steps_with_variables: [],
+  accounts: [],
+  may_assign: true,
+  shared: false,
   ...over,
 });
 
@@ -110,7 +153,7 @@ describe.each([
   });
 
   it.each([
-    ["an account", { accounts_missing: [noSlack] }],
+    ["an account only another page can set", { accounts_missing: [noSlack], accounts: [slack({ own_credentials: true })] }],
     ["a variable", { variables_missing: [channel] }],
   ])("holds the button for %s alone", async (_, missing) => {
     ask.mockResolvedValue(answer(missing));
@@ -119,8 +162,8 @@ describe.each([
     expect(button()).toBeDisabled();
   });
 
-  it("names every account and variable missing there, each with where to set it in a new tab, and holds the button", async () => {
-    ask.mockResolvedValue(answer({ accounts_missing: [noSlack], variables_missing: [channel] }));
+  it("names every account it can't set itself and every variable missing there, each with where to set it in a new tab, and holds the button", async () => {
+    ask.mockResolvedValue(answer({ accounts_missing: [noSlack], accounts: [slack({ own_credentials: true })], variables_missing: [channel] }));
     render(shown);
 
     const lines = within(await screen.findByRole("alert")).getAllByRole("listitem");
@@ -250,7 +293,10 @@ describe.each([
   it.each([
     [
       "an account there is that can't serve, in the service's words",
-      { accounts_missing: [{ app: "gmail", reason: "inactive_slot", why: 'The Gmail account for production no longer works, so "Send" can\'t run there.' }] },
+      {
+        accounts_missing: [{ app: "gmail", reason: "inactive_slot", why: 'The Gmail account for production no longer works, so "Send" can\'t run there.' }],
+        accounts: [slack({ app: "gmail", slot: slot("gmail", "old@acme.com"), own_credentials: true })],
+      },
       'The Gmail account for production no longer works, so "Send" can\'t run there. Assign another in Environments',
     ],
     [
@@ -262,6 +308,143 @@ describe.each([
     ask.mockResolvedValue(answer(missing));
     render(shown);
     expect((await screen.findByRole("alert")).textContent).toBe(words);
+  });
+});
+
+describe.each([
+  { dialog: "PromoteDialog", shown: promote(), press: "Promote to production", send: vi.mocked(api.promoteToEnvironment) },
+  { dialog: "PublishDialog", shown: publish, press: "Publish v3", send: vi.mocked(api.publishWorkflow) },
+])("$dialog sets the accounts it releases with", ({ shown, press, send }) => {
+  const button = () => screen.getByRole("button", { name: press });
+  const rows = async () => within(await screen.findByRole("region", { name: "production runs as" }));
+  const openWith = async (accounts: VersionAccount[], over: Partial<EnvironmentReadiness> = {}) => {
+    ask.mockResolvedValue(answer({ accounts, accounts_missing: [noSlack], ...over }));
+    render(shown);
+    return rows();
+  };
+  const sentAccounts = () => send.mock.calls.map((call) => call.at(-1));
+
+  it("has the only account chosen, says what it reaches, and sends it with the release in one press", async () => {
+    send.mockReturnValue(new Promise(() => undefined) as never);
+    const shows = await openWith([slack({ choices: [sara], chosen: "sara" })]);
+
+    expect(shows.getByText("sara@acme.com")).toBeInTheDocument();
+    expect(shows.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(shows.getByText("production then uses this Slack account for all your workflows.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(button());
+    expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "sara", replaces: null }]]);
+  });
+
+  it("waits for a pick among several, choosing none itself", async () => {
+    send.mockReturnValue(new Promise(() => undefined) as never);
+    const shows = await openWith([slack({ choices: [sara, team] })]);
+    const list = shows.getByRole("combobox", { name: "Slack account" });
+
+    expect(list).toHaveDisplayValue("Pick an account");
+    expect(button()).toBeDisabled();
+    fireEvent.change(list, { target: { value: "team" } });
+    expect(list).toHaveDisplayValue("team@acme.com");
+    expect(shows.queryByRole("option", { name: "Pick an account" })).not.toBeInTheDocument();
+    fireEvent.click(button());
+    expect(list).toBeDisabled();
+    expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "team", replaces: null }]]);
+  });
+
+  it("starts with the one the steps name, which stays yours to change", async () => {
+    const shows = await openWith([slack({ choices: [sara, team], chosen: "team" })]);
+    expect(shows.getByRole("combobox", { name: "Slack account" })).toHaveDisplayValue("team@acme.com");
+    expect(button()).toBeEnabled();
+  });
+
+  it("says that one account serves them all where the steps name different ones", async () => {
+    const shows = await openWith([slack({ choices: [sara, team], steps_differ: true })]);
+    expect(shows.getByText("Your steps name different accounts. production uses one for all of them.")).toBeInTheDocument();
+    expect(button()).toBeDisabled();
+  });
+
+  it("connects one where there is none, asks again, and is ready with it", async () => {
+    send.mockReturnValue(new Promise(() => undefined) as never);
+    const shows = await openWith([slack()]);
+    expect(button()).toBeDisabled();
+
+    ask.mockResolvedValue(answer({ accounts: [slack({ choices: [sara, account("new", "new@acme.com")] })] }));
+    fireEvent.click(shows.getByRole("button", { name: "Connect Slack" }));
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(shows.getByRole("combobox", { name: "Slack account" })).toHaveDisplayValue("new@acme.com");
+    fireEvent.click(button());
+    expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "new", replaces: null }]]);
+  });
+
+  it("shows one that is set and works, with no way to change it, and sends nothing for it", async () => {
+    send.mockReturnValue(new Promise(() => undefined) as never);
+    const shows = await openWith([sheetsSet, slack({ choices: [sara], chosen: "sara" })]);
+    const [sheets] = shows.getAllByRole("listitem");
+
+    expect(sheets).toHaveTextContent("Sheetsbooks@acme.comalready set");
+    expect(within(sheets).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(sheets).queryByRole("button")).not.toBeInTheDocument();
+    expect(shows.getByText("production then uses this Slack account for all your workflows.")).toBeInTheDocument();
+    fireEvent.click(button());
+    expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "sara", replaces: null }]]);
+  });
+
+  it("says nothing of other workflows where everything is set already", async () => {
+    const shows = await openWith([sheetsSet], { accounts_missing: [] });
+    expect(shows.queryByText(/workflows/)).not.toBeInTheDocument();
+    expect(button()).toBeEnabled();
+  });
+
+  it.each([
+    [0, ""],
+    [1, " 1 other workflow there uses it too."],
+    [3, " 3 other workflows there use it too."],
+  ])("lets one that can't run the version be replaced, saying before the press that %i others use it", async (other_workflows, tail) => {
+    send.mockReturnValue(new Promise(() => undefined) as never);
+    const why = 'The Slack account for production no longer works, so "Post to sales" can\'t run there.';
+    const shows = await openWith([slack({ slot: slot("slack", "old@acme.com"), why, choices: [sara], chosen: "sara", other_workflows })]);
+
+    expect(shows.getByRole("listitem")).toHaveTextContent(`${why}${tail}`);
+    expect(shows.getByRole("listitem").textContent?.endsWith(`${why}${tail}`)).toBe(true);
+    fireEvent.click(button());
+    expect(sentAccounts()).toEqual([[{ app: "slack", connection_id: "sara", replaces: "set-slack" }]]);
+  });
+
+  it("says that other people's workflows run on it too, only where there are other people", async () => {
+    const shows = await openWith([slack({ choices: [sara], chosen: "sara" })], { shared: true });
+    expect(shows.getByText("Everyone's workflows in production will use this Slack account, not only yours.")).toBeInTheDocument();
+    expect(shows.queryByText(/for all your workflows/)).not.toBeInTheDocument();
+  });
+
+  it("tells someone who may not set them who does, and offers nothing to press", async () => {
+    const shows = await openWith([slack(), slack({ app: "notion" })], { may_assign: false });
+    expect(shows.getByText("An owner or admin picks these.")).toBeInTheDocument();
+    expect(shows.queryByRole("button")).not.toBeInTheDocument();
+    expect(shows.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(button()).toBeDisabled();
+  });
+
+  it("tells two accounts of one name apart by the day", async () => {
+    const twin = account("twin", "sara@acme.com", { created_at: "2026-12-02T10:00:00.000Z" });
+    const shows = await openWith([slack({ choices: [sara, twin] })]);
+    const names = shows.getAllByRole("option").map((option) => option.textContent);
+    expect(names).toEqual(["Pick an account", expect.stringMatching(/^sara@acme\.com, connected .*20/), expect.stringMatching(/^sara@acme\.com, connected .*2/)]);
+    expect(new Set(names).size).toBe(3);
+  });
+
+  it("keeps saying that somebody set another one meanwhile, beside what is set now", async () => {
+    const shows = await openWith([slack({ choices: [sara], chosen: "sara" })]);
+    const detail = "Somebody else has just set the Slack account for production. Look at it again.";
+    send.mockRejectedValue(new api.ApiError(detail, 409, "environment_account_changed", { detail }));
+    ask.mockResolvedValue(answer({ accounts: [slack({ slot: slot("slack", "lea@acme.com"), why: null })] }));
+
+    fireEvent.click(button());
+    expect(await shows.findByText("already set")).toBeInTheDocument();
+    expect(shows.getByText("lea@acme.com")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(detail);
+    expect(within(screen.getByRole("alert")).queryByRole("link")).not.toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(button()).toBeEnabled();
   });
 });
 

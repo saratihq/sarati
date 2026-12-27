@@ -169,6 +169,25 @@ export interface StepSaid {
   node_name: string;
 }
 
+/** The account an environment runs one app of a version as, or what could become it. */
+export interface VersionAccount {
+  app: string;
+  /** What is set there; null for none. */
+  slot: EnvironmentSlot | null;
+  /** Why the version can't run there on that, in the service's sentence; null where it can. */
+  why: string | null;
+  /** Your own accounts that can run all of the version's steps and triggers of this app; none where you may not set one, or need not. */
+  choices: Connection[];
+  /** The one of them to start with; null where that is yours to say. */
+  chosen: string | null;
+  /** The steps name different accounts of this app, and an environment has one for it. */
+  steps_differ: boolean;
+  /** One of its triggers runs only on an account with its own credentials, which a one-click sign-in doesn't make. */
+  own_credentials: boolean;
+  /** How many other workflows there use the app, where what is set can't run this version. */
+  other_workflows: number;
+}
+
 /** Whether an environment has the accounts and the variables a version needs to go live there. */
 export interface EnvironmentReadiness {
   environment: { id: string; name: string };
@@ -177,6 +196,12 @@ export interface EnvironmentReadiness {
   refusal: SlotRefusal | null;
   /** What `refusal` says, one app and reason at a time. */
   accounts_missing: AccountGap[];
+  /** Each app the version needs an account for there, in the order its steps come. */
+  accounts: VersionAccount[];
+  /** Whether you may set the environment's accounts. */
+  may_assign: boolean;
+  /** The workspace has other people, whose workflows run on these accounts too. */
+  shared: boolean;
   variables_missing: MissingVariable[];
   /** The Code steps that mention `$vars`: what they read is in none of the above. */
   code_steps_with_variables: StepSaid[];

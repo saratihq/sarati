@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { CheckCircle2, Circle, Rocket, X } from "lucide-react";
 import type { StepAccount } from "@/api/client";
 import { getTemplate, type TemplateDetail } from "@/api/templates";
@@ -11,13 +10,10 @@ import { Button } from "@/components/ui/button";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { appDisplayName } from "@/lib/connections";
 import { firstRunOf } from "@/lib/firstRun";
-import { VARIABLES_PAGE } from "@/lib/settingsRoutes";
-import { useReadiness, type Readiness } from "@/lib/useReadiness";
+import { useReadiness } from "@/lib/useReadiness";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { useStepAccounts } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
-
-const LINK_STYLE = { color: "var(--orchestr-ink)" } as const;
 
 function Item({ done, title, children }: { done: boolean; title: string; children: React.ReactNode }) {
   const Icon = done ? CheckCircle2 : Circle;
@@ -85,55 +81,7 @@ function YourAccounts() {
   );
 }
 
-function publishBlockedBy(readiness: Readiness, current: boolean, dirty: boolean): string | null {
-  if (dirty) return "Save your changes first.";
-  if (!readiness.answer || !current) {
-    return readiness.error ? "Couldn't check Production's accounts." : "Checking Production's accounts…";
-  }
-  const { refusal, variables_missing } = readiness.answer;
-  const first = [...(refusal ? ["accounts"] : []), ...(variables_missing.length > 0 ? ["variables"] : [])];
-  return first.length > 0 ? `Production needs its ${first.join(" and ")} first.` : null;
-}
-
-function NeededThere({ answer, mayManage }: { answer: EnvironmentReadiness; mayManage: boolean }) {
-  const gaps = answer.refusal ? [...(answer.refusal.triggers ?? []), ...answer.refusal.steps] : [];
-  const apps = [...new Set(gaps.map((gap) => gap.app))];
-  const names = answer.variables_missing.map((variable) => variable.name);
-  const theApps = apps.length === 1 ? "it" : "them";
-  const theNames = names.length === 1 ? "it" : "them";
-  return (
-    <>
-      {answer.refusal && (
-        <span className="block">
-          Production needs {apps.map(appDisplayName).join(", ")}
-          {". "}
-          {mayManage ? (
-            <Link href="/integrations?picker=0" className="underline" style={LINK_STYLE}>
-              Assign {theApps} under Integrations
-            </Link>
-          ) : (
-            `An owner or admin assigns ${theApps} under Integrations.`
-          )}
-        </span>
-      )}
-      {names.length > 0 && (
-        <span className="block">
-          Production has no value for {names.join(", ")}
-          {". "}
-          {mayManage ? (
-            <Link href={VARIABLES_PAGE} className="underline" style={LINK_STYLE}>
-              Set {theNames} in Variables
-            </Link>
-          ) : (
-            `An owner or admin sets ${theNames} in Variables, under Integrations.`
-          )}
-        </span>
-      )}
-    </>
-  );
-}
-
-/** After a template is saved: the steps left before it runs on its own — your accounts, Production's, and Publish. */
+/** After a template is saved: the steps left before it runs on its own — your accounts, and Publish, whose window sets production's. */
 export default function SetupChecklist({
   workflowId,
   slug,
@@ -170,19 +118,9 @@ export default function SetupChecklist({
 
   const answer = readiness.answer;
   const current = answer !== null && answer.version_id === head;
-  const needsVariables = answer !== null && answer.variables_missing.length > 0;
-  const productionReady = current && answer.refusal === null && !needsVariables;
   const isLive = current && liveVersion === answer.version_number;
-  const publishBlocked = publishBlockedBy(readiness, current, dirty);
-
-  let production: React.ReactNode;
-  if (!answer) {
-    production = "Checking Production…";
-  } else if (answer.refusal || needsVariables) {
-    production = <NeededThere answer={answer} mayManage={mayPublish} />;
-  } else {
-    production = "Production has an account for every app it runs.";
-  }
+  const waits = dirty ? "Save your changes first." : !current && "Checking…";
+  const hint = mayPublish ? waits : ENV_POINTER_GATE.publish;
 
   return (
     <section
@@ -205,33 +143,24 @@ export default function SetupChecklist({
         </p>
       )}
 
-      <ol className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-3 gap-4">
+      <ol className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-2 gap-4">
         <YourAccounts />
-
-        <Item done={productionReady} title={needsVariables ? "Production's accounts and variables" : "Production's accounts"}>
-          <RetryRegion error={answer ? null : readiness.error} onRetry={check}>
-            {production}
-          </RetryRegion>
-        </Item>
 
         <Item done={isLive} title="Publish">
           {isLive ? (
             `v${liveVersion} runs on its own now.`
           ) : (
-            <div className="mt-1.5">
-              <Button
-                variant="success"
-                size="sm"
-                disabled={!mayPublish || publishBlocked !== null}
-                onClick={() => setPublishing(answer)}
-              >
+            <RetryRegion error={current ? null : readiness.error} onRetry={check} className="mt-1.5">
+              <Button variant="success" size="sm" disabled={!mayPublish || dirty || !current} onClick={() => setPublishing(answer)}>
                 <Rocket size={13} />
                 Publish
               </Button>
-              <p className="text-[11px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {mayPublish ? publishBlocked : ENV_POINTER_GATE.publish}
-              </p>
-            </div>
+              {hint && (
+                <p className="text-[11px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  {hint}
+                </p>
+              )}
+            </RetryRegion>
           )}
         </Item>
       </ol>

@@ -9,8 +9,10 @@ import {
 } from '../connections/environment-account-texts';
 import type { EnvironmentPlace } from '../connections/environment-place';
 import {
+  connectionIdOf,
   planRunAs,
   type RunAsAccounts,
+  type SlotAccount,
   type SlotRefusalReason,
   type StepRunAs,
   stepsRunningAsAccounts,
@@ -199,6 +201,67 @@ export function accountGapsOf({ place, steps, triggers }: EnvSlotGaps): AccountG
       return { app, reason, why: accountProblemFact(place, problems, `${who} can't run there`) };
     });
   });
+}
+
+/** An app a document needs an environment's account for. */
+export interface AppNeed {
+  app: string;
+  /** The accounts its steps and triggers name, which an environment passes over (#18). */
+  named: string[];
+  /** One of its triggers runs only on an account that uses its own credentials. */
+  ownCredentials: boolean;
+}
+
+/** Each app `document` needs an environment's account for, its triggers' first, by the predicates {@link envSlotGaps} judges by. */
+export async function appNeedsOf(document: unknown): Promise<AppNeed[]> {
+  const nobody = () => Promise.resolve({ name: '', personal: false });
+  const triggers = await decideTriggerSlots(triggerNodesOf(document), nobody, () => Promise.resolve(null));
+  const wants = [
+    ...triggers.map(({ nodeId, slot }) => ({
+      app: slot.app,
+      connectionId: connectionIdOf(parametersOf(document, nodeId)),
+      ownCredentials: slot.ownCredentialsOnly,
+    })),
+    ...stepsRunningAsAccounts(document).map((step) => ({ ...step, ownCredentials: false })),
+  ];
+  return [...new Set(wants.map((want) => want.app))].map((app) => {
+    const its = wants.filter((want) => want.app === app);
+    return {
+      app,
+      named: [...new Set(its.flatMap(({ connectionId }) => connectionId?.toLowerCase() ?? []))],
+      ownCredentials: its.some((want) => want.ownCredentials),
+    };
+  });
+}
+
+function parametersOf(document: unknown, nodeId: string): unknown {
+  const nodes: unknown[] = isRecord(document) && Array.isArray(document.nodes) ? document.nodes : [];
+  return nodes.filter(isRecord).find((node) => node.id === nodeId)?.parameters;
+}
+
+/** The apps these gaps are in. */
+export function appsRefused({
+  triggers,
+  steps,
+}: Pick<EnvSlotGaps, 'triggers' | 'steps'>): ReadonlySet<string> {
+  return new Set(appsOf([...triggers, ...steps]));
+}
+
+/** The apps of `document` a promote would refuse if `account` were set for each of them under `environment`. */
+export async function appsRefusedWith(
+  account: SlotAccount,
+  document: unknown,
+  environment: NamedEnvironment,
+  accounts: RunAsAccounts,
+): Promise<ReadonlySet<string>> {
+  const place = { name: environment.name, personal: false };
+  return appsRefused(
+    await envSlotGaps(document, environment, {
+      ...accounts,
+      resolveSlotConnection: () => Promise.resolve(account),
+      environmentPlaceOf: () => Promise.resolve(place),
+    }),
+  );
 }
 
 /** The apps of `document`'s steps whose slot under `environment` holds a one-click (managed) account. */
