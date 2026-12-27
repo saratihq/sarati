@@ -13,8 +13,6 @@ const SEE_ELSEWHERE = new Set([301, 302, 303]);
 
 /** One write as it goes out, its redirects included. */
 interface Write {
-  /** A read some address may act on all the same, of which no answer tells. */
-  mayAct: boolean;
   /** Whether the network client took it up, and whether it wrote any of it to a connection. */
   taken: boolean;
   sent: boolean;
@@ -123,11 +121,9 @@ export class WriteLog {
     signal: Write['signal'],
     send: () => Promise<T>,
   ): Promise<T> {
-    const reads = READS.has(method.toUpperCase());
     this.last = undefined;
-    if (reads && !this.opts.readsMayAct) return send();
+    if (READS.has(method.toUpperCase()) && !this.opts.readsMayAct) return send();
     const write: Write = {
-      mayAct: reads,
       taken: false,
       sent: false,
       answered: false,
@@ -177,11 +173,6 @@ const answeredWhole = ({ over, taken, whole }: Write): boolean =>
 
 // One still open when its step has failed was cut off by a time limit, or goes on beside what failed.
 const sentOf = (write: Write): Sent | undefined => {
-  const what = seenOf(write);
-  return write.mayAct && what !== 'nothing' ? undefined : what;
-};
-
-const seenOf = (write: Write): Sent | undefined => {
   const { over, seeElsewhere } = write;
   if (over && 'status' in over)
     return answeredWhole(write) && !seeElsewhere && saidNo(over.status) ? 'refused' : undefined;

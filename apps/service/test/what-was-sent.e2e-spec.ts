@@ -24,6 +24,7 @@ describe('what a failed step sent, as its run keeps it (e2e, DBOS on)', () => {
   const answers: Record<string, number[]> = {
     '/no': [400],
     '/read': [404],
+    '/read-broken-then-no': [500, 404, 404],
     '/broken': [500],
     '/broken-then-no': [500, 400],
     '/cut-off': [],
@@ -86,13 +87,17 @@ describe('what a failed step sent, as its run keeps it (e2e, DBOS on)', () => {
     await new Promise((closed) => app.close(closed));
   }, 30_000);
 
-  it('says nothing of a GET that went out, as some addresses act on one', async () => {
-    await start('read', irNode('send', 'http.send_request', { method: 'GET', url: `${base}/read` }));
+  it('says of a GET to an address the person picked what it says of a write, as some act on one', async () => {
+    const reads = (path: string, retry = {}) =>
+      irNode('send', 'http.send_request', { method: 'GET', url: `${base}${path}`, ...retry });
+    await start('read', reads('/read'));
+    await start('read-broken-then-no', reads('/read-broken-then-no', { retry: { maxAttempts: 2 } }));
     await start(
       'read-nowhere',
       irNode('send', 'http.send_request', { url: `http://127.0.0.1:${REFUSING_PORT}/x` }),
     );
-    expect(await kept('read')).not.toHaveProperty('sent');
+    expect(await kept('read')).toMatchObject({ sent: 'refused' });
+    expect(await kept('read-broken-then-no')).not.toHaveProperty('sent');
     expect(await kept('read-nowhere')).toMatchObject({ sent: 'nothing' });
   }, 60_000);
 
