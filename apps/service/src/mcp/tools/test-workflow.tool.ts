@@ -59,7 +59,11 @@ const Step = z.object({
 
 const Output = z.object({
   run_id: z.string(),
-  status: z.string().describe('`running` means it outlived the wait — poll with orchestr_get_run.'),
+  status: z
+    .string()
+    .describe(
+      '`running` means it outlived the wait: `poll_with` names the tool that reads it, or `note` says why this credential has none.',
+    ),
   dry_run: z.boolean(),
   credentials_used: z
     .enum(['personal_pool', 'none'])

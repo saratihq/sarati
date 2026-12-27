@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { type HandedOn, RunRecorderService } from '../src/runtime/run-recorder.service';
+import { UncleanEnds } from '../src/runtime/unclean-ends';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const USER = '00000000-0000-0000-0000-000000000001';
@@ -216,6 +217,32 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     expect(await recorder.stepWaiting('r-resumed', 'approve', 'approval', HOUR_MS)).toEqual(due);
     expect(await step('r-resumed', 'approve')).toMatchObject({ status: 'running', waiting_topic: null });
     expect((await run('r-resumed')).status).toBe('running');
+  });
+
+  it('ends the steps an earlier start left at work once the run does, and none of this start or a newer one', async () => {
+    const ends = app.get(UncleanEnds);
+    await ends.begin(1_000);
+    const now = Number(ends.thisStart);
+    const begunIn = { earlier: now - 1, unnoted: null, now, newer: now + 1 };
+    await recorder.runStarted('r-cut', 'r-cut', USER, { id: 'p' });
+    for (const [key, start] of Object.entries(begunIn)) {
+      await recorder.stepStarted('r-cut', key, key, 'action');
+      await db.query(`UPDATE runtime_run_steps SET begun_in = $1 WHERE run_id = 'r-cut' AND step_key = $2`, [
+        start,
+        key,
+      ]);
+    }
+    await recorder.runFinished('r-cut', {}, null);
+
+    const { rows } = await db.query<{ step_key: string; status: string; continued: boolean }>(
+      `SELECT step_key, status, continued FROM runtime_run_steps WHERE run_id = 'r-cut'`,
+    );
+    expect(Object.fromEntries(rows.map((row) => [row.step_key, [row.status, row.continued]]))).toEqual({
+      earlier: ['error', true],
+      unnoted: ['error', true],
+      now: ['running', false],
+      newer: ['running', false],
+    });
   });
 
   it('repairs a wait whose unpark was lost once its step finishes, so the run stops reading waiting', async () => {

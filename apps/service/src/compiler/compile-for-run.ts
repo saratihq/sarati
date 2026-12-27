@@ -49,12 +49,28 @@ function compiledEitherWay(
     refusal = err;
   }
   try {
-    const plan = compiled('lanes');
+    const plan = asLanes(compiled, refusalOf);
     keptAsLanes.set(plan, refusal);
     return plan;
   } catch (err) {
     // What is refused either way is refused in the words of the rule there is now, but for its size, which a start is recorded with.
     throw err instanceof PlanTooLarge ? err : refusal;
+  }
+}
+
+/** The rule before, which says alone what is refused, with each handler kept to its own step's failure. */
+function asLanes(
+  compiled: (errorOutputs: ErrorOutputs) => DagPlan,
+  refusalOf: (plan: DagPlan) => DomainError | null,
+): DagPlan {
+  const plan = compiled('lanes');
+  if (refusalOf(plan)) return plan;
+  try {
+    const own = compiled('ownLanes');
+    return refusalOf(own) ? plan : own;
+  } catch {
+    // Fail-open: what starts today still starts, as it does today.
+    return plan;
   }
 }
 

@@ -20,7 +20,7 @@ Four values are owned by the install and should not be set by hand: `SECRET_KEY`
 `CORS_ORIGINS` and `FRONTEND_URL` — those follow `SARATI_URL` and the generated secrets. So is
 `DATABASE_URL`, except to run one container on [your own Postgres](/start/install/#your-own-postgres).
 `PUBLIC_BASE_URL` follows `SARATI_URL` as well, and is the one address you may
-[set apart](#commonly-set).
+[set apart](#commonly-set). [Your own domain](/operate/own-domain/) walks through changing the address.
 
 ## What the installer writes
 

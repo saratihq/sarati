@@ -1,7 +1,7 @@
 import { nameSaid } from '../common/said';
 import { edgePortType, type IREdge, type IRNode } from '../ir/models';
 import { type VariableUse, VARS_ROOT } from '../runtime/variable-rules';
-import { isCodeNode, isIfNode } from './compile-ir';
+import { isCodeNode, isIfNode, unusedTimeLimit } from './compile-ir';
 import { AGENT_TOOL_PORT_TYPE, isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
 import { variablesIn } from './vars-ref';
 
@@ -30,6 +30,10 @@ export function varsUsedByAgent(ir: { nodes: IRNode[]; edges: IREdge[] }, id: st
 // What a condition or a loop doesn't fill in is a side it doesn't compare, which the editor doesn't show either.
 const hidesTheRest = (node: IRNode): boolean => isIfNode(node) || isSwitchNode(node) || isLoopNode(node);
 
+// A time limit that is none has a warning of its own, which says how long the wait takes then.
+const withoutUnusedTimeLimit = (node: IRNode): unknown =>
+  unusedTimeLimit(node) === undefined ? node.parameters : { ...node.parameters, timeout_ms: undefined };
+
 /** The steps, by id, that hold a `{{$vars…}}` where nothing is filled in, so that it stays text; each with the first. */
 export function varsLeftAsText(ir: Doc): Map<string, string> {
   const left = new Map<string, string>();
@@ -37,7 +41,7 @@ export function varsLeftAsText(ir: Doc): Map<string, string> {
     if (isCodeNode(node) || hidesTheRest(node)) continue;
     const filled = new Map<string, number>();
     for (const name of variablesIn(values)) filled.set(name, (filled.get(name) ?? 0) + 1);
-    for (const name of variablesIn(node.parameters)) {
+    for (const name of variablesIn(withoutUnusedTimeLimit(node))) {
       const more = filled.get(name) ?? 0;
       if (more > 0) filled.set(name, more - 1);
       else if (!left.has(node.id)) left.set(node.id, `{{${name ? `${VARS_ROOT}.${name}` : VARS_ROOT}}}`);

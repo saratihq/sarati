@@ -115,6 +115,24 @@ export function loadDrafts(userId: string | null | undefined, workflowId: string
     .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
 }
 
+/** A draft made on a branch the workflow no longer has. */
+export interface OrphanDraft extends StoredDraft {
+  goneBranch: string;
+}
+
+/** Every draft this account keeps of the workflow on branches that aren't among `branches`, their older versions' too; one without its base is left out, as main can't tell what it would undo. */
+export function draftsOfGoneBranches(userId: string | null | undefined, workflowId: string, branches: string[]): OrphanDraft[] {
+  const store = storage(userId);
+  if (!store) return [];
+  const prefix = `${workflowId}@`;
+  return draftKeys(store, userId!, (slot) => slot.startsWith(prefix)).flatMap((key) => {
+    const named = slotIn(key.slice(accountPrefix(userId!).length)).slice(prefix.length);
+    const goneBranch = named.replace(/#v\d+$/, "");
+    const draft = [named, goneBranch].some((name) => branches.includes(name)) ? null : parseDraft(key, store.getItem(key));
+    return draft?.base ? [{ ...draft, goneBranch }] : [];
+  });
+}
+
 /** Forgets every draft this account keeps of a workflow it can't open again: its branches' and older versions' too. */
 export function dropDraftsOf(userId: string | null | undefined, workflowId: string): void {
   const store = storage(userId);

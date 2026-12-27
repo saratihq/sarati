@@ -135,8 +135,8 @@ describe("beginProviderFlow", () => {
   });
 
   it("remembers the way back of a flow confirming it's you begun outside Settings, and none for a sign-in", async () => {
-    await beginProviderFlow("oidc", { purpose: "reverify", returnTo: "/?connect-agent=1", back: { to: "/?connect-agent-back=1", label: "Back to Connect an agent" } });
-    expect(takePending()).toMatchObject({ return_to: "/?connect-agent=1", back_to: "/?connect-agent-back=1", back_label: "Back to Connect an agent" });
+    await beginProviderFlow("oidc", { purpose: "reverify", returnTo: "/?connect-agent=1", back: { to: "/?connect-agent-back=1", label: "Back to Connect your AI assistant" } });
+    expect(takePending()).toMatchObject({ return_to: "/?connect-agent=1", back_to: "/?connect-agent-back=1", back_label: "Back to Connect your AI assistant" });
 
     await beginProviderFlow("oidc", { purpose: "reverify", returnTo: "/settings" });
     expect(takePending()).not.toHaveProperty("back_to");

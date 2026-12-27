@@ -7,7 +7,7 @@ import { directOverride, type DirectToolOverride } from './composio-direct-overr
 import { upstreamRejection } from './composio-upstream-rejection';
 import { requiredConstraintsFor } from './composio-required-constraints';
 import {
-  fieldLabel,
+  fieldName,
   fillDeclared,
   isBlank,
   matchTool,
@@ -100,6 +100,7 @@ export class ComposioExecutionProvider {
   ): Promise<RunActionResult> {
     const { props, emptied } = fillDeclared(input.props, declaredProps(publicType));
     const overlay = override.toArguments(props);
+    const lost = override.lost ?? {};
     const sameTool = input.tool?.slug === override.toolSlug ? input.tool : undefined;
 
     let args: Record<string, unknown> = overlay;
@@ -113,9 +114,21 @@ export class ComposioExecutionProvider {
       );
       args = { ...base.arguments, ...overlay };
       // Only a prop the base couldn't place AND the overlay didn't rescue is a genuine silent drop.
-      const genuinelyDropped = base.dropped.filter((name) => !overrideConsumes(override, name, props));
-      warnings.push(...this.warningsFromTranslation(publicType, override.toolSlug, base, genuinelyDropped));
+      const genuinelyDropped = base.dropped.filter(
+        (name) => !(name in lost) && !overrideConsumes(override, name, props),
+      );
+      // An argument the overlay sends is never the base's unconverted one.
+      const coercionSkipped = base.coercionSkipped.filter((arg) => !(arg in overlay));
+      warnings.push(
+        ...this.warningsFromTranslation(
+          publicType,
+          override.toolSlug,
+          { ...base, coercionSkipped },
+          genuinelyDropped,
+        ),
+      );
     }
+    warnings.push(...Object.entries(lost).flatMap(([name, says]) => says(props[name]) ?? []));
     const required = (sameTool ?? composioToolBySlug(override.toolSlug))?.required;
     const missing = unfilled(required, args).map((arg) => fieldFilling(override, arg, publicType, props));
     this.assertRequired(publicType, override.toolSlug, args, [...new Set([...emptied, ...missing])]);
@@ -136,16 +149,21 @@ export class ComposioExecutionProvider {
     dropped: string[],
   ): string[] {
     const warnings: string[] = [];
+    const declared = declaredProps(publicType);
     if (dropped.length > 0) {
       this.logger.warn(
         `Composio ${publicType} → ${toolSlug}: unmapped prop(s) dropped: ${dropped.join(', ')}`,
       );
       for (const name of dropped) {
-        warnings.push(`Input "${name}" has no matching argument on ${toolSlug} and was ignored.`);
+        warnings.push(
+          `Input "${fieldName(name, declared)}" has no matching argument on ${toolSlug} and was ignored.`,
+        );
       }
     }
     for (const name of translation.coercionSkipped) {
-      warnings.push(`Input "${name}" couldn't be converted to its declared type; ${toolSlug} may reject it.`);
+      warnings.push(
+        `Input "${fieldName(name, declared)}" couldn't be converted to its declared type; ${toolSlug} may reject it.`,
+      );
     }
     return warnings;
   }
@@ -165,12 +183,16 @@ export class ComposioExecutionProvider {
     const unmetGroups = requiredConstraintsFor(publicType).filter((group) => group.oneOf.every(notGiven));
     const frozen = frozenClockArguments(toolSlug).filter(notGiven);
     if (missing.length === 0 && unmetGroups.length === 0 && frozen.length === 0) return;
+    const declared = declaredProps(publicType);
+    const named = (fields: string[]): string[] => fields.map((field) => fieldName(field, declared));
     const parts: string[] = [];
-    if (missing.length > 0) parts.push(`missing required input(s): ${missing.map(fieldLabel).join(', ')}`);
+    if (missing.length > 0) parts.push(`missing required input(s): ${named(missing).join(', ')}`);
     for (const group of unmetGroups) parts.push(`provide at least one of: ${group.label}`);
     if (frozen.length > 0) {
       parts.push(
-        `set ${frozen.join(' and ')} — left empty, the provider fills in a fixed past date and silently hides results`,
+        `set ${named(frozen)
+          .map((name) => `"${name}"`)
+          .join(' and ')} — left empty, the provider fills in a fixed past date and silently hides results`,
       );
     }
     throw new DomainError(`"${publicType}" can't run — ${parts.join('; ')}`, 400);
@@ -248,8 +270,15 @@ function fieldFilling(
   props: Record<string, unknown>,
 ): string {
   const unset = [...declaredProps(publicType).keys()].filter((name) => isUnset(props[name]));
-  // A text that reads as a list too, so it fits every kind of field.
-  return unset.find((name) => !isAbsent(override.toArguments({ ...props, [name]: '["x"]' })[arg])) ?? arg;
+  const fills = (name: string, sample: string): boolean => {
+    try {
+      return !isAbsent(override.toArguments({ ...props, [name]: sample })[arg]);
+    } catch {
+      return false; // no sample of what this field takes
+    }
+  };
+  // One reads as a list, one as a sheet's cell: every kind of field takes either.
+  return unset.find((name) => fills(name, '["x"]') || fills(name, 'x!A1')) ?? arg;
 }
 
 /** Whether the override consumes prop `name`, by differential probe: re-run `toArguments` with it present vs removed. */

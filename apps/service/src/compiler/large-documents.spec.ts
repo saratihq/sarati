@@ -205,6 +205,7 @@ describe('what is said of a large document', () => {
     isTriggerType: () => false,
     offersTrigger: () => true as const,
     variables: new Set<string>(),
+    oneClick: false,
   };
   const oneStep = (text: string, name = 'Reads'): WorkflowIR =>
     built((doc) => {

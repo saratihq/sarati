@@ -113,15 +113,73 @@ describe("LocalAuthGate: Google and GitHub", () => {
 });
 
 describe("LocalAuthGate: an instance open to sign-up", () => {
-  it("offers a stranger the open doors on sign-up, with the form's button the one primary and a way back to sign in", () => {
-    offer({ enabled: true, providers: ["google", "github"], open_signup: ["password", "google"] });
-    render(<LocalAuthGate variant="signup" />);
-    expect(screen.getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: /^Continue with / }).map((b) => b.textContent)).toEqual(["Continue with Google"]);
-    expect(screen.getByLabelText("Name")).toBeInTheDocument();
+  const doors = () => screen.getAllByRole("button", { name: /^Continue with / }).map((b) => b.textContent);
+  /** The email form on the screen at once, as it is without Google or GitHub to lead it, the cursor in Email. */
+  const formAtOnce = () => {
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Continue with email" })).toBeNull();
     expect(primaries()).toHaveLength(1);
     expect(primaries()[0]).toHaveTextContent("Create account");
+  };
+
+  it.each<{ open: api.SignInProvider[]; leading: string[] }>([
+    { open: ["google", "github"], leading: ["Continue with Google", "Continue with GitHub"] },
+    { open: ["google"], leading: ["Continue with Google"] },
+    { open: ["github"], leading: ["Continue with GitHub"] },
+  ])("leads sign-up with $open, and one press of Continue with email opens the form with the cursor in Email", async ({ open, leading }) => {
+    const user = userEvent.setup();
+    offer({ enabled: true, providers: ["google", "github"], open_signup: ["password", ...(open as api.OpenSignUpDoor[])] });
+    render(<LocalAuthGate variant="signup" />);
+    expect(screen.getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+    expect(doors()).toEqual([...leading, "Continue with email"]);
+    expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+    for (const door of screen.getAllByRole("button", { name: /^Continue with / })) {
+      expect(door).toHaveAttribute("data-variant", "secondary");
+      expect(door).toHaveAttribute("data-size", "lg");
+    }
+
+    screen.getByRole("button", { name: "Continue with email" }).focus();
+    await user.keyboard("{Enter}pat@example.com");
+
+    expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
+    expect(doors()).toEqual(leading);
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+    formAtOnce();
+  });
+
+  it.each<{ label: string; status: Partial<api.LocalAuthStatus> }>([
+    { label: "no provider", status: { providers: [], open_signup: ["password"] } },
+    { label: "a provider closed to strangers", status: { providers: ["google"], open_signup: ["password"] } },
+    { label: "single sign-on alone", status: { providers: ["oidc"], open_signup: ["password"] } },
+    {
+      label: "the instance's first account",
+      status: { providers: ["google", "github"], open_signup: ["password", "google", "github"], awaiting_bootstrap: true },
+    },
+  ])("shows the email form at once with $label", ({ status }) => {
+    offer({ enabled: true, ...status });
+    render(<LocalAuthGate variant="signup" />);
+    formAtOnce();
+  });
+
+  it("gives the heading focus after a Try again where providers lead, then Email once the form is asked for", async () => {
+    const user = userEvent.setup();
+    statusHook.mockReturnValue({ status: null, error: new Error("Can't reach the Sarati server."), retry: vi.fn() });
+    const { rerender } = render(<LocalAuthGate variant="signup" />);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    offer({ enabled: true, providers: ["google"], open_signup: ["password", "google"] });
+    rerender(<LocalAuthGate variant="signup" />);
+    expect(screen.getByRole("heading", { name: "Create your account" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Continue with email" }));
+    formAtOnce();
+  });
+
+  it("keeps the email form on show on sign-in, whatever is open to strangers", () => {
+    offer({ enabled: true, providers: ["google", "github"], open_signup: ["password", "google", "github"] });
+    render(<LocalAuthGate variant="signin" />);
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Continue with email" })).toBeNull();
   });
 
   it("offers sign-up through a provider alone where passwords can't confirm an address", () => {

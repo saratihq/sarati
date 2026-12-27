@@ -14,7 +14,8 @@ configure and upgrade from, starts the product, and waits until it answers. If t
 started has a published [security advisory](https://github.com/saratihq/sarati/security/advisories),
 it says so and how to upgrade. Open <http://localhost:8080> and create the owner account — the first
 account is yours, everyone after joins by invite ([single sign-on](/operate/users/#single-sign-on)
-admits people differently).
+admits people differently). To open it to a team at an `https` address, see
+[Your own domain](/operate/own-domain/).
 
 Prefer to read it first? It only fetches
 [`install.sh`](https://github.com/saratihq/sarati/blob/main/install.sh) and

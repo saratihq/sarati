@@ -212,7 +212,7 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
 });
 
 describe("ProviderCallback: confirming it's you for something outside Settings", () => {
-  const BACK = { back_to: "/workflows/w1?connect-agent-back=1", back_label: "Back to Connect an agent" };
+  const BACK = { back_to: "/workflows/w1?connect-agent-back=1", back_label: "Back to Connect your AI assistant" };
   const away = (over: Partial<flow.PendingFlow> = {}) =>
     signIn({ purpose: "reverify", return_to: "/workflows/w1?connect-agent=1", ...BACK, ...over });
 
@@ -238,7 +238,7 @@ describe("ProviderCallback: confirming it's you for something outside Settings",
     render(<ProviderCallback provider="oidc" />);
 
     expect(await screen.findByRole("heading", { name: "Couldn't confirm it's you" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Back to Connect an agent" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back to Connect your AI assistant" }));
     expect(router.replace).toHaveBeenCalledWith("/workflows/w1?connect-agent-back=1");
   });
 
@@ -247,7 +247,7 @@ describe("ProviderCallback: confirming it's you for something outside Settings",
     arrive("?code=c-1&state=st-1", away({ back_to: "https://elsewhere.example/phish" }));
     render(<ProviderCallback provider="oidc" />);
 
-    await userEvent.click(await screen.findByRole("button", { name: "Back to Connect an agent" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Back to Connect your AI assistant" }));
     expect(router.replace).toHaveBeenCalledWith("/");
   });
 
@@ -261,7 +261,7 @@ describe("ProviderCallback: confirming it's you for something outside Settings",
     render(<ProviderCallback provider="github" />);
     expect(await screen.findByRole("heading", { name: "Confirming it's you was interrupted" })).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("The page reloaded before Sarati answered. Go back and try again.");
-    await userEvent.click(screen.getByRole("button", { name: "Back to Connect an agent" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back to Connect your AI assistant" }));
     expect(router.replace).toHaveBeenCalledWith("/workflows/w1?connect-agent-back=1");
     expect(completeReverify).toHaveBeenCalledTimes(1);
   });

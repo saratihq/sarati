@@ -88,7 +88,10 @@ export function lintDataRefs(
 
   for (const node of nodes) {
     if (!accountRefsWarnedElsewhere(node)) warnings.push(...lintAccountRefs(node));
-    warnings.push(...lintVarsLeft(node, leftAsText.get(node.id)));
+    const asWritten = isTriggerNode(node)
+      ? []
+      : lintAsWritten(node, byId, (root) => root !== node.id && isKnown(root));
+    if (asWritten.length === 0) warnings.push(...lintVarsLeft(node, leftAsText.get(node.id)));
     // Trigger parameters configure the trigger; they are never resolved against the run scope.
     if (isTriggerNode(node)) continue;
 
@@ -121,7 +124,7 @@ export function lintDataRefs(
       }
     }
 
-    warnings.push(...lintAsWritten(node, byId, (root) => root !== node.id && isKnown(root)));
+    warnings.push(...asWritten);
   }
   return [...warnings, ...lintUnreadable(steps)];
 }
@@ -163,7 +166,14 @@ function lintUnreadable(steps: ReturnType<typeof valuesFilledIn>): string[] {
 /** A step's text that a run takes exactly as it is written, and what to do about a reference in it. */
 const AS_WRITTEN: Record<
   string,
-  { field: string; called: string; instead: (root: string, step: LintNode | undefined) => string } | undefined
+  | {
+      field: string;
+      called: string;
+      instead: (root: string, step: LintNode | undefined) => string;
+      /** Whether braces around a name no step has are meant as a reference too. */
+      ofAnyName?: boolean;
+    }
+  | undefined
 > = {
   'orchestr:agent': {
     field: 'system_prompt',
@@ -171,6 +181,12 @@ const AS_WRITTEN: Record<
     instead: () => 'put it in "Task / user message" instead',
   },
   'orchestr:code': { field: 'code', called: 'code', instead: insteadInCode },
+  'orchestr:wait_for_event': {
+    field: 'topic',
+    called: 'topic',
+    instead: () => 'write the topic itself, as nobody can answer it under the value you meant',
+    ofAnyName: true,
+  },
 };
 
 // Braces around no known name are the author's own text, such as a template the text talks about.
@@ -180,7 +196,8 @@ function lintAsWritten(
   isKnown: (root: string) => boolean,
 ): string[] {
   const text = AS_WRITTEN[node.node_type];
-  const meant = text && rootsIn(node.parameters[text.field]).find(({ root }) => isKnown(root));
+  const isMeant = (root: string): boolean => isKnown(root) || (!!text?.ofAnyName && ID_SHAPE.test(root));
+  const meant = text && rootsIn(node.parameters[text.field]).find(({ root }) => isMeant(root));
   if (!meant) return [];
   return [
     `"${node.name}" has {{${cut(meant.ref)}}} in its ${text.called}, where references are not filled in — ${text.instead(meant.root, byId.get(meant.root))}`,

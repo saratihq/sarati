@@ -366,6 +366,33 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
       }
     }, 60_000);
 
+    it('a Wait is refused before it takes a place, with places free and with none', async () => {
+      const waits = [
+        irNode('ask', 'orchestr:wait_for_event', { topic: 'approval', timeout_ms: 5_000 }),
+        irNode('pause', 'orchestr:wait_for_duration', { amount: 1, unit: 'minutes' }),
+      ];
+      const refusedAsWaits = async () => {
+        for (const wait of waits) {
+          const res = await testStep({ ...wait, name: `The ${wait.id}` });
+          expect({ status: res.status, body: res.body }).toEqual({
+            status: 400,
+            body: {
+              detail: `"The ${wait.id}" only waits, so there is nothing to test on its own. Run the workflow instead.`,
+            },
+          });
+        }
+      };
+      for (let i = 0; i <= MAX_RUNNING; i++) await refusedAsWaits();
+
+      const held = [];
+      for (let i = 0; i < MAX_RUNNING; i++) held.push(await heldTest(`w${i}`));
+      await refusedAsWaits();
+      for (let i = 0; i < MAX_RUNNING; i++) fixture.release(`/w${i}`);
+      expect((await Promise.all(held.map(({ outcome }) => outcome))).map(({ status: code }) => code)).toEqual(
+        held.map(() => 201),
+      );
+    }, 30_000);
+
     it('a test whose caller has gone away goes on, and keeps its place until it ends', async () => {
       await heldTest('g1');
       fixture.hold('/g2');

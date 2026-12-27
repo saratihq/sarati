@@ -122,7 +122,7 @@ export function isSwitchNode(node: IRNode): boolean {
  * @param enclosingWorkflowId Id of the workflow being compiled — a `orchestr:call_workflow` tool
  *   pointing at it is a hard error; undefined skips the check.
  * @param room What the plan may come to, past which it is refused before its copies are made; null for any size.
- * @param errorOutputs `lanes` is the rule before the one there is now, for a version `paths` refuses ({@link compileForRun}).
+ * @param errorOutputs `lanes` is the rule before the one there is now, for a version `paths` refuses ({@link compileForRun}); `ownLanes` is that rule for what it takes, with a handler only where its own step fails.
  */
 export function compileWorkflowIrDag(
   ir: WorkflowIR,
@@ -134,7 +134,7 @@ export function compileWorkflowIrDag(
 }
 
 /** What an error output becomes: a plan of its own inside the step that fails, after which the run ends (`lanes`), or a path of the flow like any other. */
-export type ErrorOutputs = 'lanes' | 'paths';
+export type ErrorOutputs = 'lanes' | 'ownLanes' | 'paths';
 
 /** What hands on a step's values: the compiler's own translator, or whoever wants to see them. */
 type FillerFor = (node: IRNode) => (value: unknown) => unknown;
@@ -585,6 +585,9 @@ function buildScopedDag(
   // `structuralSucc` stays main-only — the parent flow never descends an error edge.
   const fullSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
   const asPaths = lowering.errorOutputs === 'paths';
+  // Gathered through a step of the flow around it, a sub-graph takes that step's own handler along.
+  const gatheredBy = (isAround: (id: string) => boolean): Map<string, string[]> =>
+    lowering.errorOutputs === 'ownLanes' ? withoutThose(fullSucc, isAround) : fullSucc;
   const paths = asPaths
     ? withinTheirLoops(scopeErr, nodes, scopeMain, scopeTool, bodyStartsByLoop, entries)
     : [];
@@ -605,6 +608,7 @@ function buildScopedDag(
   //    lands in its parent's body and is peeled when we recurse into it. ───────────
   const bodyIdsByLoop = new Map<string, Set<string>>();
   const allBodyLaneIds = new Set<string>();
+  const behindBodies = new Set<string>();
   for (const [loopId, starts] of bodyStartsByLoop) {
     if (!mainReachable.has(loopId)) continue; // nested loop — peeled within its parent body
     for (const s of starts) {
@@ -614,9 +618,9 @@ function buildScopedDag(
         );
       }
     }
-    const bodyIds = new Set(
-      [...reachable(starts, fullSucc)].filter((bid) => !mainReachable.has(bid) && bid !== loopId),
-    );
+    const isAround = (bid: string): boolean => mainReachable.has(bid) || bid === loopId;
+    const bodyIds = new Set([...reachable(starts, gatheredBy(isAround))].filter((bid) => !isAround(bid)));
+    reachable(starts, fullSucc).forEach((bid) => behindBodies.add(bid));
     for (const bid of bodyIds) {
       if (allBodyLaneIds.has(bid)) {
         throw new Error(
@@ -664,7 +668,8 @@ function buildScopedDag(
 
   // ── Peel error lanes (only edges whose SOURCE is a structural node of THIS scope —
   //    an error edge from inside a body is compiled with that body). ───────────────
-  const structErrorEdges = asPaths ? [] : scopeErr.filter((e) => !allBodyLaneIds.has(e.source_node_id));
+  const hasLane = (srcId: string): boolean => mainReachable.has(srcId) || !behindBodies.has(srcId);
+  const structErrorEdges = asPaths ? [] : scopeErr.filter((e) => hasLane(e.source_node_id));
   const structErrorTargets = [...new Set(structErrorEdges.map((e) => e.target_node_id))];
   for (const t of structErrorTargets) {
     if (mainReachable.has(t)) {
@@ -780,11 +785,12 @@ function buildScopedDag(
   const errorSources = asPaths ? [] : canFail;
   // Sources wired to the same first steps share one lane: what is in it is gathered once.
   const lanes = new Map<string, Lane>();
+  const laneSucc = gatheredBy((lid) => mainReachable.has(lid) || allBodyLaneIds.has(lid));
   const laneOf = (starts: string[]): Lane => {
     const key = JSON.stringify(starts);
     const known = lanes.get(key);
     if (known) return known;
-    const ids = new Set([...reachable(starts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
+    const ids = new Set([...reachable(starts, laneSucc)].filter((lid) => errorLaneIds.has(lid)));
     const within = (e: IREdge): boolean => ids.has(e.source_node_id) && ids.has(e.target_node_id);
     const main = scopeMain.filter(within);
     const lane = {

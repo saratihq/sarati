@@ -1310,6 +1310,12 @@ export class RunsService implements OnApplicationShutdown {
     } catch (err) {
       throw new DomainError(`Step can't run: ${errorMessage(err)}`, 400);
     }
+    if (plan.nodes.some(({ kind }) => kind === 'delay' || kind === 'waitForEvent')) {
+      throw new DomainError(
+        `"${nameSaid(node.name || node.id)}" only waits, so there is nothing to test on its own. Run the workflow instead.`,
+        400,
+      );
+    }
 
     try {
       const initialScope = await this.testScope(sampleScope, plan, opts.activeOrgId);

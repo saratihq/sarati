@@ -80,7 +80,7 @@ export default defineConfig({
         {
           label: 'Agents & API',
           items: [
-            { label: 'MCP for agents', slug: 'agents/mcp' },
+            { label: 'Connect your AI assistant', slug: 'agents/mcp' },
             { label: 'The AI composer', slug: 'agents/ai-composer' },
             { label: 'API keys', slug: 'agents/api-keys' },
           ],
@@ -88,6 +88,7 @@ export default defineConfig({
         {
           label: 'Operate',
           items: [
+            { label: 'Your own domain', slug: 'operate/own-domain' },
             { label: 'Configuration', slug: 'operate/configuration' },
             { label: 'Users and organizations', slug: 'operate/users' },
             { label: 'Upgrades and backups', slug: 'operate/upgrades' },

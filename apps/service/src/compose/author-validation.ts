@@ -1,19 +1,20 @@
-import { isTriggerNode } from '../compiler/compile-ir';
+import { isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
 import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs } from '../compiler/ref-lint';
+import { lintDataRefs, writtenIn } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { cut, nameSaid } from '../common/said';
+import { failsOnManaged } from '../connections/composio-direct-overrides';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
-import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
+import { appSlugOf, isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import {
   type DagDelayNode,
@@ -130,6 +131,8 @@ export interface AuthoringFacts extends CatalogFacts {
   offersTrigger: (nodeType: string) => boolean | UnreadListing;
   /** The names of the variables the workspace has. */
   variables: ReadonlySet<string>;
+  /** Whether one-click (managed) accounts work there: it has a Composio key. */
+  oneClick: boolean;
 }
 
 interface DocNode {
@@ -177,6 +180,15 @@ const MOST_TOLD = 100;
 function firstOf<T>(list: T[], more: (text: string) => T): T[] {
   if (list.length <= MOST_TOLD) return list;
   return [...list.slice(0, MOST_TOLD), more(`And ${counted(list.length - MOST_TOLD)} more.`)];
+}
+
+/** What a run fails at whenever it gets there, unlike all else that is warned of. */
+const FAILS_THERE: ReadonlySet<string> = new Set(['fails_on_one_click', 'loop_without_list']);
+
+/** `warnings` with those of a step that fails first, as a reader may see only the first. */
+function worstFirst(warnings: ValidationError[]): ValidationError[] {
+  const fails = ({ code }: ValidationError): boolean => FAILS_THERE.has(code);
+  return [...warnings.filter(fails), ...warnings.filter((warning) => !fails(warning))];
 }
 
 const firstProblems = (list: ValidationError[]): ValidationError[] =>
@@ -397,6 +409,7 @@ function checkEdges(
 /** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
+  onOneClick: OnOneClick,
   workflowId?: string,
 ): { problem: ValidationError | null; warnings: ValidationError[] } {
   const called = contractOfDocument(ir, 'workflow') !== null;
@@ -407,8 +420,10 @@ export function runVerdict(
   const said = withNamesSaid(ir);
   const clashes = nameClashWarnings(said, plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && clashes.find((warning) => warning.node_id === TRIGGER_NAME);
-  const ofErrors = wrongIdIn(said) ? [] : ofErrorOutputs(said, plan, nodesOf(said), [], []);
-  const warnings = [...ofErrors.map(([warning]) => warning), ...clashes];
+  const nodes = nodesOf(said);
+  const ofErrors = wrongIdIn(said) ? [] : ofErrorOutputs(said, plan, nodes, [], []);
+  const failing = [...failingOnOneClick(nodes, onOneClick), ...loopsWithoutList(plan, nodes)];
+  const warnings = [...failing, ...ofErrors.map(([warning]) => warning), ...clashes];
   return { problem: stuck || null, warnings: firstProblems(warnings) };
 }
 
@@ -847,6 +862,34 @@ function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   );
 }
 
+/** Each Wait for event whose time limit is none, which then waits as long as one without any. */
+function timeLimitsNotUsed(nodes: DocNode[]): ValidationError[] {
+  return nodes.flatMap((node) => {
+    const written = unusedTimeLimit(node);
+    if (written === undefined) return [];
+    const shown = cut(typeof written === 'string' ? written : JSON.stringify(written));
+    return warnAt(
+      [node],
+      'time_limit_not_used',
+      (name) =>
+        `"${name}" waits one hour: its "timeout_ms" must be a number of milliseconds above 0, and ${shown} isn't one. Write the number itself: a reference isn't filled in there.`,
+    );
+  });
+}
+
+/** Whether a run's steps of `app` use a one-click account, or may where only the run decides that. */
+export type OnOneClick = (app: string) => boolean;
+
+/** Each step that a one-click account can't run, or not with its settings, where it may get one. */
+function failingOnOneClick(nodes: DocNode[], onOneClick: OnOneClick): ValidationError[] {
+  return nodes.flatMap((node) => {
+    if (!onOneClick(appSlugOf(node.node_type))) return [];
+    const fails = failsOnManaged(node.node_type, node.parameters, (setting) => writtenIn(setting).length > 0);
+    if (!fails) return [];
+    return warnAt([node], 'fails_on_one_click', (name) => `On a one-click account, "${name}" ${fails}.`);
+  });
+}
+
 function warnAt(nodes: DocNode[], code: string, message: (name: string) => string): ValidationError[] {
   return nodes.map((node) => ({
     code,
@@ -1136,6 +1179,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   } else {
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
+    warnings.push(...timeLimitsNotUsed(nodes), ...failingOnOneClick(nodes, () => facts.oneClick));
     warnings.push(...told.keys());
   }
 
@@ -1144,7 +1188,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const report = {
     valid: errors.length === 0,
     errors,
-    warnings,
+    warnings: worstFirst(warnings),
     ref_warnings,
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };

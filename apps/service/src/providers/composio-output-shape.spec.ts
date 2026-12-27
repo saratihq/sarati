@@ -348,6 +348,21 @@ describe('Composio output alignment', () => {
   });
 });
 
+it('docs.append_text answers with the document it changed only when Google replied to the edit', () => {
+  const answer = (raw: unknown) => alignComposioOutput('docs.append_text', raw, { documentId: 'd1' });
+  const replied = { documentId: 'd1', replies: [{}] };
+  expect(answer(replied)).toEqual({ documentId: 'd1' });
+  expect(answer({ response_data: replied })).toEqual({ documentId: 'd1' });
+  const notAdded = [
+    { documentId: 'd1', replies: [] },
+    { error: { code: 403 } },
+    'Permission denied',
+    {},
+    null,
+  ];
+  for (const raw of notAdded) expect(answer(raw)).toEqual(raw);
+});
+
 /**
  * Only an action BOTH rails can run has two shapes to reconcile. Every one of them is classified
  * here, so adding an SDK action to a dual-rail app forces the same live check rather than shipping

@@ -288,7 +288,7 @@ describe('lintDataRefs', () => {
     ],
     [
       node('wait', 'Ask Ben', 'orchestr:wait_for_event', { topic: '{{ $vars.topic }}' }),
-      `"Ask Ben" uses {{$vars.topic}}, but the field it is in is never filled in — write the value itself there`,
+      `"Ask Ben" has {{$vars.topic}} in its topic, where references are not filled in — write the topic itself, as nobody can answer it under the value you meant`,
     ],
     [
       node('post', 'Post', 'slack.send_message', { text: '{{$vars.a}}', connectionId: '{{$vars.a}}' }),
@@ -346,9 +346,48 @@ describe('lintDataRefs', () => {
 
   it('says nothing of a reference in a field no run fills in', () => {
     const ir = doc([
-      node('wait', 'Ask Ben', 'orchestr:wait_for_event', { topic: '{{gone.x}}' }),
       node('iff', 'Is it new', 'orchestr:if', { left: 'a', op: 'truthy', right: '{{gone.x}}' }),
     ]);
     expect(lintDataRefs(ir)).toEqual([]);
+  });
+
+  describe('the topic of a Wait for event', () => {
+    const warned = (topic: unknown, more: object = {}) =>
+      lintDataRefs(
+        doc([
+          node('hook', 'New order', 'orchestr:webhook', {}),
+          node('get_price', 'Get price', 'http.send_request', {}),
+          node('wait', 'Ask Ben', 'orchestr:wait_for_event', { topic, ...more }),
+        ]),
+      );
+
+    it.each([
+      ['{{get_price.id}}', '{{get_price.id}}'],
+      ['order-{{trigger.id}}', '{{trigger.id}}'],
+      ['{{get_price.id ?? "none"}}', '{{get_price.id ?? "none"}}'],
+      ['{{hook.id}}', '{{hook.id}}'],
+      ['{{gone.x}}', '{{gone.x}}'],
+      ['{{wait.x}}', '{{wait.x}}'],
+      ['{{trigger.id}} {{$vars.topic}} {{gone.x}}', '{{trigger.id}}'],
+    ])('is taken as it is written, so a reference in it is warned about once: %s', (topic, ref) => {
+      expect(warned(topic)).toEqual([
+        `"Ask Ben" has ${ref} in its topic, where references are not filled in — write the topic itself, as nobody can answer it under the value you meant`,
+      ]);
+    });
+
+    it('may be any text without one', () => {
+      for (const topic of ['manager_approval', 'an {approval}', '{{}}', '{{ a b }}', undefined, 5])
+        expect(warned(topic)).toEqual([]);
+    });
+
+    it('has the one warning there is for an account, and none for what another field holds', () => {
+      expect(warned('{{$account.email}}')).toEqual([
+        '"Ask Ben" uses {{$account.email}}, but only an app step that runs as a connected account can',
+      ]);
+      expect(warned('approval', { note: '{{gone.x}}' })).toEqual([]);
+      expect(warned('approval', { note: '{{$vars.a}}' })).toEqual([
+        '"Ask Ben" uses {{$vars.a}}, but the field it is in is never filled in — write the value itself there',
+      ]);
+    });
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { Mail } from "lucide-react";
 import type * as api from "@/api/client";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { useBotCheck, useClickCheck } from "@/components/BotCheck";
@@ -11,6 +12,7 @@ import { keepReset, ResetCodeStep, resumableReset, SentTo } from "@/components/P
 import { ProviderButtons } from "@/components/ProviderButtons";
 import { SecondFactorStep } from "@/components/SecondFactorStep";
 import { SignUpCodeStep } from "@/components/SignUpCodeStep";
+import { Button } from "@/components/ui/button";
 import { beginProviderFlow } from "@/lib/providerFlow";
 import { providerList } from "@/lib/signInProviders";
 import { BREACHED_RESET_KEY, resetHrefFor } from "@/lib/resetEmail";
@@ -69,6 +71,8 @@ export interface AuthScreenProps {
   /** The doors this screen offers. */
   password: boolean;
   providers: readonly api.SignInProvider[];
+  /** Keeps the email form behind "Continue with email", so the providers lead. */
+  providersLead?: boolean;
   /** `register` makes an account, `signin` signs one in. */
   kind: "signin" | "register";
   /** The tab's title, and the heading and subtitle over the doors. */
@@ -93,7 +97,7 @@ export interface AuthScreenProps {
   onSignedIn: (grant: api.LocalSessionGrant | null) => void | Promise<void>;
 }
 
-/** The sign-in, sign-up and join screen: Google, GitHub and single sign-on, then the email form under an "or", then any emailed-code step. */
+/** The sign-in, sign-up and join screen: Google, GitHub and single sign-on, then the email form (or the button that opens it) under an "or", then any emailed-code step. */
 export function AuthScreen(props: AuthScreenProps) {
   const { password, providers, kind, inviteToken, returnTo } = props;
   const check = useBotCheck(props.status, "sign_up");
@@ -106,11 +110,13 @@ export function AuthScreen(props: AuthScreenProps) {
     restored ? { name: restored.name, email: restored.pending.email, password: "" } : NO_FIELDS,
   );
   const [pending, setPending] = useState<PendingCode | null>(restored?.pending ?? null);
+  const [emailAsked, setEmailAsked] = useState(!props.providersLead || restored !== null);
   const [breached, setBreached] = useState<PendingCode | null>(() => (kind === "signin" ? resumableReset(BREACHED_RESET_KEY) : null));
   const [step, setStep] = useState<{ kept: KeptStep; restored: boolean } | null>(() => {
     const kept = keptSecondFactorStep(OWN_DOORS);
     return kept && { kept, restored: true };
   });
+  const [steppedBack, setSteppedBack] = useState(false);
   const stepNow = (answer: api.SecondFactorRequired, door: "password" | "reset") =>
     setStep({ kept: keepSecondFactorStep(answer, door), restored: false });
   const providerButtons = (primary: boolean) =>
@@ -146,7 +152,10 @@ export function AuthScreen(props: AuthScreenProps) {
           step={step.kept}
           restored={step.restored}
           onSignedIn={props.onSignedIn}
-          onBack={() => setStep(null)}
+          onBack={() => {
+            setSteppedBack(true);
+            setStep(null);
+          }}
         />
       </AuthShell>
     );
@@ -202,10 +211,16 @@ export function AuthScreen(props: AuthScreenProps) {
 
   return (
     <AuthShell title={props.documentTitle}>
-      <AuthHeading title={props.title} subtitle={props.subtitle} focus={props.retried && "once"} />
+      <AuthHeading title={props.title} subtitle={props.subtitle} focus={(props.retried || steppedBack) && "once"} />
       {providerButtons(!password)}
       {providers.length > 0 && password && <OrDivider />}
-      {password && (
+      {password && !emailAsked && (
+        <Button type="button" variant="secondary" size="lg" className="w-full gap-3" onClick={() => setEmailAsked(true)}>
+          <Mail className="size-5" aria-hidden />
+          Continue with email
+        </Button>
+      )}
+      {password && emailAsked && (
         <LocalAuthForm
           kind={kind}
           fields={fields}

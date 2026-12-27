@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { Client } from 'pg';
@@ -55,8 +56,12 @@ export interface RollbackSuite {
   workflows: () => Promise<Record<string, string>>;
 }
 
-/** A {@link RollbackSuite} going back to the build at `sha`, its fixture answering with `onRequest`. */
-export function rollbackSuite(sha: string, onRequest: RequestListener): RollbackSuite {
+/** A {@link RollbackSuite} going back to the build at `sha`, its fixture answering with `onRequest`, on a new database as the build it `startsOn` makes one. */
+export function rollbackSuite(
+  sha: string,
+  onRequest: RequestListener,
+  { startsOn = 'this' }: { startsOn?: 'this' | 'earlier' } = {},
+): RollbackSuite {
   let earlier = '';
   let databaseUrl = '';
   let db: Client | undefined;
@@ -66,7 +71,8 @@ export function rollbackSuite(sha: string, onRequest: RequestListener): Rollback
 
   beforeAll(async () => {
     earlier = await runBuild(sha);
-    databaseUrl = await createE2eDatabase(ADMIN_URL);
+    const maker = startsOn === 'this' ? THIS_SERVICE : earlier;
+    databaseUrl = await createE2eDatabase(ADMIN_URL, join(maker, 'db', 'schema.sql'));
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
     await new Promise<void>((r) => fixture.listen(0, '127.0.0.1', r));

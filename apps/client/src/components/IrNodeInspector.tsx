@@ -18,7 +18,7 @@ import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
 import { leaveFocusAround } from "@/lib/focusReturn";
-import { humanizeKey } from "@/lib/format";
+import { fieldName } from "@/lib/format";
 import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepField } from "./StepField";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
@@ -137,7 +137,7 @@ function temperatureMaxFor(providerSlug: string | undefined): number {
 /** Whether a field's description says more than its label does. */
 function saysMore(spec: NodeParamSchema | undefined, key: string): boolean {
   const plain = (text: string) => text.trim().replace(/\.$/, "").toLowerCase();
-  return Boolean(spec?.description) && plain(spec!.description!) !== plain(spec!.label ?? humanizeKey(key));
+  return Boolean(spec?.description) && plain(spec!.description!) !== plain(fieldName(key, spec));
 }
 
 /** Bounds for a NUMBER param: the catalog's own min/max/step first, else a per-field default. */
@@ -3001,7 +3001,7 @@ function AppTriggerConfig({
           />
         );
         return (
-          <StepField key={key} name={spec?.label ?? humanizeKey(key)} required={spec?.required}>
+          <StepField key={key} name={fieldName(key, spec)} required={spec?.required}>
             {t === "BOOLEAN" || t === "CHECKBOX" ? (
               <FieldInput
                 type="checkbox"
@@ -4590,6 +4590,7 @@ export default function IrNodeInspector({
     return spec?.required && isFieldEmpty(params[k]);
   });
   const hasRequiredEmpty = requiredEmptyKeys.length > 0;
+  const requiredEmptyNames = requiredEmptyKeys.map((k) => fieldName(k, schema?.parameters?.[k])).join(", ");
 
   // A single-step test runs as you on Default, so a step the service can give no account can only fail.
   const accountRefusal =
@@ -4964,7 +4965,7 @@ export default function IrNodeInspector({
       );
     }
     const fx = fxActive(key);
-    const name = spec?.label ?? humanizeKey(key);
+    const name = fieldName(key, spec);
     // The fx hatch: swaps this typed field for the expression input.
     const hatch = fxCapable(key) && (
       <button
@@ -5456,9 +5457,7 @@ export default function IrNodeInspector({
                 isBroken
                   ? "This step's type isn't in the action catalog, so it can't run."
                   : hasRequiredEmpty
-                    ? `Fill the required field${requiredEmptyKeys.length === 1 ? "" : "s"} first: ${requiredEmptyKeys
-                        .map(humanizeKey)
-                        .join(", ")}`
+                    ? `Fill the required field${requiredEmptyKeys.length === 1 ? "" : "s"} first: ${requiredEmptyNames}`
                     : (accountRefusal ?? undefined)
               }
               className="w-full h-8 flex items-center justify-center gap-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
@@ -5486,7 +5485,7 @@ export default function IrNodeInspector({
                 style={{ color: "var(--orchestr-warning)" }}
                 data-testid="test-step-required-block"
               >
-                Fill {requiredEmptyKeys.map(humanizeKey).join(", ")} before testing this step.
+                Fill {requiredEmptyNames} before testing this step.
               </p>
             )}
             {/* Without an account the real provider call can only fail, so say why, as the run would. */}

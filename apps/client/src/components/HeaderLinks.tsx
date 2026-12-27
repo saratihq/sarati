@@ -1,10 +1,10 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { BookOpen, Bug, CircleHelp, Play } from "lucide-react";
 import { GithubMark } from "@/components/ProviderMarks";
-import { SaratiLoader } from "@/components/SaratiLogo";
 import { Menu, MenuItem, MenuLink } from "@/components/ui/menu";
-import { useOpenExample } from "@/lib/useOpenExample";
+import { EXAMPLE_HREF } from "@/lib/example";
 
 /** THE quiet outline pill of the header: as tall as its icon buttons, never the page's primary. */
 export const HEADER_PILL =
@@ -38,21 +38,20 @@ export function GitHubStarLink() {
 
 /** The header's Help: the example, the documentation, and where to report a problem. */
 export function HelpMenu() {
-  const example = useOpenExample();
+  const router = useRouter();
   return (
     <Menu
       trigger={
         <button
           type="button"
           aria-label="Help"
-          aria-busy={example.opening}
           className="flex items-center justify-center w-7 h-7 rounded-md p-0 border-none bg-transparent cursor-pointer transition-colors text-[var(--orchestr-ink-muted)] hover:bg-[var(--orchestr-accent-tint)] data-[state=open]:bg-[var(--orchestr-accent-tint)] data-[state=open]:text-[var(--orchestr-ink)]"
         >
-          {example.opening ? <SaratiLoader size={15} ariaLabel="Opening the example" /> : <CircleHelp size={15} aria-hidden />}
+          <CircleHelp size={15} aria-hidden />
         </button>
       }
     >
-      <MenuItem onSelect={example.open}>
+      <MenuItem onSelect={() => router.push(EXAMPLE_HREF)}>
         <Play size={13} aria-hidden />
         Open the example
       </MenuItem>

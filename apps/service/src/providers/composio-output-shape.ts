@@ -38,6 +38,7 @@ type CalendarEntry = Calendars['calendars'][number];
 type Event = Awaited<ReturnType<typeof actions.calendar.createEvent.execute>>;
 type Events = Awaited<ReturnType<typeof actions.calendar.listEvents.execute>>;
 type Deleted = Awaited<ReturnType<typeof actions.calendar.deleteEvent.execute>>;
+type Extended = Awaited<ReturnType<typeof actions.docs.appendText.execute>>;
 
 type Props = Record<string, unknown>;
 type Shaper = (raw: unknown, props: Props) => object | null;
@@ -301,6 +302,14 @@ function calendarDeleted(raw: unknown, props: Props): Deleted | null {
   return { deleted: true, eventId };
 }
 
+/** Google answers an edit with one reply each, so no reply means nothing was added; the action declares which document changed. */
+function textAppended(raw: unknown, props: Props): Extended | null {
+  const body = unwrapComposioEnvelope(raw);
+  const documentId = str(props.documentId);
+  if (!isRecord(body) || !Array.isArray(body.replies) || documentId === undefined) return null;
+  return body.replies.length > 0 ? { documentId } : null;
+}
+
 const SHAPES: ReadonlyMap<string, Shaper> = new Map<string, Shaper>([
   ['sheets.create_spreadsheet', createSpreadsheet],
   ['sheets.read_range', readRange],
@@ -319,6 +328,7 @@ const SHAPES: ReadonlyMap<string, Shaper> = new Map<string, Shaper>([
   ['calendar.update_event', calendarEvent],
   ['calendar.google_calendar_get_events', calendarEvents],
   ['calendar.delete_event', calendarDeleted],
+  ['docs.append_text', textAppended],
 ]);
 
 /** The action's documented output, from whatever the Composio rail returned. Unmapped types pass through. */

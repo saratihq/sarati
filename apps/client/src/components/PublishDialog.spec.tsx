@@ -143,6 +143,14 @@ describe("PublishDialog", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("hands on all it warned of, not only the first", async () => {
+    const warnings = ["One fails.", "Two fails."].map((message) => ({ code: "fails_on_one_click", message }));
+    vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings } as Published);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith("v3 is live, with a warning", "One fails. (+1 more)", ["One fails.", "Two fails."]);
+  });
+
   it("says it is done where there is nothing to warn of", async () => {
     vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings: [] as api.SaveWarning[] } as Published);
     const { user } = await openByKeyboard();
