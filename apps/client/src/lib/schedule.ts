@@ -127,7 +127,8 @@ function daysOnCard(days: number[] | null): string {
   if (!days || days.length === WEEK.length) return "Every day";
   if (days.length === 1) return `${dayName(days[0])}s`;
   if (days.join() === "1,2,3,4,5") return "Weekdays";
-  return inRows(days, WEEK, shortDay, (first, last) => `${shortDay(first)} to ${shortDay(last)}`).join(", ");
+  const named = inRows(days, WEEK, shortDay, (first, last) => `${shortDay(first)} to ${shortDay(last)}`).join(", ");
+  return named.length <= "Mon to Wed, Fri".length ? named : `${days.length} days a week`;
 }
 
 /** The same for a schedule step's card, where little fits: only the city of a zone with other clocks than here, last, may be cut off. */
