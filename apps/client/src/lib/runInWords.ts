@@ -2,6 +2,7 @@ import type { RunStepInfo } from "@/api/client";
 import type { TemplateSentence } from "@/api/templates";
 import type { FirstRun } from "@/lib/firstRun";
 import { formatCount } from "@/lib/format";
+import { getIrEdges, getIrNodes, type IrDocument } from "@/lib/irGraph";
 import { isCondition, isFailed, roundsAround } from "@/lib/runRounds";
 import { own } from "@/lib/own";
 
@@ -37,6 +38,20 @@ export function linesOf({ does }: FirstRun, steps: readonly RunStepInfo[], compl
     return tell("done", allOfIt && did ? did : { says: `${name} ran ${times(ran)}` });
   });
 }
+
+/** The step a run stopped for: a code step that only another step's error output leads to stops it for that one. */
+export function stoppedFor(ran: IrDocument, nodeId: string): string {
+  const into = getIrEdges(ran).filter((edge) => edge.target_node_id === nodeId);
+  const from = new Set(into.map((edge) => edge.source_node_id));
+  const isCode = getIrNodes(ran).some((node) => node.id === nodeId && node.node_type === "orchestr:code");
+  const [only] = from;
+  return isCode && only && from.size === 1 && into.every((edge) => edge.port_type === "error") ? only : nodeId;
+}
+
+const CODE_STOPPED = "The code stopped with an error: ";
+
+/** A template's own code step stops a run with a reason written for whoever runs it. */
+export const reasonAlone = (error: string): string => (error.startsWith(CODE_STOPPED) ? error.slice(CODE_STOPPED.length) : error);
 
 /** What a completed run came to: the text its step returned, else the template's own words, which hold only where each of its `lines` was done. */
 export function resultOf({ result }: FirstRun, outputs: Record<string, unknown> | undefined, lines: readonly ToldLine[]): string | undefined {

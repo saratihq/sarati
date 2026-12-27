@@ -161,6 +161,63 @@ describe("a template's run that ended", () => {
     expect(screen.queryByText(NEXT)).toBeNull();
   });
 
+  describe("that a code step stopped", () => {
+    const WHY = "Your Claude account has no credit.";
+    const stop = { id: "stop", name: "Stop if Claude can't be asked", node_type: "orchestr:code", parameters: { code: "throw 1" } };
+    const edge = (source_node_id: string, port_type: string) => ({ source_node_id, target_node_id: "stop", source_port: 0, target_port: 0, port_type });
+    const stopped = async (edges: object[], over: object = {}) => {
+      runWorkflowIr.mockRejectedValue(new api.ApiError(`The code stopped with an error: ${WHY}`, 422, undefined, { run_id: "r-9", failed_node_id: "stop" }));
+      getRun.mockResolvedValue({ status: "error", steps: [{ ...ran("row", "error"), continued: true }, ran("stop", "error")] } as api.RunDetail);
+      act(() => useWorkflow.setState({ workflowJson: { ...DRAFT, nodes: [...DRAFT.nodes, stop], edges } }));
+      return running(FIRST_RUN, over);
+    };
+
+    it("gives the reason alone, and leads to the step whose failure led there", async () => {
+      const onOpenStep = await stopped([edge("row", "error")]);
+      expect(await screen.findByText(WHY)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: stop.name })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Add to the lead sheet" }));
+      expect(onOpenStep).toHaveBeenCalledWith("row");
+    });
+
+    it.each([
+      ["a run comes there without a failure too", [edge("row", "error"), edge("post", "main")]],
+      ["the failure of either of two leads there", [edge("row", "error"), edge("post", "error")]],
+      ["it stands on the way itself", [edge("row", "main")]],
+    ])("leads to the code step where %s", async (_, edges) => {
+      await stopped(edges);
+      expect(await screen.findByText(WHY)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: stop.name })).toBeInTheDocument();
+    });
+
+    it("leads to a step of another kind that failed there itself", async () => {
+      const mail = { ...stop, name: "Tell me it failed", node_type: "slack.send_channel_message" };
+      runWorkflowIr.mockRejectedValue(new api.ApiError(`${mail.node_type} failed: not_in_channel`, 422, undefined, { run_id: "r-9", failed_node_id: "stop" }));
+      getRun.mockResolvedValue({ status: "error", steps: [{ ...ran("row", "error"), continued: true }, ran("stop", "error")] } as api.RunDetail);
+      act(() => useWorkflow.setState({ workflowJson: { ...DRAFT, nodes: [...DRAFT.nodes, mail], edges: [edge("row", "error")] } }));
+      await running();
+      expect(await screen.findByText("not_in_channel")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: mail.name })).toBeInTheDocument();
+    });
+
+    it("says it as anywhere else for a workflow no template tells of", async () => {
+      await stopped([edge("row", "error")], { templateSlug: null });
+      expect(await screen.findByText(`The code stopped with an error: ${WHY}`)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: stop.name })).toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    ["leaves out the steps that weren't needed where the run says what it came to", { note: "No new leads." }, ["Added a row to Website leads"]],
+    ["names them where it doesn't", {}, ["Added a row to Website leads", "“Tell the team” didn't run"]],
+  ])("%s", async (_, returned, said) => {
+    runWorkflowIr.mockResolvedValue({ outputs: { row: returned } });
+    getRun.mockResolvedValue({ status: "completed", steps: [ran("row")] } as api.RunDetail);
+    await running({ ...FIRST_RUN, result: { says: "It is there.", from: { node_id: "row", field: "note" } } });
+    await waitFor(async () => expect(await lines()).toEqual(said));
+    expect(screen.queryAllByText("No new leads.")).toHaveLength(said.length === 1 ? 1 : 0);
+  });
+
   it.each([
     ["says that nothing was done before the first step failed", DRAFT.nodes, 1],
     ["doesn't say so with steps of the person's own, which it can't speak for", [...DRAFT.nodes, { id: "mine", node_type: "http.send_request", parameters: {} }], 0],

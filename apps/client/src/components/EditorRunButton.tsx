@@ -18,7 +18,7 @@ import { runStartOf, type RunStart } from "@/lib/runStart";
 import { findTriggerNode } from "@/lib/triggerKind";
 import { useMissingRequired } from "@/lib/workflow-validation";
 import { firstRunOf, hasRunForReal, notAskedFor, type FirstRun } from "@/lib/firstRun";
-import { tellsAfterwards } from "@/lib/runInWords";
+import { reasonAlone, stoppedFor, tellsAfterwards } from "@/lib/runInWords";
 import { noteRunPressed, useRunComesFirst, useTemplate } from "@/store/useTemplate";
 import FirstRunWindow from "@/components/FirstRunWindow";
 import RunInWords from "@/components/RunInWords";
@@ -261,8 +261,9 @@ export default function EditorRunButton({
   const meta = view ? metaOf(view) : null;
   const nameOf = stepNames(workflowJson);
   const withheld = view?.dry ? withheldSteps(view.trace, nameOf) : [];
-  const failedStep = view?.failedStep && nameOf.has(view.failedStep) ? view.failedStep : null;
-  const failedType = getIrNodes(workflowJson ?? {}).find((node) => node.id === failedStep)?.node_type;
+  const stoppedAt = view?.failedStep && told ? stoppedFor(told.doc, view.failedStep) : view?.failedStep;
+  const failedStep = stoppedAt && nameOf.has(stoppedAt) ? stoppedAt : null;
+  const failedType = getIrNodes(workflowJson ?? {}).find((node) => node.id === view?.failedStep)?.node_type;
   const triggerId = findTriggerNode(getIrNodes(workflowJson ?? {}))?.id;
   const ended = view?.status === "completed" || view?.status === "failed" || view?.status === "cancelled" ? view.status : null;
   const words = told && ended && view?.steps && (
@@ -394,7 +395,7 @@ export default function EditorRunButton({
                   </button>
                 </p>
               )}
-              {failedStep ? withoutType(view.error, failedType) : view.error}
+              {told ? reasonAlone(withoutType(view.error, failedType)) : withoutType(view.error, failedType)}
             </div>
           )}
 
@@ -518,10 +519,10 @@ function StartedWith({ what, trigger, onOpenStep }: { what: RunStart["is"]; trig
   );
 }
 
-/** The name of each step on the canvas, by its id. */
 /** A step's failure without the type of the step in front, which stands there by its name. */
 const withoutType = (error: string, type: unknown): string => (error.startsWith(`${type} failed: `) ? error.slice(`${type} failed: `.length) : error);
 
+/** The name of each step on the canvas, by its id. */
 function stepNames(workflowJson: Record<string, unknown> | null): Map<string, string> {
   const nodes = Array.isArray(workflowJson?.nodes)
     ? (workflowJson.nodes as Array<{ id?: unknown; name?: unknown }>)

@@ -34,8 +34,10 @@ export default function RunInWords({
   onOpenStep: (nodeId: string, field?: string) => void;
 }) {
   const completed = ended === "completed";
-  const lines = linesOf(plan, steps, completed, (id) => stepIn(ran, id)?.name || id);
-  const result = completed ? resultOf(plan, outputs, lines) : undefined;
+  const told = linesOf(plan, steps, completed, (id) => stepIn(ran, id)?.name || id);
+  const result = completed ? resultOf(plan, outputs, told) : undefined;
+  // Said with what it came to, a step that wasn't needed isn't news.
+  const lines = result ? told.filter((line) => line.mark !== "not") : told;
   const next = completed && !live ? plan.next : undefined;
   const opens = next?.opens;
   // Steps the template didn't bring may have done something it can't tell of.
