@@ -69,6 +69,8 @@ export class BackupStorage {
       // Storages other than Amazon's refuse checksums they were not told about.
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
+      // One answer with an old date would have the next requests signed for that date, and refused.
+      disableClockSkewCorrection: true,
       requestHandler: {
         connectionTimeout: CONNECT_TIMEOUT_MS,
         requestTimeout: REQUEST_TIMEOUT_MS,

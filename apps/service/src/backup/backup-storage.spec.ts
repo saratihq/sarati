@@ -10,16 +10,22 @@ const OLD = '2027-01-14T01:59:00Z';
 describe('BackupStorage', () => {
   let server: Server;
   let asked: string[];
+  let signedAt: string[];
+  let serverDate: Date | null;
   let answers: Record<string, { status: number; body?: string }>;
   let storage: BackupStorage;
 
   beforeEach(async () => {
     asked = [];
+    signedAt = [];
+    serverDate = null;
     answers = {};
     server = createServer((req, res) => {
       const { pathname, searchParams } = new URL(req.url!, 'http://storage');
       const query = searchParams.get('versionId') ?? searchParams.get('key-marker') ?? 'first';
       asked.push(`${req.method} ${pathname} ${query}`);
+      signedAt.push(String(req.headers['x-amz-date']).slice(0, 8));
+      if (serverDate) res.setHeader('date', serverDate.toUTCString());
       const { status, body } = answers[`${req.method} ${query}`] ?? { status: 204 };
       res.writeHead(status, { 'content-type': 'application/xml' }).end(body);
     });
@@ -100,6 +106,15 @@ describe('BackupStorage', () => {
     await expect(storage.versions()).rejects.toThrow(/^the storage answered 403 InvalidAccessKeyId$/);
     answers['GET first'] = error(404, 'NoSuchBucket');
     await expect(storage.versions()).rejects.toThrow(/^the storage has no such bucket$/);
+  });
+
+  it('signs with this machine’s clock, as restic does, whatever time an answer names', async () => {
+    serverDate = new Date(Date.now() - 24 * 60 * 60_000);
+    answers['GET first'] = page('<IsTruncated>false</IsTruncated>');
+    const today = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+    await storage.versions();
+    await storage.versions();
+    expect(signedAt).toEqual([today, today]);
   });
 
   it('takes the region from the address, where it has one', () => {

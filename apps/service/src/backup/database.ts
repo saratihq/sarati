@@ -41,13 +41,13 @@ export async function sizeOf(db: Client): Promise<{ bytes: number; encoding: str
   return { bytes: Number(rows[0]!.bytes), encoding: rows[0]!.encoding };
 }
 
-/** Whether `key` opens at least one of the secrets stored in the database, or null when none is stored. */
+/** Whether `key` opens at least one of the logins, platform keys and trigger secrets stored in the database, or null when none is stored. */
 export async function opensASecret(db: Client, key: string): Promise<boolean | null> {
   const { rows } = await db.query<{ secret: string }>(
-    ['credential FROM connections', 'secret FROM platform_secrets', 'secret_enc FROM user_totp']
-      .concat('secret FROM webhook_trigger_secrets')
-      .map((stored) => `(SELECT ${stored.replace(' FROM', ' AS secret FROM')} LIMIT ${SECRETS_LOOKED_AT})`)
-      .join(' UNION ALL '),
+    `(SELECT credential AS secret FROM connections LIMIT $1)
+     UNION ALL (SELECT secret FROM platform_secrets LIMIT $1)
+     UNION ALL (SELECT secret FROM webhook_trigger_secrets LIMIT $1)`,
+    [SECRETS_LOOKED_AT],
   );
   const sealed = rows.map((row) => row.secret).filter(looksLikeFernetToken);
   if (sealed.length === 0) return null;

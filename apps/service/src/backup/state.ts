@@ -93,7 +93,7 @@ async function replace(path: string, content: string, mode: number): Promise<voi
 
 /** The night `at` belongs to, by the date it began on. */
 export const nightOf = (at: Date): string =>
-  new Date(at.getTime() - NIGHT_BEGINS_MS).toISOString().slice(0, 10);
+  new Date(at.getTime() - NIGHT_BEGINS_MS).toISOString().split('T')[0]!;
 
 /** When the next try is due: now or earlier means at once. */
 export function nextTry(state: BackupState, now: Date): Date {
@@ -137,7 +137,7 @@ export const trialDue = (state: BackupState, now: Date): boolean =>
   state.trial.folder !== state.lastGood.folder &&
   (state.trial.wellAt === null || now.getTime() - Date.parse(state.trial.wellAt) >= BETWEEN_TRIALS_MS);
 
-const monthOf = (now: Date): string => now.toISOString().slice(0, 7);
+const monthOf = (now: Date): string => now.toISOString().split('-', 2).join('-');
 
 const downloadedIn = (state: BackupState, now: Date): number =>
   state.downloads.month === monthOf(now) ? state.downloads.bytes : 0;

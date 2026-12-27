@@ -1,3 +1,4 @@
+import { cutText } from '../common/whole-json';
 import { regionOf } from './backup-storage';
 import { type Ended, lastWords, type Program, runProgram, startProgram } from './program';
 import type { BackupSettings } from './settings';
@@ -89,7 +90,7 @@ export class Restic {
   private assertWell(what: string, { code, stderr }: Ended): void {
     if (code === 0) return;
     this.limit?.throwIfAborted();
-    const reason = withoutValues(lastWords(stderr), this.settings).slice(0, MAX_REASON);
+    const reason = cutText(withoutValues(lastWords(stderr), this.settings), MAX_REASON);
     throw new ResticFailed(`restic could not ${what}: ${reason}`, code === WRONG_PASSPHRASE);
   }
 }

@@ -48,8 +48,7 @@ function senderOf(
       const mail = backupMail(report, repeatOf !== null, frontendUrl);
       const ref = createHash('sha256')
         .update(JSON.stringify([state.install, to, mail.text, repeatOf]))
-        .digest('hex')
-        .slice(0, 32);
+        .digest('hex');
       const mailTransport = mailTransportOf(env, environmentOf(env) === 'production');
       const receipt = await mailerFor({ mailTransport, frontendUrl }).send(
         { purpose: 'backup', ref, to, idempotencyKey: `backup:${ref}` },
