@@ -53,6 +53,7 @@ it('lets DBOS give up no run for the number of its starts', () => {
   expect(REGISTERED.map(([, { name, maxRecoveryAttempts }]) => [name, maxRecoveryAttempts])).toEqual([
     ['orchestr.runPlan', Number.MAX_SAFE_INTEGER],
     ['orchestr.runPlan.v2', Number.MAX_SAFE_INTEGER],
+    ['orchestr.runPlan.v3', Number.MAX_SAFE_INTEGER],
   ]);
 });
 
@@ -126,6 +127,7 @@ describe('DbosRuntime, held to the launch', () => {
         'forgetWorkflow',
         'getRunStatus',
         'holdsWorkflow',
+        'recordOf',
         'sendEvent',
         'startDurably',
         'wontResume',
