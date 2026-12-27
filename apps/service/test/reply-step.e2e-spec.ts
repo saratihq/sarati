@@ -155,6 +155,49 @@ describe('a Reply step (e2e, DBOS on)', () => {
     expect(await run(body.run_id)).toMatchObject({ status: 'completed', answered_by: null });
   }, 60_000);
 
+  it('fails where it answers with a step it does not wait for, which saving warns of', async () => {
+    const saved = async (name: string, from: string) => {
+      const { body } = await post('/api/deploy', {
+        workflow_json: {
+          ...ir(
+            [chat, call(name, 'ask'), reply('answer', '{{ask.status}}')],
+            [edgeOn('trigger', 'ask'), edgeOn(from, 'answer')],
+          ),
+          name,
+        },
+      });
+      const codes = (body.warnings as { code: string }[]).map(({ code }) => code);
+      return { id: body.workflow_id as string, codes };
+    };
+    const early = await saved('early', 'trigger');
+    expect(early.codes).toEqual(['reply_too_soon']);
+    fixture.hold('/early/ask');
+    const answer = ask(early.id);
+    await until(async () => {
+      const { rowCount } = await db.query(
+        `SELECT FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id WHERE r.workflow_id = $1 AND s.status = 'error'`,
+        [early.id],
+      );
+      return rowCount === 1;
+    }, 'the reply failed');
+    fixture.release('/early/ask');
+    const { status, body } = await answer;
+    expect(status).toBe(422);
+    const { id, answered_by } = await run(body.run_id);
+    const { rows } = await db.query(
+      `SELECT error FROM runtime_run_steps WHERE run_id = $1 AND step_key = $2`,
+      [id, 'answer'],
+    );
+    expect({ answered_by, rows }).toEqual({
+      answered_by: null,
+      rows: [{ error: 'Reference {{ask.status}} points at unknown step "ask"' }],
+    });
+
+    const after = await saved('after', 'ask');
+    expect(after.codes).toEqual([]);
+    expect((await ask(after.id)).body.reply).toBe(200);
+  }, 60_000);
+
   it('answers a call by key or agent at once, and says that the run goes on', async () => {
     const workflow = await deployed(
       'invoked',

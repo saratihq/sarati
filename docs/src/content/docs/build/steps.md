@@ -84,13 +84,16 @@ step says. In a workflow without one it is what the last step returned.
 
 Write the answer into its one field, for example `{{ask.text}}`. A field that holds nothing but one
 reference passes the value on as it is, a list or an object too. In the settings of a **Chat** or a
-**Called by another workflow** trigger, **Add a Reply step** puts one after the step that answers now.
+**Called by another workflow** trigger, **Add a Reply step** puts one after the step that answers now, with the same
+answer. After a loop you write the answer yourself.
 
 - **Who waits gets the answer as soon as the step runs,** and the steps after it go on: save the
   conversation there, or tell a colleague. Another workflow is the exception. Its **Call workflow** step, or
   its agent, gets the answer when the whole run has ended.
 - **Only a Reply step answers.** What the last step returns no longer counts, so a way through the workflow that
   comes to no Reply step gives an empty answer, `null`. Saving warns you of one.
+- **It waits only for the steps before it.** Put it after every step it answers with, or it can fail because
+  one isn't done yet. Saving warns you.
 - **The first one answers.** You can have one on each way of an If. When a run comes to a second one, that step
   does nothing, and the run says so.
 - **An answer stays given.** If a later step fails, the run fails, and whoever asked keeps the answer. A **Call

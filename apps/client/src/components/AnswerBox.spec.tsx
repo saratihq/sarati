@@ -42,7 +42,7 @@ describe("the answer, in a chat's settings", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add a Reply step" }));
     for (const mirror of ["workflowJson", "workflowIr"] as const) {
       const doc = useWorkflow.getState()[mirror] as IrDocument;
-      expect(getIrNodes(doc).at(-1)).toMatchObject({ id: "reply", node_type: "orchestr:respond", parameters: { answer: "{{ask.text}}" } });
+      expect(getIrNodes(doc).at(-1)).toMatchObject({ id: "reply", node_type: "orchestr:respond", parameters: { answer: "{{ask}}" } });
       expect(getIrEdges(doc).at(-1)).toMatchObject({ source_node_id: "ask", source_port: 0, target_node_id: "reply" });
     }
     expect(useWorkflow.getState().dirty).toBe(true);

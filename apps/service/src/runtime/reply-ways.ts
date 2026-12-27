@@ -33,16 +33,21 @@ export class ReplyWays {
     this.replies = plan.nodes.filter(isReply);
   }
 
-  /** Two that run in one run, whichever way it takes to the second or, side by side, to either; null for none, or where it can't be told. */
-  runTogether(): { first: string; second: string; follows: boolean } | null {
+  /** One that nobody hears, with those that answer in its place: any run that comes to it has come to one of them, or, side by side, comes to both; null for none, or where it can't be told. */
+  runTogether(): { first: string[]; second: string; follows: boolean } | null {
     for (const [i, first] of this.replies.entries()) {
       for (const second of this.replies.slice(i + 1)) {
         const follows = this.before(second.id).has(first.id);
         const together = follows
-          ? this.bringsAlong(second.id, first.id)
+          ? this.bringsAlong(second.id, [first.id])
           : this.meet(first.id, second.id) || this.meet(second.id, first.id);
-        if (together) return { first: first.id, second: second.id, follows };
+        if (together) return { first: [first.id], second: second.id, follows };
       }
+    }
+    for (const { id: second } of this.replies) {
+      const before = this.before(second);
+      const first = this.replies.map(({ id }) => id).filter((id) => before.has(id));
+      if (this.bringsAlong(second, first)) return { first, second, follows: true };
     }
     return null;
   }
@@ -73,10 +78,11 @@ export class ReplyWays {
     return found && { turn: found.at(-1) ?? null };
   }
 
-  /** Whether `id` runs whenever `other` does. */
-  bringsAlong(other: string, id: string): boolean {
+  /** Whether one of `ids` runs whenever `other` does. */
+  bringsAlong(other: string, ids: readonly string[]): boolean {
     const ways = this.ways.get(other) ?? [];
-    return ways.length > 0 && ways.every((way) => (this.ways.get(id) ?? []).some((x) => isWithin(x, way)));
+    const theirs = ids.flatMap((id) => this.ways.get(id) ?? []);
+    return ways.length > 0 && ways.every((way) => theirs.some((x) => isWithin(x, way)));
   }
 
   /** The steps a run may take before `id`, `id` left out. */

@@ -99,9 +99,9 @@ describe("what the cards say", () => {
     expect(subtitle(doc([callable, reply()], "trigger>reply"))).toBe("Answers now");
   });
 
-  it("under a Reply step a calling workflow has to wait past: at the end", () => {
+  it("under a Reply step a calling workflow has to wait past: when it gets it", () => {
     const said = answerSaidOn(doc([callable, reply(), step("a")], "trigger>reply", "reply>a"));
-    expect([...said]).toEqual([["reply", { tag: expect.objectContaining({ text: "Answers when the run ends" }) }]]);
+    expect([...said]).toEqual([["reply", { tag: expect.objectContaining({ text: "Workflows get it when the run ends" }) }]]);
   });
 });
 
@@ -111,16 +111,16 @@ describe("the Reply step the editor adds", () => {
     return { answer: node.parameters?.answer, after };
   };
 
-  it("answers with what the last step returns, an agent's words without its steps", () => {
+  it("answers with what the last step returns, an agent's too, as without a Reply step", () => {
     expect(added(doc([chat, step("a")], "trigger>a"))).toEqual({ answer: "{{a}}", after: [{ id: "a", port: 0 }] });
     const agent = step("ask", "orchestr:agent");
-    expect(added(doc([chat, agent], "trigger>ask"))).toEqual({ answer: "{{ask.text}}", after: [{ id: "ask", port: 0 }] });
+    expect(added(doc([chat, agent], "trigger>ask"))).toEqual({ answer: "{{ask}}", after: [{ id: "ask", port: 0 }] });
   });
 
   it("follows one of two that race, the agent before others, and both ways of an If", () => {
     const agent = step("ask", "orchestr:agent");
     expect(added(doc([chat, step("log"), agent], "trigger>log", "trigger>ask"))).toEqual({
-      answer: "{{ask.text}}",
+      answer: "{{ask}}",
       after: [{ id: "ask", port: 0 }],
     });
     const branch = step("if", "orchestr:if");
@@ -133,11 +133,17 @@ describe("the Reply step the editor adds", () => {
     });
   });
 
-  it("comes after a loop's rounds, and right after the trigger where there is no step yet", () => {
-    expect(added(doc([chat, step("each", "orchestr:loop"), step("a")], "trigger>each", "each:0>a"))).toEqual({
-      answer: "{{each}}",
+  it("comes after a loop's rounds and leaves the answer to write, which would hold what every step in it returned", () => {
+    const loop = step("each", "orchestr:loop");
+    expect(added(doc([chat, loop, step("a")], "trigger>each", "each:0>a"))).toEqual({
+      answer: "",
       after: [{ id: "each", port: 1 }],
     });
+    const ways = doc([chat, step("if", "orchestr:if"), step("b"), loop, step("a")], "trigger>if", "if:0>b", "if:1>each", "each:0>a");
+    expect(added(ways).answer).toBe("");
+  });
+
+  it("comes right after the trigger where there is no step yet", () => {
     expect(added(doc([chat]))).toEqual({ answer: "", after: [{ id: "trigger", port: 0 }] });
   });
 

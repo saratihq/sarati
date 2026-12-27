@@ -2656,6 +2656,73 @@ describe('a workflow with a Reply step', () => {
     expect(told(failing, 'start>ask ask>one ask>sorry:0:error')).toEqual([]);
   });
 
+  it('warns of one that only comes after others that have answered', () => {
+    const met = [router(), reply('one'), reply('two'), reply('three')];
+    expect(told(met, 'start>if if>one if>two:1 one>three two>three')).toEqual([
+      [
+        'two_replies',
+        'three',
+        '"three" comes after "one" and "two", one of which has always answered by then, so nobody gets what "three" says. Remove it.',
+      ],
+    ]);
+    const past = [router(), reply('one'), reply('two'), step('other'), router('if2'), reply('three')];
+    const edges = 'start>if if>one if>if2:1 if2>two if2>other:1 one>three two>three other>three';
+    expect(told(past, edges)).toEqual([]);
+  });
+
+  describe('that answers with another step', () => {
+    const says = (answer: string) => step('reply', 'orchestr:respond', { answer });
+    const early = (read: string) => [
+      'reply_too_soon',
+      'reply',
+      `"reply" answers with "${read}" but doesn't wait for it, so it can fail, and then nobody gets an answer. Put "reply" after "${read}".`,
+    ];
+
+    it.each([
+      ['beside it', 'start>ask start>reply'],
+      ['with no wire to it', 'start>ask'],
+      ['before it', 'start>reply reply>ask'],
+    ])('is told that it stands %s', (_where, edges) => {
+      expect(told([step('ask'), says('Hi: {{ask.text}}')], edges)).toEqual([early('ask')]);
+    });
+
+    it('is told of each such step once, a fallback too', () => {
+      const steps = [
+        step('ask'),
+        step('look'),
+        step('log'),
+        says('{{ask.text}} {{ask.usage}} {{look.a ?? log.b}}'),
+      ];
+      expect(told(steps, 'start>ask ask>reply start>look start>log')).toEqual([early('look'), early('log')]);
+    });
+
+    it('is told nothing where each comes before it, on whichever way, a failure being one', () => {
+      expect(told([step('ask'), says('{{ask.text}}')], 'start>ask ask>reply')).toEqual([]);
+      // An If returns nothing, which every step that reads one is told.
+      expect(told([router(), says('{{if.a}}')], 'start>if start>reply')).toEqual([]);
+      const either = [
+        router(),
+        step('a'),
+        step('b'),
+        says('{{a ?? b}} {{trigger.chatInput}} {{$vars.name}}'),
+      ];
+      expect(told(either, 'start>if if>a if>b:1 a>reply b>reply')).toEqual([]);
+      const failing = [step('look'), step('ask'), step('sorry'), says('{{look.a}} {{sorry.b ?? ask.text}}')];
+      expect(told(failing, 'start>look look>ask ask>sorry:0:error ask>reply sorry>reply')).toEqual([]);
+    });
+
+    it("is told that a loop's rounds and an agent's tools keep what they return", () => {
+      const kept = (read: string) => [
+        'reply_too_soon',
+        'reply',
+        `"reply" answers with "${read}" but never sees what that returned, so it fails and nobody gets an answer. Answer with a step that comes before "reply".`,
+      ];
+      expect(
+        told([loop, step('each'), says('{{each.a}} {{loop}}')], 'start>loop loop>each loop>reply:1'),
+      ).toEqual([kept('each')]);
+    });
+  });
+
   it.each([
     ['if', 'start>if if>reply', "doesn't hold", [router(), reply()]],
     ['if', 'start>if if>reply:1 if>save', 'holds', [router(), reply(), step('save')]],

@@ -129,6 +129,10 @@ export function lintDataRefs(
   return [...warnings, ...lintUnreadable(steps)];
 }
 
+/** What the references in `values` start with: a step's id, or a name a run gives. */
+export const rootsReadIn = (values: unknown): ReadonlySet<string> =>
+  new Set(rootsIn(values).map(({ root }) => root));
+
 /** What each alternative of each reference starts with; a fixed value names nothing. */
 function rootsIn(filled: unknown): Array<{ ref: string; root: string; isFallback: boolean }> {
   return writtenIn(filled).flatMap(({ content, alternatives }) =>

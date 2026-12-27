@@ -112,7 +112,7 @@ function taking(ways: readonly Way[], step: string, turn: number | "failed" | "w
   return ways.filter((way) => (way.get(step) ?? turn) === turn).map((way) => new Map([...way, [step, turn]]));
 }
 
-/** The Reply step `doc` is offered: after the step that answers today, with what that returns as its answer. */
+/** The Reply step `doc` is offered: after the step that answers today, with what that returns as its answer. After a loop there is none yet, as it holds what every step of each round returned. */
 export function replyStepFor(doc: IrDocument, name = "Reply"): { node: IrNode; after: { id: string; port: number }[] } {
   const nodes = getIrNodes(doc);
   const { last = [], racing = new Set<string>() } = answeringOf(doc) ?? {};
@@ -125,7 +125,7 @@ export function replyStepFor(doc: IrDocument, name = "Reply"): { node: IrNode; a
   const after = answers.length > 0 ? answers : end ? [end] : [];
   const places = after.map((node) => node.position ?? { x: 0, y: 300 });
   const id = freeStepId(name, nodes.map((node) => node.id), nodes);
-  const answer = answers.map((node) => (isAgent(node) ? `${node.id}.text` : node.id)).join(" ?? ");
+  const answer = answers.some(isLoop) ? "" : answers.map((node) => node.id).join(" ?? ");
   return {
     node: {
       id,
@@ -152,7 +152,7 @@ export interface AnswerSaid {
 }
 
 const AT_THE_END_FOR_WORKFLOWS = {
-  text: "Answers when the run ends",
+  text: "Workflows get it when the run ends",
   title: "A workflow that calls this one gets this answer when the run ends. An agent or an API call gets it at once.",
 };
 

@@ -4,7 +4,7 @@ import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compi
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs, writtenIn } from '../compiler/ref-lint';
+import { lintDataRefs, rootsReadIn, writtenIn } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
@@ -488,9 +488,8 @@ function waitsBeforeReply(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
     return { id, warnings: tooLateAt({ ...plan, nodes: steps }, nodes, because) };
   });
   const inTime = heldUp.filter(({ warnings }) => warnings.length === 0);
-  const [late] = heldUp.filter(
-    ({ id, warnings }) => warnings.length > 0 && !inTime.some((other) => ways.bringsAlong(id, other.id)),
-  );
+  const onTime = inTime.map(({ id }) => id);
+  const [late] = heldUp.filter(({ id, warnings }) => warnings.length > 0 && !ways.bringsAlong(id, onTime));
   return late?.warnings ?? [];
 }
 
@@ -504,6 +503,7 @@ function repliesAstray(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
   const ways = new ReplyWays(plan);
   return [
     ...secondReply(ways, nodes),
+    ...repliesTooSoon(ways, plan, nodes),
     ...repliesInRounds(plan, nodes),
     ...wayWithoutReply(ways, nodes, chat),
     ...(contractOfDocument(ir, 'workflow') ? waitsAfterReply(plan, ways, nodes) : []),
@@ -525,15 +525,41 @@ function nobodyHears(replies: DocNode[], nodes: DocNode[]): Told[] {
 function secondReply(ways: ReplyWays, nodes: DocNode[]): Told[] {
   const pair = ways.runTogether();
   if (!pair) return [];
-  const first = nodes.find(({ id }) => id === pair.first)?.name ?? pair.first;
+  const earlier = pair.first.map((first) => `"${nodes.find(({ id }) => id === first)?.name ?? first}"`);
   return warnAt(
     nodes.filter(({ id }) => id === pair.second),
     'two_replies',
-    (name) =>
-      pair.follows
-        ? `"${name}" comes after "${first}", which has answered by then, so nobody gets what "${name}" says. Remove one of them.`
-        : `"${first}" and "${name}" both run, and the one that is ready first answers. Nobody gets what the other says. Keep one, or put them on different ways of an If.`,
+    (name) => {
+      const unheard = `so nobody gets what "${name}" says`;
+      if (earlier.length > 1) {
+        return `"${name}" comes after ${inOneSentence(earlier)}, one of which has always answered by then, ${unheard}. Remove it.`;
+      }
+      return pair.follows
+        ? `"${name}" comes after ${earlier[0]}, which has answered by then, ${unheard}. Remove one of them.`
+        : `${earlier[0]} and "${name}" both run, and the one that is ready first answers. Nobody gets what the other says. Keep one, or put them on different ways of an If.`;
+    },
   ).map((warning) => [warning, pair.first]);
+}
+
+/** Each step a Reply step answers with that a run need not have done by then. */
+function repliesTooSoon(ways: ReplyWays, plan: DagPlan, nodes: DocNode[]): Told[] {
+  const inFlow = new Map(plan.nodes.map((node) => [node.id, node]));
+  const others = nodes.filter((node) => !isTriggerNode(node) && !isRouter(inFlow.get(node.id)));
+  return nodes
+    .filter((node) => ways.replies.some(({ id }) => id === node.id))
+    .flatMap((reply) => {
+      const before = ways.before(reply.id);
+      const read = rootsReadIn(reply.parameters);
+      return others
+        .filter(({ id }) => read.has(id) && !before.has(id) && id !== reply.id)
+        .flatMap((other) =>
+          warnAt([reply], 'reply_too_soon', (name) =>
+            inFlow.has(other.id)
+              ? `"${name}" answers with "${stepName(other)}" but doesn't wait for it, so it can fail, and then nobody gets an answer. Put "${name}" after "${stepName(other)}".`
+              : `"${name}" answers with "${stepName(other)}" but never sees what that returned, so it fails and nobody gets an answer. Answer with a step that comes before "${name}".`,
+          ).map((warning): Told => [warning, other.id]),
+        );
+    });
 }
 
 function repliesInRounds(plan: DagPlan, nodes: DocNode[]): Told[] {
