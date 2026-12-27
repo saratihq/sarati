@@ -12,7 +12,7 @@ const DRIVE = "https://drive.google.com/drive/recent";
 const NOTE = { className: "text-[11px] leading-snug m-0 mt-1", style: { color: "var(--orchestr-ink-subtle)" } };
 const WARNED = { ...NOTE, style: { color: "var(--orchestr-warning)" } };
 
-const list = (words: string[]) => new Intl.ListFormat("en").format(words);
+const list = (words: string[]) => new Intl.ListFormat("en-GB").format(words);
 
 function Elsewhere({ href, children, onClick }: { href: string; children: string; onClick?: () => void }) {
   return (

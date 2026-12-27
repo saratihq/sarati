@@ -4985,7 +4985,7 @@ export default function IrNodeInspector({
       </button>
     );
     return (
-      <StepField key={key} ref={key === landOn ? land : undefined} name={name} required={spec?.required} action={hatch}>
+      <StepField key={key} ref={key === landOn && schemaResolved ? land : undefined} name={name} required={spec?.required} action={hatch}>
         {fieldFor(key)}
         {spec?.required && isFieldEmpty(params[key]) && (
           <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>

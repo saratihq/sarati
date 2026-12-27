@@ -129,7 +129,7 @@ describe("a template's run that ended", () => {
   });
 
   it("says which step failed and why, and what was done before that", async () => {
-    runWorkflowIr.mockRejectedValue(new api.ApiError("channel_not_found", 422, undefined, { run_id: "r-9", failed_node_id: "post" }));
+    runWorkflowIr.mockRejectedValue(new api.ApiError("slack.send_channel_message failed: channel_not_found", 422, undefined, { run_id: "r-9", failed_node_id: "post" }));
     getRun.mockResolvedValue({ status: "error", steps: [ran("row"), ran("post", "error")] } as api.RunDetail);
     await running();
     expect(await screen.findByText("Done before that:")).toBeInTheDocument();

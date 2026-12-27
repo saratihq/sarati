@@ -52,6 +52,16 @@ it("puts the focus in the field it is opened at, once it is there, and leaves it
   expect(message).not.toHaveFocus();
 });
 
+it("keeps the focus in that field when its description comes late and it turns into another kind of box", async () => {
+  let answer = (_: NodeTypeEntry) => {};
+  vi.mocked(catalogEntryFor).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  render(<IrNodeInspector nodeId="post" onClose={() => {}} landOn="text" />);
+  await act(async () => answer({ type: "slack.send", parameters: { text: { type: "LONG_TEXT", label: "Message", required: true } } } as unknown as NodeTypeEntry));
+  const message = await field("Message");
+  expect(message.tagName).toBe("TEXTAREA");
+  expect(message).toHaveFocus();
+});
+
 it("says what the catalog says in a workflow from no template", async () => {
   render(<IrNodeInspector nodeId="post" onClose={() => {}} />);
   expect(await field("Channel")).toHaveAccessibleDescription("Required Loaded live from your workspace.");

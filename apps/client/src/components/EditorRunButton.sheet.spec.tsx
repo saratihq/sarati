@@ -107,6 +107,8 @@ describe("Make a sheet for me", () => {
     await press();
     await waitFor(() => expect(paramsOf("row").spreadsheetId).toBe("new-1"));
     expect(screen.getByRole("combobox", { name: "Spreadsheet" })).toHaveDisplayValue("Website leads");
+    // The button pressed is gone.
+    expect(screen.getByRole("combobox", { name: "Spreadsheet" })).toHaveFocus();
   });
 
   it("is only there where the template says which sheet to make", async () => {
@@ -167,7 +169,7 @@ describe("Make a sheet for me", () => {
     });
     await open();
     await press();
-    expect(await screen.findByText("Its headings couldn't be written. Put Name, Email, Message, and Page in its first row.")).toBeInTheDocument();
+    expect(await screen.findByText("Its headings couldn't be written. Put Name, Email, Message and Page in its first row.")).toBeInTheDocument();
     expect(paramsOf("row").spreadsheetId).toBe("new-1");
     expect(maker()).toBeNull();
   });

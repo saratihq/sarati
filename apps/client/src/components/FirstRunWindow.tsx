@@ -113,6 +113,11 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
   // Its account was changed since, most likely.
   const elsewhere = !isEmpty(value) && (list.state === "ready" || list.state === "empty") && !options.some((option) => String(option.value) === String(value));
   const chosen = made.find(({ id }) => id === value);
+  const isMade = chosen !== undefined;
+  useEffect(() => {
+    // The button that made it is gone, and the focus with it.
+    if (isMade && document.activeElement === document.body) box.current?.querySelector("select")?.focus();
+  }, [isMade]);
   const reason = list.state === "failed" && list.reason !== NO_REASON ? list.reason : null;
   const again = () => {
     if (asking) return;
