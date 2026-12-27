@@ -135,7 +135,7 @@ export default function TriggerActivationCard({
           ? MessageCircle
           : Zap;
 
-  // Manual triggers never poll — they have no runtime health to show, and nor does a workflow that is off.
+  // Manual triggers have no runtime health to show, and nor does a workflow that is off.
   const runtime = manual || switched?.off_since ? null : healthView(health ?? null);
   // Save ≠ Live: manual never auto-fires; anything else is live only once a version carrying it is published.
   const status = statusOf(manual, liveVersion, hasUnpublished, runtime, switched);
@@ -187,6 +187,12 @@ export default function TriggerActivationCard({
 
       {runtime && (
         <div className="mt-1.5 flex flex-col gap-1 empty:hidden">
+          {runtime.schedules.map(({ environment, words, next }) => (
+            <span key={environment} className="text-[11px] leading-snug" style={{ color: "var(--orchestr-ink-muted)" }}>
+              {environment ? `${environment}: ${words}` : words}
+              {next && <span className="block">{next}</span>}
+            </span>
+          ))}
           {runtime.heldBack.map((h, i) => (
             <span
               key={`${h.environment}-${i}`}

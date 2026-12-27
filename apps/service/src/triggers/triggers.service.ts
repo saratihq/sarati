@@ -39,6 +39,7 @@ import {
   REFUSED_CALL_KEY,
   type RefusedCall,
   THROWN_AWAY_KEY,
+  type TriggerStanding,
   troubleOf,
   TURNED_AWAY_KEY,
   type WaitingEvents,
@@ -82,7 +83,7 @@ import { givenUpError } from '../runs/run-failure';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
 import { isSwitchedOff, switchedOff, switchedOffAtTheDoor } from '../runtime/workflow-switch';
-import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
+import { SCHEDULE_CURSOR_KEY, countedFrom, dueAt, parseScheduleProps, scheduleHealth } from './schedule';
 import {
   CHAT_RUN_TIMEOUT_MS,
   INCOMING_CHAT_PUBLIC,
@@ -1247,7 +1248,7 @@ export class TriggersService implements OnModuleInit {
   ): Promise<TriggerEvent[]> {
     const schedule = parseScheduleProps(row.props);
     const cursor = await store.get<string>(SCHEDULE_CURSOR_KEY);
-    const lastFire = cursor ? new Date(cursor) : row.createdAt;
+    const lastFire = countedFrom(cursor, row.createdAt);
     const nowTs = new Date();
     const scheduledAt = dueAt(schedule, lastFire, nowTs);
     if (!scheduledAt) return [];
@@ -1480,7 +1481,8 @@ export class TriggersService implements OnModuleInit {
     const waiting = await this.waits.counted(rows.map((row) => row.id));
 
     for (const row of rows) {
-      const entry: Omit<ActivationHealth, 'trouble'> = {
+      const noted = notes.get(row.id) ?? new Map<string, unknown>();
+      const entry: TriggerStanding = {
         environment: nameById.get(row.environmentId) ?? PROD_ENV,
         environment_id: row.environmentId,
         trigger_type: row.triggerType,
@@ -1491,11 +1493,15 @@ export class TriggersService implements OnModuleInit {
         status: activationStatus(row, waiting.get(row.id) ?? null),
         last_polled_at: row.lastPolledAt?.toISOString() ?? null,
         last_error: row.lastError,
-        ...notedHealth(notes.get(row.id) ?? new Map(), row),
+        ...notedHealth(noted, row),
         waiting_events: waiting.get(row.id) ?? null,
         updated_at: row.updatedAt?.toISOString() ?? null,
       };
-      const known = { ...entry, trouble: troubleOf(entry, faultOf(row)) };
+      const trouble = troubleOf(entry, faultOf(row));
+      const lastFire = countedFrom(noted.get(SCHEDULE_CURSOR_KEY) as string | undefined, row.createdAt);
+      const schedule =
+        row.kind === 'schedule' ? scheduleHealth(row.props, lastFire, !row.paused && !trouble) : null;
+      const known = { ...entry, schedule, trouble };
       health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);
     }
     return health;
@@ -1509,7 +1515,14 @@ export class TriggersService implements OnModuleInit {
       `SELECT activation_id, key, value FROM runtime_activation_store WHERE activation_id = ANY($1) AND key = ANY($2)`,
       [
         rows.map((row) => row.id),
-        [MORE_WAITING_KEY, LEFT_OUT_KEY, REFUSED_CALL_KEY, TURNED_AWAY_KEY, THROWN_AWAY_KEY],
+        [
+          MORE_WAITING_KEY,
+          LEFT_OUT_KEY,
+          REFUSED_CALL_KEY,
+          TURNED_AWAY_KEY,
+          THROWN_AWAY_KEY,
+          SCHEDULE_CURSOR_KEY,
+        ],
       ],
     );
     const notes = new Map<string, Map<string, unknown>>();

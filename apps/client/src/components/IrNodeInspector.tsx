@@ -23,6 +23,7 @@ import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepFiel
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
+import { cronOf, dayName, dayTimeOf, WEEK } from "@/lib/schedule";
 import { stepCallability } from "@/lib/stepCallability";
 import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
 import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
@@ -2738,6 +2739,47 @@ function ToolTriggerConfig({
   );
 }
 
+type Repeats = "interval" | "daily" | "weekly" | "cron";
+
+const SCHEDULE_FIELD_STYLE: CSSProperties = {
+  background: "var(--orchestr-surface-raised)",
+  border: "1px solid var(--orchestr-line-strong)",
+  color: "var(--orchestr-ink)",
+};
+
+/** The days a weekly schedule runs on; the last one left can't be taken out. */
+function WeekdayPicker({ days, onChange }: { days: number[]; onChange: (days: number[]) => void }) {
+  return (
+    <div role="group" aria-label="Days" className="grid grid-cols-7 gap-1">
+      {WEEK.map((day) => {
+        const on = days.includes(day);
+        return (
+          <button
+            key={day}
+            type="button"
+            aria-label={dayName(day)}
+            aria-pressed={on}
+            aria-disabled={on && days.length === 1}
+            title={on && days.length === 1 ? "It needs at least one day" : dayName(day)}
+            onClick={() => {
+              const next = on ? days.filter((d) => d !== day) : [...days, day];
+              if (next.length > 0) onChange(next);
+            }}
+            className="h-8 rounded-md text-[11px] font-medium cursor-pointer"
+            style={{
+              background: on ? "var(--orchestr-ink)" : "var(--orchestr-surface-raised)",
+              border: `1px solid ${on ? "var(--orchestr-ink)" : "var(--orchestr-line-strong)"}`,
+              color: on ? "var(--orchestr-surface-card)" : "var(--orchestr-ink-muted)",
+            }}
+          >
+            {dayName(day).slice(0, 2)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ScheduleTriggerConfig({
   params,
   setParams,
@@ -2751,11 +2793,15 @@ function ScheduleTriggerConfig({
   }) => void;
 }) {
   const cronValue = typeof params.cron === "string" ? params.cron : "";
+  const dayTime = dayTimeOf(cronValue);
+  // Held once somebody asks for the cron or types in it, so what they type can't turn the form into another.
+  const [asCron, setAsCron] = useState(false);
   // Keyed on the `cron` KEY's presence, so clearing the text mid-edit can't flip the panel.
-  const mode: "interval" | "cron" = params.cron !== undefined ? "cron" : "interval";
+  const repeats: Repeats =
+    params.cron === undefined ? "interval" : asCron || !dayTime ? "cron" : dayTime.days ? "weekly" : "daily";
   const intervalMinutes = Number(params.interval_minutes ?? 15);
   // Display must mirror what RUNS: an absent timezone means the engine fires in UTC, so show UTC
-  // rather than the browser zone (which is only the default committed on switching into cron mode).
+  // rather than the browser zone (which is only the default committed on switching into a clock time).
   const timezone = typeof params.timezone === "string" && params.timezone ? params.timezone : "UTC";
   const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   // The other mode's last values, remembered in the handler (never during render).
@@ -2767,34 +2813,44 @@ function ScheduleTriggerConfig({
   const zones = useMemo(() => timezoneChoices(), []);
   const malformed = cronLooksMalformed(cronValue);
 
+  const setCron = (cron: string) => setParams({ cron, timezone });
+  const choose = (next: Repeats) => {
+    setAsCron(next === "cron");
+    if (next === "interval") {
+      setRemembered((r) => ({ ...r, cron: cronValue }));
+      setParams({ interval_minutes: Math.max(1, remembered.interval || 15) });
+      return;
+    }
+    const fromInterval = params.cron === undefined;
+    if (fromInterval) setRemembered((r) => ({ ...r, interval: intervalMinutes }));
+    const cron = fromInterval ? remembered.cron : cronValue;
+    const { time, days } = dayTimeOf(cron) ?? { time: "09:00", days: null };
+    const written: Record<typeof next, string> = {
+      cron,
+      daily: cronOf({ time, days: null }),
+      weekly: cronOf({ time, days: days ?? [1] }),
+    };
+    setParams({ cron: written[next], timezone: fromInterval ? browserZone : timezone });
+  };
+
   return (
     <div className="space-y-2" data-testid="schedule-config">
       <StepField name="Repeats">
         <FieldSelect
-          value={mode}
-          onChange={(e) => {
-            if (e.target.value === "cron") {
-              setRemembered((r) => ({ ...r, interval: intervalMinutes }));
-              setParams({ cron: remembered.cron, timezone: browserZone });
-            } else {
-              setRemembered((r) => ({ ...r, cron: cronValue }));
-              setParams({ interval_minutes: Math.max(1, remembered.interval || 15) });
-            }
-          }}
+          value={repeats}
+          onChange={(e) => choose(e.target.value as Repeats)}
           className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
-          style={{
-            background: "var(--orchestr-surface-raised)",
-            border: "1px solid var(--orchestr-line-strong)",
-            color: "var(--orchestr-ink)",
-          }}
+          style={SCHEDULE_FIELD_STYLE}
           data-testid="schedule-mode-select"
         >
           <option value="interval">Every N minutes</option>
+          <option value="daily">Every day at</option>
+          <option value="weekly">Every week on</option>
           <option value="cron">On a cron schedule</option>
         </FieldSelect>
       </StepField>
 
-      {mode === "interval" ? (
+      {repeats === "interval" && (
         <StepField name="Run every (minutes)">
           <FieldInput
             type="number"
@@ -2804,67 +2860,81 @@ function ScheduleTriggerConfig({
               setParams({ interval_minutes: Math.max(1, Number(e.target.value) || 1) })
             }
             className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
-            style={{
-              background: "var(--orchestr-surface-raised)",
-              border: "1px solid var(--orchestr-line-strong)",
-              color: "var(--orchestr-ink)",
-            }}
+            style={SCHEDULE_FIELD_STYLE}
           />
         </StepField>
-      ) : (
-        <>
-          <StepField name="Cron expression">
-            <FieldInput
-              type="text"
-              value={cronValue}
-              onChange={(e) => setParams({ cron: e.target.value, timezone })}
-              placeholder="0 9 * * 1-5"
-              className="w-full rounded-md px-2 py-1.5 text-[12px] font-mono outline-none"
-              style={{
-                background: "var(--orchestr-surface-raised)",
-                border: `1px solid ${malformed ? "var(--orchestr-danger)" : "var(--orchestr-line-strong)"}`,
-                color: "var(--orchestr-ink)",
-              }}
-              data-testid="schedule-cron-input"
-            />
-            <FieldNote
-              className="text-[10px] m-0 mt-1 leading-snug"
-              style={{ color: malformed ? "var(--orchestr-warning)" : "var(--orchestr-ink-subtle)" }}
-            >
-              {malformed
-                ? "A cron has 5 fields: minute hour day-of-month month day-of-week."
-                : (
-                    <>
-                      5 fields: minute hour day-of-month month day-of-week —{" "}
-                      <span className="font-mono">0 9 * * 1-5</span>{" "}is weekdays at 09:00.
-                    </>
-                  )}
-            </FieldNote>
-          </StepField>
-          <StepField name="Timezone">
-            <FieldSelect
-              value={timezone}
-              onChange={(e) => setParams({ cron: cronValue, timezone: e.target.value })}
-              className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
-              style={{
-                background: "var(--orchestr-surface-raised)",
-                border: "1px solid var(--orchestr-line-strong)",
-                color: "var(--orchestr-ink)",
-              }}
-              data-testid="schedule-timezone-select"
-            >
-              {!zones.includes(timezone) && <option value={timezone}>{timezone}</option>}
-              {zones.map((z) => (
-                <option key={z} value={z}>
-                  {z}
-                </option>
-              ))}
-            </FieldSelect>
-            <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              The cron&apos;s wall-clock times hold in this zone across DST shifts.
-            </FieldNote>
-          </StepField>
-        </>
+      )}
+
+      {repeats === "weekly" && dayTime?.days && (
+        <WeekdayPicker days={dayTime.days} onChange={(days) => setCron(cronOf({ ...dayTime, days }))} />
+      )}
+
+      {(repeats === "daily" || repeats === "weekly") && dayTime && (
+        <StepField name="Time">
+          <FieldInput
+            type="time"
+            value={dayTime.time}
+            // Empty while a part of it is being typed over.
+            onChange={(e) => e.target.value && setCron(cronOf({ ...dayTime, time: e.target.value }))}
+            className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
+            style={SCHEDULE_FIELD_STYLE}
+          />
+        </StepField>
+      )}
+
+      {repeats === "cron" && (
+        <StepField name="Cron expression">
+          <FieldInput
+            type="text"
+            value={cronValue}
+            onChange={(e) => {
+              setAsCron(true);
+              setCron(e.target.value);
+            }}
+            placeholder="0 9 * * 1-5"
+            className="w-full rounded-md px-2 py-1.5 text-[12px] font-mono outline-none"
+            style={{
+              ...SCHEDULE_FIELD_STYLE,
+              border: `1px solid ${malformed ? "var(--orchestr-danger)" : "var(--orchestr-line-strong)"}`,
+            }}
+            data-testid="schedule-cron-input"
+          />
+          <FieldNote
+            className="text-[10px] m-0 mt-1 leading-snug"
+            style={{ color: malformed ? "var(--orchestr-warning)" : "var(--orchestr-ink-subtle)" }}
+          >
+            {malformed
+              ? "A cron has 5 fields: minute hour day-of-month month day-of-week."
+              : (
+                  <>
+                    5 fields: minute hour day-of-month month day-of-week —{" "}
+                    <span className="font-mono">0 9 * * 1-5</span>{" "}is weekdays at 09:00.
+                  </>
+                )}
+          </FieldNote>
+        </StepField>
+      )}
+
+      {repeats !== "interval" && (
+        <StepField name="Timezone">
+          <FieldSelect
+            value={timezone}
+            onChange={(e) => setParams({ cron: cronValue, timezone: e.target.value })}
+            className="w-full rounded-md px-2 py-1.5 text-[12px] outline-none"
+            style={SCHEDULE_FIELD_STYLE}
+            data-testid="schedule-timezone-select"
+          >
+            {!zones.includes(timezone) && <option value={timezone}>{timezone}</option>}
+            {zones.map((z) => (
+              <option key={z} value={z}>
+                {z}
+              </option>
+            ))}
+          </FieldSelect>
+          <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            It stays at this time there when the clocks change.
+          </FieldNote>
+        </StepField>
       )}
 
       <p className="text-[10px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>

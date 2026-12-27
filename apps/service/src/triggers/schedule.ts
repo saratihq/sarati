@@ -79,6 +79,39 @@ export function dueAt(schedule: ParsedSchedule, lastFire: Date, now: Date): Date
   return next.getTime() <= now.getTime() ? next : null;
 }
 
+/** What a schedule counts its next occurrence from: its last fire, or when it was set up. */
+export function countedFrom(cursor: string | null | undefined, setUpAt: Date): Date {
+  return cursor ? new Date(cursor) : setUpAt;
+}
+
+/** A schedule as its trigger's health tells it: the live version's props, and when it next starts a run. */
+export interface ScheduleHealth {
+  cron: string | null;
+  interval_minutes: number | null;
+  timezone: string;
+  /** Null while nothing says it will start one: paused, or in a trouble. Past for the moment until the check that starts it. */
+  next_run_at: string | null;
+}
+
+/** {@link ScheduleHealth}, its next run being {@link nextDueAt}, which the check itself goes by; null for props no check can read, whose reason is the trigger's `last_error`. */
+export function scheduleHealth(
+  props: Record<string, unknown> | null,
+  lastFire: Date,
+  starts: boolean,
+): ScheduleHealth | null {
+  try {
+    const schedule = parseScheduleProps(props);
+    return {
+      cron: schedule.cron,
+      interval_minutes: schedule.intervalMinutes,
+      timezone: schedule.timezone,
+      next_run_at: starts ? nextDueAt(schedule, lastFire).toISOString() : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Non-empty-string coercion: null/undefined/'' → null; any other non-string is a 400. */
 function presentString(value: unknown, field: string): string | null {
   if (value === null || value === undefined || value === '') return null;

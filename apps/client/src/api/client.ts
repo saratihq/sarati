@@ -2984,6 +2984,14 @@ export interface TriggerActivationHealth {
   /** The last change of the trigger, or of its account, that threw waiting events away. */
   thrown_away?: { at: string; count: number } | null;
   updated_at: string | null;
+  /** When a schedule runs, and next; null for any other kind, and absent from a service that doesn't say yet. */
+  schedule?: {
+    cron: string | null;
+    interval_minutes: number | null;
+    timezone: string;
+    /** Null while nothing says it will start a run. */
+    next_run_at: string | null;
+  } | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;
 }

@@ -29,11 +29,11 @@ export function formatUtcDay(iso: string | null | undefined): string {
   return d.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 }
 
-/** "Oct 9, 3:05 PM" — a moment that is minutes or days away. */
-export function formatDateTime(iso: string | null | undefined): string {
+/** "Oct 9, 3:05 PM" — a moment that is minutes or days away, by the viewer's clock or that of `timeZone`. */
+export function formatDateTime(iso: string | null | undefined, timeZone?: string): string {
   const d = parse(iso);
   if (!d) return DASH;
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone });
 }
 
 /** "25,000" */

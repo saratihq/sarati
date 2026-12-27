@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import { dueAt, nextDueAt, parseScheduleProps } from './schedule';
+import { dueAt, nextDueAt, parseScheduleProps, scheduleHealth } from './schedule';
 
 describe('parseScheduleProps (create-time validation)', () => {
   it('accepts a plain interval; timezone defaults to UTC', () => {
@@ -96,6 +96,32 @@ describe('due evaluation (one sweep tick)', () => {
     expect(onGapDay.toISOString()).toBe('2026-03-08T07:30:00.000Z');
     // The day after resumes the normal wall-clock time (02:30 EDT = 06:30Z).
     expect(nextDueAt(schedule, onGapDay).toISOString()).toBe('2026-03-09T06:30:00.000Z');
+  });
+
+  it('cron DST edge: a time that comes twice when the clocks go back fires once, at the first', () => {
+    const schedule = parseScheduleProps({ cron: '30 2 * * *', timezone: 'Europe/Berlin' });
+    const first = nextDueAt(schedule, at('2026-10-24T12:00:00Z'));
+    expect(first.toISOString()).toBe('2026-10-25T00:30:00.000Z');
+    expect(dueAt(schedule, at('2026-10-25T00:30:06Z'), at('2026-10-25T01:30:06Z'))).toBeNull();
+    expect(nextDueAt(schedule, at('2026-10-25T00:30:06Z')).toISOString()).toBe('2026-10-26T01:30:00.000Z');
+  });
+
+  it('tells its props and next run, no next run while it starts none, and nothing of props no check can read', () => {
+    const lastFire = at('2026-07-10T09:00:06Z');
+    const daily = { cron: '0 9 * * *', timezone: 'Asia/Dubai' };
+    const told = { cron: '0 9 * * *', interval_minutes: null, timezone: 'Asia/Dubai' };
+    expect(scheduleHealth(daily, lastFire, true)).toEqual({
+      ...told,
+      next_run_at: '2026-07-11T05:00:00.000Z',
+    });
+    expect(scheduleHealth(daily, lastFire, false)).toEqual({ ...told, next_run_at: null });
+    expect(scheduleHealth({ interval_minutes: 15 }, lastFire, true)).toEqual({
+      cron: null,
+      interval_minutes: 15,
+      timezone: 'UTC',
+      next_run_at: '2026-07-10T09:15:00.000Z',
+    });
+    expect(scheduleHealth({ cron: 'at nine' }, lastFire, true)).toBeNull();
   });
 
   it('missed windows collapse: N overdue occurrences fire ONCE, stamped with the earliest', () => {
