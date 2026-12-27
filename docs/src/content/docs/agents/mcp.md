@@ -1,6 +1,6 @@
 ---
 title: Connect your AI assistant (MCP)
-description: Let Claude Code, Cursor or another assistant build and test your workflows, without letting it ship them.
+description: Let Claude Code or another assistant build and test your workflows, without letting it ship them.
 ---
 
 Sarati exposes an MCP endpoint at `/mcp`. An assistant can read workflows, search actions, open a
@@ -12,7 +12,7 @@ assistant can be talked past.
 ## Connect
 
 In the app, **Connect your AI assistant** in the header does this for you: it shows your instance's address
-and the one line that adds it to Claude Code, Cursor or another client.
+and the one line that adds it to Claude Code, Grok Build (until November 2026 called Cursor) or another assistant.
 
 ### Sign in from the assistant
 

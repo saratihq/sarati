@@ -61,11 +61,11 @@ const MASK = "••••••••••••";
 
 const CLIENTS: readonly Chip<AgentClient>[] = [
   { value: "claude-code", label: "Claude Code" },
-  { value: "cursor", label: "Cursor" },
-  { value: "other", label: "Other clients", short: "Other" },
+  { value: "cursor", label: "Grok Build" },
+  { value: "other", label: "Other assistants", short: "Other" },
 ];
 
-const CLIENT_NAME: Record<AgentClient, string> = { "claude-code": "Claude Code", cursor: "Cursor", other: "Other clients" };
+const CLIENT_NAME: Record<AgentClient, string> = { "claude-code": "Claude Code", cursor: "Grok Build", other: "Other assistants" };
 
 const MUTED = { color: "var(--orchestr-ink-muted)" };
 const INK = { color: "var(--orchestr-ink)" };
@@ -203,14 +203,14 @@ function Footer({ mode }: { mode: AgentChoice | "existing" | "sign-in" }) {
 }
 
 const signInHintOf = (client: AgentClient): string => {
-  if (client === "cursor") return "Paste into ~/.cursor/mcp.json.";
-  if (client === "other") return "Add it as a remote MCP server in a client that signs in.";
+  if (client === "cursor") return "Paste into ~/.cursor/mcp.json. Cursor is now called Grok Build.";
+  if (client === "other") return "Add it as a remote MCP server in an assistant that signs in.";
   return "Run in a terminal. It loads in every project.";
 };
 
 const hintOf = (client: AgentClient, existing: boolean): string => {
-  if (client === "cursor") return "Paste into ~/.cursor/mcp.json.";
-  if (client === "other") return "For clients that start a local command (stdio). Needs Node.";
+  if (client === "cursor") return "Paste into ~/.cursor/mcp.json. Cursor is now called Grok Build.";
+  if (client === "other") return "For assistants that start a local command (stdio). Needs Node.";
   return existing ? "Replace ork_… with your key, then run it in a terminal." : "Run in a terminal. It loads in every project.";
 };
 
@@ -517,7 +517,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
         wide="Connection steps"
         title="Connect your AI assistant"
         lead={{ icon: <Bot size={16} />, tone: "accent" }}
-        message="Use Sarati from Claude Code, Cursor or any other assistant that supports MCP. It acts as you."
+        message="Use Sarati from Claude Code or any other assistant that supports MCP. It acts as you."
         confirmLabel="Done"
         cancelLabel={null}
         returnFocusTo={returnFocusTo}
@@ -571,7 +571,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
         wide="Connection steps"
         title="Connect your AI assistant"
         lead={{ icon: <Bot size={16} />, tone: "accent" }}
-        message="Use Sarati from Claude Code, Cursor or any other assistant that supports MCP. It acts as you, in your personal workspace."
+        message="Use Sarati from Claude Code or any other assistant that supports MCP. It acts as you, in your personal workspace."
         confirmLabel={stage === "choose" ? (attempt.sending ? "Creating…" : attempt.pending ? "Try again" : "Create key") : "Done"}
         cancelLabel={stage === "choose" ? "Cancel" : null}
         confirmDisabled={stage === "choose" && attempt.final}

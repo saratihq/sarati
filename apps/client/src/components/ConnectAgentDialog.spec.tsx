@@ -282,21 +282,21 @@ describe("Connect your AI assistant: the key, shown once", () => {
     expect(command().textContent).not.toContain(KEY);
   });
 
-  it("gives Cursor its mcp.json and other clients the stdio bridge, each copying its own setup", async () => {
+  it("gives Grok Build its mcp.json and other clients the stdio bridge, each copying its own setup", async () => {
     const user = setup();
     const dialog = await issue(user);
 
-    await user.click(within(dialog).getByRole("tab", { name: "Cursor" }));
-    expect(within(dialog).getByText("Paste into ~/.cursor/mcp.json.")).toBeInTheDocument();
-    await user.click(commandCopy("Cursor"));
+    await user.click(within(dialog).getByRole("tab", { name: "Grok Build" }));
+    expect(within(dialog).getByText("Paste into ~/.cursor/mcp.json. Cursor is now called Grok Build.")).toBeInTheDocument();
+    await user.click(commandCopy("Grok Build"));
     expect(JSON.parse(writeText.mock.calls[0][0] as string)).toEqual({
       mcpServers: { sarati: { url: ADDRESS, headers: { Authorization: `Bearer ${KEY}` } } },
     });
 
-    act(() => within(dialog).getByRole("tab", { name: "Cursor" }).focus());
+    act(() => within(dialog).getByRole("tab", { name: "Grok Build" }).focus());
     await user.keyboard("{ArrowRight}");
-    expect(within(dialog).getByRole("tab", { name: "Other clients" })).toHaveAttribute("aria-selected", "true");
-    await user.click(commandCopy("Other clients"));
+    expect(within(dialog).getByRole("tab", { name: "Other assistants" })).toHaveAttribute("aria-selected", "true");
+    await user.click(commandCopy("Other assistants"));
     expect(JSON.parse(writeText.mock.calls[1][0] as string).mcpServers.sarati.env).toEqual({
       SARATI_BASE_URL: BASE,
       SARATI_API_KEY: KEY,
@@ -396,10 +396,10 @@ describe("Connect your AI assistant: closing before the key is copied", () => {
   it("copies the client's command and closes on Copy and close", async () => {
     const user = setup();
     await issue(user);
-    await user.click(within(connect()).getByRole("tab", { name: "Cursor" }));
+    await user.click(within(connect()).getByRole("tab", { name: "Grok Build" }));
 
     await closeBeforeCopying.Done(user);
-    expect(guard()).toHaveTextContent("Copy the Cursor command now");
+    expect(guard()).toHaveTextContent("Copy the Grok Build command now");
     await user.click(within(guard()!).getByRole("button", { name: "Copy and close" }));
     expect(writeText.mock.calls[0][0]).toContain(KEY);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -837,15 +837,15 @@ describe("Connect your AI assistant: letting the agent sign in", () => {
     expect(guard()).not.toBeInTheDocument();
   });
 
-  it("gives Cursor and other clients only the address", async () => {
+  it("gives Grok Build and other clients only the address", async () => {
     const user = setup();
     const dialog = await openSigningIn(user);
 
-    await user.click(within(dialog).getByRole("tab", { name: "Cursor" }));
+    await user.click(within(dialog).getByRole("tab", { name: "Grok Build" }));
     expect(JSON.parse(command().textContent ?? "")).toEqual({ mcpServers: { sarati: { url: RESOURCE } } });
-    await user.click(within(dialog).getByRole("tab", { name: "Other clients" }));
+    await user.click(within(dialog).getByRole("tab", { name: "Other assistants" }));
     expect(command()).toHaveTextContent(RESOURCE);
-    expect(within(dialog).getByText("Add it as a remote MCP server in a client that signs in.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Add it as a remote MCP server in an assistant that signs in.")).toBeInTheDocument();
   });
 
   it("keeps the key as the other way, moving focus to the way back each time", async () => {
