@@ -18,7 +18,7 @@ restore_if_asked() {
   chmod 700 "$work"
   chown -R backup:backup /run/sarati-backup
   su-exec backup sh -c '. /run/sarati-backup/settings && cd /opt/sarati/service && exec node dist/scripts/restore.cli.js "$@"' \
-    sh "$work" "$1/restored.json" "$holds"
+    sh "$work" "$1/restored.json" "$holds" || { rmdir "$work" 2>/dev/null; return 1; }
   if [ -f "$work/ready.json" ]; then put_in_place "$1" "$2" "$3"; fi
   rm -rf "$work"
 }

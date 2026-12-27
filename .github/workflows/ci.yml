@@ -328,7 +328,10 @@ jobs:
             || { echo "::error::Postgres did not shut down cleanly"; tail -60 one-stop.log; exit 1; }
           test "$took" -lt 20 || { echo "::error::the stop took ${took}s"; exit 1; }
           echo "one-container stop: the held stream ended by the service's stop $(( at - began ))s in, Postgres shut down cleanly, in ${took}s"
-      # The last one, since it moves the machine's clock.
+      # The last two, since they move the machine's clock.
+      - if: steps.look.outputs.backup == 'true'
+        name: The one-container install comes back from its nightly copy, goes on from now, and says why when it can't
+        run: SARATI_CHECK_THROWAWAY=1 sh docker/check-restore.sh sarati-one:ci
       - if: steps.look.outputs.backup == 'true'
         name: The one-container install backs itself up every night, keeps seven, opens them again, and says when it can't
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-backup.sh sarati-one:ci one-bundled

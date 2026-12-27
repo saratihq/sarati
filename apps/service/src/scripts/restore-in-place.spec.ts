@@ -93,6 +93,7 @@ describe("the one-container image's restore, before anything else starts", () =>
     writeFileSync(at('restore'), `echo "$3" > "${at('holds')}"; exit 1`);
     expect(start(ASKED).on).toBe(false);
     expect(read('holds')).toBe(`${at('data', held.split('/')[0]!)}\n`);
+    expect(existsSync(at('data/.restore'))).toBe(false);
     expect(read('data', held)).toBe('mine');
   });
 
