@@ -437,7 +437,7 @@ export default function WorkflowEditPage() {
           title="Resume your draft?"
           message={
             "goneBranch" in resumeDraft
-              ? `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}, made on “${resumeDraft.goneBranch}”, which is gone. Continue them on main, or start fresh from main's saved version.`
+              ? `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}, made on “${resumeDraft.goneBranch}”, which is gone. ${branchProtected ? "Main is protected, so you can open them there but not save them." : "Continue them on main, or start fresh from main's saved version."}`
               : `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the saved version.`
           }
           onContinue={handleResume}

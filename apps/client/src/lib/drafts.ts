@@ -120,7 +120,7 @@ export interface OrphanDraft extends StoredDraft {
   goneBranch: string;
 }
 
-/** Every draft this account keeps of the workflow on branches that aren't among `branches`, their older versions' too. */
+/** Every draft this account keeps of the workflow on branches that aren't among `branches`, their older versions' too; one without its base is left out, as main can't tell what it would undo. */
 export function draftsOfGoneBranches(userId: string | null | undefined, workflowId: string, branches: string[]): OrphanDraft[] {
   const store = storage(userId);
   if (!store) return [];
@@ -129,7 +129,7 @@ export function draftsOfGoneBranches(userId: string | null | undefined, workflow
     const named = slotIn(key.slice(accountPrefix(userId!).length)).slice(prefix.length);
     const goneBranch = named.replace(/#v\d+$/, "");
     const draft = [named, goneBranch].some((name) => branches.includes(name)) ? null : parseDraft(key, store.getItem(key));
-    return draft ? [{ ...draft, goneBranch }] : [];
+    return draft?.base ? [{ ...draft, goneBranch }] : [];
   });
 }
 

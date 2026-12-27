@@ -342,6 +342,13 @@ describe("WorkflowEditPage on a branch that is gone", () => {
     expect(await savedAgainst()).toMatchObject({ branch: "main", base_version_id: "second-2", workflow_json: unsaved.ir });
   });
 
+  it("says they can't be saved there while main is protected", async () => {
+    branchIsProtected(true);
+    localStorage.setItem(slot, JSON.stringify(onSecond));
+    await opensMain();
+    expect(screen.getByRole("dialog")).toHaveTextContent("which is gone. Main is protected, so you can open them there but not save them.");
+  });
+
   it("has nothing to merge them with once main holds what the branch held", async () => {
     localStorage.setItem(`${slot}#v2`, JSON.stringify({ ...onSecond, base: { versionId: "second-2", ir: head } }));
     await opensMain();
@@ -350,6 +357,7 @@ describe("WorkflowEditPage on a branch that is gone", () => {
 
   it.each([
     ["on a branch that is still there", () => localStorage.setItem(slot.replace("second", "lane"), JSON.stringify(onSecond))],
+    ["kept by a release that didn't note what they were made on", () => localStorage.setItem(slot, JSON.stringify(unsaved))],
     [
       "when nobody can tell which branches there are",
       () => {

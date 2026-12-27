@@ -56,9 +56,11 @@ describe("drafts: one per open editor", () => {
 
 describe("draftsOfGoneBranches", () => {
   it("finds the drafts of branches that are no longer there, from any tab, release or older version, and names the branch", () => {
-    keep("user_1", "wf_1@gone", "a", draft("tab"));
-    keep("user_1", "wf_1@gone#v3", "b", draft("older version"));
-    saveDraft("user_1", "orchestr:draft:user_1:wf_1@gone", draft("earlier release"));
+    const based = (name: string) => ({ ...draft(name), base: { versionId: "v-1", ir: { nodes: [] } } });
+    keep("user_1", "wf_1@gone", "a", based("tab"));
+    keep("user_1", "wf_1@gone#v3", "b", based("older version"));
+    saveDraft("user_1", "orchestr:draft:user_1:wf_1@gone", based("earlier release"));
+    keep("user_1", "wf_1@gone", "c", draft("without its base"));
     keep("user_1", "wf_1", "a", draft("main"));
     keep("user_1", "wf_1#v3", "a", draft("main's older version"));
     keep("user_1", "wf_1@lane", "a", draft("still there"));
