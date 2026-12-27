@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowOverviewPage from "@/components/WorkflowOverviewPage";
+import { toast } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 
 let search = "";
@@ -15,9 +16,10 @@ vi.mock("@/components/WorkflowDetail", () => ({
   useWorkflowContext: () => ({ workflowId: "wf-1", workflowName: "Digest", setWorkflowName: vi.fn() }),
 }));
 vi.mock("@/components/ActivityFeed", () => ({
-  default: ({ onMerged, onTested }: { onMerged: (target: string) => void; onTested: () => void }) => (
+  default: ({ branch, onMerged, onTested, onBranchGone }: { branch: string; onMerged: (target: string) => void; onTested: () => void; onBranchGone: (branch: string) => void }) => (
     <>
       <p>Activity</p>
+      <button onClick={() => onBranchGone(branch)}>Find {branch} gone</button>
       <button onClick={() => onMerged("main")}>Merge it</button>
       <button onClick={onTested}>Test it</button>
     </>
@@ -30,7 +32,7 @@ vi.mock("@/components/EnvironmentsRail", () => ({
 }));
 vi.mock("@/components/TriggerActivationCard", () => ({ default: () => null }));
 vi.mock("@/components/DiffView", () => ({ default: () => null }));
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   getWorkflow: vi.fn(),
@@ -85,6 +87,15 @@ describe("WorkflowOverviewPage: publishing by keyboard", () => {
     expect(document.body).not.toHaveFocus();
     expect(screen.getByText("Activity").closest("[tabindex]")).toHaveFocus();
   });
+});
+
+it("opens main in place of a branch that is gone, and says so", async () => {
+  search = "branch=second";
+  render(<WorkflowOverviewPage />);
+  await userEvent.click(screen.getByRole("button", { name: "Find second gone" }));
+
+  expect(screen.getByRole("button", { name: "Find main gone" })).toBeInTheDocument();
+  expect(toast.info).toHaveBeenCalledExactlyOnceWith("“second” is gone; this is main");
 });
 
 it("gets Publish and the trigger's state back with the Retry for what runs, which failed with it", async () => {

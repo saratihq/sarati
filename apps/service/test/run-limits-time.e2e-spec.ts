@@ -180,6 +180,11 @@ describe('run limits: time in flight (e2e, DBOS on)', () => {
 
     expect((await reap()).stoppedRuns).toBe(1);
     expect(await runRow(limits.db, 'beside-parked')).toMatchObject({ status: 'error', error: TIME_LIMIT });
+    // While the busy step is still held; until the wait notices, the reaper's own words can stand there.
+    await until(
+      async () => (await stepError('beside-parked', 'gate')).error === STOPPED_STEP,
+      'the wait to say a limit stopped it',
+    );
     fixture.release('/besidebusy');
     const res = await answered;
 
@@ -367,6 +372,42 @@ describe('run limits: time in flight (e2e, DBOS on)', () => {
     expect(await stepError('stop-races-finish', 'racegate')).toMatchObject({ error: STOPPED_STEP });
   }, 60_000);
 
+  it('a wait that hears of a stop before the run’s row says so still reads that a limit ended it', async () => {
+    fixture.hold('/earlybusy');
+    const answered = start(
+      'heard-early',
+      [
+        callStep(fixture.base, 'earlybusy'),
+        irNode('earlygate', 'orchestr:wait_for_event', { topic: 'earlygate', timeout_ms: 600_000 }),
+      ],
+      [],
+    );
+    await fixture.untilHit('/earlybusy');
+    await untilParked('heard-early');
+    await untilInFlightFor('heard-early', MAX_ACTIVE_SECONDS + 0.2);
+    const runtime = limits.app.get(DbosRuntime);
+    const tell = runtime.cancelWorkflow.bind(runtime);
+    // The stop goes on only once the wait has said how it ended, or waits for the run's row to say it.
+    const told = jest.spyOn(runtime, 'cancelWorkflow').mockImplementation(async (id) => {
+      await tell(id);
+      await until(async () => {
+        const { rowCount } = await limits.db.query(
+          `SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%runtime_runs%'`,
+        );
+        return rowCount !== 0 || (await stepError('heard-early', 'earlygate')).status !== 'running';
+      }, 'the wait to notice');
+    });
+    try {
+      expect((await reap()).stoppedRuns).toBe(1);
+    } finally {
+      told.mockRestore();
+    }
+    fixture.release('/earlybusy');
+    expect((await answered).status).toBe(422);
+    expect(await stepError('heard-early', 'earlygate')).toEqual({ status: 'error', error: STOPPED_STEP });
+  }, 60_000);
+
   it("a stopped run's last step finishing never rewrites it as completed", async () => {
     fixture.hold('/last');
     const answered = start('reaped-last', [callStep(fixture.base, 'last')], []);
@@ -421,6 +462,7 @@ describe('run limits: time in flight (e2e, DBOS on)', () => {
       next: 0,
       after: 0,
     });
+    expect(await stepError('reaped-caller', 'call')).toEqual({ status: 'error', error: STOPPED_STEP });
     const called = await limits.db.query<{ status: string; error: string | null }>(
       `SELECT status, error FROM runtime_runs WHERE parent_run_id = (SELECT id FROM runtime_runs WHERE run_id = 'reaped-caller')`,
     );

@@ -783,6 +783,26 @@ describe('the maximum size of a saved workflow', () => {
     expect(sizeProblem(withKey(1_001))?.message).toContain("In the workflow's settings, the keys");
   });
 
+  it('checks the nesting limit before anything else', () => {
+    const loops = Array.from({ length: 400 }, (_, i) =>
+      node({ id: `l${i}`, node_type: 'orchestr:loop', parameters: { items: '{{trigger.rows}}' } }),
+    );
+    const nodes = [...loops, node({ id: 'in' }), node({ id: 'handler' })];
+    const edges = nodes.slice(1).map(({ id }, i) => ({
+      source_node_id: nodes[i]!.id,
+      source_port: 0,
+      target_node_id: id,
+      target_port: 0,
+      port_type: id === 'handler' ? 'error' : 'main',
+    }));
+    const began = performance.now();
+    const { errors } = validateForSave(doc({ nodes, edges }), FACTS);
+    expect(performance.now() - began).toBeLessThan(2_000);
+    expect(errors).toEqual([
+      { code: 'data_too_deep', message: 'This data is nested too deeply: more than 200 levels.' },
+    ]);
+  });
+
   it('counts keys however deep they are, and only those above one another', () => {
     let deep: unknown = 1;
     for (let i = 0; i < 100_000; i += 1) deep = [deep];

@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import BranchSelector from "@/components/BranchSelector";
-import { useToasts } from "@/lib/toast";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -28,48 +27,9 @@ beforeEach(() => {
   listBranches.mockResolvedValue({ workflow_id: "wf-1", branches: [branch("main", { is_default: true })] });
 });
 
-describe("BranchSelector on a branch that is gone", () => {
-  const said = () => useToasts.getState().toasts.map(({ title }) => title);
-  const withLane = { workflow_id: "wf-1", branches: [branch("main", { is_default: true }), branch("lane")] };
-  beforeEach(() => useToasts.setState({ toasts: [] }));
-
-  it("opens main and says so, once the list has come", async () => {
-    let answer = (_: api.BranchListResponse) => {};
-    listBranches.mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    const onBranchChange = vi.fn();
-    render(<BranchSelector workflowId="wf-1" currentBranch="second" onBranchChange={onBranchChange} />);
-    expect(said()).toEqual([]);
-    await act(async () => answer(withLane));
-    expect(onBranchChange).toHaveBeenCalledExactlyOnceWith("main");
-    expect(said()).toEqual(["“second” is gone; this is main"]);
-  });
-
-  it.each([
-    ["is there", () => listBranches.mockResolvedValue(withLane)],
-    ["may be there, as the list couldn't be loaded", () => listBranches.mockRejectedValue(new Error("offline"))],
-  ])("stays on one that %s", async (_, given) => {
-    given();
-    const onBranchChange = vi.fn();
-    render(<BranchSelector workflowId="wf-1" currentBranch="lane" onBranchChange={onBranchChange} />);
-    await act(async () => {});
-    expect(listBranches).toHaveBeenCalled();
-    expect(onBranchChange).not.toHaveBeenCalled();
-    expect(said()).toEqual([]);
-  });
-
-  it("judges no branch by a list asked for before it was on the page", async () => {
-    let answer = (_: api.BranchListResponse) => {};
-    listBranches.mockReturnValueOnce(new Promise((resolve) => (answer = resolve))).mockResolvedValue(withLane);
-    const onBranchChange = vi.fn();
-    const { rerender } = render(<BranchSelector workflowId="wf-1" currentBranch="main" onBranchChange={onBranchChange} />);
-    rerender(<BranchSelector workflowId="wf-1" currentBranch="lane" onBranchChange={onBranchChange} />);
-    await act(async () => answer({ workflow_id: "wf-1", branches: [branch("main", { is_default: true })] }));
-    expect(onBranchChange).not.toHaveBeenCalled();
-    expect(said()).toEqual([]);
-  });
-
-  it("no longer offers one that a merge deleted", async () => {
-    listBranches.mockResolvedValue(withLane);
+describe("BranchSelector", () => {
+  it("no longer offers a branch that a merge deleted", async () => {
+    listBranches.mockResolvedValue({ workflow_id: "wf-1", branches: [branch("main", { is_default: true }), branch("lane")] });
     const user = userEvent.setup();
     const { rerender } = render(<BranchSelector workflowId="wf-1" currentBranch="main" onBranchChange={vi.fn()} refreshKey={0} />);
     await user.click(screen.getByRole("button", { name: "main" }));
@@ -78,9 +38,7 @@ describe("BranchSelector on a branch that is gone", () => {
     rerender(<BranchSelector workflowId="wf-1" currentBranch="main" onBranchChange={vi.fn()} refreshKey={1} />);
     await waitFor(() => expect(screen.queryByText("lane")).not.toBeInTheDocument());
   });
-});
 
-describe("BranchSelector", () => {
   it("switches to a branch it just created and closes, the way picking one does", async () => {
     createBranch.mockResolvedValue(branch("fewer-stories"));
     const onBranchChange = vi.fn();

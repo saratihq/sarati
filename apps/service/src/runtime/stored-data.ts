@@ -354,6 +354,9 @@ export class StoredStartCost {
   }
 }
 
+/** What data nested past {@link MAX_DATA_DEPTH} is refused with. */
+export const NESTED_TOO_DEEPLY = `This data is nested too deeply: more than ${MAX_DATA_DEPTH} levels.`;
+
 /** Why a run can't store `value` under a limit of `maxBytes`, as the error it is refused with; null when it can. */
 export function dataRefusal(
   value: unknown,
@@ -365,9 +368,7 @@ export function dataRefusal(
   const { over } = new StoredDataWalk(bounds, places).walk(value);
   if (over === null) return null;
   return over === 'depth'
-    ? new DomainError(`This data is nested too deeply: more than ${MAX_DATA_DEPTH} levels.`, status, {
-        code: DATA_TOO_DEEP,
-      })
+    ? new DomainError(NESTED_TOO_DEEPLY, status, { code: DATA_TOO_DEEP })
     : new DomainError('This data has too many small pieces to store: split it into smaller parts.', status, {
         code: DATA_TOO_MANY_PIECES,
       });

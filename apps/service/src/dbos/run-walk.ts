@@ -214,6 +214,7 @@ function recorderOf(walked: StepsWalked): RunRecorder {
     stepContinued: walked.stepContinued.bind(walked),
     runStarted: nothing,
     runFinished: nothing,
+    stepInterrupted: nothing,
     runUnwoundByCancel: nothing,
     runTreeResuming: nothing,
     stepAttempts: nothing,
