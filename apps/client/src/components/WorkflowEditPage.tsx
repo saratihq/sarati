@@ -13,8 +13,9 @@ import { leaveFocusTo, takeFocusOver } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { dropDraft, dropDraftsOf, loadDrafts, withBase, type StoredDraft } from "@/lib/drafts";
+import { draftsOfGoneBranches, dropDraft, dropDraftsOf, loadDrafts, withBase, type OrphanDraft, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
+import { sayBranchGone } from "@/lib/goneBranch";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { useEditedVariables } from "@/lib/useEditedVariables";
@@ -86,7 +87,7 @@ export default function WorkflowEditPage() {
   const [loadedId, setLoadedId] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ id: string; gone: boolean; reason: string; retry: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [resumeDraft, setResumeDraft] = useState<StoredDraft | null>(null);
+  const [resumeDraft, setResumeDraft] = useState<StoredDraft | OrphanDraft | null>(null);
   // Collapsible, never unmounted: display-toggling keeps the composer's SSE
   // stream and thread alive.
   const [panelOpen, setPanelOpen] = useState(false);
@@ -110,8 +111,15 @@ export default function WorkflowEditPage() {
     const openedVersion = opened.fromVersion;
     const draftKey = `${branch === "main" ? id : `${id}@${branch}`}${openedVersion ? `#v${openedVersion}` : ""}`;
     let active = true;
-    loadForEdit(id, branch, openedVersion).then((opening) => {
+    // The list only says which branches there are and which are protected, so the editor opens without it.
+    const listed = api.listBranches(id).then((res) => res.branches, () => null);
+    void Promise.all([loadForEdit(id, branch, openedVersion), listed]).then(([opening, branches]) => {
       if (!active) return;
+      if (branch !== "main" && branches && !branches.some((b) => b.name === branch)) {
+        sayBranchGone(branch);
+        router.replace(`/workflows/${id}/edit`);
+        return;
+      }
       const uid = userIdRef.current;
       if (opening.kind === "failed") {
         // Signed out or offline, the drafts stay: only those of a workflow nobody can open here again go.
@@ -122,12 +130,20 @@ export default function WorkflowEditPage() {
       if (attempt > 0) leaveFocusTo();
       setFailed(null);
       setLoadedId(id);
+      // The server refuses a commit to a protected branch; say so before the edit, not after it.
+      useWorkflow.setState({ editBranchProtected: branches?.some((b) => b.name === branch && b.is_protected) ?? false });
       // A draft that changes nothing, on what is open or on what it was made on, is dropped silently.
       // The newest other one is asked about.
-      const canvas = useWorkflow.getState().workflowJson!;
+      const { workflowJson: canvas, baseVersionId: newestId } = useWorkflow.getState() as { workflowJson: Record<string, unknown>; baseVersionId: string };
+      const orphans = draftKey === id && branches ? draftsOfGoneBranches(uid, id, branches.map((b) => b.name)) : [];
+      const found = [...loadDrafts(uid, draftKey), ...orphans].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
       const unsaved: StoredDraft[] = [];
-      for (const stored of loadDrafts(uid, draftKey)) {
+      for (const stored of found) {
         const kept = withBase(stored, opening.versions, openedVersion ? canvas : undefined);
+        // What a gone branch held is what main holds now, so there is nothing to merge with.
+        if ("goneBranch" in stored && kept.base && irContentKey(kept.base.ir) === irContentKey(canvas)) {
+          kept.base = { versionId: newestId, ir: canvas };
+        }
         const changes = [canvas, kept.base?.ir].every((doc) => irContentKey(doc) !== irContentKey(kept.ir));
         if (changes) unsaved.push(kept);
         else dropDraft(uid, kept.key);
@@ -140,7 +156,7 @@ export default function WorkflowEditPage() {
       active = false;
       reset();
     };
-  }, [id, branch, opened, attempt, loadForEdit, reset]);
+  }, [id, branch, opened, attempt, loadForEdit, reset, router]);
 
   const overview = `/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`;
 
@@ -168,7 +184,6 @@ export default function WorkflowEditPage() {
   useEditedVariables(useWorkflow((s) => s.editOrgId));
   const canvas = useRef<CanvasHandle>(null);
 
-  // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
   const branchInText = onMain ? branch : `"${branch}"`;
   // An older version can be brought back as it is, even on a protected branch and with a field empty that is required by now.
@@ -176,23 +191,6 @@ export default function WorkflowEditPage() {
   const asItIs = state === "ready" && !dirty && olderVersion !== null;
   const savable = dirty || asItIs;
   const saveBlocked = branchProtected && !asItIs ? `${branchInText} is protected — changes come in through a review` : null;
-  useEffect(() => {
-    if (!id) return;
-    let cancelled = false;
-    void api
-      .listBranches(id)
-      .then((res) => {
-        if (!cancelled) {
-          useWorkflow.setState({
-            editBranchProtected: res.branches.some((b) => b.name === branch && b.is_protected),
-          });
-        }
-      })
-      .catch(() => undefined); // the save still fails closed on the server
-    return () => {
-      cancelled = true;
-    };
-  }, [id, branch]);
 
   // A save that found nothing new says so here, for as long as the canvas it judged stays on screen.
   const [unchanged, setUnchanged] = useState<{ text: string; doc: Record<string, unknown> | null } | null>(null);
@@ -444,7 +442,11 @@ export default function WorkflowEditPage() {
       {state === "ready" && resumeDraft && (
         <ResumeDraftModal
           title="Resume your draft?"
-          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Start fresh deletes them and opens the saved version.`}
+          message={
+            "goneBranch" in resumeDraft
+              ? `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}, made on “${resumeDraft.goneBranch}”, which is gone. ${branchProtected ? "Main is protected, so you can open them there but not save them." : "Continue them on main, or start fresh from main's saved version."}`
+              : `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Start fresh deletes them and opens the saved version.`
+          }
           onContinue={handleResume}
           onStartFresh={handleStartFresh}
         />

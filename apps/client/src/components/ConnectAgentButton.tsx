@@ -15,7 +15,7 @@ interface Opened {
   resumed: boolean;
 }
 
-/** The header's "Connect an agent": a quiet pill that opens the dialog, and reopens it when a confirm-it's-you round trip comes back. */
+/** The header's "Connect your AI assistant": a quiet pill that opens the dialog, and reopens it when a confirm-it's-you round trip comes back. */
 export default function ConnectAgentButton() {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [signInResource, setSignInResource] = useState<string | null>();
@@ -34,16 +34,16 @@ export default function ConnectAgentButton() {
 
   return (
     <>
-      <Tooltip content="Connect an agent" side="bottom" bubbleClassName="min-[375px]:hidden">
+      <Tooltip content="Connect your AI assistant" side="bottom" bubbleClassName="min-[375px]:hidden">
         <button
           ref={button}
           type="button"
-          aria-label="Connect an agent"
+          aria-label="Connect your AI assistant"
           onClick={() => setOpened({ resumed: false })}
           className={`${HEADER_PILL} max-[375px]:w-7 max-[375px]:px-0`}
         >
           <Bot size={14} aria-hidden className="shrink-0" />
-          <span className="max-sm:hidden">Connect an agent</span>
+          <span className="max-sm:hidden">Connect your AI assistant</span>
           <span className="hidden min-[375px]:max-sm:inline">Connect</span>
         </button>
       </Tooltip>

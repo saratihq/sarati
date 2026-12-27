@@ -105,6 +105,8 @@ describe('ComposeCatalogService.authoringFacts', () => {
     expect(await oneClickIn({ workflowId: 'wf' })).toBe(true);
     expect(await oneClickIn({ userId: 'the-caller', orgId: null })).toBe(false);
     expect(await oneClickIn({ workflowId: 'gone' })).toBe(false);
+    expect(await catalog.oneClickAt({ workflowId: 'wf' })).toBe(true);
+    expect(await catalog.oneClickAt({ workflowId: 'gone' })).toBe(false);
   });
 
   it('answers all the same when the stored Composio key cannot be decrypted, and fails as the database does', async () => {

@@ -701,7 +701,7 @@ isn't, so a password would be no way in.
 Given the id of an account an invite only vouched for while no other account holds its address
 confirmed, it hands the account over: it says so before it asks for the password, and as it sets the
 password it disconnects Google, GitHub, single sign-on and every
-[agent that signed in](/agents/mcp/#sign-in-from-the-agent) from the account and revokes every API
+[assistant that signed in](/agents/mcp/#sign-in-from-the-assistant) from the account and revokes every API
 key of it, so the password you set is its only way in and nothing whoever made the account connected
 still signs in. What it made in its workspaces, connected apps included, stays. If whoever asked
 didn't make the account, delete it instead with
@@ -889,7 +889,7 @@ minute after, the service:
 - removes it from every other workspace. A workflow it created there passes to that workspace's
   earliest-joined owner and keeps running on its triggers;
 - keeps what it did in shared workspaces — versions, reviews, comments, approvals and run history —
-  shown as **Deleted user**, with no email and without the names of its API keys and connected agents.
+  shown as **Deleted user**, with no email and without the names of its API keys and connected assistants.
   A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
   (see [v0.2.30](/operate/upgrades/#v0230));

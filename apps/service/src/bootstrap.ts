@@ -52,7 +52,7 @@ export function configureApp(app: INestApplication): EnvConfig {
     origin: [...env.corsOriginList],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Org-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Org-Id', 'Idempotency-Key'],
     // The export's filename, and how long a refusal asks the browser client to wait.
     exposedHeaders: ['Content-Disposition', 'Retry-After'],
   });

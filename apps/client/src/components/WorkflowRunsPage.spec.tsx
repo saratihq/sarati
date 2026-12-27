@@ -317,7 +317,7 @@ describe("WorkflowRunsPage", () => {
     listRuns.mockResolvedValue({
       runs: [
         started("1", { triggered_by: ada, started_by: { kind: "api_key", name: "Nightly CI" } }),
-        started("2", { started_by: { kind: "agent", name: "Cursor" } }),
+        started("2", { started_by: { kind: "agent", name: "Grok Build" } }),
         started("3", { triggered_by: ada, started_by: { kind: "agent", name: null } }),
         started("4", { triggered_by: ada, started_by: { kind: "person", name: null } }),
         started("5", { triggered_by: ada, started_by: null }),
@@ -330,8 +330,8 @@ describe("WorkflowRunsPage", () => {
     const rows = await screen.findAllByRole("button", { expanded: false });
     expect(rows.map((row) => within(row).queryByText(/^by /)?.textContent ?? null)).toEqual([
       "by Ada’s key Nightly CI",
-      "by your agent Cursor",
-      "by Ada’s agent",
+      "by your assistant Grok Build",
+      "by Ada’s assistant",
       "by Ada",
       "by Ada",
       null,

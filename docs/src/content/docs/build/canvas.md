@@ -129,8 +129,9 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 
 ### Where an error output can't lead
 
-The editor [warns you](#warnings) about each of these, or saving refuses it, and either says what to change. With
-some of them a run ends once any error output of that workflow has handled a failure. The warning then says so.
+The editor [warns you](#warnings) about each of these, or saving refuses it, and either says what to change.
+Publishing, restoring or promoting a version warns you again about most of them. With some of them a run ends once
+any error output of that workflow has handled a failure. The warning then says so.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
@@ -173,7 +174,7 @@ draft and says when it last changed. **Start fresh** deletes that draft. If you 
 once this one is saved or deleted.
 
 Edits you made on a branch, or starting from an older version, are offered only when you open that
-branch or that version again.
+branch or that version again. If the branch has been deleted since, they are offered on main.
 
 A draft is not a version, and no other browser or device sees it. If someone saved a newer version
 since, saving the draft asks before it merges the two.
