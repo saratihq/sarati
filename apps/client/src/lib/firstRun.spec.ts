@@ -70,6 +70,10 @@ describe("firstRunOf a template on a schedule", () => {
     ]);
   });
 
+  it("is the only trigger that says something by itself", () => {
+    expect(firstRunOf(template({ does: [] }), doc(form, row, post))).toEqual({ does: [], addedSteps: false });
+  });
+
   it("says nothing of a schedule somebody put in the place of the template's trigger", () => {
     expect(firstRunOf(template(), doc(every({ cron: "0 8 * * *" }), row, post))).toEqual({ does: said.does, addedSteps: false });
   });
