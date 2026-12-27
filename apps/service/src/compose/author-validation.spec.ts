@@ -2743,6 +2743,28 @@ describe('how often a document is compiled', () => {
   });
 
   it.each([
+    ['an empty step', 'nodes', null, 'is empty. Remove it, or give it an "id" and a "node_type".'],
+    [
+      'a text for a step',
+      'nodes',
+      'pay',
+      'is not an object. Remove it, or give it an "id" and a "node_type".',
+    ],
+    [
+      'an empty connection',
+      'edges',
+      null,
+      'is empty. Remove it, or give it a "source_node_id" and a "target_node_id".',
+    ],
+  ])('says in words which entry is none: %s', (_, list, entry, said) => {
+    const document = drawn(good) as Record<string, unknown> & Record<string, unknown[]>;
+    const entries = document[list]!;
+    const { valid, errors } = validateForSave({ ...document, [list]: [...entries, entry] }, FACTS);
+    expect([valid, errors[0]!.message]).toEqual([false, `Entry ${entries.length + 1} of "${list}" ${said}`]);
+    expect(errors.map(({ message }) => message).join()).not.toContain('Cannot read');
+  });
+
+  it.each([
     ['a variable', { parameters: { texts: ['{{$vars.gone}}'] } }],
     ['a ?? nothing can read', { parameters: { texts: ['{{start.x ?? }}'] } }],
     ['no settings', { parameters: undefined }],

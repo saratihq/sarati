@@ -245,7 +245,26 @@ function answered(report: ValidationReport): ValidationReport {
 }
 
 function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
-  return Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
+  const raw = Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
+  return raw.filter((edge) => edge !== null);
+}
+
+/** The first entry among the steps that is none, else the first empty one among the connections; null where there is neither. */
+function strayIn(ir: Record<string, unknown>): ValidationError | null {
+  const stray = (list: string, needs: string, isOne: (entry: unknown) => boolean): ValidationError | null => {
+    const entries = ir[list] as unknown[];
+    const at = entries.findIndex((entry) => !isOne(entry));
+    if (at < 0) return null;
+    const is = entries[at] === null ? 'empty' : 'not an object';
+    return {
+      code: 'invalid_workflow_structure',
+      message: `Entry ${at + 1} of "${list}" is ${is}. Remove it, or give it ${needs}.`,
+    };
+  };
+  return (
+    stray('nodes', 'an "id" and a "node_type"', isRecord) ??
+    stray('edges', 'a "source_node_id" and a "target_node_id"', (entry) => entry !== null)
+  );
 }
 
 /** Layout is presentation, not history: a run does fine without, so this never blocks, and is said after all else. */
@@ -1285,6 +1304,8 @@ function compiled(
     };
     return { plan: null, problem, tooLarge: false, filled: filledOneByOne(ir, false) };
   }
+  const stray = strayIn(ir);
+  if (stray) return { plan: null, problem: stray, tooLarge: false, filled: filledOneByOne(ir, false) };
   const { plan, refusal, filled } = read(ir as unknown as WorkflowIR, workflowId);
   if (plan) return { plan, problem: null, filled };
   if (refusal instanceof PlanTooLarge) {
