@@ -428,7 +428,7 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
-### v0.2.44
+### v0.2.45
 
 #### Variables have a screen
 
@@ -464,14 +464,27 @@ Runs from before the upgrade show this way too. The API lists the steps as it di
 
 There is nothing to do.
 
+#### Run starts with the event you gave the trigger
+
+**Run** and **Dry run** in the editor used to start every workflow with an empty event. One started by a webhook, a
+chat, another workflow or an app now starts with the [sample event](/build/triggers/#sample-event) you pasted or
+caught in its trigger, and the result says so. An event that came with your last run, which may be a customer's, is
+used only after you press **Use for Run**. A sample now also stays when you save a new workflow for the first time.
+
+There is nothing to do. Clear the sample if a run should start with an empty event.
+
 #### Smaller things in the editor
 
 - A workflow's newest version has an **Open in the editor** button. Clicking the version still opens it too.
 - Leaving a new workflow you haven't saved says where its [draft](/build/canvas/#edits-you-have-not-saved) is, and the
   question about a draft names it and says that **Start fresh** deletes it.
 - Beside the save button, *Fill in to save* leads the fields that are still empty.
-- Searching for a step no longer finds words inside web addresses, and what an app says of a step and its fields shows
-  as plain words, without the code of links.
+- Searching for a step finds every word you type, in any order, and shows steps with the words in their name first. It
+  no longer finds words inside web addresses.
+- What an app says of a step and its fields shows as plain words, without the code of links, bold or line breaks.
+- A run that completed although a round of a loop failed says so beside the canvas.
+- A warning that comes while you type in a step's field waits until you leave the field.
+- With the last step deleted, **Undo** and **+ Add step** stay.
 
 ### v0.2.43
 
@@ -745,7 +758,7 @@ before you reconnect it.
 #### Variables
 
 A workspace can now have [variables](/build/variables/): one name, with a different value in each
-environment, which a step reads as `{{$vars.name}}`. They get [a screen in v0.2.44](#variables-have-a-screen):
+environment, which a step reads as `{{$vars.name}}`. They get [a screen in v0.2.45](#variables-have-a-screen):
 until then an owner or admin sets them through the API, at `/api/variables`. Nothing changes until somebody
 adds one.
 

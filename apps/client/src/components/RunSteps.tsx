@@ -7,6 +7,7 @@ import { withheldSummary } from "@/lib/dryRun";
 import { formatCount, formatDuration, timeAgo } from "@/lib/format";
 import {
   endedTheRun,
+  failedRounds,
   foldRounds,
   goesOn,
   isFailed,
@@ -246,7 +247,7 @@ const NO_ROUNDS: readonly number[] = [];
 function LoopRow({ loop, run, progress, last }: { loop: RunLoop; run: OpenedRun; progress: Progress; last: boolean }) {
   const [open, setOpen] = useState(false);
   const { total = null } = useLoopRounds(run.id, loop.key, NO_ROUNDS);
-  const failed = useMemo(() => [...loop.rounds.values()].filter((round) => round.failed.length > 0).length, [loop]);
+  const failed = useMemo(() => failedRounds(loop), [loop]);
   const ended = endedTheRun(loop);
   const going = goesOn(loop, total, progress, last);
   const took = going ? null : tookMs(loop);
@@ -363,7 +364,11 @@ function RoundRow({ round, word, loop, run, progress }: { round: number; word: s
     <li className="py-1.5">
       <FoldedRow mark={markOfRound(one, progress.live)} name={name} open={open} onToggle={() => setOpen(!open)}>
         {word && <Aside>{word}</Aside>}
-        {took !== null && <Aside small>{formatDuration(took)}</Aside>}
+        {took !== null && (
+          <span className="hidden sm:inline">
+            <Aside small>{formatDuration(took)}</Aside>
+          </span>
+        )}
       </FoldedRow>
       {open ? (
         <Items items={one.items} run={run} progress={within} className="pl-6 pt-1" />

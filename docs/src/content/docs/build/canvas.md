@@ -3,7 +3,7 @@ title: The canvas
 description: Add steps, wire them, and handle errors per step.
 ---
 
-The canvas is the editor. Open a workflow and click its newest version, or create a new one. From v0.2.44 on, that
+The canvas is the editor. Open a workflow and click its newest version, or create a new one. From v0.2.45 on, that
 version has an **Open in the editor** button.
 
 Every new workflow starts with a **Trigger** step already placed. It is the one way in: to start the workflow
@@ -168,7 +168,7 @@ They are kept as a draft in this browser, and offered when you open the workflow
 draft** or **Start fresh**. The draft stays when a save fails after you left, or when your session
 ends. Each tab keeps its own. It goes once nothing is unsaved, or when the workflow is deleted.
 
-The draft of a workflow you never saved is offered by **New workflow**. **From v0.2.44 on**, the question names the
+The draft of a workflow you never saved is offered by **New workflow**. **From v0.2.45 on**, the question names the
 draft and says when it last changed. **Start fresh** deletes that draft. If you have several, the next one is offered
 once this one is saved or deleted.
 

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,5 +98,40 @@ describe("a step with a warning", () => {
     render(<IrNodeInspector nodeId="dear" onClose={() => {}} />);
     const list = await screen.findByRole("list", { name: "Warnings" });
     expect([...list.children].map((item) => item.textContent)).toEqual([FAILS, "It uses {{gone.x}}."]);
+  });
+
+  describe("while a field of it is typed in", () => {
+    const field = () => screen.getByRole("textbox", { name: "Items" });
+    const list = () => screen.queryByRole("list", { name: "Warnings" });
+    const comes = () => act(() => tellWarnings("doc", [missing]));
+    const nextTask = () => act(() => new Promise((done) => setTimeout(done)));
+    beforeEach(async () => {
+      useWorkflow.setState({ workflowJson: { version: "1", name: "Flour", nodes: [{ ...step("dear", "Is it dear"), node_type: "orchestr:loop", parameters: { mode: "each", items: "" } }], edges: [] } });
+      render(<IrNodeInspector nodeId="dear" onClose={() => {}} />);
+      act(() => field().focus());
+      comes();
+    });
+
+    it("comes once the field is left, not before, and then goes in the same way", () => {
+      expect(list()).toBeNull();
+      act(() => field().blur());
+      expect(list()).toHaveTextContent(FAILS);
+
+      act(() => field().focus());
+      act(() => tellWarnings("doc", []));
+      expect(list()).toHaveTextContent(FAILS);
+      act(() => field().blur());
+      expect(list()).toBeNull();
+    });
+
+    it("waits for the click that left the field, so that what is pressed stays under the pointer", async () => {
+      fireEvent.pointerDown(document.body);
+      act(() => field().blur());
+      expect(list()).toBeNull();
+      fireEvent.pointerUp(document.body);
+      expect(list()).toBeNull();
+      await nextTask();
+      expect(list()).toHaveTextContent(FAILS);
+    });
   });
 });

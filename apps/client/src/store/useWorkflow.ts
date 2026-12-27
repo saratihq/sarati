@@ -16,6 +16,7 @@ import { namesLeftBehind, referToCopies } from "@/lib/copiedReferences";
 import { freeStepId } from "@/lib/stepIds";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
+import { useStepSamples } from "@/store/useStepSamples";
 import { shownAtSteps } from "@/store/useStepWarnings";
 import type {
   ExtractionResult,
@@ -94,6 +95,8 @@ interface WorkflowState {
   nodeCount: number;
   connectionsCount: number;
   workflowId: string | null;
+  /** What a workflow goes by until it is saved and has an id; each one opened has its own. */
+  newWorkflowKey: string;
   workflowUrl: string | null;
   workflowName: string | null;
   /** Whether the workflow just created went live; false when a member saved it for an owner or admin to publish. */
@@ -459,6 +462,11 @@ function keepPlaces(positions: NodePositions): void {
 // Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
 let editSession = 0;
 
+const newKey = () => `new:${editSession}`;
+
+/** What the samples of the workflow on the canvas are kept under. */
+export const sampleScopeOf = (s: Pick<WorkflowState, "workflowId" | "newWorkflowKey">): string => s.workflowId ?? s.newWorkflowKey;
+
 const cantOpen = (reason: string): EditOpening => ({ kind: "failed", gone: false, reason, retry: false });
 const SUPERSEDED = cantOpen("Another workflow was opened.");
 
@@ -632,6 +640,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   nodeCount: 0,
   connectionsCount: 0,
   workflowId: null,
+  newWorkflowKey: newKey(),
   workflowUrl: null,
   workflowName: null,
   createdLive: null,
@@ -665,7 +674,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // ─── Pipeline Actions ───
 
   deploy: async () => {
-    const { workflowJson, templateSlug } = get();
+    const { workflowJson, templateSlug, newWorkflowKey } = get();
     if (!workflowJson) return { left: false };
     const session = editSession;
     const left = () => session !== editSession;
@@ -675,6 +684,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
       const deployResult = await api.deployWorkflow(workflowJson, templateSlug ? { live: false } : {});
+      useStepSamples.getState().rescope(newWorkflowKey, deployResult.workflow_id);
       set({ highlightedWorkflowId: deployResult.workflow_id });
       if (left()) {
         // The draft that leaving kept is this workflow now, unless it was edited since.
@@ -738,6 +748,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       nodeCount: 0,
       connectionsCount: 0,
       workflowId: null,
+      newWorkflowKey: newKey(),
       workflowUrl: null,
       workflowName: null,
       createdLive: null,

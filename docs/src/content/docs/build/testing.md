@@ -46,6 +46,14 @@ proves less the more of a workflow hangs on its writes.
 
 **Run** does all of it for real: messages sent, data written, approvals waited for.
 
+**From v0.2.45 on**, a workflow started by a webhook, a chat, another workflow or an app starts here with the
+[sample event](/build/triggers/#sample-event) you gave its trigger, and the result says so. Without one it
+starts with an empty event, as it always did before. The trigger can also hold the event of your last run,
+which may be a customer's: only **Test this step** uses that one, until you press **Use for Run** beside it.
+
+A run that completes although a round of a [loop](/build/steps/#a-loops-list) failed says how many did, for
+example *Completed, but 1 round of "Each order" failed*.
+
 Both land in [run history](/run/runs/#dry-runs), where a dry run is marked as one.
 
 ## Testing a change against what is live

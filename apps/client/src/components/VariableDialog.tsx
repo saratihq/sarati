@@ -354,8 +354,8 @@ export default function VariableDialog({
       message={
         <>
           {workspace === null
-            ? "Runs that use these keep a copy."
-            : `Everyone in ${workspace} can read these, and runs that use them keep a copy.`}
+            ? "Runs keep a copy of the values they use."
+            : `Everyone in ${workspace} can read these. Runs keep a copy of the values they use.`}
           {" For passwords and keys, use a "}
           <a href="/integrations" target="_blank" className="underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }}>
             connection

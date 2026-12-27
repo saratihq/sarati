@@ -7,6 +7,7 @@ import { useWorkflow } from "@/store/useWorkflow";
 import { useCanvasHistory } from "@/lib/useCanvasHistory";
 import { useCanvasClipboard } from "@/lib/useCanvasClipboard";
 import { focusContainer } from "@/lib/focusReturn";
+import { isIrDocument } from "@/lib/irGraph";
 import { useKeepFocus } from "@/lib/useKeepFocus";
 import { Button } from "@/components/ui/button";
 import ConnectCaptureBanner from "./ConnectCaptureBanner";
@@ -117,15 +118,10 @@ export default function PreviewPanel({
     setStripReady(true);
   }, [setStripReady]);
 
-  // The canvas edits the IR document directly (workflowJson IS the IR);
-  // non-IR documents — empty or loading — stay drag-only.
-  const irBacked = useMemo(() => {
-    const n = (workflowIr as { nodes?: unknown[] } | null)?.nodes;
-    return Array.isArray(n) && n.length > 0;
-  }, [workflowIr]);
-  const canEditIr =
-    irBacked &&
-    Array.isArray((workflowJson as { edges?: unknown[] } | null)?.edges);
+  // The canvas edits the IR document directly (workflowJson IS the IR), one whose last step was
+  // deleted too; a document that isn't IR stays drag-only.
+  const irBacked = Array.isArray(workflowIr?.nodes);
+  const canEditIr = irBacked && isIrDocument(workflowJson);
 
   // Undo/redo is live only while the canvas is editable, so the shortcut never
   // intercepts ⌘Z on a loading or preview-only surface.

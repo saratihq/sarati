@@ -220,8 +220,8 @@ describe("the variables a review's branch starts to use", () => {
     expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Name", "Default", "production", "uat", "staging"]);
     // uat runs no version of it, so nothing is said of it.
     expect(screen.getAllByText(/has no value for/).map((line) => line.textContent)).toEqual([
-      "production has no value for channel, so this can't go live there until it is set.",
-      "staging has no value for channel, so this can't go live there until it is set.",
+      "production has no value for channel, so this can't go live there until it is set. Set it in Variables",
+      "staging has no value for channel, so this can't go live there until it is set. Set it in Variables",
     ]);
   });
 

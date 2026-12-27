@@ -278,10 +278,10 @@ describe("changing a variable", () => {
     await user.click(screen.getByRole("button", { name: "Remove the value for Default" }));
     expect(lines()).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Remove the value for production" }));
-    expect(lines()).toEqual(["Code steps aren't checked. One that reads it fails from then on. “Sum” in Order intake reads variables."]);
+    expect(lines()).toEqual(['Code steps aren\'t checked. One that reads it fails from then on. "Sum" in Order intake reads variables.']);
     await user.click(screen.getByRole("button", { name: "Remove the value for staging" }));
     expect(lines()[1]).toBe(
-      "Code steps aren't checked. One that reads it fails from then on. “Total” in Order intake and “Tax” in Billing read variables.",
+      'Code steps aren\'t checked. One that reads it fails from then on. "Total" in Order intake and "Tax" in Billing read variables.',
     );
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Set production to empty" }));
@@ -315,13 +315,13 @@ describe("changing a variable", () => {
   it("says who reads the values, and in your own workspace only that runs keep them", async () => {
     const user = await edit("channel");
     expect(screen.getByRole("dialog", { name: "channel" })).toHaveAccessibleDescription(
-      "Everyone in Acme can read these, and runs that use them keep a copy. For passwords and keys, use a connection.",
+      "Everyone in Acme can read these. Runs keep a copy of the values they use. For passwords and keys, use a connection.",
     );
     await user.keyboard("{Escape}");
     act(() => useOrgs.setState({ orgs: [{ id: "p1", name: "Nina", is_personal: true } as OrgSummary], activeOrgId: null }));
     await user.click(screen.getByRole("button", { name: "Edit channel" }));
     expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
-      "Runs that use these keep a copy. For passwords and keys, use a connection.",
+      "Runs keep a copy of the values they use. For passwords and keys, use a connection.",
     );
   });
 });
@@ -390,7 +390,7 @@ describe("deleting a variable", () => {
     [
       "names the live Code steps that may read it, each once",
       () => listLiveCodeSteps.mockResolvedValue([codeStep("Sum", "prod"), codeStep("Sum", "stag")]),
-      " “Sum” in Order intake reads variables.",
+      ' "Sum" in Order intake reads variables.',
     ],
     ["warns of them without their names when those can't be loaded", () => listLiveCodeSteps.mockRejectedValue(new Error("HTTP 500")), ""],
   ])("%s, and deletes it all the same", async (_, given, named) => {

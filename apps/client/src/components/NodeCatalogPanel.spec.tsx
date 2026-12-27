@@ -82,4 +82,29 @@ describe("NodeCatalogPanel: its steps", () => {
     await userEvent.click(screen.getByRole("button", { name: /List mappings/ }));
     expect(onAdd).toHaveBeenCalledExactlyOnceWith(mapping);
   });
+
+  it("are found by every word in any order: those with the words in their name or app first, there those a word begins", async () => {
+    const step = (name: string, category: string, description: string): api.NodeTypeEntry => ({ ...SLACK, name, type: name, category, description });
+    listNodeTypes.mockResolvedValue({
+      node_types: [
+        step("Add a note", "crm", "Send a note to Slack as a message."),
+        step("Resend message", "slack", ""),
+        step("Send message to a channel", "slack", ""),
+        step("Send mail", "gmail", "Sends a message."),
+      ],
+    });
+    vi.resetModules();
+    const { default: FreshPanel } = await import("@/components/NodeCatalogPanel");
+    render(<FreshPanel onAdd={vi.fn()} onClose={vi.fn()} />);
+    const search = screen.getByRole("textbox", { name: "Search the step catalog" });
+    const found = () => screen.queryAllByRole("button", { name: /slack|crm|gmail/ }).map((row) => row.querySelector("span")!.textContent);
+    await screen.findByText("Send mail");
+    for (const words of ["send slack message", "  Message SLACK send "]) {
+      await userEvent.clear(search);
+      await userEvent.type(search, words);
+      expect(found()).toEqual(["Send message to a channel", "Resend message", "Add a note"]);
+    }
+    await userEvent.type(search, "x");
+    expect(screen.getByText("No matching steps.")).toBeInTheDocument();
+  });
 });

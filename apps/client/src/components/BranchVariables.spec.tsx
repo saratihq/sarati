@@ -36,10 +36,14 @@ it("names all an environment lacks in one line, and a variable there isn't in it
   show(["channel", "desk", "nowhere"]);
   await screen.findByRole("table");
   expect(lines()).toEqual([
-    "This workspace has no variable nowhere, so this can't go live until there is one.",
-    "production has no value for channel, desk, so this can't go live there until they are set.",
-    "staging has no value for desk, so this can't go live there until it is set.",
+    "This workspace has no variable nowhere, so this can't go live until there is one. Add it in Variables",
+    "production has no value for channel and desk, so this can't go live there until they are set. Set them in Variables",
+    "staging has no value for desk, so this can't go live there until it is set. Set it in Variables",
   ]);
+  for (const link of screen.getAllByRole("link")) {
+    expect(link).toHaveAttribute("href", "/integrations?picker=0#variables");
+    expect(link).toHaveAttribute("target", "_blank");
+  }
 });
 
 it("shows the name of one there isn't, with no empty table", async () => {
@@ -83,12 +87,12 @@ it("names its Code steps, whose variables it can't list, beside those it starts 
   listVariables.mockResolvedValue([text("channel", { values: { prod: "#a", stag: "#b" } })]);
   const { unmount } = show(["channel"], {}, ["Sum"]);
   await screen.findByRole("table");
-  expect(screen.getByText("Code steps aren't checked. “Sum” reads variables, and fails where one has no value.")).toBeInTheDocument();
+  expect(screen.getByText('Code steps aren\'t checked. "Sum" reads variables, and fails where one has no value.')).toBeInTheDocument();
   unmount();
 
   listVariables.mockClear();
   show([], {}, ["Sum", "Total", "Tax", "Round", "Sort"]);
-  expect(screen.getByText("Code steps aren't checked. “Sum”, “Total”, “Tax” and 2 more read variables, and fail where one has no value.")).toBeInTheDocument();
+  expect(screen.getByText('Code steps aren\'t checked. "Sum", "Total", "Tax" and 2 more read variables, and fail where one has no value.')).toBeInTheDocument();
   expect(screen.queryByText("Variables this branch starts to use")).not.toBeInTheDocument();
   expect(listVariables).not.toHaveBeenCalled();
 });

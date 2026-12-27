@@ -161,6 +161,17 @@ export function roundNumbered(text: string): number | null {
   return /^[1-9]\d{0,8}$/.test(digits) ? Number(digits) - 1 : null;
 }
 
+export const failedRounds = (loop: RunLoop): number => [...loop.rounds.values()].filter((round) => round.failed.length > 0).length;
+
+/** The rounds of a run's loops that failed, in words, such as `1 round of "Each order" failed`; null where none did. */
+export function roundsThatFailed(steps: readonly RunStepInfo[], names: Record<string, string> = {}): string | null {
+  const said = foldRounds(steps).flatMap((item) => {
+    const failed = item.kind === "loop" ? failedRounds(item) : 0;
+    return item.kind === "loop" && failed > 0 ? [`${formatCount(failed)} ${failed === 1 ? "round" : "rounds"} of "${names[item.id] || item.id}"`] : [];
+  });
+  return said.length > 0 ? `${new Intl.ListFormat("en").format(said)} failed` : null;
+}
+
 /** How a loop inside `round` of `loop` stands. */
 export const progressIn = (loop: RunLoop, round: number, around: Progress): Progress =>
   round + 1 < loop.begun ? { live: false, over: true } : around;

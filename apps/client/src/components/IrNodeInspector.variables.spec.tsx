@@ -6,7 +6,7 @@ import type { Variable } from "@/api/variables";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useStepSamples } from "@/store/useStepSamples";
 import { useStepVariables } from "@/store/useStepVariables";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("./CodeMirrorEditor", () => ({ default: () => null }));
@@ -34,7 +34,7 @@ async function open({ variables = VARIABLES as Variable[] | null, step = "send",
     ],
     edges: earlier ? ["send", "count", "each"].map((id) => ({ id: `e-${id}`, source_node_id: "fetch", target_node_id: id })) : [],
   });
-  act(() => useStepSamples.getState().setSample("Digest", "fetch", { total: 180 }));
+  act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "fetch", { total: 180 }));
   render(<IrNodeInspector nodeId={step} onClose={() => {}} />);
   if (step === "send") await screen.findByRole("textbox", { name: "Message" });
 }

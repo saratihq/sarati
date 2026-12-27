@@ -3,7 +3,8 @@ import * as api from "@/api/client";
 import { useToasts } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 import { NO_WARNINGS, useStepWarnings } from "@/store/useStepWarnings";
-import { useWorkflow } from "@/store/useWorkflow";
+import { useStepSamples } from "@/store/useStepSamples";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 import { irContentKey } from "@/lib/irCompare";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -33,6 +34,36 @@ const warnings = () => useToasts.getState().toasts.filter((t) => t.kind === "war
 beforeEach(() => {
   useToasts.setState({ toasts: [] });
   useWorkflow.setState({ workflowJson: { nodes: [], edges: [] }, workflowId: null });
+});
+
+describe("the samples seen in a workflow never saved", () => {
+  const scope = () => sampleScopeOf(useWorkflow.getState());
+
+  it("are its own after its first save too, with what is pinned and the event given to its trigger", async () => {
+    useWorkflow.getState().startScratch();
+    useStepSamples.getState().setSample(scope(), "trigger", { email: "ana@example.com" });
+    useStepSamples.getState().setSample(scope(), "fetch", { total: 5 });
+    useStepSamples.getState().pinStep("fetch");
+    deployWorkflow.mockResolvedValue(result());
+
+    await useWorkflow.getState().deploy();
+    expect(scope()).toBe("wf-1");
+    expect(useStepSamples.getState()).toMatchObject({
+      scopeKey: "wf-1",
+      samples: { trigger: { email: "ana@example.com" }, fetch: { total: 5 } },
+      pinned: { fetch: true },
+      triggerGiven: true,
+    });
+  });
+
+  it("stay with it when it is renamed, and are no other new workflow's, which has the same name", () => {
+    useWorkflow.getState().startScratch();
+    const first = scope();
+    useWorkflow.getState().setWorkflowDocName("Orders");
+    expect(scope()).toBe(first);
+    useWorkflow.getState().startScratch();
+    expect(scope()).not.toBe(first);
+  });
 });
 
 describe("deploy: the activation the service reports", () => {

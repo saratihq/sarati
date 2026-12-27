@@ -10,6 +10,7 @@ import {
   roundsAround,
   roundsInOrder,
   roundsSaid,
+  roundsThatFailed,
   tookMs,
   type Progress,
   type RunLoop,
@@ -30,6 +31,22 @@ const loopOf = (...steps: RunStepInfo[]) => foldRounds(steps).find((item) => ite
 const DONE: Progress = { live: false, over: true };
 const STOPPED: Progress = { live: false, over: false };
 const LIVE: Progress = { live: true, over: false };
+
+describe("what a run that completed went past", () => {
+  const names = { each: "Each order", mail: "Each mail" };
+
+  it("is the rounds in which a step failed, by the loop's name, and by its id where that isn't known", () => {
+    const one = [step("each#0/get"), failed("each#1/get"), failed("each#1/log"), step("each#2/get")];
+    expect(roundsThatFailed(one, names)).toBe('1 round of "Each order" failed');
+    expect(roundsThatFailed(one)).toBe('1 round of "each" failed');
+    const more = [...one, failed("each#2/mail#0/send"), failed("mail#4/send")];
+    expect(roundsThatFailed(more, names)).toBe('2 rounds of "Each order" and 1 round of "Each mail" failed');
+  });
+
+  it("is nothing where no round failed, nor where a step outside a loop did", () => {
+    expect(roundsThatFailed([step("each#0/get"), failed("send")], names)).toBeNull();
+  });
+});
 
 describe("where a step ran", () => {
   it.each([
