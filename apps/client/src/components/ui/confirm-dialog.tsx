@@ -64,12 +64,14 @@ function insideOf(dialog: HTMLElement | null): HTMLElement | null {
   return focused instanceof HTMLElement && dialog?.contains(focused) ? focused : null;
 }
 
-/** Whether the element the returned ref is on has more than it shows, as the window and what is in it change. */
+/** Whether the element the returned ref is on has more than it shows, as the window and what is in it change. It opens at its top, wherever a field in it that took the focus is. */
 function useScrolls(): [boolean, (element: HTMLElement | null) => void] {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const [scrolls, setScrolls] = useState(false);
   useLayoutEffect(() => {
-    if (!box || typeof ResizeObserver === "undefined") return;
+    if (!box) return;
+    void box.scrollTo({ top: 0 });
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => setScrolls(box.scrollHeight > box.clientHeight));
     observer.observe(box);
     return () => observer.disconnect();
@@ -114,6 +116,9 @@ function ConfirmDialogBody({
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const landed = useRef<HTMLElement | null>(null);
+  const consequenceRef = useRef<HTMLParagraphElement>(null);
+  const wasBusy = useRef(busy);
+  const keptOffConfirm = useRef(false);
   const [scrolls, bodyRef] = useScrolls();
 
   const dismiss = () => {
@@ -145,8 +150,17 @@ function ConfirmDialogBody({
   useEffect(() => {
     const focused = document.activeElement;
     if (confirmBlocked && (focused === confirmRef.current || focused === document.body)) dialogRef.current?.focus();
-    if (!confirmBlocked && !keepsOffConfirm && focused === dialogRef.current) confirmRef.current?.focus(RING);
+    // The Cancel it landed on may have gone, once there is nothing left to destroy.
+    const fromCancel = keptOffConfirm.current && focused === document.body;
+    if (!confirmBlocked && !keepsOffConfirm && (focused === dialogRef.current || fromCancel)) confirmRef.current?.focus(RING);
+    keptOffConfirm.current = keepsOffConfirm;
   }, [confirmBlocked, keepsOffConfirm]);
+
+  // Still open once what it started ended: it failed, and why may stand below what a low window shows.
+  useEffect(() => {
+    if (wasBusy.current && !busy) (dialogRef.current?.querySelector('[role="alert"]') ?? consequenceRef.current)?.scrollIntoView({ block: "nearest" });
+    wasBusy.current = busy;
+  }, [busy]);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -165,7 +179,7 @@ function ConfirmDialogBody({
   const asks = (
     <>
       {consequence && (
-        <p className="text-xs mt-2 m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
+        <p ref={consequenceRef} className="text-xs mt-2 m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
           {consequence}
         </p>
       )}

@@ -156,6 +156,79 @@ describe("ConfirmDialog: in a window lower than it is", () => {
   });
 });
 
+describe("ConfirmDialog: opened in a low window with a field to type in", () => {
+  it.each([
+    ["the name to type", undefined, "Orders"],
+    ["one it is given", <input key="own" aria-label="Name" autoFocus />, undefined],
+  ])("starts at its top with the focus in the field, %s", (_, children, nameEcho) => {
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, how) {
+      focus.call(this, how);
+      const scroller = this.closest(".overflow-y-auto");
+      if (scroller && !how?.preventScroll) scroller.scrollTop = 40;
+    });
+    vi.spyOn(Element.prototype, "scrollTo").mockImplementation(function (this: Element, to) {
+      this.scrollTop = (to as ScrollToOptions).top ?? this.scrollTop;
+      return Promise.resolve();
+    });
+    render(
+      <StrictMode>
+        <ConfirmDialog open message="Every version goes." nameEcho={nameEcho} onConfirm={vi.fn()} onCancel={vi.fn()}>
+          {children}
+        </ConfirmDialog>
+      </StrictMode>,
+    );
+    const field = screen.getByRole("textbox");
+    expect(field).toHaveFocus();
+    expect(field.closest(".overflow-y-auto")!.scrollTop).toBe(0);
+  });
+});
+
+describe("ConfirmDialog: why what it started failed", () => {
+  function Refused({ inConsequence = false, refuse }: { inConsequence?: boolean; refuse: Promise<void> }) {
+    const [busy, setBusy] = useState(false);
+    const [reason, setReason] = useState<string>();
+    const go = async () => {
+      setBusy(true);
+      await refuse;
+      setReason("That isn't your password.");
+      setBusy(false);
+    };
+    return (
+      <ConfirmDialog open message="Why." busy={busy} consequence={inConsequence ? reason : undefined} onConfirm={() => void go()} onCancel={vi.fn()}>
+        {!inConsequence && reason && <p role="alert">{reason}</p>}
+      </ConfirmDialog>
+    );
+  }
+
+  it.each([
+    ["an alert among what it shows", false],
+    ["its consequence line", true],
+  ])("comes into view once it is no longer busy, as %s", async (_, inConsequence) => {
+    const scrolledTo: [string | null, unknown][] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element, how) {
+      scrolledTo.push([this.textContent, how]);
+      return Promise.resolve();
+    });
+    let refuse = () => {};
+    render(<Refused inConsequence={inConsequence} refuse={new Promise((done) => (refuse = done))} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Confirm" }));
+    expect(scrolledTo).toEqual([]);
+
+    await act(async () => refuse());
+    expect(screen.getByText("That isn't your password.")).toBeInTheDocument();
+    expect(scrolledTo).toEqual([["That isn't your password.", { block: "nearest" }]]);
+  });
+});
+
+describe("ConfirmDialog: opened with a consequence to name", () => {
+  it("starts at its message, not at that line", () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<ConfirmDialog open message="It is deleted." consequence="For good." onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+});
+
 describe("ConfirmDialog: growing upwards, for its buttons to stay where they are", () => {
   it("does so from its height once it can be confirmed, and only as far as the window has room", () => {
     const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
