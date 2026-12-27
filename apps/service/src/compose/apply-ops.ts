@@ -92,7 +92,6 @@ const CENTER_Y = 300;
 /** Beyond it a step counts as not placed. */
 const MAX_COORDINATE = 1_000_000;
 
-const TRIGGER_TYPE = 'orchestr:trigger';
 const MAX_NODE_NAME = 80;
 /** `workflows.name` is varchar(255) — a document name that could never become one is a trap. */
 export const MAX_DOC_NAME = 255;
@@ -204,14 +203,11 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
       `add_node: a node with id "${id}" already exists — pick a new id or use update_node`,
     );
   }
-  if (!ctx.allowedTypes.has(nodeType)) {
+  // Only a trigger the list offers: one it can't check may as well be a mistyped action.
+  const offered = ctx.offersTrigger(nodeType) === true;
+  if (!ctx.allowedTypes.has(nodeType) && !offered) {
     throw new ApplyOpsError(
-      `add_node "${id}": unknown action type "${nodeType}" — use search_catalog and copy the exact "type" value of a listed action`,
-    );
-  }
-  if (nodeType === TRIGGER_TYPE && ir.nodes.some((n) => n.node_type === TRIGGER_TYPE)) {
-    throw new ApplyOpsError(
-      `add_node "${id}": the workflow already has a trigger node — update or remove it instead`,
+      `add_node "${id}": unknown type "${nodeType}" — search the catalog and copy the exact "type" value of a listed action or trigger`,
     );
   }
   const node: IRNode = {
@@ -222,8 +218,14 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
     parameters: op.node.parameters ?? {},
     position: { x: 0, y: 0 }, // placeholder — layoutNewNodes assigns the real slot
     // App triggers are only recognizable by this marker (their type looks like an action's).
-    metadata: isAppTrigger(nodeType) && ctx.offersTrigger(nodeType) === true ? { trigger: true } : {},
+    metadata: isAppTrigger(nodeType) && offered ? { trigger: true } : {},
   };
+  const start = isTriggerNode(node) ? ir.nodes.find((n) => isTriggerNode(n)) : undefined;
+  if (start) {
+    throw new ApplyOpsError(
+      `add_node "${id}": the workflow already has a trigger node, "${start.id}" — update or remove it instead`,
+    );
+  }
   assertIdNotFilledIn(ir, node);
   assertLoopNamesFree(ir, node, [], 'add_node');
   ir.nodes.push(node);
