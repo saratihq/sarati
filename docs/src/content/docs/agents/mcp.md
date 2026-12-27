@@ -1,44 +1,44 @@
 ---
-title: MCP for agents
-description: Let an agent read, test and propose changes to your workflows — without letting it ship them.
+title: Connect your AI assistant (MCP)
+description: Let Claude Code, Cursor or another assistant build and test your workflows, without letting it ship them.
 ---
 
-Sarati exposes an MCP endpoint at `/mcp`. An agent can read workflows, search actions, open a
+Sarati exposes an MCP endpoint at `/mcp`. An assistant can read workflows, search actions, open a
 branch and propose a change through a review.
 
 It cannot merge, promote or publish. **Those tools do not exist**, so the gate is not something the
-agent can be talked past.
+assistant can be talked past.
 
 ## Connect
 
-In the app, **Connect an agent** in the header does this for you: it shows your instance's address
+In the app, **Connect your AI assistant** in the header does this for you: it shows your instance's address
 and the one line that adds it to Claude Code, Cursor or another client.
 
-### Sign in from the agent
+### Sign in from the assistant
 
-An agent that supports MCP authorization needs only the address. In Claude Code:
+An assistant that supports MCP authorization needs only the address. In Claude Code:
 
 ```bash
 claude mcp add --transport http --scope user sarati http://localhost:8080/mcp
 ```
 
-The first time the agent connects it opens a Sarati page in your browser. Sign in if you need to,
-choose what the agent may do, and approve. Like a key, the agent acts as you in your personal
+The first time the assistant connects it opens a Sarati page in your browser. Sign in if you need to,
+choose what the assistant may do, and approve. Like a key, the assistant acts as you in your personal
 workspace, and only there. It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
 API. Approving needs you to have confirmed it's you in the last 10 minutes, as making a key does.
 
-The page shows the name the agent gives itself, which Sarati cannot check, and the address it sends
-you back to. Every agent you approve is listed under **Settings → Keys → Connected agents**, where
+The page shows the name the assistant gives itself, which Sarati cannot check, and the address it sends
+you back to. Every assistant you approve is listed under **Settings → Keys → Connected assistants**, where
 **Revoke** cuts it off at once. Deleting your account ends it too.
 
 This works on any instance whose [`PUBLIC_BASE_URL`](/operate/configuration/) is `https`, or plain
 `http` on the machine itself. Otherwise the service says at boot that agent sign-in is off, and
-agents connect with a key.
+assistants connect with a key.
 
 ### Connect with a key
 
 Clients that cannot sign in point straight at the endpoint, with an
-[API key](/agents/api-keys/) in an `Authorization: Bearer ork_…` header. **Connect an agent** can
+[API key](/agents/api-keys/) in an `Authorization: Bearer ork_…` header. **Connect your AI assistant** can
 make one for building or for calling your workflow tools; it is shown once, there. No other header
 carries it, and a request without it is refused with `401`. `http://localhost:8080` is a default install's
 address; use your instance's [`SARATI_URL`](/operate/configuration/). In Claude Code:
@@ -86,7 +86,7 @@ Both variables are required. `SARATI_BASE_URL` may include `/mcp` or omit it.
 ## The key decides the tool list
 
 The tool list is filtered by the [key's scopes](/agents/api-keys/), or by the choice you approved an
-agent with, and the server refuses anything beyond them whether or not a tool was listed. Connecting at all takes `workflow:read` or
+assistant with, and the server refuses anything beyond them whether or not a tool was listed. Connecting at all takes `workflow:read` or
 `workflow:invoke`; the other scopes add tools to a key that holds one of those.
 
 | Scope | Tools it adds |
@@ -99,14 +99,14 @@ agent with, and the server refuses anything beyond them whether or not a tool wa
 
 Nothing in the surface merges, promotes or publishes.
 
-## What an agent can actually do
+## What an assistant can actually do
 
 Read the workflow, search the action catalog, validate a document, test it dry, open a branch,
 commit to it, and open a review. No tool merges, promotes or publishes, so a person takes it from
 there.
 
 Each edit answers with what a commit would now warn of and wouldn't have before it, how many older
-warnings remain, and why the commit would still be refused, if it would. So an agent can put its own
+warnings remain, and why the commit would still be refused, if it would. So an assistant can put its own
 mistake right before it commits. `orchestr_validate` gives the old ones too. A list of more than a
 hundred ends with how many more there are.
 
@@ -160,14 +160,14 @@ tool calls it made. The steps are for a key that also holds `workflow:read`. The
 
 ## Call limit
 
-An agent or key may call Sarati 240 times a minute, and all of yours together twice that. The answer
-past it says how long to wait. The browser is counted apart, so a busy agent never locks you out of
+An assistant or key may call Sarati 240 times a minute, and all of yours together twice that. The answer
+past it says how long to wait. The browser is counted apart, so a busy assistant never locks you out of
 the page where you disconnect it. [Rate limits](/operate/configuration/#rate-limits) says how to
 change the number.
 
 ## Result size
 
-A result is capped at 15 KB so one call cannot fill an agent's context. A list longer than that
+A result is capped at 15 KB so one call cannot fill an assistant's context. A list longer than that
 loses its last items, and the result says how many were left out.
 
 A workflow document — what `orchestr_get_workflow` and `orchestr_edit_workflow` return — is never

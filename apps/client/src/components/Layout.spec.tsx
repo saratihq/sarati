@@ -257,10 +257,10 @@ describe("Layout: the header's links", () => {
     return screen.getByRole("banner");
   };
 
-  it("puts Connect an agent, then Star on GitHub, then Help, before the account menu", () => {
+  it("puts Connect your AI assistant, then Star on GitHub, then Help, before the account menu", () => {
     const banner = header();
     const order = [
-      within(banner).getByRole("button", { name: "Connect an agent" }),
+      within(banner).getByRole("button", { name: "Connect your AI assistant" }),
       within(banner).getByRole("link", { name: /Star on GitHub/ }),
       within(banner).getByRole("button", { name: "Help" }),
       within(banner).getByRole("button", { name: "User menu" }),
@@ -306,14 +306,14 @@ describe("Layout: the header's links", () => {
     expect(push.mock.calls).toEqual([["/workflows/compose?template=example"]]);
   });
 
-  it("opens Connect an agent by keyboard, outside the blurred header that would hold its overlay, and hands focus back to it on Escape", async () => {
+  it("opens Connect your AI assistant by keyboard, outside the blurred header that would hold its overlay, and hands focus back to it on Escape", async () => {
     vi.mocked(api.listCallableWorkflows).mockResolvedValue({ workflows: [] });
     const user = userEvent.setup();
-    const connect = within(header()).getByRole("button", { name: "Connect an agent" });
+    const connect = within(header()).getByRole("button", { name: "Connect your AI assistant" });
     act(() => connect.focus());
     await user.keyboard("{Enter}");
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect your AI assistant" });
     expect(dialog.closest("header")).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

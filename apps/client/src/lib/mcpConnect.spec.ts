@@ -64,19 +64,19 @@ describe("mcpConnect: the key it makes", () => {
   });
 
   it.each([
-    ["build", "Build agent · Dec 20, 14:32:05"],
+    ["build", "Assistant · Dec 20, 14:32:05"],
     ["invoke", "Workflow tools · Dec 20, 14:32:05"],
   ] as const)("names a %s key by the second it was made", (choice, name) => {
     expect(agentKeyName(choice, new Date(2026, 11, 20, 14, 32, 5))).toBe(name);
   });
 
   it("pads the hour, minute and second", () => {
-    expect(agentKeyName("build", new Date(2026, 0, 3, 4, 5, 6))).toBe("Build agent · Jan 3, 04:05:06");
+    expect(agentKeyName("build", new Date(2026, 0, 3, 4, 5, 6))).toBe("Assistant · Jan 3, 04:05:06");
   });
 
   it("tells its name apart from every one already taken", () => {
     const at = new Date(2026, 11, 20, 14, 32, 5);
-    const taken = new Set(["Build agent · Dec 20, 14:32:05", "Build agent · Dec 20, 14:32:05 (2)"]);
-    expect(agentKeyName("build", at, taken)).toBe("Build agent · Dec 20, 14:32:05 (3)");
+    const taken = new Set(["Assistant · Dec 20, 14:32:05", "Assistant · Dec 20, 14:32:05 (2)"]);
+    expect(agentKeyName("build", at, taken)).toBe("Assistant · Dec 20, 14:32:05 (3)");
   });
 });

@@ -82,11 +82,11 @@ describe("AgentConsentPage: the request", () => {
   it("shows the agent's own name as not verified, where it returns you, and both choices, building first, in your personal workspace", async () => {
     render(<AgentConsentPage />);
 
-    expect(await screen.findByRole("heading", { name: "Let an agent use Sarati?" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Let an assistant use Sarati?" })).toBeInTheDocument();
     expect(screen.getByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Name not verified")).toBeInTheDocument();
     expect(screen.getByText("Returns you to this computer (127.0.0.1)")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Build with an agent/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Build with your assistant/ })).toBeChecked();
     expect(screen.getByRole("radio", { name: /Only call my workflow tools/ })).not.toBeChecked();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.getByText("It acts as you in your personal workspace until you revoke it in Settings › Keys.")).toBeInTheDocument();
@@ -186,7 +186,7 @@ describe("AgentConsentPage: confirming it's you", () => {
     render(<AgentConsentPage />);
 
     expect(await screen.findByRole("radio", { name: /Only call my workflow tools/ })).toBeChecked();
-    expect(screen.getByText("You confirmed it’s you. Press Approve to connect the agent.")).toBeInTheDocument();
+    expect(screen.getByText("You confirmed it’s you. Press Approve to connect the assistant.")).toBeInTheDocument();
     expect(approveAgentRequest).not.toHaveBeenCalled();
     expect(realLocation.search).toBe("?request=h1");
   });
@@ -194,10 +194,10 @@ describe("AgentConsentPage: confirming it's you", () => {
 
 describe("AgentConsentPage: when there is nothing to answer", () => {
   it.each([
-    ["client", "This agent can’t connect", /couldn’t confirm which agent this is/],
-    ["redirect", "This agent can’t connect", /somewhere it never registered/],
-    ["request", "This agent can’t connect", /a sign-in request Sarati can’t accept/],
-    ["unavailable", "Agent sign-in is off", /connect to it with an API key/],
+    ["client", "This assistant can’t connect", /couldn’t confirm which assistant this is/],
+    ["redirect", "This assistant can’t connect", /somewhere it never registered/],
+    ["request", "This assistant can’t connect", /a sign-in request Sarati can’t accept/],
+    ["unavailable", "Assistant sign-in is off", /connect to it with an API key/],
   ])("explains ?problem=%s without asking the service", async (problem, title, line) => {
     at(`/oauth/authorize?problem=${problem}`);
     render(<AgentConsentPage />);

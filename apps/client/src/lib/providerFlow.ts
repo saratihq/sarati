@@ -22,7 +22,7 @@ export interface PendingFlow {
   state?: string;
   /** Where a confirm-it's-you that fails goes back to, when it began somewhere other than Settings. */
   back_to?: string;
-  /** What the way back reads, e.g. "Back to Connect an agent". */
+  /** What the way back reads, e.g. "Back to Connect your AI assistant". */
   back_label?: string;
 }
 

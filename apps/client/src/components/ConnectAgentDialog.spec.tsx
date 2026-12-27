@@ -34,7 +34,7 @@ const reverifyPassword = vi.mocked(api.reverifyPassword);
 const agentSignInResource = vi.mocked(api.agentSignInResource);
 
 const KEY = "ork_Zq81secretvalue_d9";
-const ISSUED: api.IssuedApiKey = { id: "k-new", name: "Build agent · Dec 20, 14:32:05", key: KEY, prefix: "ork_Zq81", created_at: null };
+const ISSUED: api.IssuedApiKey = { id: "k-new", name: "Assistant · Dec 20, 14:32:05", key: KEY, prefix: "ork_Zq81", created_at: null };
 const BASE = api.apiOrigin();
 const ADDRESS = mcpAddress(BASE);
 const DROPPED = new Error("Can't reach the Sarati server. Check your connection, or try again in a moment.");
@@ -60,11 +60,11 @@ async function open(user: UserEvent, wrap: (page: ReactNode) => ReactNode = (pag
       </>,
     ),
   );
-  await user.click(screen.getByRole("button", { name: "Connect an agent" }));
-  return screen.getByRole("dialog", { name: "Connect an agent" });
+  await user.click(screen.getByRole("button", { name: "Connect your AI assistant" }));
+  return screen.getByRole("dialog", { name: "Connect your AI assistant" });
 }
 
-const connect = () => screen.getByRole("dialog", { name: "Connect an agent" });
+const connect = () => screen.getByRole("dialog", { name: "Connect your AI assistant" });
 const guard = () => screen.queryByRole("alertdialog", { name: "Close without copying?" });
 const commandCopy = (client = "Claude Code") => within(connect()).getByRole("button", { name: `Copy the ${client} command` });
 const command = () => within(connect()).getByRole("tabpanel").querySelector("pre")!;
@@ -103,7 +103,7 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe("Connect an agent: before the key", () => {
+describe("Connect your AI assistant: before the key", () => {
   it("shows this Sarati's MCP address, and copies it", async () => {
     const user = setup();
     const dialog = await open(user);
@@ -118,13 +118,13 @@ describe("Connect an agent: before the key", () => {
     const user = setup();
     const dialog = await open(user);
 
-    expect(within(dialog).getByRole("radio", { name: /Build with an agent/ })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: /Build with your assistant/ })).toBeChecked();
     expect(within(dialog).getByRole("button", { name: "Create key" })).toHaveAttribute("data-variant", "ai");
     await user.click(within(dialog).getByRole("button", { name: "Create key" }));
 
     await waitFor(() => expect(createApiKey).toHaveBeenCalledTimes(1));
     const [name, scopes, idempotencyKey] = createApiKey.mock.calls[0];
-    expect(name).toMatch(/^Build agent · [A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}:\d{2}$/);
+    expect(name).toMatch(/^Assistant · [A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}:\d{2}$/);
     expect(scopes).toEqual(["workflow:read", "workflow:write", "run:dry"]);
     expect(idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -134,7 +134,7 @@ describe("Connect an agent: before the key", () => {
     const dialog = await open(user);
     await within(dialog).findByText("1 in your personal workspace qualifies today.");
 
-    const build = within(dialog).getByRole("radio", { name: "Build with an agent" });
+    const build = within(dialog).getByRole("radio", { name: "Build with your assistant" });
     const invoke = within(dialog).getByRole("radio", { name: "Only call my workflow tools" });
     expect(build).toHaveAccessibleDescription("Read, create and edit workflows, and test them with dry runs. Reads in a dry run are real.");
     expect(invoke).toHaveAccessibleDescription(
@@ -175,7 +175,7 @@ describe("Connect an agent: before the key", () => {
     listCallable.mockReturnValueOnce(counting.promise).mockResolvedValueOnce({ workflows: [callable("a"), callable("b")] });
     const user = setup();
     const dialog = await open(user);
-    const build = within(dialog).getByRole("radio", { name: "Build with an agent" });
+    const build = within(dialog).getByRole("radio", { name: "Build with your assistant" });
     const invoke = within(dialog).getByRole("radio", { name: "Only call my workflow tools" });
     const card = (radio: HTMLElement) => radio.closest("label")!.parentElement!;
     expect(card(invoke)).toHaveClass("cursor-pointer");
@@ -215,7 +215,7 @@ describe("Connect an agent: before the key", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create key" }));
     const creating = within(dialog).getByRole("button", { name: "Creating…" });
     expect(creating).toHaveAttribute("aria-busy", "true");
-    expect(within(dialog).getByRole("radio", { name: /Build with an agent/ }).closest("[inert]")).not.toBeNull();
+    expect(within(dialog).getByRole("radio", { name: /Build with your assistant/ }).closest("[inert]")).not.toBeNull();
     await user.keyboard("{Enter}{Escape}");
     expect(createApiKey).toHaveBeenCalledTimes(1);
     expect(connect()).toBeInTheDocument();
@@ -254,7 +254,7 @@ describe("Connect an agent: before the key", () => {
   });
 });
 
-describe("Connect an agent: the key, shown once", () => {
+describe("Connect your AI assistant: the key, shown once", () => {
   it("puts the key, masked, inside Claude Code's ready command, and copies the command with the real key", async () => {
     const user = setup();
     const dialog = await issue(user);
@@ -312,14 +312,14 @@ describe("Connect an agent: the key, shown once", () => {
     expect(within(dialog).getByText(/revoke it any time in Settings › Keys/)).toBeInTheDocument();
   });
 
-  it("closes on Done once the command is copied, handing focus back to Connect an agent", async () => {
+  it("closes on Done once the command is copied, handing focus back to Connect your AI assistant", async () => {
     const user = setup();
     await issue(user);
 
     await user.click(commandCopy());
     await user.click(within(connect()).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Connect an agent" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Connect your AI assistant" })).toHaveFocus();
   });
 
   it("never writes the key to storage or the address", async () => {
@@ -339,7 +339,7 @@ const closeBeforeCopying = {
   "the backdrop": (user: UserEvent) => user.click(connect().parentElement!),
 };
 
-describe("Connect an agent: closing before the key is copied", () => {
+describe("Connect your AI assistant: closing before the key is copied", () => {
   it.each(Object.keys(closeBeforeCopying) as Array<keyof typeof closeBeforeCopying>)(
     "asks first on %s, with focus on Copy and close",
     async (way) => {
@@ -418,7 +418,7 @@ describe("Connect an agent: closing before the key is copied", () => {
   });
 });
 
-describe("Connect an agent: when copying doesn't work", () => {
+describe("Connect your AI assistant: when copying doesn't work", () => {
   const refuse = () => writeText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
 
   it("shows the key, selects the command and says how to copy it by hand", async () => {
@@ -466,7 +466,7 @@ const leaveFromExisting = {
 const pagesRouter = () =>
   ({ push: vi.fn().mockResolvedValue(true), replace: vi.fn(), prefetch: vi.fn().mockResolvedValue(undefined) }) as unknown as NextRouter;
 
-describe("Connect an agent: a key that never arrives", () => {
+describe("Connect your AI assistant: a key that never arrives", () => {
   it("keeps the same Idempotency-Key for Try again after the connection drops, holding the choices", async () => {
     createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
     const user = setup();
@@ -527,7 +527,7 @@ describe("Connect an agent: a key that never arrives", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Build agent · .*” is in Settings › Keys, revoke it there\.$/));
+    expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Assistant · .*” is in Settings › Keys, revoke it there\.$/));
     await act(async () => {});
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
@@ -578,7 +578,7 @@ describe("Connect an agent: a key that never arrives", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create key" }));
     await within(dialog).findByRole("alert");
     await user.click(within(dialog).getByRole("link", { name: "Settings › Keys" }));
-    expect(within(dialog).getByRole("radio", { name: /Build with an agent/ }).closest("[inert]")).not.toBeNull();
+    expect(within(dialog).getByRole("radio", { name: /Build with your assistant/ }).closest("[inert]")).not.toBeNull();
     expect(push).not.toHaveBeenCalled();
 
     await act(async () => settling.resolve(ISSUED));
@@ -603,7 +603,7 @@ describe("Connect an agent: a key that never arrives", () => {
     createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
     const user = setup();
     const page = render(<ConnectAgentButton />);
-    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(screen.getByRole("button", { name: "Connect your AI assistant" }));
 
     await user.click(within(connect()).getByRole("button", { name: "Create key" }));
     await within(connect()).findByRole("alert");
@@ -617,27 +617,27 @@ describe("Connect an agent: a key that never arrives", () => {
     createApiKey.mockRejectedValue(DROPPED);
     const user = setup();
     const page = render(<ConnectAgentButton />);
-    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(screen.getByRole("button", { name: "Connect your AI assistant" }));
 
     await user.click(within(connect()).getByRole("button", { name: "Create key" }));
     await within(connect()).findByRole("alert");
     page.unmount();
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
-    expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Build agent · .*” is in Settings › Keys, revoke it there\.$/));
+    expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Assistant · .*” is in Settings › Keys, revoke it there\.$/));
   });
 });
 
 const keptAttempts = () => Array.from({ length: window.sessionStorage.length }, (_, i) => window.sessionStorage.key(i)!).filter((k) => k.startsWith("sarati:key-attempt:"));
 const tabHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 
-describe("Connect an agent: leaving while the key is being made", () => {
+describe("Connect your AI assistant: leaving while the key is being made", () => {
   it("revokes the key a send still running made when the page is left mid-send, saying nothing", async () => {
     const answer = Promise.withResolvers<api.IssuedApiKey>();
     createApiKey.mockReturnValueOnce(answer.promise);
     const user = setup();
     const page = render(<ConnectAgentButton />);
-    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(screen.getByRole("button", { name: "Connect your AI assistant" }));
     await user.click(within(connect()).getByRole("button", { name: "Create key" }));
     expect(within(connect()).getByRole("button", { name: "Creating…" })).toBeInTheDocument();
 
@@ -654,7 +654,7 @@ describe("Connect an agent: leaving while the key is being made", () => {
     createApiKey.mockReturnValueOnce(answer.promise).mockResolvedValueOnce(ISSUED);
     const user = setup();
     const page = render(<ConnectAgentButton />);
-    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(screen.getByRole("button", { name: "Connect your AI assistant" }));
     await user.click(within(connect()).getByRole("button", { name: "Create key" }));
 
     page.unmount();
@@ -719,7 +719,7 @@ describe("Connect an agent: leaving while the key is being made", () => {
         "Rate limit exceeded. Please try again later. The key didn’t reach you — try again, and if a key was made anyway, it’s revoked first.",
       ),
     );
-    expect(within(dialog).getByRole("radio", { name: /Build with an agent/ })).toBeDisabled();
+    expect(within(dialog).getByRole("radio", { name: /Build with your assistant/ })).toBeDisabled();
     await user.click(within(dialog).getByRole("button", { name: "Try again" }));
 
     await waitFor(() => expect(commandCopy()).toHaveFocus());
@@ -727,7 +727,7 @@ describe("Connect an agent: leaving while the key is being made", () => {
   });
 });
 
-describe("Connect an agent: confirming it's you", () => {
+describe("Connect your AI assistant: confirming it's you", () => {
   it("stacks Confirm it's you, holds Connect behind it, then makes the key", async () => {
     password();
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required", { code: "reauth_required" }));
@@ -769,7 +769,7 @@ describe("Connect an agent: confirming it's you", () => {
     setup();
     render(<ConnectAgentButton />);
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect your AI assistant" });
     expect(within(dialog).getByRole("radio", { name: /Only call my workflow tools/ })).toBeChecked();
     expect(within(dialog).getByText("You confirmed it’s you. Press Create key to make it.")).toBeInTheDocument();
     expect(createApiKey).not.toHaveBeenCalled();
@@ -782,13 +782,13 @@ describe("Connect an agent: confirming it's you", () => {
     setup();
     render(<ConnectAgentButton />);
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect your AI assistant" });
     expect(within(dialog).getByRole("radio", { name: /Only call my workflow tools/ })).toBeChecked();
     expect(within(dialog).queryByText(/You confirmed it’s you/)).not.toBeInTheDocument();
   });
 });
 
-describe("Connect an agent: with a key you already have", () => {
+describe("Connect your AI assistant: with a key you already have", () => {
   it("shows each setup with a placeholder to replace, closes without asking, and goes back to making one", async () => {
     const user = setup();
     const dialog = await open(user);
@@ -798,7 +798,7 @@ describe("Connect an agent: with a key you already have", () => {
     expect(command()).toHaveTextContent('Bearer ork_…"');
     expect(within(dialog).getByText("Replace ork_… with your key, then run it in a terminal.")).toBeInTheDocument();
     expect(within(dialog).getByText(/No MCP tool merges, promotes or publishes, but a key with “Publish, promote and merge” can over the API\./)).toBeInTheDocument();
-    expect(within(dialog).queryByText(/No agent can merge/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/No assistant can merge/)).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Make a new key instead" }));
     expect(within(dialog).getByRole("button", { name: "Set up with it" })).toHaveFocus();
@@ -809,7 +809,7 @@ describe("Connect an agent: with a key you already have", () => {
   });
 });
 
-describe("Connect an agent: letting the agent sign in", () => {
+describe("Connect your AI assistant: letting the agent sign in", () => {
   const RESOURCE = "https://sarati.example/mcp";
 
   async function openSigningIn(user: UserEvent) {
@@ -817,7 +817,7 @@ describe("Connect an agent: letting the agent sign in", () => {
     render(<ConnectAgentButton />);
     await waitFor(() => expect(agentSignInResource).toHaveBeenCalled());
     await act(async () => {});
-    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(screen.getByRole("button", { name: "Connect your AI assistant" }));
     return connect();
   }
 
@@ -832,7 +832,7 @@ describe("Connect an agent: letting the agent sign in", () => {
     expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
 
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("dialog", { name: "Connect an agent" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Connect your AI assistant" })).not.toBeInTheDocument();
     expect(createApiKey).not.toHaveBeenCalled();
     expect(guard()).not.toBeInTheDocument();
   });
@@ -854,9 +854,9 @@ describe("Connect an agent: letting the agent sign in", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Use an API key" }));
     expect(within(dialog).getByRole("button", { name: "Create key" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Let the agent sign in" })).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "Let the assistant sign in" })).toHaveFocus();
 
-    await user.click(within(dialog).getByRole("button", { name: "Let the agent sign in" }));
+    await user.click(within(dialog).getByRole("button", { name: "Let the assistant sign in" }));
     expect(within(dialog).getByRole("button", { name: "Use an API key" })).toHaveFocus();
     expect(within(dialog).queryByRole("button", { name: "Create key" })).not.toBeInTheDocument();
   });
@@ -866,7 +866,7 @@ describe("Connect an agent: letting the agent sign in", () => {
     const dialog = await open(user);
 
     expect(within(dialog).getByRole("button", { name: "Create key" })).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: "Let the agent sign in" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Let the assistant sign in" })).not.toBeInTheDocument();
   });
 
   it("comes back from confirming it's you to the key it was making", async () => {
@@ -876,7 +876,7 @@ describe("Connect an agent: letting the agent sign in", () => {
     setup();
     render(<ConnectAgentButton />);
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect your AI assistant" });
     expect(within(dialog).getByRole("button", { name: "Create key" })).toBeInTheDocument();
     expect(within(dialog).getByRole("radio", { name: /Only call my workflow tools/ })).toBeChecked();
   });

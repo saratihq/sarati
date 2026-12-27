@@ -471,6 +471,16 @@ version still goes live.
 
 A warning about several steps begins with one that fails, and **Show all** opens the rest.
 
+#### The example opens unsaved
+
+**Open the example** made a workflow as soon as you pressed it. Now it only opens it: look around, run it, go back, and
+nothing is left behind. **Save** makes it a workflow, with the change to review. Examples you already have stay.
+
+#### "Connect an agent" is now "Connect your AI assistant"
+
+It's about the assistant you already use, such as Claude Code, not about the *AI Agent* step. The list in
+**Settings → Keys** is now called **Connected assistants**. Everything that is connected stays connected.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure
@@ -1170,7 +1180,7 @@ change with the new image.
 
 An agent that supports MCP authorization now needs only your instance's address. It opens a Sarati
 page in your browser, where you choose what it may do and approve it:
-[Sign in from the agent](/agents/mcp/#sign-in-from-the-agent).
+[Sign in from the agent](/agents/mcp/#sign-in-from-the-assistant).
 
 - **It turns on by itself** where [`PUBLIC_BASE_URL`](/operate/configuration/), which follows
   `SARATI_URL` unless you set it, is `https`, or plain `http` on the machine itself, as on a default
