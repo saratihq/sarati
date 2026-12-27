@@ -13,7 +13,7 @@ import {
 import type { Request, Response } from 'express';
 
 import { callerSubOf, ComposerAuthGuard } from './composer-auth.guard';
-import { ComposerEnabledGuard } from './composer-enabled.guard';
+import { ComposerEnabledGuard, WithoutKey } from './composer-enabled.guard';
 import { ComposerService } from './composer.service';
 import type { AttachEvent, WorkflowIr } from './protocol';
 import { verifiedCaller } from './caller-context';
@@ -138,6 +138,7 @@ export class ComposerController {
   }
 
   /** Clear the caller's conversation about a workflow, or about an unsaved one. */
+  @WithoutKey()
   @Post('clear')
   async clear(@Req() req: Request, @Body() body: ClearDto): Promise<{ cleared: boolean }> {
     if (!body.workflow_id && body.scratch !== true) {
