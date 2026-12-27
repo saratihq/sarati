@@ -188,6 +188,25 @@ grep -q 'This passphrase does not open the backup' /tmp/checked.txt || fail "a w
 [ -z "$(docker exec backup-one sh -c 'ls -d /tmp/sarati-trial-* 2>/dev/null')" ] || fail 'a trial restore left its database behind'
 echo 'ok: sarati-check-backup opens it, with the right passphrase only'
 
+# ---------------------------------------------------------------- a row that can't be loaded
+
+# In front of restic: the account's row loses the tab before its address, so loading it fails with the address in Postgres' own words.
+docker exec -i backup-one sh -c 'cd /usr/local/bin && mv restic restic.real && cat > restic && chmod +x restic' <<WRAPPER
+#!/bin/sh
+case " \$* " in
+  *' /sarati.dump '*) /usr/local/bin/restic.real "\$@" | node -e '
+    const dump = require("node:fs").readFileSync(0);
+    dump[dump.indexOf("\\t$OWNER\\t")] = 120;
+    process.stdout.write(dump);' ;;
+  *) exec /usr/local/bin/restic.real "\$@" ;;
+esac
+WRAPPER
+if docker exec backup-one sarati-check-backup > /tmp/checked.txt 2>&1; then fail 'a copy with a broken row opens'; fi
+docker exec backup-one sh -c 'cd /usr/local/bin && mv restic.real restic'
+grep -q 'COPY failed for table "users": ERROR:  invalid input syntax for type uuid' /tmp/checked.txt || fail "a broken row: $(cat /tmp/checked.txt)"
+if grep -qF "$OWNER" /tmp/checked.txt; then fail "a broken row's words are passed on"; fi
+echo "ok: a row that can't be loaded is not quoted: $(tail -1 /tmp/checked.txt)"
+
 # ---------------------------------------------------------------- the guide's way back, by hand
 
 printf 'RESTIC_REPOSITORY=s3:%s/%s\nRESTIC_PASSWORD=%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=us-east-1\n' \
@@ -326,9 +345,31 @@ wait_for_rest
 silent 'try [0-9]' 'there was a fourth try after the container was killed'
 told 'The last one said: nothing, it was cut off' 'the container killed in its third try'
 before=$(complete)
+storage_mode 'hold 3'
+held=$(docker logs backup-doubles 2>&1 | grep -c holding)
 move_clock '+1 day'
+begin_turn
+wait_until_held "$held"
+locks=$(sql "SELECT count(*) FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'sarati-backup' AND relation = 'users'::regclass")
+[ "$locks" -ge 1 ] || fail 'the dump holds no lock while its upload is held, so a restart proves nothing'
+crashed=$(docker exec -u node backup-one sh -c 'for p in $(pgrep -f "^node dist/main.js"); do
+  [ "$(readlink "/proc/$p/cwd")" != /opt/sarati/service ] || { echo "$p"; kill -9 "$p"; }; done')
+[ -n "$crashed" ] || fail 'the service was not found, so it did not restart'
+i=0
+until curl -fsS "$base/api/ready" >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -le 60 ] || fail 'the service is not back a minute after it crashed beside a backup'
+  sleep 1
+done
+wait_for_rest "$was"
+said 'A backup was under way and was ended' 'a start beside a backup'
+said 'try 1 .* failed: restic could not save sarati.dump: pg_dump: error: ' 'a backup ended by a start'
+nothing_runs 'after a start beside a backup'
+echo "ok: the service comes back within $i s beside a backup whose upload is held, and that try ends"
+storage_mode ''
+move_clock '+1 hour'
 turn
-said 'is complete' 'the night after the container was killed'
+said 'is complete' 'the try after a start and a killed container'
 large=$(newest)
 echo "ok: an upload cut off in the middle leaves nothing running, and the next night is complete ($before nights before it)"
 

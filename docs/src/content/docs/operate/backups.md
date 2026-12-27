@@ -70,7 +70,8 @@ with it, and says what it found. Nothing in your Sarati changes. With `docker ru
   connections, and the two keys that open the logins stored in it.
 - **Not in a copy:** how far a run had got while the copy was made, and your `.env`. Keep a copy of the
   `.env` yourself.
-- **When:** every night after 03:00 UTC. If a try fails, there are two more, an hour apart.
+- **When:** every night after 03:00 UTC. If a try fails, there are two more, an hour apart. If Sarati
+  restarts while a copy is being made, that try ends, so that Sarati is back at once.
 - **How many:** the newest 7. What people delete in Sarati is therefore still in the copies for about a
   week, and longer if nights fail.
 - **A night that is suddenly tiny** pushes no larger one out for 30 days, and you get an email, so that a
@@ -81,15 +82,16 @@ with it, and says what it found. Nothing in your Sarati changes. With `docker ru
 You get one when the first copy is done, when three tries in one night have failed, and when backups work
 again. You also get one when a setting is missing, a copy can't be restored, a night is unusually small, old
 copies can't be deleted, the maximum is passed, or another Sarati's copies are in the bucket. Those that
-report a problem come again every week until it is over.
+report a problem come again every week until it is over. If the disk is full, so that the backup can't note
+down what it did, no copy is made and the email comes every night.
 
 An email can't tell you that the whole server is gone. For that, have a monitoring service ask
 `https://<your-sarati>/api/health/backup` once a day:
 
 | Answer | Meaning |
 |---|---|
-| `200` | The newest good copy is less than 36 hours old. |
-| `503` | It is older, or there is none yet. |
+| `200` | The newest good copy is less than 36 hours old, and the last one tried out could be restored. |
+| `503` | It is older, there is none yet, or the last one tried out could not be restored. |
 | `404` | Backups are not set up. |
 
 ## Get back from a copy
