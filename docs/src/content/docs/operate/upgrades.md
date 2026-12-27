@@ -486,7 +486,8 @@ off, nothing starts the workflow, and publishing leaves it off. [What it does](/
 
 This is about you if you edit workflows. From v0.2.45 on, saving also warns you about a wire from the trigger that does
 nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
-[uses another one](/build/data/) without waiting for it. Nothing is refused, and every workflow runs as before.
+[uses another one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow
+runs as before.
 
 #### Three PagerDuty actions can be used
 

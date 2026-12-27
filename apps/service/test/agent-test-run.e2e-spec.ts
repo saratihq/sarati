@@ -279,7 +279,9 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     });
     const { warnings, offered } = await savedAndRun(price, wires('reply'));
     expect([warnings, offered]).toEqual([
-      ['"reply" uses "agent" but doesn\'t wait for it, so it can fail. Put "reply" after "agent".'],
+      [
+        '"reply" uses "agent" but never sees what that returned, so it fails. Use a step that comes before "reply".',
+      ],
       [['lookup']],
     ]);
   }, 20_000);

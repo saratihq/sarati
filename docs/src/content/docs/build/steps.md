@@ -93,7 +93,7 @@ answer. After a loop you write the answer yourself.
 - **Only a Reply step answers.** What the last step returns no longer counts, so a way through the workflow that
   comes to no Reply step gives an empty answer, `null`. Saving warns you of one.
 - **It waits only for the steps before it.** Put it after every step it answers with, or it can fail because
-  one isn't done yet. Saving warns you.
+  one isn't done yet. Saving warns you, and names the wire to draw.
 - **The first one answers.** You can have one on each way of an If. When a run comes to a second one, that step
   does nothing, and the run says so.
 - **An answer stays given.** If a later step fails, the run fails, and whoever asked keeps the answer. A **Call

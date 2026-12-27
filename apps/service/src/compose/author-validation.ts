@@ -521,7 +521,12 @@ function waitsBeforeReply(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
 }
 
 /** What a Reply step does otherwise than whoever drew it may think, each about the other step or the turn it names. */
-function repliesAstray(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+function repliesAstray(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  order: RunOrder,
+  nodes: DocNode[],
+): Told[] {
   const replies = nodes.filter(isReplyNode);
   if (replies.length === 0) return [];
   const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
@@ -530,7 +535,7 @@ function repliesAstray(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
   const ways = new ReplyWays(plan);
   return [
     ...secondReply(ways, nodes),
-    ...repliesTooSoon(ways, plan, nodes),
+    ...repliesTooSoon(ways, plan, order, nodes),
     ...repliesInRounds(plan, nodes),
     ...wayWithoutReply(ways, nodes, chat),
     ...(contractOfDocument(ir, 'workflow') ? waitsAfterReply(plan, ways, nodes) : []),
@@ -569,7 +574,8 @@ function secondReply(ways: ReplyWays, nodes: DocNode[]): Told[] {
 }
 
 /** Each step a Reply step answers with that a run need not have done by then. */
-function repliesTooSoon(ways: ReplyWays, plan: DagPlan, nodes: DocNode[]): Told[] {
+function repliesTooSoon(ways: ReplyWays, plan: DagPlan, order: RunOrder, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   const inFlow = new Map(plan.nodes.map((node) => [node.id, node]));
   const others = nodes.filter((node) => !isTriggerNode(node) && !isRouter(inFlow.get(node.id)));
   return nodes
@@ -580,11 +586,14 @@ function repliesTooSoon(ways: ReplyWays, plan: DagPlan, nodes: DocNode[]): Told[
       return others
         .filter(({ id }) => read.has(id) && !before.has(id) && id !== reply.id)
         .flatMap((other) =>
-          warnAt([reply], 'reply_too_soon', (name) =>
-            inFlow.has(other.id)
-              ? `"${name}" answers with "${stepName(other)}" but doesn't wait for it, so it can fail, and then nobody gets an answer. Put "${name}" after "${stepName(other)}".`
-              : `"${name}" answers with "${stepName(other)}" but never sees what that returned, so it fails and nobody gets an answer. Answer with a step that comes before "${name}".`,
-          ).map((warning): Told => [warning, other.id]),
+          warnAt([reply], 'reply_too_soon', (name) => {
+            const wire = wireToDraw(order, reply.id, other, byId);
+            const why =
+              wire !== null || order.mayFind(reply.id, other.id)
+                ? "doesn't wait for it, so it can fail, and then nobody gets an answer"
+                : 'never sees what that returned, so it fails and nobody gets an answer';
+            return `"${name}" answers with "${stepName(other)}" but ${why}. ${wire ?? `Answer with a step that comes before "${name}".`}`;
+          }).map((warning): Told => [warning, other.id]),
         );
     });
 }
@@ -775,7 +784,7 @@ function failedReads(plan: DagPlan, nodes: DocNode[], refWarnings: string[]): To
 function lateSteps(plan: DagPlan, nodes: DocNode[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   return unlessTooMuch(() => stepsMadeLate(plan, MOST_FOR_A_SAVE)).flatMap(({ step, other, behind }) =>
     warnAt(
       [byId.get(step)!],
@@ -790,7 +799,7 @@ function lateSteps(plan: DagPlan, nodes: DocNode[]): Told[] {
 function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return wiresOutOfLanes(ir, plan, nodes);
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   // One into an agent's tool is told with every other wire into it.
   const leftOut = wiresLeftOut(ir as unknown as WorkflowIR, plan).filter(({ why }) => why !== 'agent tool');
   return leftOut.flatMap((left) => {
@@ -953,11 +962,10 @@ function loopsIn(plan: DagPlan): { loopsOf: Map<string, string[]>; followed: Set
 function outOfOrder(
   ir: Record<string, unknown>,
   plan: DagPlan,
-  lost: LostTools[],
+  order: RunOrder,
   nodes: DocNode[],
   ofReplies: Told[],
 ): Told[] {
-  const order = new RunOrder(plan, onlyTools(ir as unknown as WorkflowIR, plan, lost));
   const early = readsTooSoon(ir, order, nodes);
   const named = new Set([...early, ...ofReplies].flatMap(([{ node_id }, about]) => [node_id, about].flat()));
   return [
@@ -970,23 +978,23 @@ function outOfOrder(
 /** Each wire from the trigger to a step that runs only after another one fails, or in the rounds of a loop. */
 function triggerWiresNotFollowed(ir: Record<string, unknown>, order: RunOrder, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   const does = (id: string): string | null => {
     const [loop] = order.loopsAround(id);
-    if (loop !== undefined) return `runs in the rounds of ${named(loop)}`;
+    if (loop !== undefined) return `runs once per round of ${named(loop)}`;
     const failing = order.failuresBefore(id).map(named);
-    return failing.length > 0 ? `runs only after ${oneOf(failing)} fails` : null;
+    return failing.length > 0 ? `runs only when ${oneOf(failing)} fails` : null;
   };
   return wiresOfTrigger(ir, byId).flatMap(({ edge, trigger, target }) => {
     const instead = order.isInFlow(target.id) ? does(target.id) : null;
     if (instead === null) return [];
-    const step = named(target.id);
+    const [start, step] = [named(trigger.id), named(target.id)];
     return wireWarning(
       edge,
       trigger,
       'wire_not_followed',
       () =>
-        `The wire from the trigger to ${step} does nothing: ${step} ${instead}. Remove the wire, or connect the trigger to a copy of ${step}.`,
+        `The wire from ${start} to ${step} does nothing: ${step} ${instead}. Remove it. To run ${step} at the start too, wire ${start} to a copy of it.`,
     );
   });
 }
@@ -1001,7 +1009,7 @@ function stepsNothingLeadsTo(ir: Record<string, unknown>, plan: DagPlan, nodes: 
     nodes.filter(({ id }) => inFlow.has(id) && !ledTo.has(id)),
     'nothing_leads_here',
     (name) =>
-      `Nothing leads to "${name}", so it runs at the start of every run. Connect it to a step, or delete it.`,
+      `Nothing leads to "${name}", so it runs at the start of every run. Draw a wire to it from the step it should follow, or delete it.`,
   ).map((warning) => [warning, null]);
 }
 
@@ -1036,14 +1044,53 @@ function readsTooSoon(ir: Record<string, unknown>, order: RunOrder, nodes: DocNo
       (other) => other !== id && !filled.includes(other) && returns(other) && !before.has(other),
     );
     return early.flatMap((other) =>
-      warnAt([step], 'reads_too_soon', (name) => {
-        const [used, late] = [stepName(byId.get(other)!), order.whatToMove(id, other)];
-        return late === null
-          ? `"${name}" uses "${used}" but never sees what that returned, so it fails. Use a step that comes before "${name}".`
-          : `"${name}" uses "${used}" but doesn't wait for it, so it can fail. Put "${stepName(byId.get(late)!)}" after "${used}".`;
-      }).map((warning): Told => [warning, other]),
+      warnAt([step], 'reads_too_soon', () => whatToUse(order, step, byId.get(other)!, byId)).map(
+        (warning): Told => [warning, other],
+      ),
     );
   });
+}
+
+type StepsById = ReadonlyMap<string, DocNode>;
+
+const namedIn =
+  (byId: StepsById) =>
+  (id: string): string =>
+    `"${stepName(byId.get(id)!)}"`;
+
+/** What is wrong where `step` uses `other` without coming after it, and what to do. */
+function whatToUse(order: RunOrder, step: DocNode, other: DocNode, byId: StepsById): string {
+  const named = namedIn(byId);
+  const [name, used] = [named(step.id), named(other.id)];
+  const holder = order.holderToUse(step.id, other.id);
+  if (holder !== null) {
+    const instead = named(holder);
+    return order.agentUsing(other.id) === holder
+      ? `${name} can't read ${used}, which only ${instead} uses, so it fails. Use ${instead} instead.`
+      : `${name} can't read ${used} inside ${instead}, so it fails. Use ${instead} instead: it has the results of all rounds.`;
+  }
+  const wire = wireToDraw(order, step.id, other, byId);
+  if (wire !== null) return `${name} uses ${used} but doesn't wait for it, so it can fail. ${wire}`;
+  const why = order.mayFind(step.id, other.id)
+    ? "doesn't wait for it, so it can fail"
+    : 'never sees what that returned, so it fails';
+  return `${name} uses ${used} but ${why}. Use a step that comes before ${name}.`;
+}
+
+/** The wire that makes the step `id` wait for `other` and changes nothing about when it runs; null where none does. */
+function wireToDraw(order: RunOrder, id: string, other: DocNode, byId: StepsById): string | null {
+  const to = order.whereToWire(id, other.id);
+  if (to === null) return null;
+  const named = namedIn(byId);
+  const after = outputsOf(other)?.[1];
+  const from = after === undefined ? named(other.id) : `the "${after}" output of ${named(other.id)}`;
+  const target = named(to);
+  if (to === id) return `Draw a wire from ${from} to ${target}.`;
+  if (order.loopsAround(id).includes(to)) {
+    return `Draw a wire from ${from} to ${target}, which ${named(id)} is in.`;
+  }
+  const how = order.agentUsing(id) === to ? 'uses' : 'comes before';
+  return `Draw a wire from ${from} to ${target}, which ${how} ${named(id)}.`;
 }
 
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
@@ -1052,7 +1099,7 @@ function toolsNotGiven(plan: DagPlan, lost: LostTools[], nodes: DocNode[]): Told
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const ending = toolEndingRuns(plan);
   const runsEnd = (tool: string): string[] => (tool === ending ? [RUNS_END] : []);
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   return lost.flatMap(({ agent, steps, inLoop, astray }) => {
     const warn = (message: string, ...about: unknown[]): Told[] =>
       warnAt([byId.get(agent)!], 'tool_not_given', () => message).map((warning) => [warning, about]);
@@ -1163,7 +1210,10 @@ function warnAt(nodes: DocNode[], code: string, message: (name: string) => strin
     node_id: node.id,
     node_name: node.name,
     node_type: node.node_type,
-    message: message(node.name),
+    // Worked out as it is read, for no more than MOST_TOLD are, and what to do instead can take a walk through the whole drawing.
+    get message() {
+      return message(node.name);
+    },
   }));
 }
 
@@ -1427,9 +1477,10 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const [intoTools, notGiven] = plan
     ? [wiresIntoTools(ir, plan, lost, nodes), toolsNotGiven(plan, lost, nodes)]
     : [[], []];
-  const ofReplies = plan ? repliesAstray(ir, plan, nodes) : [];
+  const order = plan && new RunOrder(plan, onlyTools(ir as unknown as WorkflowIR, plan, lost));
+  const ofReplies = order ? repliesAstray(ir, plan, order, nodes) : [];
   const told = new Map<ValidationError, unknown>(
-    plan
+    order
       ? [
           ...ofErrorOutputs(ir, plan, nodes, [...intoTools, ...notGiven], ref_warnings),
           ...nameClashWarnings(ir, plan),
@@ -1437,7 +1488,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
           ...toolWiresWithoutAgent(ir, nodes),
           ...intoTools,
           ...wiresIntoInnerLoops(ir, plan, nodes),
-          ...outOfOrder(ir, plan, lost, nodes, ofReplies),
+          ...outOfOrder(ir, plan, order, nodes, ofReplies),
           ...notGiven,
           ...racingAnswers(ir, plan, nodes),
           ...ofReplies,
@@ -1450,7 +1501,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...timeLimitsNotUsed(nodes), ...failingOnOneClick(nodes, () => facts.oneClick));
-    warnings.push(...told.keys());
+    for (const warning of told.keys()) warnings.push(warning);
   }
 
   warnings.push(...withoutPosition(nodes));
