@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Ref } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,9 @@ import * as templatesApi from "@/api/templates";
 import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
 import type { CanvasHandle } from "@/components/PreviewPanel";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
-import { loadDrafts } from "@/lib/drafts";
+import { draftKeyOf, loadDrafts } from "@/lib/drafts";
 import { takeFocusOver } from "@/lib/focusReturn";
+import { toast } from "@/lib/toast";
 import { windowOf } from "@/lib/windowWidth.testing";
 import { useComposer } from "@/store/useComposer";
 import { useOrgs } from "@/store/useOrgs";
@@ -218,6 +219,36 @@ describe("the compose page with a step a save would warn of", () => {
   });
 });
 
+describe("the compose page left by its arrow", () => {
+  const leaveWith = async (edited: () => void) => {
+    const said = vi.spyOn(toast, "success");
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    act(edited);
+    await userEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+    return said.mock.calls;
+  };
+  const addAStep = () => useWorkflow.getState().resumeDraftIr(unsaved.ir);
+
+  it("says where a new workflow's draft is found again", async () => {
+    expect(await leaveWith(addAStep)).toEqual([["Draft saved", "New workflow brings it back."]]);
+    expect(storedDrafts()).toHaveLength(1);
+  });
+
+  it("says nothing where there is nothing to keep", async () => {
+    expect(await leaveWith(() => {})).toEqual([]);
+  });
+
+  it("doesn't send you to New workflow for one that is being saved", async () => {
+    vi.mocked(api.deployWorkflow).mockReturnValue(new Promise(() => {}));
+    const said = await leaveWith(() => {
+      addAStep();
+      void useWorkflow.getState().deploy();
+    });
+    expect(said).toEqual([["Draft saved", undefined]]);
+  });
+});
+
 describe("the compose page left while it creates the workflow", () => {
   const leaveWhileCreating = async (meanwhile?: () => void) => {
     const { unmount } = render(<ComposeNewWorkflowPage />);
@@ -388,6 +419,39 @@ describe("the compose page once its workflow exists", () => {
 });
 
 describe("the compose page with a stored draft", () => {
+  const asked = async (...drafts: object[]) => {
+    drafts.forEach((draft, i) => localStorage.setItem(draftKeyOf("user-1", null, `tab-${i}`), JSON.stringify({ ...unsaved, ...draft })));
+    render(<ComposeNewWorkflowPage />);
+    return screen.findByRole("dialog", { name: "Resume your draft?" });
+  };
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+
+  it("says which one it asks about and that Start fresh deletes it", async () => {
+    expect(await asked({ name: "Morning digest", savedAt: ago(3) })).toHaveAccessibleDescription(
+      "You have an unsaved workflow: “Morning digest”, last changed 3h ago. Start fresh deletes it.",
+    );
+  });
+
+  it.each([
+    ["the name its document has", { name: "", ir: { ...unsaved.ir, name: "Weekly report" } }, "Weekly report"],
+    ["Untitled workflow", { name: "", ir: { ...unsaved.ir, name: undefined } }, "Untitled workflow"],
+  ])("calls one that was never named %s, as its header does", async (_, draft, name) => {
+    expect(await asked({ ...draft, savedAt: ago(1) })).toHaveAccessibleDescription(new RegExp(`: “${name}”, last changed 1h ago`));
+  });
+
+  it("says that older ones wait behind the newest, and offers the next once that is deleted", async () => {
+    const first = await asked({ name: "Oldest", savedAt: ago(9) }, { name: "Newest", savedAt: ago(1) }, { name: "Middle", savedAt: ago(5) });
+    expect(first).toHaveAccessibleDescription(/“Newest”.* 2 older ones are offered once this one is saved or deleted\.$/);
+    await userEvent.click(screen.getByRole("button", { name: "Start fresh" }));
+    expect(storedDrafts().map((draft) => draft.name)).toEqual(["Middle", "Oldest"]);
+
+    cleanup();
+    render(<ComposeNewWorkflowPage />);
+    expect(await screen.findByRole("dialog", { name: "Resume your draft?" })).toHaveAccessibleDescription(
+      /“Middle”.* Another, older one is offered once this one is saved or deleted\.$/,
+    );
+  });
+
   it("never writes over it before the person answers, even when a composer batch lands meanwhile", async () => {
     localStorage.setItem(draftKey, JSON.stringify(unsaved));
     render(<ComposeNewWorkflowPage />);

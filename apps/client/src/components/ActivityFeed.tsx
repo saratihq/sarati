@@ -1442,12 +1442,14 @@ export default function ActivityFeed({
             </Tooltip>
           )}
           <span className="ml-auto inline-flex items-center gap-2.5 shrink-0">
-            <span
-              className="text-[10px] opacity-0 group-hover/vcard:opacity-100 transition-opacity"
-              style={{ color: "var(--orchestr-ink-subtle)" }}
-            >
-              {isHead ? "click to open in the editor" : `click to edit from v${v.version_number}`}
-            </span>
+            {!isHead && (
+              <span
+                className="text-[10px] opacity-0 group-hover/vcard:opacity-100 transition-opacity"
+                style={{ color: "var(--orchestr-ink-subtle)" }}
+              >
+                click to edit from v{v.version_number}
+              </span>
+            )}
             {hasParent && (
               <button
                 onClick={() => toggleDiff(v.id)}
@@ -1477,6 +1479,11 @@ export default function ActivityFeed({
 
         {/* Actions row */}
         <div className="flex items-center gap-1.5 mt-2.5 flex-wrap">
+          {isHead && (
+            <Button variant="secondary" size="sm" asChild>
+              <Link href={editHref}>Open in the editor</Link>
+            </Button>
+          )}
           {/* Promote: points an environment at this version, via the field-diff confirm. */}
           {!canMovePointers && (
             <Tooltip content={ENV_POINTER_GATE.promote}>

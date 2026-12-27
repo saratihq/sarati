@@ -464,6 +464,14 @@ Runs from before the upgrade show this way too. The API lists the steps as it di
 
 There is nothing to do.
 
+#### Smaller things in the editor
+
+- A workflow's newest version has an **Open in the editor** button. Clicking the version still opens it too.
+- Leaving a new workflow you haven't saved says where its [draft](/build/canvas/#edits-you-have-not-saved) is, and the
+  question about a draft names it and says that **Start fresh** deletes it.
+- Beside the save button, *Fill in to save* leads the fields that are still empty.
+- Searching for a step no longer finds words inside web addresses.
+
 ### v0.2.43
 
 #### A step behind an error output runs only when its own step fails

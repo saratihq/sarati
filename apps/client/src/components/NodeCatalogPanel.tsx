@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { NodeTypeEntry } from "@/api/client";
+import { withoutAddresses } from "@/lib/withoutAddresses";
 import { SaratiLoader } from "./SaratiLogo";
 import SupportBadge from "./SupportBadge";
 import { RetryRegion } from "./ui/retry-region";
@@ -62,14 +63,17 @@ export default function NodeCatalogPanel({
     if (!catalogCache) void load();
   }, [load]);
 
+  const steps = useMemo(
+    () => (entries ?? []).map((entry) => ({ entry, description: withoutAddresses(entry.description ?? "") })),
+    [entries],
+  );
   const filtered = useMemo(() => {
-    if (!entries) return [];
     const needle = q.trim().toLowerCase();
-    if (!needle) return entries.slice(0, 50);
-    return entries
-      .filter((e) => `${e.name} ${e.category} ${e.description}`.toLowerCase().includes(needle))
+    if (!needle) return steps.slice(0, 50);
+    return steps
+      .filter(({ entry: e, description }) => `${e.name} ${e.category} ${description}`.toLowerCase().includes(needle))
       .slice(0, 50);
-  }, [entries, q]);
+  }, [steps, q]);
 
   return (
     <div
@@ -116,7 +120,7 @@ export default function NodeCatalogPanel({
             No matching steps.
           </div>
         ) : (
-          filtered.map((e) => (
+          filtered.map(({ entry: e, description }) => (
             <button
               key={e.type}
               onClick={() => onAdd(e)}
@@ -136,9 +140,9 @@ export default function NodeCatalogPanel({
                 </span>
                 <SupportBadge support={e.support} />
               </div>
-              {e.description && (
+              {description && (
                 <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {e.description}
+                  {description}
                 </div>
               )}
             </button>

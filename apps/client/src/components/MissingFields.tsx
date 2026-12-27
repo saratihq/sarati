@@ -34,7 +34,7 @@ export default function MissingFields({ missing, onOpen }: { missing: MissingFie
       aria-label={named ? `Fill in to save: ${whole.join(" · ")}` : undefined}
     >
       {named
-        ? steps.map(({ name, labels }) => `${shortStepName(name)}: ${labels.join(", ")}`).join(" · ")
+        ? `Fill in to save: ${steps.map(({ name, labels }) => `${shortStepName(name)}: ${labels.join(", ")}`).join(" · ")}`
         : `${missing.length} ${what}`}
     </HeaderNote>
   );

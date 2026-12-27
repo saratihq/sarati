@@ -150,6 +150,7 @@ function ComposeNewWorkflow() {
 
   // `undefined` until looked up; /workflows/build shares this per-user scratch slot, so autosave must never clobber it.
   const [resumeDraft, setResumeDraft] = useState<StoredDraft | null | undefined>(undefined);
+  const [olderDrafts, setOlderDrafts] = useState(0);
   const templateIr = templateSlug && template.state === "ready" ? template.ir : null;
   // A template seeds the canvas once nothing stored is left to ask about.
   useEffect(() => {
@@ -188,6 +189,7 @@ function ComposeNewWorkflow() {
         return;
       }
       setResumeDraft(drafts[0] ?? null);
+      setOlderDrafts(drafts.length - 1);
     });
   }, [userId, startFromTemplate, draft]);
 
@@ -206,7 +208,8 @@ function ComposeNewWorkflow() {
   };
 
   const handleBack = () => {
-    if (keepsDraft && draft.flush()) toast.success("Draft saved");
+    // One being saved, or saved since, is found among the workflows, not under New workflow.
+    if (keepsDraft && draft.flush()) toast.success("Draft saved", createdId || isLoading ? undefined : "New workflow brings it back.");
     router.push("/");
   };
 
@@ -331,7 +334,7 @@ function ComposeNewWorkflow() {
       {resumeDraft && !templateSlug && (
         <ResumeDraftModal
           title="Resume your draft?"
-          message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh on a blank canvas.`}
+          message={[unsavedWorkflow(resumeDraft), "Start fresh deletes it.", olderDraftsWait(olderDrafts)].join(" ").trim()}
           onContinue={() => {
             resumeDraftIr(resumeDraft.ir);
             draft.adopt(resumeDraft);
@@ -352,7 +355,7 @@ function ComposeNewWorkflow() {
       {resumeDraft && templateSlug && template.state === "ready" && (
         <ResumeDraftModal
           title="Keep your draft?"
-          message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. Using the template replaces it.`}
+          message={`${unsavedWorkflow(resumeDraft)} Using the template deletes it.`}
           continueLabel="Keep your draft"
           startFreshLabel="Use the template"
           onContinue={() => {
@@ -377,6 +380,18 @@ function ComposeNewWorkflow() {
 }
 
 // A workflow saved from a template opens its editor with the setup steps still to do.
+function unsavedWorkflow(draft: StoredDraft): string {
+  const name = draft.name || (typeof draft.ir.name === "string" && draft.ir.name) || UNTITLED_WORKFLOW;
+  return `You have an unsaved workflow: “${name}”, last changed ${timeAgo(draft.savedAt)}.`;
+}
+
+function olderDraftsWait(count: number): string {
+  if (count < 1) return "";
+  return count === 1
+    ? "Another, older one is offered once this one is saved or deleted."
+    : `${count} older ones are offered once this one is saved or deleted.`;
+}
+
 function editorUrl(workflowId: string, templateSlug: string | null): string {
   return templateSlug
     ? `/workflows/${workflowId}/edit?setup=${encodeURIComponent(templateSlug)}`

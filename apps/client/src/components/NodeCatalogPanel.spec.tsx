@@ -60,4 +60,26 @@ describe("NodeCatalogPanel: its steps", () => {
     const step = await screen.findByRole("button", { name: /Send a Slack message/ });
     expect(step.parentElement?.className).toMatch(/(^| )pt-1( |$)/);
   });
+
+  it("are neither found by nor shown with the web addresses in their descriptions", async () => {
+    const step = (name: string, description: string): api.NodeTypeEntry => ({ ...SLACK, name, type: name, category: "box", description });
+    const request = step("Send request", "Calls any URL over HTTP.");
+    const mapping = step("List mappings", "Lists [slack mappings](https://support.box.com/hc/en-us/articles/1).");
+    listNodeTypes.mockResolvedValue({ node_types: [request, mapping] });
+    vi.resetModules();
+    const { default: FreshPanel } = await import("@/components/NodeCatalogPanel");
+    const onAdd = vi.fn();
+    render(<FreshPanel onAdd={onAdd} onClose={vi.fn()} />);
+    const found = () => screen.queryAllByRole("button", { name: /box/ }).map((row) => row.textContent);
+
+    expect(await screen.findByText("Lists slack mappings.")).toBeInTheDocument();
+    const search = screen.getByRole("textbox", { name: "Search the step catalog" });
+    await userEvent.type(search, "http");
+    expect(found()).toEqual([expect.stringMatching(/^Send request/)]);
+    await userEvent.clear(search);
+    await userEvent.type(search, "slack mappings");
+    expect(found()).toEqual([expect.stringMatching(/^List mappings/)]);
+    await userEvent.click(screen.getByRole("button", { name: /List mappings/ }));
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(mapping);
+  });
 });

@@ -444,7 +444,7 @@ export default function WorkflowEditPage() {
       {state === "ready" && resumeDraft && (
         <ResumeDraftModal
           title="Resume your draft?"
-          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the saved version.`}
+          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Start fresh deletes them and opens the saved version.`}
           onContinue={handleResume}
           onStartFresh={handleStartFresh}
         />

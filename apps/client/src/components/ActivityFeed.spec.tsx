@@ -361,6 +361,21 @@ describe("ActivityFeed on a merged review", () => {
   });
 });
 
+describe("ActivityFeed's newest version", () => {
+  it("has a button that opens it in the editor, and no older one has", async () => {
+    const version = (n: number, tags: string[]) => ({ id: `v-${n}`, version_number: n, workflow_json: {}, tags, parent_id: null, branch_name: "main" });
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf", env_pointers: [], versions: [version(2, ["latest"]), version(1, [])] } as never);
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+
+    const button = await screen.findByRole("link", { name: "Open in the editor" });
+    expect(button).toHaveAttribute("href", "/workflows/wf/edit");
+    expect(button).toHaveAttribute("data-variant", "secondary");
+    expect(screen.getByRole("link", { name: "Open v2 in the editor" })).toContainElement(button);
+    expect(screen.getByRole("link", { name: "Edit from v1" })).toBeInTheDocument();
+  });
+});
+
 describe("ActivityFeed on a branch", () => {
   const forkPoint = {
     id: "v-main",
@@ -427,7 +442,8 @@ describe("ActivityFeed on a branch", () => {
 
   it("with a version of its own opens that one, so where it started has no button", async () => {
     await open([{ ...laneVersions.versions[0], branch_name: "my lane" }, forkPoint]);
-    expect(screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual(["Open v1 in the editor"]);
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("aria-label") ?? link.textContent)).toEqual(["Open v1 in the editor", "Open in the editor"]);
+    expect(screen.getByRole("link", { name: "Open in the editor" })).toHaveAttribute("href", "/workflows/wf/edit?branch=my%20lane");
     expect(screen.getByText(/^"my lane" starts/)).toHaveTextContent(/^"my lane" starts from main v3\.$/);
   });
 });
