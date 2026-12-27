@@ -1,5 +1,6 @@
 import type { RunStepInfo } from "@/api/client";
 import { formatCount } from "@/lib/format";
+import { own } from "@/lib/own";
 
 /** What is said of a round, or of a whole loop, from the steps that ran in it. */
 interface Held {
@@ -43,11 +44,17 @@ export interface RoundAt {
   round: number;
 }
 
-/** Whether what holds a loop goes on, or went on past it: a run, or a round of a loop around it. */
-export interface Progress {
+/** What of a run tells how its loops stand. */
+export interface RunNow {
   live: boolean;
-  over: boolean;
+  /** Whether a step anywhere in it is unfinished. */
+  busy: boolean;
+  /** The loops the service knows to be through, by key. */
+  ended: ReadonlySet<string>;
 }
+
+/** How a loop stands; `unsure` where its next round could begin or none is left, and nobody can tell. */
+export type Standing = "going" | "through" | "cut" | "unsure";
 
 export const isFailed = ({ status }: Pick<RunStepInfo, "status">): boolean =>
   status === "failed" || status === "error" || status === "crashed";
@@ -62,12 +69,22 @@ const heldNothing = (): Held => ({
   finished: null,
 });
 
+type StepAt = Pick<RunStepInfo, "step_key" | "node_id">;
+
+/** Whether this is what a loop that repeats asked after a round, kept where a value it reads wasn't there. */
+export const isCondition = ({ step_key }: Pick<RunStepInfo, "step_key">): boolean => /#\d+:condition$/.test(step_key);
+
+function pathOf(step: StepAt): string {
+  const { step_key, node_id } = step;
+  if (isCondition(step)) return step_key.replace(/:condition$/, "/");
+  return step_key.endsWith(node_id) ? step_key.slice(0, -node_id.length) : step_key.slice(0, step_key.lastIndexOf("/") + 1);
+}
+
 /** The rounds a step ran in, outermost first. */
-export function roundsAround({ step_key, node_id }: Pick<RunStepInfo, "step_key" | "node_id">): RoundAt[] {
-  const path = step_key.endsWith(node_id) ? step_key.slice(0, -node_id.length) : step_key.slice(0, step_key.lastIndexOf("/") + 1);
+export function roundsAround(step: StepAt): RoundAt[] {
   const around: RoundAt[] = [];
   let before = "";
-  for (const part of path.split("/").slice(0, -1)) {
+  for (const part of pathOf(step).split("/").slice(0, -1)) {
     const [, id, round] = /^(.+)#(\d+)$/.exec(part) ?? [];
     if (id && round) around.push({ key: `${before}${id}`, id, round: Number(round) });
     before += `${part}/`;
@@ -126,23 +143,28 @@ export const tookMs = ({ started, finished, unfinished }: Held): number | null =
 /** Whether a failure in it ended the run, rather than being gone past. */
 export const endedTheRun = ({ failed }: Held): boolean => failed.some((step) => !step.continued);
 
-/** Whether the loop still goes on; `total` is null where nobody knows how many rounds it has, `last` whether nothing began after it. */
-export function goesOn(loop: RunLoop, total: number | null, { live }: Progress, last: boolean): boolean {
-  return live && !endedTheRun(loop) && (loop.unfinished || (total === null ? last : loop.begun < total));
+/** How the loop stands; `total` is null where nobody knows how many rounds it has. A round in which no step ran leaves nothing to tell it by. */
+export function standingOf(loop: RunLoop, total: number | null, { live, busy, ended }: RunNow): Standing {
+  if (ended.has(loop.key)) return "through";
+  if (endedTheRun(loop)) return "cut";
+  // With nothing at work in it, a run that goes on is between two steps.
+  if (live && (loop.unfinished || !busy)) return "going";
+  if (total !== null && loop.begun >= total && !loop.unfinished) return "through";
+  return live ? "unsure" : "cut";
 }
 
 /** How many rounds the loop's list shows: those that began, and once it is through, also the ones no step ran in. */
-export const roundsListed = (loop: RunLoop, total: number | null, { over }: Progress): number =>
-  over ? Math.max(total ?? 0, loop.begun) : loop.begun;
+export const roundsListed = (loop: RunLoop, total: number | null, standing: Standing): number =>
+  standing === "through" ? Math.max(total ?? 0, loop.begun) : loop.begun;
 
 /** How far the loop is, or came, in words. */
-export function roundsSaid(loop: RunLoop, total: number | null, progress: Progress, last: boolean): string {
-  const going = goesOn(loop, total, progress, last);
-  const cutShort = total !== null && loop.begun < total && !progress.over;
-  if (total !== null && (going || cutShort)) return `round ${formatCount(loop.begun)} of ${formatCount(total)}`;
-  if (going) return `round ${formatCount(loop.begun)}`;
-  const count = roundsListed(loop, total, progress);
-  return count === 1 ? "1 round" : `${formatCount(count)} rounds`;
+export function roundsSaid(loop: RunLoop, total: number | null, standing: Standing): string {
+  const at = `round ${formatCount(loop.begun)}${total === null ? "" : ` of ${formatCount(total)}`}`;
+  if (standing === "going") return at;
+  // With no number to compare with, only a step that failed or never ended tells that rounds were missed.
+  if (standing === "cut" && (total !== null || loop.unfinished || endedTheRun(loop))) return `stopped at ${at}`;
+  const count = roundsListed(loop, total, standing);
+  return `${count === 1 ? "1 round" : `${formatCount(count)} rounds`}${standing === "unsure" ? " so far" : ""}`;
 }
 
 /** The loop's first `listed` rounds as they are listed: those that failed, wait or have a warning first, then the others. */
@@ -167,14 +189,10 @@ export const failedRounds = (loop: RunLoop): number => [...loop.rounds.values()]
 export function roundsThatFailed(steps: readonly RunStepInfo[], names: Record<string, string> = {}): string | null {
   const said = foldRounds(steps).flatMap((item) => {
     const failed = item.kind === "loop" ? failedRounds(item) : 0;
-    return item.kind === "loop" && failed > 0 ? [`${formatCount(failed)} ${failed === 1 ? "round" : "rounds"} of "${names[item.id] || item.id}"`] : [];
+    return item.kind === "loop" && failed > 0 ? [`${formatCount(failed)} ${failed === 1 ? "round" : "rounds"} of "${own(names, item.id) || item.id}"`] : [];
   });
   return said.length > 0 ? `${new Intl.ListFormat("en").format(said)} failed` : null;
 }
-
-/** How a loop inside `round` of `loop` stands. */
-export const progressIn = (loop: RunLoop, round: number, around: Progress): Progress =>
-  round + 1 < loop.begun ? { live: false, over: true } : around;
 
 /** The step in a loop whose failure ended the run, which then carries the same error. */
 export function endedInARound(steps: readonly RunStepInfo[], error: string | null | undefined): RunStepInfo | null {

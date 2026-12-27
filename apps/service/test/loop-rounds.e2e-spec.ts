@@ -40,6 +40,7 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     (await http().get(`/api/runs/${runId}?step_outputs=false`).expect(200)).body as {
       status: string;
       loop_names: Record<string, string>;
+      loops_ended: string[];
       steps: Array<{ step_key: string; waiting: unknown }>;
     };
   const untilWaiting = async (runId: string) => {
@@ -104,9 +105,16 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
       ],
     );
 
-    const { steps, loop_names } = await read('nested');
+    const { steps, loop_names, loops_ended } = await read('nested');
     expect(steps.map((s) => s.step_key)).toContain('each#1/line#0/check');
     expect(loop_names).toEqual({ each: 'Each order', line: 'Each line', again: 'Each found' });
+    expect([...loops_ended].sort()).toEqual([
+      'each',
+      'each#0/again',
+      'each#0/line',
+      'each#1/again',
+      'each#1/line',
+    ]);
     expect(await told('nested', { loop: 'each', rounds: [0, 1] })).toEqual({
       rounds: 2,
       words: { 0: 'Ana', 1: 'Ben' },
@@ -304,6 +312,65 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     expect((await read('again')).loop_names).toEqual({ try: 'Try until it works' });
     expect(await told('again', { loop: 'try', rounds: [0] })).toEqual(unknown);
   }, 60_000);
+
+  describe('that ran no step in its last rounds', () => {
+    // Ten rounds, of which the last three run nothing.
+    const ten = [
+      code('get', 'return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];'),
+      loop('each', '{{get}}'),
+      irNode('some', 'orchestr:if', { left: '{{item}}', op: 'lt', right: '7' }),
+      code('send', 'return 1;'),
+    ];
+    const inside = [edgeOn('get', 'each'), edgeOn('each', 'some'), edgeOn('some', 'send')];
+    const approval = irNode('ask', 'orchestr:wait_for_event', { topic: 'ok', timeout_ms: 600_000 });
+    const begun = (steps: Array<{ step_key: string }>) =>
+      steps.filter(({ step_key }) => step_key.startsWith('each#')).length;
+    const parked = async (runId: string, nodes: unknown[], edges: unknown[]) => {
+      await http()
+        .post('/api/runs/async')
+        .send({ workflow_ir: ir(nodes, edges), run_id: runId })
+        .expect(201);
+      await untilWaiting(runId);
+      for (let i = 0; i < 100 && begun((await read(runId)).steps) < 7; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return read(runId);
+    };
+
+    it('is known to be through while a step behind it waits, past an If, and once that ended the run', async () => {
+      const nodes = [
+        ...ten,
+        irNode('all', 'orchestr:if', { left: '1', op: 'eq', right: '1' }),
+        approval,
+        code('no', 'throw new Error("no such person");'),
+      ];
+      const edges = [...inside, edgeOn('each', 'all', 1), edgeOn('all', 'ask'), edgeOn('ask', 'no')];
+      const waiting = await parked('behind', nodes, edges);
+      expect([begun(waiting.steps), waiting.loops_ended]).toEqual([7, ['each']]);
+      expect(await told('behind', { loop: 'each' })).toEqual({ rounds: 10, words: {} });
+
+      await http().post('/api/runs/behind/events').send({ topic: 'ok', payload: {} }).expect(200);
+      for (let i = 0; i < 200 && (await read('behind')).status !== 'error'; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(await read('behind')).toMatchObject({ status: 'error', loops_ended: ['each'] });
+    }, 60_000);
+
+    it('is not claimed to be through while something beside it waits, or where the run was ended there', async () => {
+      const waiting = await parked('beside', [...ten, approval], [...inside, edgeOn('get', 'ask')]);
+      expect([begun(waiting.steps), waiting.loops_ended]).toEqual([7, []]);
+      await http().post('/api/runs/beside/cancel').expect(200);
+      expect(await read('beside')).toMatchObject({ status: 'cancelled', loops_ended: [] });
+    }, 60_000);
+
+    it('is through in a run that completed, and not in one a round of it ended', async () => {
+      await run('all', ten, inside);
+      expect(await read('all')).toMatchObject({ status: 'completed', loops_ended: ['each'] });
+      const broken = code('send', 'if (steps.item === 3) throw new Error("no"); return 1;');
+      await run('broken', [...ten.slice(0, 3), broken], inside);
+      expect(await read('broken')).toMatchObject({ status: 'error', loops_ended: [] });
+    }, 60_000);
+  });
 
   it('answers 404 for a loop or a run that is not there, and refuses what it can not read', async () => {
     await run('small', [loop('each', '["a"]'), code('use', 'return 1;')], chain(['each', 'use']));

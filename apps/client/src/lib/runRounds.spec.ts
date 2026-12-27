@@ -4,16 +4,15 @@ import {
   endedInARound,
   endedTheRun,
   foldRounds,
-  goesOn,
-  progressIn,
   roundNumbered,
   roundsAround,
   roundsInOrder,
   roundsSaid,
   roundsThatFailed,
+  standingOf,
   tookMs,
-  type Progress,
   type RunLoop,
+  type RunNow,
 } from "@/lib/runRounds";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 25, 9, 0, second)).toISOString();
@@ -28,9 +27,9 @@ const step = (step_key: string, over: Partial<RunStepInfo> = {}): RunStepInfo =>
 const failed = (step_key: string, over: Partial<RunStepInfo> = {}) => step(step_key, { status: "error", error: "no", ...over });
 const loopOf = (...steps: RunStepInfo[]) => foldRounds(steps).find((item) => item.kind === "loop") as RunLoop;
 
-const DONE: Progress = { live: false, over: true };
-const STOPPED: Progress = { live: false, over: false };
-const LIVE: Progress = { live: true, over: false };
+const now = (over: Partial<RunNow> = {}): RunNow => ({ live: true, busy: false, ended: new Set(), ...over });
+const STOPPED = now({ live: false });
+const THROUGH = now({ live: false, ended: new Set(["each"]) });
 
 describe("what a run that completed went past", () => {
   const names = { each: "Each order", mail: "Each mail" };
@@ -58,6 +57,16 @@ describe("where a step ran", () => {
     ["each#4/send#error/tell", [["each", 4]]],
   ])("%s", (key, rounds) => {
     expect(roundsAround(step(key)).map((r) => [r.key, r.round])).toEqual(rounds);
+  });
+
+  it("is the round a loop asked its condition after, not a step beside the loop", () => {
+    const asked = (step_key: string) => ({ step_key, node_id: "poll" });
+    expect(roundsAround(asked("poll#3:condition"))).toEqual([{ key: "poll", id: "poll", round: 3 }]);
+    expect(roundsAround(asked("each#1/poll#3:condition")).map(({ key, round }) => [key, round])).toEqual([["each", 1], ["each#1/poll", 3]]);
+    expect(roundsAround({ step_key: "condition#1:condition", node_id: "condition" })).toEqual([{ key: "condition", id: "condition", round: 1 }]);
+    const items = foldRounds([0, 1, 2].map((n) => step(`poll#${n}:condition`, { node_id: "poll", warnings: ["{{get.body.ready}} resolved to nothing"] })));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "loop", begun: 3, warned: true });
   });
 
   it("is read past a step id that has a slash or a round of its own in it", () => {
@@ -107,38 +116,44 @@ describe("a run's steps, folded", () => {
 
 describe("what is said of a loop's rounds", () => {
   const two = loopOf(step("each#0/a"), step("each#1/a"));
-  const said = (loop: RunLoop, total: number | null, progress: Progress, last = false) => roundsSaid(loop, total, progress, last);
+  const said = (loop: RunLoop, total: number | null, run: RunNow) => roundsSaid(loop, total, standingOf(loop, total, run));
 
-  it("is how many it has once the run is through, those in which no step ran too", () => {
-    expect(said(two, 10, DONE)).toBe("10 rounds");
-    expect(said(two, 10_000, DONE)).toBe("10,000 rounds");
-    expect(said(loopOf(step("each#0/a")), 1, DONE)).toBe("1 round");
+  it("is how many it has once it is through, those in which no step ran too, whatever becomes of the run", () => {
+    expect(said(two, 10, THROUGH)).toBe("10 rounds");
+    expect(said(two, 10_000, THROUGH)).toBe("10,000 rounds");
+    expect(said(loopOf(step("each#0/a")), 1, THROUGH)).toBe("1 round");
+    expect(said(two, 10, now({ busy: true, ended: THROUGH.ended }))).toBe("10 rounds");
+    expect(said(two, null, THROUGH)).toBe("2 rounds");
   });
 
-  it("is how far it got while it goes on, and where the run stopped in it", () => {
-    expect(said(two, 10_000, LIVE)).toBe("round 2 of 10,000");
-    expect(said(two, 2, LIVE)).toBe("2 rounds");
-    expect(said(loopOf(step("each#0/a"), failed("each#1/a")), 10, STOPPED)).toBe("round 2 of 10");
-    expect(said(loopOf(step("each#0/a"), failed("each#1/a")), 10, LIVE)).toBe("round 2 of 10");
+  it("is how far it got while a step in it is at work, or nothing is anywhere in the run", () => {
+    const atWork = loopOf(step("each#0/a"), step("each#1/a", { status: "running", finished_at: null }));
+    expect(said(atWork, 10_000, now({ busy: true }))).toBe("round 2 of 10,000");
+    expect(said(atWork, 2, now({ busy: true }))).toBe("round 2 of 2");
+    expect(said(two, 10, now())).toBe("round 2 of 10");
+    expect(said(two, null, now())).toBe("round 2");
   });
 
-  it("is what its steps tell where nobody knows how many it has", () => {
-    expect(said(two, null, DONE)).toBe("2 rounds");
-    expect(said(two, null, LIVE, true)).toBe("round 2");
-    expect(said(two, null, LIVE, false)).toBe("2 rounds");
+  it("claims no round to be at work while something else is, and no end nobody knows of", () => {
+    expect(said(two, 10, now({ busy: true }))).toBe("2 rounds so far");
+    expect(said(two, null, now({ busy: true }))).toBe("2 rounds so far");
+    expect(said(loopOf(step("each#0/a")), 10, now({ busy: true }))).toBe("1 round so far");
+    expect(said(two, 2, now({ busy: true }))).toBe("2 rounds");
   });
 
-  it("counts a loop in a round that was gone past as through, and in the round at work as it goes", () => {
-    expect(progressIn(two, 0, LIVE)).toEqual(DONE);
-    expect(progressIn(two, 1, LIVE)).toEqual(LIVE);
-    expect(progressIn(two, 1, STOPPED)).toEqual(STOPPED);
+  it("is where it stopped, by a failure in it, at once, or as the run ended", () => {
+    const broke = loopOf(step("each#0/a"), failed("each#1/a"));
+    expect([STOPPED, now({ busy: true })].map((run) => said(broke, 10, run))).toEqual(["stopped at round 2 of 10", "stopped at round 2 of 10"]);
+    expect(said(two, 10, STOPPED)).toBe("stopped at round 2 of 10");
+    const midway = loopOf(step("each#0/a", { finished_at: null }));
+    expect([said(midway, null, STOPPED), said(midway, 1, STOPPED)]).toEqual(["stopped at round 1", "stopped at round 1 of 1"]);
+    expect(said(two, null, STOPPED)).toBe("2 rounds");
+    expect([standingOf(two, null, STOPPED), standingOf(two, 2, STOPPED)]).toEqual(["cut", "through"]);
   });
 
-  it("never goes on past a failure that ended the run, but does past one the run went on from", () => {
-    const ended = loopOf(failed("each#0/a"));
+  it("goes on past a failure the run went on from", () => {
     const wentOn = loopOf(failed("each#0/a", { continued: true }));
-    expect([endedTheRun(ended), goesOn(ended, 5, LIVE, true)]).toEqual([true, false]);
-    expect([endedTheRun(wentOn), goesOn(wentOn, 5, LIVE, true)]).toEqual([false, true]);
+    expect([endedTheRun(wentOn), said(wentOn, 5, now())]).toEqual([false, "round 1 of 5"]);
   });
 });
 

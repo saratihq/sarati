@@ -7,7 +7,7 @@ import { writtenIn } from '../compiler/ref-lint';
 import type { RuntimeRunEntity } from '../database/entities/runtime-run.entity';
 import { rawQuery } from '../database/raw-query';
 import type { DagForEachNode, DagNode, DagPlan, DagWhileNode } from '../runtime/dag-plan';
-import { childPlans } from '../runtime/event-wait';
+import { childPlans, planAncestors } from '../runtime/event-wait';
 import { failureReader } from '../runtime/failed-reads';
 import { readingInPlan } from '../runtime/reference-grammar';
 import { resolveReference } from '../runtime/reference-resolver';
@@ -55,13 +55,74 @@ const WORDS = ['name', 'title', 'email', 'subject', 'number', 'id'];
 export function loopNames(stepKeys: Iterable<string>, stepNames: unknown): Record<string, string> {
   const names: Record<string, string> = {};
   for (const key of stepKeys) {
-    for (const [, id] of key.matchAll(/(?:^|\/)([^/#]+)#\d+(?=\/)/g)) {
+    for (const [, id] of key.matchAll(/(?:^|\/)([^/#]+)#\d+(?=\/|:condition$)/g)) {
       if (Object.hasOwn(names, id!)) continue;
       const name = stepNameIn(stepNames, id!);
       if (name !== null) names[id!] = name;
     }
   }
   return names;
+}
+
+// What a step's key says it ran within: a round of a loop, whose condition counts too, a step's error lane, or a branch.
+const WITHIN = /#(\d+)(?=\/|:condition$)|(?:#error|\|\d+)(?=\/)/g;
+
+/** A step that others ran within. */
+interface Holder {
+  id: string;
+  path: string;
+  isLoop: boolean;
+  /** The last of its rounds that left a row. */
+  last: number;
+  /** The key of what it ran within itself, and in which round of that. */
+  within: string | null;
+  round: number;
+}
+
+/** The loops of a run known to be through, by key: all of a run that `completed`, else each that a later step or round of its plan shows to be. */
+export function loopsEnded(stepKeys: Iterable<string>, plan: DagPlan | null, completed: boolean): string[] {
+  const leftARow = new Set<string>();
+  const holders = new Map<string, Holder>();
+  for (const key of stepKeys) {
+    leftARow.add(key);
+    let [path, within, round]: [string, string | null, number] = ['', null, 0];
+    for (const mark of key.matchAll(WITHIN)) {
+      const holder = key.slice(0, mark.index);
+      const [isLoop, at] = [mark[1] !== undefined, Number(mark[1] ?? 0)];
+      leftARow.add(holder);
+      const known = holders.get(holder);
+      if (known) known.last = Math.max(known.last, at);
+      else holders.set(holder, { id: holder.slice(path.length), path, isLoop, last: at, within, round });
+      [path, within, round] = [key.slice(0, mark.index + mark[0].length + 1), holder, at];
+    }
+  }
+  const behind =
+    completed || !plan ? null : stepsBehind(plan, new Set([...holders.values()].map(({ id }) => id)));
+  const known = new Map<string, boolean>();
+  const isOver = (key: string): boolean => {
+    let over = known.get(key);
+    if (over === undefined) {
+      const { id, path, within, round } = holders.get(key)!;
+      over =
+        (within !== null && (holders.get(within)!.last > round || isOver(within))) ||
+        (behind?.get(id) ?? []).some((after) => leftARow.has(path + after));
+      known.set(key, over);
+    }
+    return over;
+  };
+  return [...holders].flatMap(([key, { isLoop }]) => (isLoop && (completed || isOver(key)) ? [key] : []));
+}
+
+/** For each of `ids`, the steps of its own list that start only once it is over, as the engine orders them. */
+function stepsBehind(plan: DagPlan, ids: ReadonlySet<string>): Map<string, string[]> {
+  const behind = new Map([...ids].map((id): [string, string[]] => [id, []]));
+  for (const list of plansIn(plan)) {
+    if (!list.nodes.some(({ id }) => ids.has(id))) continue;
+    planAncestors(list).forEach((before, i) => {
+      for (const at of before) behind.get(list.nodes[at]!.id)?.push(list.nodes[i]!.id);
+    });
+  }
+  return behind;
 }
 
 /** The rounds of the loop `key` names in a run, read back from its plan and what its steps returned; null when it has no such loop. */
@@ -92,9 +153,14 @@ export async function loopRounds(
   };
 }
 
+/** The plan `row` keeps; null where it is too large for that. */
+export const planInRow = ({ plan }: Pick<RuntimeRunEntity, 'plan'>): DagPlan | null =>
+  Array.isArray(plan?.nodes) ? (plan as unknown as DagPlan) : null;
+
 // A plan too large for its row is whole in the run's workflow only.
 async function planOf({ row, startedWith }: RunOfLoops): Promise<DagPlan | null> {
-  if (Array.isArray(row.plan?.nodes)) return row.plan as unknown as DagPlan;
+  const kept = planInRow(row);
+  if (kept) return kept;
   return row.plan ? ((await startedWith())?.plan ?? null) : null;
 }
 
@@ -141,16 +207,14 @@ function placeOf(nodes: ReadonlyMap<string, DagNode>, key: string): { loop: Loop
   return { loop, within };
 }
 
-function nodesOf(plan: DagPlan): Map<string, DagNode> {
-  const nodes = new Map<string, DagNode>();
-  const open = [plan];
-  for (let next = open.pop(); next; next = open.pop()) {
-    for (const node of next.nodes) {
-      nodes.set(node.id, node);
-      open.push(...childPlans(node));
-    }
-  }
-  return nodes;
+const nodesOf = (plan: DagPlan): Map<string, DagNode> =>
+  new Map(plansIn(plan).flatMap(({ nodes }) => nodes.map((node) => [node.id, node])));
+
+/** `plan` and every one nested in it. */
+function plansIn(plan: DagPlan): DagPlan[] {
+  const found = [plan];
+  for (const { nodes } of found) for (const node of nodes) found.push(...childPlans(node));
+  return found;
 }
 
 /** The list `loop` went through, filled in as the run did; null when something it was made from isn't kept. */

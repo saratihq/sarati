@@ -2455,6 +2455,8 @@ export interface RunDetail extends RunSummary {
   steps: RunStepInfo[];
   /** The names of the loops its steps ran in, by id. */
   loop_names?: Record<string, string>;
+  /** The loops known to have gone through all their rounds, by key. */
+  loops_ended?: string[];
   outputs?: Record<string, unknown> | null;
   /** The one person every decision on the run names, at the latest — null when they differ. */
   decided_by?: RunDecider | null;

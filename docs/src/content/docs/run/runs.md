@@ -68,7 +68,9 @@ quote what an app answered.
 a step's `step_key`, counted from 0: `each#811/send` ran in round 812 of the loop `each`. `POST
 /api/runs/<run-id>/loop-rounds` with `{"loop": "each"}` answers how many `rounds` that loop has, or `null` where that
 isn't known. Add `"rounds": [811]`, 100 at most, for the `words` of those rounds, and `"text": "ana@"` for all the
-rounds `found` whose word holds it. For a loop inside another, `loop` is the whole path: `each#811/line`.
+rounds `found` whose word holds it. For a loop inside another, `loop` is the whole path: `each#811/line`. A round in
+which no step ran leaves no step behind, so `loops_ended` lists the loops known to have gone through all their rounds,
+by that same path. One that isn't listed is still at it, was cut off, or can't be told apart from either yet.
 
 ## Dry runs
 

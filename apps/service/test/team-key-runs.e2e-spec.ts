@@ -288,6 +288,7 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
       expect((await stepOutput(bearer, runId, 'say').expect(403)).body).toEqual(refused);
       expect((await loopRounds(bearer, runId).expect(403)).body).toEqual(refused);
       expect(run).not.toHaveProperty('loop_names');
+      expect(run).not.toHaveProperty('loops_ended');
       const tool = await readByTool(bearer, runId);
       expect(tool.structuredContent).toMatchObject({ status: 'completed', steps: [] });
       expect(JSON.stringify([run, tool, await list(bearer, id)])).not.toContain(HIDDEN);

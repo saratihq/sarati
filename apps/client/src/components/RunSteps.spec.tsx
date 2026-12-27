@@ -24,7 +24,7 @@ const step = (step_key: string, name: string, over: Partial<api.RunStepInfo> = {
 const failed = (step_key: string, name: string, error: string, over: Partial<api.RunStepInfo> = {}) =>
   step(step_key, name, { status: "error", error, continued: true, ...over });
 const detail = (steps: api.RunStepInfo[], over: Partial<api.RunDetail> = {}): api.RunDetail =>
-  ({ status: "completed", error: null, loop_names: { each: "Each order", line: "Each line" }, steps, ...over }) as api.RunDetail;
+  ({ status: "completed", error: null, loop_names: { each: "Each order", line: "Each line" }, loops_ended: ["each", "each#0/line", "each#1/line"], steps, ...over }) as api.RunDetail;
 
 const orders = (count: number) => Array.from({ length: count }, (_, i) => step(`each#${i}/send`, "Send the email"));
 /** A service that knows each round by the email of its order. */
@@ -183,16 +183,52 @@ describe("a loop of more rounds than are shown at once", () => {
 describe("a loop while its run goes on", () => {
   it("counts up, and what was opened stays open", async () => {
     knows(10);
-    const { user, again } = show(detail(orders(2), { status: "running" }));
+    const { user, again } = show(detail(orders(2), { status: "running", loops_ended: [] }));
     await waitFor(() => expect(loopRow().textContent).toBe("Each orderround 2 of 10"));
     await user.click(loopRow());
     await user.click(await screen.findByRole("button", { name: /^Round 2/ }));
     expect(screen.getByText("Send the email")).toBeInTheDocument();
 
-    again(detail([...orders(2), step("each#2/send", "Send the email", { status: "running", finished_at: null })], { status: "running" }));
+    again(detail([...orders(2), step("each#2/send", "Send the email", { status: "running", finished_at: null })], { status: "running", loops_ended: [] }));
     await waitFor(() => expect(loopRow().textContent).toBe("Each orderround 3 of 10"));
     expect(screen.getByRole("button", { name: /^Round 2/ })).toHaveAttribute("aria-expanded", "true");
     await waitFor(() => expect(roundRows()).toEqual(["Round 1c0@example.com1.0s", "Round 2c1@example.com1.0s", "Round 3c2@example.com"]));
+  });
+
+  const approval = step("ask", "Ask Ana", { status: "waiting", finished_at: null });
+  const pulses = () => loopRow().querySelector(".animate-pulse") !== null;
+
+  it("is through once the step after it waits, or failed, though no step ran in its last rounds", async () => {
+    knows(10);
+    const { user, again } = show(detail([...orders(7), approval], { status: "waiting", loops_ended: ["each"] }));
+    await waitFor(() => expect(loopRow().textContent).toBe("Each order10 rounds1.0s"));
+    expect(pulses()).toBe(false);
+    await user.click(loopRow());
+    expect(screen.getAllByText("no step ran")).toHaveLength(3);
+
+    again(detail([...orders(7), failed("ask", "Ask Ana", "No such person", { continued: false })], { status: "error", loops_ended: ["each"] }));
+    expect(loopRow().textContent).toBe("Each order10 rounds1.0s");
+    expect(screen.getAllByText("no step ran")).toHaveLength(3);
+  });
+
+  it("says only how many rounds there were beside something else that waits, where nobody knows whether it ended", async () => {
+    knows(10);
+    const { again } = show(detail([...orders(7), approval], { status: "waiting", loops_ended: [] }));
+    await waitFor(() => expect(loopRow().textContent).toBe("Each order7 rounds so far"));
+    expect(pulses()).toBe(false);
+    again(detail([...orders(7), failed("ask", "Ask Ana", "No", { continued: false })], { status: "error", loops_ended: [] }));
+    expect(loopRow().textContent).toBe("Each orderstopped at round 7 of 101.0s");
+  });
+
+  it("puts what its condition could not read in the round it was asked after", async () => {
+    getLoopRounds.mockResolvedValue({ rounds: null, words: {} });
+    const asked = [0, 1].map((n) => step(`each#${n}:condition`, "Each order", { node_id: "each", warnings: [`{{get.ready}} resolved to nothing, ${n}`] }));
+    const { user } = show(detail(asked));
+    await waitFor(() => expect(loopRow().textContent).toBe("Each order2 rounds1.0s"));
+    await user.click(loopRow());
+    await user.click(screen.getByRole("button", { name: /^Round 2/ }));
+    expect(screen.getByText("Condition")).toBeInTheDocument();
+    expect(screen.getByTestId("run-step-warnings").textContent).toBe("{{get.ready}} resolved to nothing, 1");
   });
 
   it("asks three times for how many rounds there are, then says what the steps tell", async () => {
@@ -208,8 +244,8 @@ describe("a loop while its run goes on", () => {
 describe("a run that a round ended", () => {
   it("says on its loop's row how far it came, in red, without counting that one round", async () => {
     knows(10);
-    show(detail([...orders(3), failed("each#3/send", "Send the email", "Too many emails today", { continued: false })], { status: "error" }));
-    await waitFor(() => expect(loopRow().textContent).toBe("Each order, failedround 4 of 101.0s"));
+    show(detail([...orders(3), failed("each#3/send", "Send the email", "Too many emails today", { continued: false })], { status: "error", loops_ended: [] }));
+    await waitFor(() => expect(loopRow().textContent).toBe("Each order, failedstopped at round 4 of 101.0s"));
   });
 
   it("names the step, each round it was in with its word, and the whole reason", async () => {

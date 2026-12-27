@@ -455,6 +455,7 @@ export class RunsController {
       error: s.error,
       steps: s.steps ?? [],
       loop_names: s.loop_names,
+      loops_ended: s.loops_ended,
       started_at: s.started_at ?? null,
       finished_at: s.finished_at ?? null,
       duration_ms: s.duration_ms,

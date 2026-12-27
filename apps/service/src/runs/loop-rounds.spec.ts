@@ -1,4 +1,5 @@
-import { loopNames, wordFor } from './loop-rounds';
+import type { DagNode, DagPlan } from '../runtime/dag-plan';
+import { loopNames, loopsEnded, wordFor } from './loop-rounds';
 
 describe('the word a round is called by', () => {
   it.each([
@@ -48,7 +49,92 @@ describe('the names of the loops a run went through', () => {
     });
   });
 
+  it('has the one whose condition alone left a row', () => {
+    expect(loopNames(['each#2:condition'], stepNames)).toEqual({ each: 'Each order' });
+  });
+
   it('are none for a run recorded before runs kept the names', () => {
     expect(loopNames(['each#0/send'], undefined)).toEqual({});
+  });
+});
+
+describe('the loops of a run known to be through', () => {
+  const after = (...sources: string[]) => sources.map((source) => ({ source }));
+  const step = (id: string, ...sources: string[]): DagNode => ({
+    kind: 'code',
+    id,
+
+    code: '',
+    guards: after(...sources),
+  });
+  const list = (...nodes: DagNode[]): DagPlan => ({ id: 'p', nodes });
+  const each = (id: string, body: DagPlan, ...sources: string[]): DagNode => ({
+    kind: 'forEach',
+    id,
+    items: '{{get}}',
+    itemVar: 'item',
+    body,
+    guards: after(...sources),
+  });
+  const route = (id: string, source: string): DagNode => ({
+    kind: 'if',
+    id,
+    condition: { left: '1', op: 'eq', right: '2' },
+    guards: after(source),
+  });
+  const send = list(step('send'));
+  const during = (plan: DagPlan, ...keys: string[]) => loopsEnded(keys, plan, false).sort();
+
+  it('are all its steps ran in, when it completed', () => {
+    const keys = ['each#0/send', 'each#1/line#0/check', 'send#error/lane#0/x', 'poll#0:condition'];
+    expect(loopsEnded(keys, null, true).sort()).toEqual(['each', 'each#1/line', 'poll', 'send#error/lane']);
+  });
+
+  it('are none while nothing tells, or where the plan is not at hand', () => {
+    const plan = list(step('get'), each('each', send, 'get'), step('beside', 'get'), step('ask', 'each'));
+    expect(during(plan, 'get', 'each#0/send', 'each#6/send')).toEqual([]);
+    expect(during(plan, 'get', 'each#6/send', 'beside')).toEqual([]);
+    expect(loopsEnded(['each#6/send', 'ask'], null, false)).toEqual([]);
+  });
+
+  it('has one that a step behind it began after, straight or past an If, an error output or another loop', () => {
+    expect(during(list(each('each', send), step('ask', 'each')), 'each#6/send', 'ask')).toEqual(['each']);
+    const far = list(
+      each('each', send),
+      route('if', 'each'),
+      step('no', 'if'),
+      step('caught', 'no#error'),
+      each('then', list(step('tell')), 'caught'),
+    );
+    expect(during(far, 'each#6/send', 'caught')).toEqual(['each']);
+    expect(during(far, 'each#6/send', 'then#0/tell')).toEqual(['each']);
+  });
+
+  it('has one inside another once the round around it is past, and only that one', () => {
+    const plan = list(
+      each('each', list(step('look'), each('line', list(step('check')), 'look'), step('sum', 'line'))),
+      step('ask', 'each'),
+    );
+    const first = ['each#0/look', 'each#0/line#0/check'];
+    expect(during(plan, ...first)).toEqual([]);
+    expect(during(plan, ...first, 'each#0/sum')).toEqual(['each#0/line']);
+    const second = [...first, 'each#1/look', 'each#1/line#0/check'];
+    expect(during(plan, ...second)).toEqual(['each#0/line']);
+    expect(during(plan, ...second, 'ask')).toEqual(['each', 'each#0/line', 'each#1/line']);
+  });
+
+  it("has one in a step's error lane by what comes after it there, however the run wrote the lane", () => {
+    const lane = list(each('retry', list(step('again'))), step('note', 'retry'));
+    const plan = list({ ...step('send'), onErrorBranch: lane } as DagNode, step('ask', 'send'));
+    expect(during(plan, 'send', 'send#error/retry#0/again')).toEqual([]);
+    expect(during(plan, 'send', 'send#error/retry#0/again', 'send#error/note')).toEqual(['send#error/retry']);
+    expect(during(plan, 'send', 'send#error/retry#0/again', 'ask')).toEqual(['send#error/retry']);
+    expect(during(plan, 'send', 'retry#0/again', 'note')).toEqual(['retry']);
+  });
+
+  it('is not told by what its condition left', () => {
+    const poll = list(each('poll', send), step('ask', 'poll'));
+    expect(during(poll, 'poll#0:condition', 'poll#1:condition')).toEqual([]);
+    expect(during(poll, 'poll#0:condition', 'ask')).toEqual(['poll']);
   });
 });

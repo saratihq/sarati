@@ -99,7 +99,14 @@ import {
   visibleRunParams,
   type RunAccess,
 } from './run-access';
-import { loopNames, type LoopRounds, loopRounds, type RoundsAsked } from './loop-rounds';
+import {
+  loopNames,
+  type LoopRounds,
+  loopRounds,
+  loopsEnded,
+  planInRow,
+  type RoundsAsked,
+} from './loop-rounds';
 import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
@@ -361,6 +368,8 @@ export type RunDetail = RunStatus & {
   waiting: RunWaiting | null;
   /** The names of the loops its steps ran in, by id; absent where the caller is not shown its steps. */
   loop_names?: Record<string, string>;
+  /** Those of them known to have gone through all their rounds, by key (`each`, `each#811/line`); one that isn't named may still go on, or was cut off. */
+  loops_ended?: string[];
   /** Set for a key or agent of a team workspace that is not shown the run whole: what it is told instead. */
   told?: TeamRunTold;
 };
@@ -1544,6 +1553,11 @@ export class RunsService implements OnApplicationShutdown {
       loop_names: loopNames(
         steps.map((s) => s.stepKey),
         stepNames,
+      ),
+      loops_ended: loopsEnded(
+        steps.map((s) => s.stepKey),
+        planInRow(row),
+        status.status === 'completed',
       ),
       ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
       ...facts,

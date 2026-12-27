@@ -9,21 +9,23 @@ import {
   endedTheRun,
   failedRounds,
   foldRounds,
-  goesOn,
+  isCondition,
   isFailed,
-  progressIn,
   roundNumbered,
   roundsAround,
   roundsInOrder,
   roundsListed,
   roundsSaid,
+  standingOf,
   tookMs,
-  type Progress,
   type Round,
   type RoundAt,
   type RunItem,
   type RunLoop,
+  type RunNow,
+  type Standing,
 } from "@/lib/runRounds";
+import { own } from "@/lib/own";
 import { isActive, statusMeta } from "@/lib/runStatus";
 import { useFoundRounds, useLoopRounds } from "@/lib/useLoopRounds";
 import RunStepOutput from "./RunStepOutput";
@@ -82,7 +84,7 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
   const failed = isFailed(step);
   const withheld = step.withheld ?? null;
   const duration = stepDuration(step);
-  const name = step.name || step.node_id;
+  const name = isCondition(step) ? "Condition" : step.name || step.node_id;
   const outputLabel = `Output of ${name}`;
 
   return (
@@ -172,7 +174,7 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
 }
 
 /** What every row of one opened run needs of it. */
-interface OpenedRun {
+interface OpenedRun extends RunNow {
   id: string;
   /** Its loops' names, by id. */
   names: Readonly<Record<string, string>>;
@@ -181,19 +183,24 @@ interface OpenedRun {
 /** An opened run's step log, each loop one row that holds its rounds. */
 export function RunSteps({ detail, runId }: { detail: RunDetail; runId: string }) {
   const items = useMemo(() => foldRounds(detail.steps), [detail.steps]);
-  const run = { id: runId, names: detail.loop_names ?? {} };
-  const progress = { live: isActive(detail.status), over: detail.status === "completed" };
-  return <Items items={items} run={run} progress={progress} />;
+  const run = {
+    id: runId,
+    names: detail.loop_names ?? {},
+    live: isActive(detail.status),
+    busy: detail.steps.some((step) => !step.finished_at),
+    ended: new Set(detail.loops_ended),
+  };
+  return <Items items={items} run={run} />;
 }
 
-function Items({ items, run, progress, className = "" }: { items: RunItem[]; run: OpenedRun; progress: Progress; className?: string }) {
+function Items({ items, run, className = "" }: { items: RunItem[]; run: OpenedRun; className?: string }) {
   return (
     <ul className={`list-none m-0 p-0 divide-y divide-white/5 ${className}`}>
-      {items.map((item, i) =>
+      {items.map((item) =>
         item.kind === "step" ? (
           <StepRow key={item.step.step_key} step={item.step} runId={run.id} />
         ) : (
-          <LoopRow key={item.key} loop={item} run={run} progress={progress} last={i === items.length - 1} />
+          <LoopRow key={item.key} loop={item} run={run} />
         ),
       )}
     </ul>
@@ -244,18 +251,18 @@ function Aside({ children, small = false }: { children: ReactNode; small?: boole
 
 const NO_ROUNDS: readonly number[] = [];
 
-function LoopRow({ loop, run, progress, last }: { loop: RunLoop; run: OpenedRun; progress: Progress; last: boolean }) {
+function LoopRow({ loop, run }: { loop: RunLoop; run: OpenedRun }) {
   const [open, setOpen] = useState(false);
   const { total = null } = useLoopRounds(run.id, loop.key, NO_ROUNDS);
   const failed = useMemo(() => failedRounds(loop), [loop]);
   const ended = endedTheRun(loop);
-  const going = goesOn(loop, total, progress, last);
-  const took = going ? null : tookMs(loop);
+  const standing = standingOf(loop, total, run);
+  const took = standing === "through" || standing === "cut" ? tookMs(loop) : null;
 
   return (
     <li className="py-2">
-      <FoldedRow mark={markOfLoop(loop, going, progress)} name={run.names[loop.id] ?? loop.id} open={open} onToggle={() => setOpen(!open)}>
-        <Aside>{roundsSaid(loop, total, progress, last)}</Aside>
+      <FoldedRow mark={markOfLoop(loop, standing)} name={own(run.names, loop.id) ?? loop.id} open={open} onToggle={() => setOpen(!open)}>
+        <Aside>{roundsSaid(loop, total, standing)}</Aside>
         {/* The one that ended the run is what the row's own red says. */}
         {failed > (ended ? 1 : 0) && (
           <span className="text-[12px]" style={{ color: "var(--orchestr-danger)" }}>
@@ -264,27 +271,26 @@ function LoopRow({ loop, run, progress, last }: { loop: RunLoop; run: OpenedRun;
         )}
         {took !== null && <Aside small>{formatDuration(took)}</Aside>}
       </FoldedRow>
-      {open && <Rounds loop={loop} run={run} progress={progress} total={total} />}
+      {open && <Rounds loop={loop} run={run} total={total} listed={roundsListed(loop, total, standing)} />}
     </li>
   );
 }
 
-function markOfLoop(loop: RunLoop, going: boolean, { live }: Progress): MarkKind {
+function markOfLoop(loop: RunLoop, standing: Standing): MarkKind {
   if (endedTheRun(loop)) return "failed";
-  if (going) return loop.waiting ? "waiting" : "running";
-  if (loop.unfinished) return live ? "running" : "idle";
+  if (standing === "going") return loop.waiting ? "waiting" : "running";
+  if (standing !== "through") return "idle";
   return loop.withheld ? "withheld" : "done";
 }
 
 /** Rounds shown at first, and those a press adds; a loop with more has a field to find one. */
 const ROUNDS = 50;
 
-function Rounds({ loop, run, progress, total }: { loop: RunLoop; run: OpenedRun; progress: Progress; total: number | null }) {
+function Rounds({ loop, run, total, listed }: { loop: RunLoop; run: OpenedRun; total: number | null; listed: number }) {
   const [text, setText] = useState("");
   const [count, setCount] = useState(ROUNDS);
   const sought = text.trim();
   const search = useFoundRounds(run.id, loop.key, total === null ? "" : sought);
-  const listed = roundsListed(loop, total, progress);
   const all = useMemo(() => roundsInOrder(loop, listed), [loop, listed]);
 
   const named = sought ? roundNumbered(sought) : null;
@@ -311,7 +317,7 @@ function Rounds({ loop, run, progress, total }: { loop: RunLoop; run: OpenedRun;
       {shown.length > 0 && (
         <ul className="list-none m-0 p-0">
           {shown.map((round) => (
-            <RoundRow key={round} round={round} word={words.get(round) ?? null} loop={loop} run={run} progress={progress} />
+            <RoundRow key={round} round={round} word={words.get(round) ?? null} loop={loop} run={run} />
           ))}
         </ul>
       )}
@@ -340,7 +346,7 @@ function noneFound(sought: string, named: number | null, listed: number): string
   return named === null ? `No round with "${sought}".` : `No round ${formatCount(named + 1)}. The last one is round ${formatCount(listed)}.`;
 }
 
-function RoundRow({ round, word, loop, run, progress }: { round: number; word: string | null; loop: RunLoop; run: OpenedRun; progress: Progress }) {
+function RoundRow({ round, word, loop, run }: { round: number; word: string | null; loop: RunLoop; run: OpenedRun }) {
   const [open, setOpen] = useState(false);
   const one = loop.rounds.get(round);
   const name = `Round ${formatCount(round + 1)}`;
@@ -358,11 +364,10 @@ function RoundRow({ round, word, loop, run, progress }: { round: number; word: s
       </li>
     );
   }
-  const within = progressIn(loop, round, progress);
   const took = tookMs(one);
   return (
     <li className="py-1.5">
-      <FoldedRow mark={markOfRound(one, progress.live)} name={name} open={open} onToggle={() => setOpen(!open)}>
+      <FoldedRow mark={markOfRound(one, run.live)} name={name} open={open} onToggle={() => setOpen(!open)}>
         {word && <Aside>{word}</Aside>}
         {took !== null && (
           <span className="hidden sm:inline">
@@ -371,7 +376,7 @@ function RoundRow({ round, word, loop, run, progress }: { round: number; word: s
         )}
       </FoldedRow>
       {open ? (
-        <Items items={one.items} run={run} progress={within} className="pl-6 pt-1" />
+        <Items items={one.items} run={run} className="pl-6 pt-1" />
       ) : (
         one.failed.length > 0 && <Failures failed={one.failed} within={loop.key} />
       )}
