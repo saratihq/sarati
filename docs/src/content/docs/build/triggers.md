@@ -101,11 +101,13 @@ a whole form to copy. Put your workflow's address in it: open its **Webhook** tr
 <script>
   const form = document.getElementById("contact");
   const status = form.querySelector("[role=status]");
+  const send = form.querySelector("button");
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const fields = new URLSearchParams(new FormData(form));
     fields.set("page", location.href);
     status.textContent = "Sending...";
+    send.disabled = true;
     try {
       const answer = await fetch("https://sarati.example.com/api/hooks/<workflow-id>/production", { method: "POST", body: fields });
       if (!answer.ok) throw new Error();
@@ -113,6 +115,8 @@ a whole form to copy. Put your workflow's address in it: open its **Webhook** tr
       status.textContent = "Thank you, we'll be in touch.";
     } catch {
       status.textContent = "That didn't go through. Please try again.";
+    } finally {
+      send.disabled = false;
     }
   });
 </script>
@@ -120,6 +124,8 @@ a whole form to copy. Put your workflow's address in it: open its **Webhook** tr
 
 - **The visitor stays on your page** and reads there how it went. "Thank you" comes only once Sarati has
   taken the form. This needs v0.2.45 or later: before that, the page can't read the answer.
+- **Any page can read that Sarati took a call**, and the ids of the runs it started. It can't read anything else: a
+  refusal, a workflow that is switched off and an address that doesn't exist look the same to it.
 - **The names of the fields** are what your steps use: `name="email"` is `{{trigger.email}}`.
 - **Without the script**, a form with this address as its `action` works too, but the visitor then lands on
   Sarati's short technical answer.

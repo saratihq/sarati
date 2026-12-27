@@ -1,6 +1,6 @@
-import { Body, Controller, Header, HttpCode, Param, Post, Req, type RawBodyRequest } from '@nestjs/common';
+import { Body, Controller, HttpCode, Param, Post, Req, Res, type RawBodyRequest } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { DomainError } from '../common/domain-error';
 import { CapabilityPath } from '../common/request-log-redaction';
@@ -24,9 +24,14 @@ export class HooksController {
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @CapabilityPath()
   @Post('catch/:catchId')
-  catchEvent(@Param('catchId') catchId: string, @Body() body: unknown): Record<string, unknown> {
+  catchEvent(
+    @Param('catchId') catchId: string,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ): Record<string, unknown> {
     if (!isIdShape(catchId)) throw new DomainError('Catch not found or expired', 404);
     this.catches.receive(catchId, body);
+    readableByAnyPage(res);
     return { status: 'caught' };
   }
 
@@ -57,8 +62,6 @@ export class HooksController {
    */
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @HttpCode(202)
-  // The page a form is on may be anywhere, and has to read whether it was taken.
-  @Header('Access-Control-Allow-Origin', '*')
   @CapabilityPath()
   @Post(':workflowId/:env')
   async fireEnv(
@@ -66,6 +69,7 @@ export class HooksController {
     @Param('env') env: string,
     @Body() body: unknown,
     @Req() req: RawBodyRequest<Request>,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<Record<string, unknown>> {
     if (!isIdShape(workflowId)) throw new DomainError('Webhook not found', 404);
     const { runIds, waiting } = await this.triggers.fireWorkflowEnvWebhook(
@@ -73,6 +77,7 @@ export class HooksController {
       env,
       inboundOf(body, req),
     );
+    readableByAnyPage(res);
     // `fired: 0` is a real outcome (deduped / handshake / unmatched); run_id is then null.
     return {
       status: 'accepted',
@@ -82,6 +87,11 @@ export class HooksController {
       ...(waiting > 0 && { waiting }),
     };
   }
+}
+
+// Only for a taken call, whose answer holds nothing of the workflow's: decide it anew before one gives a Reply step's.
+function readableByAnyPage(res: Response): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
 }
 
 // Fails closed: with no raw body a signature is checked over no bytes, never over a re-serialized body.
