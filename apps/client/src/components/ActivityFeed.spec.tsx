@@ -130,11 +130,11 @@ describe("ActivityFeed review card", () => {
 
     const line = (text: RegExp): string | null => screen.getByText((_, el) => text.test(el?.textContent ?? "") && !Array.from(el!.children).some((c) => text.test(c.textContent ?? ""))).textContent;
     expect(await screen.findByText("Looks good")).toBeInTheDocument();
-    expect(line(/^by Maya/)).toBe("by Maya via Agent agent.example");
+    expect(line(/^by Maya/)).toBe("by Maya via Assistant agent.example");
     expect(line(/^by Ada 3/)).toBe("by Ada 3 via Key Nightly CI");
     expect(line(/^by Ada 2/)).toBe("by Ada 2");
     expect(line(/^by Ada 1/)).toBe("by Ada 1");
-    expect(screen.getByText("Bo").parentElement).toHaveTextContent(/^Bo via Agent(?! agent)/);
+    expect(screen.getByText("Bo").parentElement).toHaveTextContent(/^Bo via Assistant(?! agent)/);
   });
 
   it.each([
@@ -670,7 +670,7 @@ describe("ActivityFeed merge into main", () => {
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={onMerged} />);
 
     await user.click(await ready("Merge into main"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent('Then "lane" is deleted along with its reviews');
+    expect(await screen.findByRole("dialog")).toHaveTextContent('After the merge, "lane" is deleted along with its reviews');
     await user.click(screen.getByRole("button", { name: "Merge" }));
 
     await vi.waitFor(() => expect(onMerged).toHaveBeenCalledWith("main"));
@@ -708,7 +708,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
   );
   const merge = () => screen.getByRole("button", { name: "Merge into main" });
   const review = () => screen.getByRole("button", { name: "New review" });
-  const RULE = 'Then "lane" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way.';
+  const RULE = 'After the merge, "lane" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way. Such a review is marked merged.';
 
   beforeEach(() => {
     vi.mocked(api.listVersions).mockResolvedValue(laneVersions);

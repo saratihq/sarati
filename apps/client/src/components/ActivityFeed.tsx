@@ -70,7 +70,7 @@ const LAPSED_BECAUSE: Record<NonNullable<ReviewApproval["lapsed"]>, string> = {
 function mergedDetail(source: string, target: string, result: MergeResultResponse): string {
   return result.cleaned_up
     ? `"${source}" merged into "${target}" and was deleted`
-    : `"${source}" merged into "${target}"`;
+    : `"${source}" merged into "${target}" and was kept`;
 }
 
 const CARD_STYLE = {
@@ -1193,7 +1193,7 @@ export default function ActivityFeed({
       {
         title: "Merge into main?",
         // The rule, not whether the branch is protected now: anybody can change that until the press.
-        message: `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. Then "${branch}" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way. Such a review is marked merged.`,
+        message: `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. After the merge, "${branch}" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way. Such a review is marked merged.`,
         consequence: "There is no undo. To go back, open the version of main before it and save that again.",
         confirmLabel: "Merge",
         landOnCancel: true,
