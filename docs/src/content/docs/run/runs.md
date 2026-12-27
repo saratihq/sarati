@@ -195,7 +195,7 @@ for its next one ends within about ten seconds, and nothing after it starts. A c
 the run's answer gets `409` with the code `run_cancelled`.
 
 In **Runs**, each step the cancel stopped says *Cancelled*. Over the API it has the status `error`,
-with `cancelled: true` and the error *Cancelled before it finished*.
+with `cancelled: true` and the error *Cancelled before it finished*, and `failed_node_id` doesn't name it.
 
 Every wait or delay the run is parked on ends, and a decision someone sent that the run had not yet
 taken is dropped. One the run had already taken stands, and its wait records who made it. On a durable run

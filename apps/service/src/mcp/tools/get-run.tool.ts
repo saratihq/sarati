@@ -48,6 +48,8 @@ const Step = z.object({
   /** The step replayed a pinned sample instead of calling the provider. */
   pinned: z.boolean(),
   error: z.string().nullable(),
+  /** Its run was cancelled before the step finished: `status` reads `error`, but nothing went wrong in it. */
+  cancelled: z.boolean(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
   /** Set while this step is parked — a run can wait on several steps at once. */
@@ -80,7 +82,7 @@ const Output = z.object({
   error: z.string().nullable(),
   /** Set while `waiting`: `timer` resumes on its own at `until`; `event` waits for someone to answer it; `decided` has `decided_by`'s answer on its way. */
   waiting: Waiting.nullable(),
-  /** The node whose failure ended the run; null when it completed or every failure was tolerated. */
+  /** The node whose failure ended the run; null when it completed, was cancelled, or every failure was tolerated. */
   failed_node_id: z.string().nullable(),
   /** Non-fatal notes from the rails and from `{{ref}}`s that resolved to nothing. */
   warnings: z.array(z.object({ node_id: z.string(), message: z.string() })),
@@ -127,6 +129,7 @@ function toStep(row: StepRow, includeOutputs: boolean): z.infer<typeof Step> {
     continued: row.continued === true,
     pinned: row.pinned === true,
     error: nullableStr(row, 'error'),
+    cancelled: row.cancelled === true,
     started_at: nullableStr(row, 'started_at'),
     finished_at: nullableStr(row, 'finished_at'),
     waiting: waiting.success ? waiting.data : null,

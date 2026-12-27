@@ -335,7 +335,7 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       const { rows } = await db.query<{ id: string; status: string; failed_at: string | null }>(
         `SELECT r.id, r.status, ${failedNodeIdSql('r.id', '$2')} AS failed_at FROM runtime_runs r
           WHERE r.parent_run_id = (SELECT id FROM runtime_runs WHERE parent_run_id = $1)`,
-        [`${MOCK_USER_ID}:${name}`, ''],
+        [`${MOCK_USER_ID}:${name}`, []],
       );
       return rows[0]!;
     };

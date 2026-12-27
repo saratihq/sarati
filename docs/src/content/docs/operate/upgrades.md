@@ -461,8 +461,9 @@ workflow is on or off. It asks first, and says what the run has already done, wh
 - **Cancelling now takes the right to edit workflows in the workspace.** Until now anyone who could see a run could
   cancel it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the
   code `may_not_cancel`, for a run of their own too.
-- **Scripts:** each step of `GET /api/runs/<run-id>` has `cancelled`, `true` for one a cancel stopped. Its status is still
-  `error`.
+- **Scripts and assistants:** each step of `GET /api/runs/<run-id>` and of `orchestr_get_run` has `cancelled`, `true` for
+  one a cancel stopped. Its status is still `error`, but `failed_node_id` no longer names it, neither there nor in the
+  `409` with the code `run_cancelled`.
 
 #### A failure the run went on from is no longer red
 
