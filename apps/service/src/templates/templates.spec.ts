@@ -130,7 +130,8 @@ describe.each(SOURCES)('%s templates — what every template must be before it i
     const leaks = templates.flatMap((template) => {
       const found: string[] = [];
       // The commit is a hex sha by design; everything else in the proof is served as written.
-      const proof = { checks: template.verification.checks, snapshot: template.verification.snapshot };
+      const { checks, snapshot } = template.verification ?? { checks: [], snapshot: {} };
+      const proof = { checks, snapshot };
       const keys = [...keysIn(template.workflow), ...keysIn(proof.snapshot)];
       if (keys.includes('connectionId') || keys.includes('credentials'))
         found.push('an account or credential');
@@ -199,10 +200,16 @@ describe.each(SOURCES)('%s templates — what every template must be before it i
     expect(wrong).toEqual([]);
   });
 
+  it('has run with real accounts, which its verification.json records', () => {
+    expect(templates.filter((template) => !template.verification).map((template) => template.slug)).toEqual(
+      [],
+    );
+  });
+
   it('differs from the document it was verified as by node positions at most', () => {
     const drift = templates.flatMap((template) =>
       computeDiff(
-        template.verification.snapshot as unknown as WorkflowIR,
+        (template.verification?.snapshot ?? template.workflow) as unknown as WorkflowIR,
         template.workflow as unknown as WorkflowIR,
       )
         .entries.filter((entry) => !(entry.operation === 'modify_node' && entry.path === 'position'))

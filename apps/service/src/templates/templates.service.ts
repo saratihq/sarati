@@ -36,7 +36,8 @@ export interface TemplateSummary extends TemplateNeeds {
   categories: string[];
   shows: string;
   revision: number;
-  verified_at: string;
+  /** The day it ran with real accounts; null for one that hasn't yet. */
+  verified_at: string | null;
   /** Each step and trigger type it holds, once, in document order. */
   node_types: string[];
   /** Its line on an empty dashboard and canvas; null for a template without one. */
@@ -56,7 +57,7 @@ export interface TemplateDetail extends TemplateSummary {
   first_run: FirstRun | null;
   how_to_change: string[];
   checks: Array<{ check: string; observed: string }>;
-  verified_commit: string;
+  verified_commit: string | null;
 }
 
 interface Template extends LoadedTemplate {
@@ -105,8 +106,8 @@ export class TemplatesService {
       setup: template.manifest.setup,
       first_run: template.manifest.first_run ?? null,
       how_to_change: template.manifest.how_to_change,
-      checks: template.verification.checks,
-      verified_commit: template.verification.commit,
+      checks: template.verification?.checks ?? [],
+      verified_commit: template.verification?.commit ?? null,
     };
   }
 
@@ -142,7 +143,7 @@ function summaryOf(template: Template, offer: Offer): TemplateSummary {
     categories: manifest.categories,
     shows: manifest.shows,
     revision: manifest.revision,
-    verified_at: template.verification.verified_at,
+    verified_at: template.verification?.verified_at ?? null,
     node_types: nodeTypesOf(template.workflow),
     line: manifest.line ?? null,
     ...needs,

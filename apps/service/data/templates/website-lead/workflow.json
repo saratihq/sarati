@@ -40,7 +40,7 @@
     },
     {
       "id": "message",
-      "name": "Write the message",
+      "name": "Make the message safe",
       "node_type": "text.replace",
       "type_version": 1,
       "parameters": {

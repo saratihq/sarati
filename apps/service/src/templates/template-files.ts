@@ -92,7 +92,8 @@ export interface LoadedTemplate {
   slug: string;
   workflow: Record<string, unknown>;
   manifest: TemplateManifest;
-  verification: TemplateVerification;
+  /** Null until it has run with real accounts; a release ships none like that. */
+  verification: TemplateVerification | null;
 }
 
 /** The templates under `root`, one directory each, and a problem for every directory that can't be read as one. */
@@ -122,18 +123,24 @@ function readTemplate(root: string, slug: string): LoadedTemplate {
   }
   const parsedManifest = manifest.safeParse(readJson(root, slug, 'template.json'));
   if (!parsedManifest.success) throw new Error(`template.json: ${parsedManifest.error.message}`);
-  const parsedVerification = verification.safeParse(readJson(root, slug, 'verification.json'));
-  if (!parsedVerification.success) throw new Error(`verification.json: ${parsedVerification.error.message}`);
-  if (parsedVerification.data.revision !== parsedManifest.data.revision) {
-    throw new Error('verification.json verifies another revision than template.json names');
-  }
+  const verified = readVerification(root, slug, parsedManifest.data.revision);
   const nodes = workflow.nodes.filter(isRecord);
   const { line, first_run } = parsedManifest.data;
   if (line && !nodes.some((node) => node.node_type === line.icon)) {
     throw new Error(`template.json: line.icon is '${line.icon}', which no step is`);
   }
   if (first_run) checkFirstRun(first_run, nodes);
-  return { slug, workflow, manifest: parsedManifest.data, verification: parsedVerification.data };
+  return { slug, workflow, manifest: parsedManifest.data, verification: verified };
+}
+
+function readVerification(root: string, slug: string, revision: number): TemplateVerification | null {
+  if (!existsSync(join(root, slug, 'verification.json'))) return null;
+  const parsed = verification.safeParse(readJson(root, slug, 'verification.json'));
+  if (!parsed.success) throw new Error(`verification.json: ${parsed.error.message}`);
+  if (parsed.data.revision !== revision) {
+    throw new Error('verification.json verifies another revision than template.json names');
+  }
+  return parsed.data;
 }
 
 function checkFirstRun({ begins, does }: FirstRun, nodes: Array<Record<string, unknown>>): void {

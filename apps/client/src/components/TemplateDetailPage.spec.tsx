@@ -71,6 +71,16 @@ describe("TemplateDetailPage", () => {
     expect(screen.getByText(/revision 2/)).toBeInTheDocument();
   });
 
+  it.each([
+    ["2026-11-29", 1],
+    [null, 0],
+  ])("claims a real run only where there was one (%s)", async (verified_at, times) => {
+    getTemplate.mockResolvedValue(detail({ verified_at }));
+    render(<TemplateDetailPage />);
+    await screen.findByText("Edit the prompt.");
+    expect(screen.queryAllByText(/Run for real/)).toHaveLength(times);
+  });
+
   it("separates what must be filled in before it saves from what may be changed", async () => {
     getTemplate.mockResolvedValue(
       detail({

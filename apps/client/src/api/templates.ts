@@ -22,7 +22,8 @@ export interface TemplateSummary {
   categories: string[];
   shows: string;
   revision: number;
-  verified_at: string;
+  /** The day it ran with real accounts; null for one that hasn't yet. */
+  verified_at: string | null;
   trigger: { type: string; kind: string | null } | null;
   apps: TemplateApp[];
   ai_providers: string[];
@@ -65,7 +66,7 @@ export interface TemplateDetail extends TemplateSummary {
   first_run: TemplateFirstRun | null;
   how_to_change: string[];
   checks: Array<{ check: string; observed: string }>;
-  verified_commit: string;
+  verified_commit: string | null;
 }
 
 export function listTemplates(): Promise<{ templates: TemplateSummary[] }> {
