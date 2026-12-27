@@ -28,7 +28,7 @@ import {
   type ComposerSession,
 } from './sessions';
 import { composerSystemPrompt } from './system-prompt';
-import { ThreadStore, type ThreadRecord } from './thread-store';
+import { ThreadStore, type ThreadRecord, type ThreadSubject } from './thread-store';
 import { WorkflowServiceClient } from './workflow-client';
 import { type CallerContext, PlatformKeysClient } from '../config/platform-keys.client';
 
@@ -42,6 +42,8 @@ export interface StreamRequest {
   message: string;
   session_id?: string;
   workflow_id?: string;
+  /** The unsaved workflow's draft, while there is no `workflow_id`. */
+  draft_id?: string;
   /** The editor's CURRENT canvas document — refreshed every message so user edits between turns are honored. */
   ir?: WorkflowIr | null;
   /** The branch that canvas belongs to, so the composer never claims a save changes what runs when it doesn't. */
@@ -51,12 +53,13 @@ export interface StreamRequest {
 /**
  * Attach resolution keys, in precedence order: a live in-memory session id
  * (same-tab fast path), else the caller's durable thread — (user, workflow),
- * or the user's ONE scratch thread when `scratch` is set (pre-save compose).
+ * or, when `scratch` is set (pre-save compose), their thread about `draftId`.
  */
 export interface AttachRequest {
   sessionId?: string;
   workflowId?: string | null;
   scratch?: boolean;
+  draftId?: string | null;
   /** Replay everything after this seq (0 = the full thread, from seq 1). */
   lastSeq: number;
 }
@@ -124,11 +127,12 @@ export class ComposerService implements BeforeApplicationShutdown {
     caller: CallerContext,
     userKey: string | null = null,
   ): AsyncGenerator<SequencedComposerEvent> {
-    const workflowId = request.workflow_id ?? null;
+    const subject = { workflowId: request.workflow_id ?? null, draftId: request.draft_id ?? null };
     const canvas = request.ir ? normalizeCanvas(request.ir) : null;
     const session = request.session_id
       ? this.sessions.get(request.session_id)
-      : ((await this.threadSession(userKey, workflowId)) ?? this.sessions.create(workflowId, canvas));
+      : ((await this.threadSession(userKey, subject)) ??
+        this.sessions.create(subject.workflowId, canvas, subject.draftId));
     if (!session || (request.session_id && !ownedBy(session, userKey))) {
       yield { event: 'error', data: { message: 'Unknown or expired session — start a new one.' }, seq: 0 };
       return;
@@ -146,15 +150,8 @@ export class ComposerService implements BeforeApplicationShutdown {
       // Freshest caller credentials win — tool calls run AS the user.
       refreshCaller(session, caller);
       session.callerOrgId = caller.orgId ?? null;
-      // A session that started before its workflow existed (composer-first new
-      // build) binds to it on the first message carrying the id — never
-      // rebinds. Its durable thread moves with it (scratch → the created
-      // workflow; an existing thread for that key yields to this history).
-      if (!session.workflowId && request.workflow_id) {
-        session.workflowId = request.workflow_id;
-        await this.rekeyThread(session, request.workflow_id);
-      }
-      // Durable thread binding (find-or-create by (user, workflow)) — fail-soft.
+      await this.bindWorkflow(session, request.workflow_id);
+      // Durable thread binding (find-or-create by user and subject) — fail-soft.
       await this.bindThread(session, userKey);
       // The editor's canvas is the source of truth for the draft: refresh it
       // on every message so manual edits between turns are never clobbered.
@@ -191,8 +188,8 @@ export class ComposerService implements BeforeApplicationShutdown {
    * delete the durable thread and drop any live session on it. Memory-only
    * mode has nothing durable — the client resets and the session TTLs out.
    */
-  async clearThread(userKey: string, workflowId: string | null): Promise<{ cleared: boolean }> {
-    const removed = await this.threads.deleteThread(userKey, workflowId);
+  async clearThread(userKey: string, subject: ThreadSubject): Promise<{ cleared: boolean }> {
+    const removed = await this.threads.deleteThread(userKey, subject);
     if (removed) {
       const live = this.sessions.findByThread(removed.threadId);
       if (live) this.sessions.remove(live.id);
@@ -281,22 +278,27 @@ export class ComposerService implements BeforeApplicationShutdown {
     if (byId) {
       if (!ownedBy(byId, userKey)) return null;
       await this.bindThread(byId, userKey); // no-op when already bound (or persistence is off)
+      await this.bindWorkflow(byId, request.workflowId);
       return byId;
     }
     const keyed = request.scratch === true || typeof request.workflowId === 'string';
-    return keyed ? this.threadSession(userKey, request.workflowId ?? null) : null;
+    if (!keyed) return null;
+    return this.threadSession(userKey, {
+      workflowId: request.workflowId ?? null,
+      draftId: request.draftId ?? null,
+    });
   }
 
   private async threadSession(
     userKey: string | null,
-    workflowId: string | null,
+    subject: ThreadSubject,
   ): Promise<ComposerSession | null> {
     if (!this.threads.enabled || !userKey) return null;
     try {
-      const thread = await this.threads.resolve(userKey, workflowId);
-      return this.sessions.findByThread(thread.id) ?? (await this.rehydrate(thread, userKey, workflowId));
+      const thread = await this.threads.resolve(userKey, subject);
+      return this.sessions.findByThread(thread.id) ?? (await this.rehydrate(thread, userKey, subject));
     } catch (err) {
-      this.logger.warn(`thread lookup failed (${workflowId ?? 'scratch'}): ${messageOf(err)}`);
+      this.logger.warn(`thread lookup failed (${subject.workflowId ?? 'scratch'}): ${messageOf(err)}`);
       return null;
     }
   }
@@ -312,9 +314,9 @@ export class ComposerService implements BeforeApplicationShutdown {
   private async rehydrate(
     thread: ThreadRecord,
     userKey: string,
-    workflowId: string | null,
+    { workflowId, draftId }: ThreadSubject,
   ): Promise<ComposerSession> {
-    const session = this.sessions.create(workflowId, null);
+    const session = this.sessions.create(workflowId, null, draftId);
     this.adoptThread(session, userKey, thread);
     for (const event of await this.threads.loadEvents(thread.id, 0)) {
       rehydrateIntoSession(session, event);
@@ -326,7 +328,7 @@ export class ComposerService implements BeforeApplicationShutdown {
   private async bindThread(session: ComposerSession, userKey: string | null): Promise<void> {
     if (!this.threads.enabled || !userKey || session.threadId) return;
     try {
-      this.adoptThread(session, userKey, await this.threads.resolve(userKey, session.workflowId));
+      this.adoptThread(session, userKey, await this.threads.resolve(userKey, session));
     } catch (err) {
       this.logger.warn(
         `thread resolve failed — session ${session.id} continues memory-only: ${messageOf(err)}`,
@@ -345,6 +347,17 @@ export class ComposerService implements BeforeApplicationShutdown {
     if (!session.sdkSessionId && thread.sdkSessionId && this.threads.transcriptExists(thread.sdkSessionId)) {
       session.sdkSessionId = thread.sdkSessionId;
     }
+  }
+
+  /**
+   * A session that started before its workflow existed binds to it on the first request naming it, and never
+   * rebinds. Its durable thread moves with it; an existing thread for that workflow yields to this history.
+   */
+  private async bindWorkflow(session: ComposerSession, workflowId?: string | null): Promise<void> {
+    if (session.workflowId || !workflowId) return;
+    session.workflowId = workflowId;
+    session.draftId = null;
+    await this.rekeyThread(session, workflowId);
   }
 
   /** Move the session's thread to the newly created workflow key (accept path) — fail-soft. */

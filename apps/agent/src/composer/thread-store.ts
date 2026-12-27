@@ -11,9 +11,11 @@ import { SDK_HOME, transcriptsIn } from './sdk-home';
 
 /**
  * Durable composer threads (Postgres). A thread is the ONE conversation a
- * user has per workflow (workflow_id NULL = the pre-save compose scratch
- * thread) — the schema lives in workflow-service (`007_composer_threads.sql`);
- * this store is its only reader/writer.
+ * user has per workflow, or per unsaved one: workflow_id NULL, draft_id the
+ * draft in their browser, or NULL as in the one such thread from before
+ * drafts had an id. The schema lives in workflow-service
+ * (`007_composer_threads.sql`, `093_template_and_draft_chat.sql`); this store
+ * is its only reader/writer.
  *
  * Fail-soft by design: no DATABASE_URL → memory-only, exactly the pre-thread
  * behavior. Event writes are async write-through — a failed insert logs and
@@ -22,6 +24,13 @@ import { SDK_HOME, transcriptsIn } from './sdk-home';
 
 /** Provided by ComposerModule: a pg Pool when DATABASE_URL is set, else null. */
 export const THREAD_PG_POOL = Symbol('THREAD_PG_POOL');
+
+/** What a thread is about: a workflow, or one that isn't saved yet, by its draft. */
+export interface ThreadSubject {
+  workflowId: string | null;
+  /** Of an unsaved workflow; null for one from before drafts had an id. */
+  draftId: string | null;
+}
 
 export interface ThreadRecord {
   id: string;
@@ -78,33 +87,33 @@ export class ThreadStore implements OnApplicationShutdown {
     return this.pool !== null;
   }
 
-  /** Find-or-create the (user, workflow) thread — workflowId null = the scratch thread. */
-  async resolve(userKey: string, workflowId: string | null): Promise<ThreadRecord> {
+  /** Find-or-create the user's thread about `subject`. */
+  async resolve(userKey: string, subject: ThreadSubject): Promise<ThreadRecord> {
     const pool = this.mustPool();
-    const found = await this.select(pool, userKey, workflowId);
+    const found = await this.select(pool, userKey, subject);
     if (found) return found;
     const inserted = await pool.query<ThreadRow>(
-      `INSERT INTO composer_threads (user_key, workflow_id) VALUES ($1, $2)
+      `INSERT INTO composer_threads (user_key, workflow_id, draft_id) VALUES ($1, $2, $3)
        ON CONFLICT DO NOTHING
        RETURNING ${THREAD_COLUMNS}`,
-      [userKey, workflowId],
+      [userKey, ...keyOf(subject)],
     );
     if (inserted.rows[0]) return toRecord(inserted.rows[0]);
     // Lost a concurrent create — the winner's row is the thread.
-    const winner = await this.select(pool, userKey, workflowId);
+    const winner = await this.select(pool, userKey, subject);
     if (!winner) throw new Error('composer thread vanished between insert and select');
     return winner;
   }
 
   /**
-   * Clear (owner, 2026-07-14): drop the (user, workflow) thread — events
+   * Clear (owner, 2026-07-14): drop the user's thread about `subject` — events
    * cascade with the row. Returns false when there was nothing to clear or
    * persistence is off (memory-only mode clears client-side only).
    */
-  async deleteThread(userKey: string, workflowId: string | null): Promise<{ threadId: string } | null> {
+  async deleteThread(userKey: string, subject: ThreadSubject): Promise<{ threadId: string } | null> {
     if (!this.enabled) return null;
     const pool = this.mustPool();
-    const found = await this.select(pool, userKey, workflowId);
+    const found = await this.select(pool, userKey, subject);
     if (!found) return null;
     await pool.query(`DELETE FROM composer_threads WHERE id = $1`, [found.id]);
     return { threadId: found.id };
@@ -186,10 +195,10 @@ export class ThreadStore implements OnApplicationShutdown {
             AND workflow_id = $2 AND id <> $1`,
         [threadId, workflowId],
       );
-      await client.query(`UPDATE composer_threads SET workflow_id = $2, updated_at = now() WHERE id = $1`, [
-        threadId,
-        workflowId,
-      ]);
+      await client.query(
+        `UPDATE composer_threads SET workflow_id = $2, draft_id = NULL, updated_at = now() WHERE id = $1`,
+        [threadId, workflowId],
+      );
       await client.query('COMMIT');
       return true;
     } catch (err) {
@@ -266,14 +275,21 @@ export class ThreadStore implements OnApplicationShutdown {
     return this.pool;
   }
 
-  private async select(pool: Pool, userKey: string, workflowId: string | null): Promise<ThreadRecord | null> {
+  // A release before draft ids moves a thread to its workflow with the id still on it, so a workflow's is found without.
+  private async select(pool: Pool, userKey: string, subject: ThreadSubject): Promise<ThreadRecord | null> {
     const res = await pool.query<ThreadRow>(
       `SELECT ${THREAD_COLUMNS} FROM composer_threads
-        WHERE user_key = $1 AND workflow_id IS NOT DISTINCT FROM $2`,
-      [userKey, workflowId],
+        WHERE user_key = $1 AND workflow_id IS NOT DISTINCT FROM $2::uuid
+          AND (workflow_id IS NOT NULL OR draft_id IS NOT DISTINCT FROM $3::uuid)`,
+      [userKey, ...keyOf(subject)],
     );
     return res.rows[0] ? toRecord(res.rows[0]) : null;
   }
+}
+
+/** `subject` as its columns hold it: a workflow's thread names no draft. */
+function keyOf({ workflowId, draftId }: ThreadSubject): [string | null, string | null] {
+  return [workflowId, workflowId === null ? draftId : null];
 }
 
 function messageOf(err: unknown): string {

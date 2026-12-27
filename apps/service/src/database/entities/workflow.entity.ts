@@ -16,6 +16,10 @@ export class WorkflowEntity {
   @Column({ type: 'varchar', length: 20, default: 'generated' })
   source!: string;
 
+  /** The template it was first saved from, written once; null for any other, and one a later build no longer ships stays. */
+  @Column({ name: 'template_slug', type: 'varchar', length: 80, nullable: true })
+  templateSlug!: string | null;
+
   @Column({ name: 'active_version_id', type: 'uuid', nullable: true })
   activeVersionId!: string | null;
 

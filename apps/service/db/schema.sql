@@ -142,7 +142,8 @@ CREATE TABLE public.composer_threads (
     sdk_session_id text,
     last_seq integer DEFAULT 0 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    draft_id uuid
 );
 
 
@@ -702,7 +703,8 @@ CREATE TABLE public.workflows (
     user_id uuid,
     default_branch_id uuid,
     source character varying(20) DEFAULT 'generated'::character varying NOT NULL,
-    org_id uuid
+    org_id uuid,
+    template_slug character varying(80)
 );
 
 
@@ -1431,7 +1433,7 @@ CREATE UNIQUE INDEX uq_api_keys_user_idempotency_key ON public.api_keys USING bt
 -- Name: uq_composer_threads_user_scratch; Type: INDEX; Schema: public; Owner: orchestr
 --
 
-CREATE UNIQUE INDEX uq_composer_threads_user_scratch ON public.composer_threads USING btree (user_key) WHERE (workflow_id IS NULL);
+CREATE UNIQUE INDEX uq_composer_threads_user_scratch ON public.composer_threads USING btree (user_key, COALESCE((draft_id)::text, ''::text)) WHERE (workflow_id IS NULL);
 
 
 --

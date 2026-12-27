@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
+import { TEMPLATE_SLUG } from './template-slug';
 
 /** The fixed categories a template is filed under. */
 export const TEMPLATE_CATEGORIES = [
@@ -23,9 +24,6 @@ export const TEMPLATE_CATEGORIES = [
   'approvals',
   'ml',
 ] as const;
-
-/** A template's directory name, which is its slug and the address articles link to. */
-export const TEMPLATE_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const setupNote = z.object({
   node_id: z.string().min(1),

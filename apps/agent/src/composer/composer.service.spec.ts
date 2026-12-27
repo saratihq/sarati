@@ -168,6 +168,7 @@ function makeCtx(
     id: crypto.randomUUID(),
     sdkSessionId: null,
     workflowId: null,
+    draftId: null,
     threadId: null,
     userKey: null,
     callerOrgId: null,
@@ -2358,7 +2359,7 @@ describe('durable threads (write-through + rehydrate)', () => {
     const { service } = await makeService(scriptedQuery(turn), {}, threads);
     await collect(service.stream({ message: 'build it', workflow_id: 'wf-1' }, never, NO_CALLER, 'user_1'));
 
-    expect(threads.resolve).toHaveBeenCalledWith('user_1', 'wf-1');
+    expect(threads.resolve).toHaveBeenCalledWith('user_1', { workflowId: 'wf-1', draftId: null });
     const appended = threads.append.mock.calls.map((c) => c[1] as SequencedComposerEvent);
     expect(appended.map((e) => e.event)).toEqual(['user_message', 'assistant_text', 'done']);
     expect(appended[0]).toMatchObject({ data: { text: 'build it' }, seq: 1 });
@@ -2375,6 +2376,23 @@ describe('durable threads (write-through + rehydrate)', () => {
     expect(appended[0]).toMatchObject({ event: 'user_message', seq: 8 });
   });
 
+  it('an editor rejoining the chat of the draft it saved takes the thread along, with no message sent', async () => {
+    const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
+    const { service } = await makeService(
+      scriptedQuery([{ type: 'result', subtype: 'success' }]),
+      {},
+      threads,
+    );
+    const [first] = await collect(
+      service.stream({ message: 'draft it', draft_id: 'draft-1' }, never, NO_CALLER, 'user_1'),
+    );
+    const sessionId = (first!.data as { session_id: string }).session_id;
+    for (let i = 0; i < 2; i += 1) {
+      await collect(service.attach({ sessionId, workflowId: 'wf-new', lastSeq: 0 }, never, 'user_1'));
+    }
+    expect(threads.rekey.mock.calls).toEqual([['thread-scratch', 'wf-new']]);
+  });
+
   it('the accept path re-keys the scratch thread to the created workflow', async () => {
     const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
     const { service } = await makeService(
@@ -2382,9 +2400,11 @@ describe('durable threads (write-through + rehydrate)', () => {
       {},
       threads,
     );
-    const first = await collect(service.stream({ message: 'draft it' }, never, NO_CALLER, 'user_1'));
+    const first = await collect(
+      service.stream({ message: 'draft it', draft_id: 'draft-1' }, never, NO_CALLER, 'user_1'),
+    );
     const sessionId = (first[0]!.data as { session_id: string }).session_id;
-    expect(threads.resolve).toHaveBeenCalledWith('user_1', null);
+    expect(threads.resolve.mock.calls).toEqual([['user_1', { workflowId: null, draftId: 'draft-1' }]]);
 
     await collect(
       service.stream(
