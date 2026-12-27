@@ -1,5 +1,5 @@
 import { DomainError } from '../common/domain-error';
-import { compileForRun } from '../compiler/compile-for-run';
+import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import * as stepKeyId from '../compiler/step-key-id';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
@@ -2666,6 +2666,19 @@ describe('how often a document is compiled', () => {
     expect(compilesOf(() => compileForRun(drawn(good) as unknown as WorkflowIR))).toBe(1);
     expect(compilesOf(() => liveVerdict(drawn(good)))).toBe(1);
     expect(compilesOf(() => liveVerdict(drawn(good, 'orchestr:tool_trigger')))).toBe(2);
+  });
+
+  it('is once for each rule that refuses it where others call it or one step is tried, as nobody asks what it fills in', () => {
+    const called = (edges: unknown[]) => (): unknown => {
+      try {
+        return compileForCall(drawn(edges) as unknown as WorkflowIR, undefined);
+      } catch (err) {
+        return err;
+      }
+    };
+    expect(called(circle)()).toBeInstanceOf(Error);
+    expect(compilesOf(called(circle))).toBe(2);
+    expect(compilesOf(called(good))).toBe(2);
   });
 
   it('is once when only what a step says is refused, for its references too', () => {
