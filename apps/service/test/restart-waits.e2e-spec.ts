@@ -244,12 +244,18 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
         });
         expect(decided.status).toBe(200);
       }
-      await eventually(parked, (rows) => rows.length === 0, 'answered');
-      const answered = await db.query<{ step_key: string; output: unknown }>(
-        `SELECT step_key, output FROM runtime_run_steps WHERE run_id = $1 AND node_id = 'approve' ORDER BY step_key`,
-        [runKey],
+      const answered = async () =>
+        (
+          await db.query<{ step_key: string; output: unknown }>(
+            `SELECT step_key, output FROM runtime_run_steps
+            WHERE run_id = $1 AND node_id = 'approve' AND finished_at IS NOT NULL ORDER BY step_key`,
+            [runKey],
+          )
+        ).rows;
+      await eventually(answered, (rows) => rows.length === stepKeys.length, 'answered');
+      expect(await answered()).toEqual(
+        routed.map(({ step_key }) => ({ step_key, output: { for: step_key } })),
       );
-      expect(answered.rows).toEqual(routed.map(({ step_key }) => ({ step_key, output: { for: step_key } })));
     },
     120_000,
   );
