@@ -69,7 +69,7 @@ const firstRun = z.object({
       from: z.object({ node_id: z.string().min(1), field: z.string().min(1) }).optional(),
     })
     .optional(),
-  /** What comes after that, told until the workflow is saved; `opens` is a button to a step, for as long as `field` holds what the template put there. */
+  /** What comes after that, told until the workflow is published; `opens` is a button to a step, for as long as `field` holds what the template put there. */
   next: z
     .object({
       says: z.string().min(1).max(160).optional(),

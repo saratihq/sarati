@@ -19,6 +19,7 @@ let accounts: { steps: Record<string, StepAccount | null>; error: string | null;
 vi.mock("@/store/useStepAccounts", () => ({
   useStepAccounts: () => ({ ...accounts, connecting: {}, reload }),
 }));
+const NEXT = "To get real leads: save, publish, then put the address on your website.";
 vi.mock("@/components/PublishDialog", () => ({
   default: ({ latestVersion, onPublished }: { latestVersion: number; onPublished: (v: number) => void }) => (
     <button onClick={() => onPublished(latestVersion)}>Confirm publish v{latestVersion}</button>
@@ -137,8 +138,15 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     vi.mocked(envApi.getEnvironmentReadiness)
       .mockResolvedValueOnce(readiness(1, refused({ steps: [slackGap] })))
       .mockResolvedValue(readiness(1, null));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue({
+      title: "Website lead",
+      workflow: { nodes: [] },
+      setup: [],
+      first_run: { does: [], next: { says: NEXT } },
+    } as unknown as templatesApi.TemplateDetail);
     checklist();
     await screen.findByText(/Production needs Slack/);
+    expect(screen.getByText(NEXT)).toBeInTheDocument();
 
     fireEvent.focus(window);
     expect(await screen.findByText("Production has an account for every app it runs.")).toBeInTheDocument();
@@ -146,6 +154,8 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm publish v1" }));
     expect(await screen.findByText("It's live")).toBeInTheDocument();
     expect(useWorkflow.getState().editLiveVersion).toBe(1);
+    // Its last part comes only now.
+    expect(screen.getByText(NEXT)).toBeInTheDocument();
   });
 
   it("judges the version the editor just saved, and publishes that one", async () => {

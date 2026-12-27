@@ -84,6 +84,7 @@ export default function EditorRunButton({
 }) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowId = useWorkflow((s) => s.workflowId);
+  const liveVersion = useWorkflow((s) => s.editLiveVersion);
   const noteRealRun = useWorkflow((s) => s.noteRealRun);
   const workspace = useWorkspace();
 
@@ -271,7 +272,7 @@ export default function EditorRunButton({
       steps={view.steps}
       outputs={view.outputs}
       ended={ended}
-      saved={workflowId !== null}
+      live={liveVersion !== null}
       onOpenStep={(nodeId, field) => {
         setOpen(false);
         onOpenStep?.(nodeId, field);

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import EditorRunButton from "@/components/EditorRunButton";
+import { Sentence } from "@/components/TemplateSentence";
 import { useStepSamples } from "@/store/useStepSamples";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -101,6 +102,21 @@ describe("a template's run that ended", () => {
     expect((await lines())[0]).toBe("Added a row to Website leads");
   });
 
+  it("links the sheet it wrote to, and nothing else", async () => {
+    await running();
+    await screen.findByText("Website leads");
+    const link = screen.getByRole("link");
+    expect(link).toHaveTextContent("Website leads");
+    expect(link).toHaveAttribute("href", "https://docs.google.com/spreadsheets/d/s-1/edit");
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("links no sheet of a run still to come", async () => {
+    render(<Sentence sentence={FIRST_RUN.does[0]!.did!} nodeId="row" />);
+    expect(await screen.findByText("Website leads")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("opens the step the template names, at its field, and makes way for it", async () => {
     const onOpenStep = await running();
     await userEvent.click(await screen.findByRole("button", { name: "Write your own customer" }));
@@ -115,9 +131,12 @@ describe("a template's run that ended", () => {
     expect(screen.queryByRole("button", { name: "Write your own customer" })).toBeNull();
   });
 
-  it("says nothing of saving in a workflow that is saved", async () => {
-    await running(FIRST_RUN, { workflowId: "wf-1" });
-    await waitFor(async () => expect(await lines()).toHaveLength(2));
+  it("goes on saying what comes next once the workflow is saved, until it is published", async () => {
+    await running(FIRST_RUN, { workflowId: "wf-1", editLiveVersion: null });
+    expect(await screen.findByText(NEXT)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Write your own customer" })).toBeInTheDocument();
+    act(() => useWorkflow.setState({ editLiveVersion: 1 }));
+    expect(await lines()).toHaveLength(2);
     expect(screen.queryByText(NEXT)).toBeNull();
     expect(screen.queryByRole("button", { name: "Write your own customer" })).toBeNull();
   });
@@ -137,6 +156,7 @@ describe("a template's run that ended", () => {
     expect(getRun).toHaveBeenCalledWith("r-9");
     expect(screen.getByText("Failed")).toBeInTheDocument();
     expect(screen.getByText("channel_not_found")).toBeInTheDocument();
+    expect(screen.getByText("Another run does this again.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tell the team" })).toBeInTheDocument();
     expect(screen.queryByText(NEXT)).toBeNull();
   });
@@ -151,6 +171,7 @@ describe("a template's run that ended", () => {
     await running();
     await screen.findByText("no access");
     expect(screen.queryAllByText("Nothing was done before that.")).toHaveLength(said);
+    expect(screen.queryByText("Another run does this again.")).toBeNull();
   });
 
   it("shows what was returned, as anywhere else, where its history can't be asked", async () => {
@@ -163,6 +184,7 @@ describe("a template's run that ended", () => {
   it("tells of a run only, never of a dry run", async () => {
     await running();
     await screen.findByText(NEXT);
+    expect(screen.queryByText("Another run does this again.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Dry run" }));
     await screen.findByText("Dry run complete");
     expect(screen.queryByText(NEXT)).toBeNull();

@@ -8,7 +8,7 @@ import type { TemplateSetupNote } from "@/api/templates";
 export type MadeSheet =
   | { is: "making" }
   /** `bare` is one whose headings couldn't be written. */
-  | { is: "made"; id: string; title: string; url: string; bare: boolean }
+  | { is: "made"; id: string; title: string; bare: boolean }
   /** It was turned down, so there is none. */
   | { is: "refused"; why: string }
   /** Nobody can tell whether there is one; `looked` once the person went to see. */
@@ -56,7 +56,6 @@ export async function makeSheet(key: string, { title, columns, rows = [] }: NonN
     () => false,
     () => true,
   );
-  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit`;
-  note(key, { is: "made", id, title, url, bare });
+  note(key, { is: "made", id, title, bare });
   return id;
 }

@@ -4,12 +4,13 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Circle, Rocket, X } from "lucide-react";
 import type { StepAccount } from "@/api/client";
-import { getTemplate } from "@/api/templates";
+import { getTemplate, type TemplateDetail } from "@/api/templates";
 import type { EnvironmentReadiness } from "@/api/environments";
 import PublishDialog from "@/components/PublishDialog";
 import { Button } from "@/components/ui/button";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { appDisplayName } from "@/lib/connections";
+import { firstRunOf } from "@/lib/firstRun";
 import { VARIABLES_PAGE } from "@/lib/settingsRoutes";
 import { useReadiness, type Readiness } from "@/lib/useReadiness";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
@@ -142,7 +143,8 @@ export default function SetupChecklist({
   slug: string;
   onDismiss: () => void;
 }) {
-  const [title, setTitle] = useState<string | null>(null);
+  const [template, setTemplate] = useState<TemplateDetail | null>(null);
+  const next = useWorkflow((s) => firstRunOf(template, s.workflowJson)?.next?.says);
   // The version Publish releases is the one Production was judged on, captured when the person clicked.
   const [publishing, setPublishing] = useState<EnvironmentReadiness | null>(null);
   const dirty = useWorkflow((s) => s.dirty);
@@ -156,10 +158,10 @@ export default function SetupChecklist({
     let live = true;
     getTemplate(slug)
       .then((found) => {
-        if (live) setTitle(found.title);
+        if (live) setTemplate(found);
       })
       .catch(() => {
-        if (live) setTitle(null);
+        if (live) setTemplate(null);
       });
     return () => {
       live = false;
@@ -190,12 +192,18 @@ export default function SetupChecklist({
     >
       <div className="flex items-center justify-between gap-2 mb-2.5">
         <h2 className="text-[13px] font-semibold m-0" style={{ color: "var(--orchestr-ink)" }}>
-          {isLive ? "It's live" : `Finish setting up${title ? ` ${title}` : ""}`}
+          {isLive ? "It's live" : `Finish setting up${template ? ` ${template.title}` : ""}`}
         </h2>
         <Button variant="ghost" size="icon-xs" aria-label="Hide these steps" onClick={onDismiss}>
           <X />
         </Button>
       </div>
+
+      {next && (
+        <p className="text-[12px] leading-relaxed m-0 -mt-1.5 mb-2.5 max-w-[75ch]" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {next}
+        </p>
+      )}
 
       <ol className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-3 gap-4">
         <YourAccounts />

@@ -128,6 +128,10 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
 
   return (
     <div ref={box}>
+      {/* There while the list loads too: a button that came in above it would take a press meant for the list. */}
+      {blank.make && (isEmpty(value) || elsewhere) && (
+        <MakeSheet make={blank.make} sheet={madeFor(step.id)} sheetKey={sheetKey(scope, step.id, field, connectionId)} onMake={() => void make()} />
+      )}
       <StepField name={label} required className="mt-2">
         {list.state === "loading" && options.length === 0 && (
           <FieldSelect disabled className={FIELD_CLASS} style={FIELD_STYLE}>
@@ -178,9 +182,6 @@ function BlankList({ step, blank, blanks, label, app, connectionId, onOpenStep }
           </FieldNote>
         )}
       </StepField>
-      {blank.make && (isEmpty(value) || elsewhere) && list.state !== "loading" && (
-        <MakeSheet make={blank.make} sheet={madeFor(step.id)} sheetKey={sheetKey(scope, step.id, field, connectionId)} onMake={() => void make()} />
-      )}
     </div>
   );
 }

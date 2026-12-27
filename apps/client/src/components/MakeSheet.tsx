@@ -4,6 +4,7 @@ import { FieldNote } from "@/components/StepField";
 import { Button } from "@/components/ui/button";
 import type { TemplateSetupNote } from "@/api/templates";
 import { sentenced } from "@/lib/format";
+import { sheetPage } from "@/lib/sheetPage";
 import { lookedForSheet, type MadeSheet } from "@/store/useMadeSheets";
 
 type Make = NonNullable<TemplateSetupNote["make"]>;
@@ -24,11 +25,12 @@ function Elsewhere({ href, children, onClick }: { href: string; children: string
 
 /** The sheet that was made: where it is, and what it lacks. */
 export function SheetMade({ sheet, columns }: { sheet: Extract<MadeSheet, { is: "made" }>; columns: string[] }) {
+  const page = sheetPage(sheet.id);
   return (
     <>
       <FieldNote role="status" {...NOTE}>
         {`“${sheet.title}” is in your Google Drive. `}
-        <Elsewhere href={sheet.url}>Open it</Elsewhere>
+        {page && <Elsewhere href={page}>Open it</Elsewhere>}
       </FieldNote>
       {sheet.bare && <FieldNote {...WARNED}>{`Its headings couldn't be written. Put ${list(columns)} in its first row.`}</FieldNote>}
     </>

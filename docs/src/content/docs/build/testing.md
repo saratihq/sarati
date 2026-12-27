@@ -61,8 +61,9 @@ Some templates can make the sheet they need: **Make a sheet for me** puts one in
 headings, and chooses it. That happens when you press it, before the run. With a one-click Google connection it uses
 two actions.
 
-When such a run has ended, sentences say what it did, for example *Added a row to Website leads*, and what comes next.
-If a step failed, they say which one and why, and what was done before it. **What each step returned** opens the data.
+When such a run has ended, sentences say what it did, for example *Added a row to Website leads*, with a link to that
+sheet, and what comes next. If a step failed, they say which one and why, and what was done before it. Another run does
+that again. **What each step returned** opens the data.
 
 A run that completes although a round of a [loop](/build/steps/#a-loops-list) failed says how many did, for
 example *Completed, but 1 round of "Each order" failed*.

@@ -61,7 +61,7 @@ export interface TemplateFirstRun {
   later?: string;
   /** What a run came to: the text the step returned under `field`, else `says`. */
   result?: { says: string; from?: { node_id: string; field: string } };
-  /** What comes after that, until the workflow is saved; `opens` is a button to a step, for as long as `field` holds what the template put there. */
+  /** What comes after that, until the workflow is published; `opens` is a button to a step, for as long as `field` holds what the template put there. */
   next?: { says?: string; opens?: { node_id: string; field?: string; label: string } };
 }
 

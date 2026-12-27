@@ -20,7 +20,7 @@ export default function RunInWords({
   steps,
   outputs,
   ended,
-  saved,
+  live,
   onOpenStep,
 }: {
   plan: FirstRun;
@@ -29,14 +29,14 @@ export default function RunInWords({
   steps: readonly RunStepInfo[];
   outputs: Record<string, unknown> | undefined;
   ended: "completed" | "failed" | "cancelled";
-  /** Whether the workflow is saved, which ends what the template says comes next. */
-  saved: boolean;
+  /** Whether the workflow is published, which ends what the template says comes next. */
+  live: boolean;
   onOpenStep: (nodeId: string, field?: string) => void;
 }) {
   const completed = ended === "completed";
   const lines = linesOf(plan, steps, completed, (id) => stepIn(ran, id)?.name || id);
   const result = completed ? resultOf(plan, outputs) : undefined;
-  const next = completed && !saved ? plan.next : undefined;
+  const next = completed && !live ? plan.next : undefined;
   const opens = next?.opens;
   // Steps the template didn't bring may have done something it can't tell of.
   const nothing = ended === "failed" && lines.length === 0 && !plan.addedSteps;
@@ -60,6 +60,7 @@ export default function RunInWords({
           })}
         </ul>
       )}
+      {!completed && lines.length > 0 && <p className="m-0 mt-2.5">Another run does this again.</p>}
       {result && <p className="m-0 mt-2.5 break-words">{result}</p>}
       {next?.says && <p className="m-0 mt-2.5 break-words">{next.says}</p>}
       {opens && (

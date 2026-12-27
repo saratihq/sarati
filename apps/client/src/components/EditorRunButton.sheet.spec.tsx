@@ -111,6 +111,18 @@ describe("Make a sheet for me", () => {
     expect(screen.getByRole("combobox", { name: "Spreadsheet" })).toHaveFocus();
   });
 
+  it("stands above the list, and is there before the list is", async () => {
+    await open();
+    const list = screen.getByRole("combobox", { name: "Spreadsheet" });
+    expect(maker()!.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    await userEvent.keyboard("{Escape}");
+    vi.mocked(api.loadNodeTypeOptions).mockReturnValue(new Promise(() => {}));
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("Loading…")).toBeInTheDocument();
+    expect(maker()).toBeInTheDocument();
+  });
+
   it("is only there where the template says which sheet to make", async () => {
     await open(null);
     expect(maker()).toBeNull();

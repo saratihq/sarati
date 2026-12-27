@@ -6,6 +6,7 @@ import type { TemplateSentence } from "@/api/templates";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { LIST_FIELD_KINDS } from "@/lib/constants";
 import { placeIn, typedIn, unnamedPlace } from "@/lib/firstRun";
+import { sheetPage } from "@/lib/sheetPage";
 import { useStepAccounts } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -35,7 +36,7 @@ async function nameIn(nodeType: string, field: string, value: unknown, connectio
   return options.find((option) => option.value === value)?.label ?? null;
 }
 
-/** A template's sentence, with where it writes in place of `{where}`: by name once that is known, in the template's words until then. `ran` is what a run ran, for one that tells of that rather than of the canvas. */
+/** A template's sentence, with where it writes in place of `{where}`: by name once that is known, in the template's words until then. `ran` is what a run ran, for one that tells of that rather than of the canvas; a Google Sheet it wrote to is then a link to it. */
 export function Sentence({ sentence, nodeId, ran }: { sentence: TemplateSentence; nodeId?: string; ran?: Record<string, unknown> }) {
   const { says, where } = sentence;
   const at = where?.node_id ?? nodeId;
@@ -63,10 +64,18 @@ export function Sentence({ sentence, nodeId, ran }: { sentence: TemplateSentence
   if (!where) return says;
   const name = found?.value === value ? found?.name : null;
   const [before, after] = says.split("{where}");
+  const place = name ? <strong className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>{name}</strong> : unnamedPlace(value, where.unnamed);
+  const page = ran && nodeType?.startsWith("sheets.") && field === "spreadsheetId" ? sheetPage(value) : null;
   return (
     <>
       {before}
-      {name ? <strong className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>{name}</strong> : unnamedPlace(value, where.unnamed)}
+      {page ? (
+        <a href={page} target="_blank" rel="noreferrer noopener" className="underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }}>
+          {place}
+        </a>
+      ) : (
+        place
+      )}
       {after}
     </>
   );
