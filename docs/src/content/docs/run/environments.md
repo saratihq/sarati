@@ -90,8 +90,21 @@ account can't run the step, or whose account for it no longer works, is refused 
 > staging has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of the
 > workspace picks one of their own under Integrations → Environments.
 
-**From v0.2.46 on**, **Promote** and **Publish** say it before you press, with what is missing and a link to
-where it is set. Come back to the tab and they check again.
+**From v0.2.46 on**, you set the accounts where you publish. **Publish** and **Promote** list each app the version
+needs an account for, and the account it will run as there:
+
+- With one account of yours that fits, it is chosen already. With several you pick one, and with none **Connect**
+  is right there.
+- An account the environment already has is shown and stays, because other workflows there may use it. Change it
+  under Integrations → Environments. Only one that can't run this version can be replaced, and the window says
+  how many other workflows use it.
+- The environment has one account per app. If the steps of a workflow name different ones, you choose which.
+
+The accounts and the version go live together, or neither does. In a workspace with several people, everybody's
+workflows in that environment then run on the account you choose. If somebody changes it while your window is
+open, nothing is set and you are asked to look again.
+
+This takes the right to promote there. Everybody else sees what is missing.
 
 The refusal names up to three steps and counts the rest: "and 2 more". It lists every one under
 `steps`, each with its reason. In a personal workspace the message says it to you: "Pick one of yours
@@ -127,6 +140,18 @@ every step and app trigger has an account to run as there.
 or `null`, and `variables_missing` lists each one with the step that uses it. `exists` is `false` there when
 the workspace has no variable of that name. `accounts_missing` gives the reasons in `refusal` one app at a
 time, and `code_steps_with_variables` the Code steps whose variables nobody checked.
+
+`accounts` has one entry for each app the version needs an account for: the one that is set (`slot`), why it can't
+run the version (`why`), your own accounts that fit (`choices`) and the one to start with (`chosen`). `may_assign`
+says whether you may set them. To do so, send them with `POST …/publish` or `POST …/promote`:
+
+```json
+{"accounts": [{"app": "slack", "connection_id": "<yours>", "replaces": null}]}
+```
+
+`replaces` is the `connection_id` you saw in `slot`, or `null` for none. If the environment has another by then,
+the answer is `409` with the code `environment_account_changed`, and nothing has changed. An API key needs
+`connection:write` for it, besides `workflow:deploy`.
 
 ### Triggers listen as the environment's account
 

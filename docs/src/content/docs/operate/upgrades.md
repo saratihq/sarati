@@ -455,6 +455,14 @@ Use a text for one.
 
 There is nothing to do. A number saved before stays as it is.
 
+#### Set the accounts where you publish
+
+**Publish** and **Promote** now [list the accounts](/run/environments/#connections-belong-to-the-environment) the
+version will run as, and set those the environment lacks when you press. Until now you set each one under
+**Integrations** first. An account that is set already and works stays as it is.
+
+There is nothing to do. The API takes them too, as `accounts`; a call without it does what it did.
+
 #### Warnings stand at the step they are about
 
 The editor now shows [what a run would trip over](/build/canvas/#warnings) while you edit: a few words under the

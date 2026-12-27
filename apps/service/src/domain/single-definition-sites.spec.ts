@@ -1210,6 +1210,24 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
+  /** Constitution #21: a release's accounts go through the one door that asks the promote decision first. */
+  it("only the environments service sets an environment's account, and only a release's one door asks it to with a version", () => {
+    const naming = (form: RegExp): string[] =>
+      sources()
+        .filter((f) => form.test(f.text))
+        .map((f) => f.rel)
+        .sort();
+
+    expect(naming(/(?:INSERT\s+INTO|UPDATE)\s+(?:"?public"?\.)?"?environment_connections\b/i)).toEqual([
+      'environments/environments.service.ts',
+    ]);
+    expect(naming(/\.fillSlots\s*\(/)).toEqual(['workflows/env-pointers.service.ts']);
+    expect(naming(/\.setAccounts\s*\(/)).toEqual([
+      'workflows/env-pointers.service.ts',
+      'workflows/versions-write.service.ts',
+    ]);
+  });
+
   /** Constitution #7: an environment row is made by its org's creation and by creating it, nowhere else, and its name's shape is declared once. */
   it("only an org's creation and creating an environment insert an environment row", () => {
     const inserts = [
