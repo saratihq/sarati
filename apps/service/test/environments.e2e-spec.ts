@@ -581,6 +581,7 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
         status_reason: 'Not checked yet.',
         checkable: false,
         never_checked: false,
+        pasted_key: true,
         connected_at: connected.rows[0]!.created_at.toISOString(),
       },
     ]);

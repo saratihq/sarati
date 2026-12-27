@@ -46,7 +46,7 @@ const replaced: api.KeyReplaced = {
 beforeEach(() => {
   vi.mocked(api.listConnections).mockResolvedValue({ connections: [KEY] });
   vi.mocked(api.replaceKey).mockReset().mockResolvedValue(replaced);
-  vi.mocked(loadByoApps).mockResolvedValue([{ slug: "github", name: "GitHub", scheme: { type: "bearer" } }] as never);
+  vi.mocked(loadByoApps).mockResolvedValue([{ slug: "github", name: "GitHub", scheme: { type: "apiKey", name: "Authorization", in: "header" } }] as never);
 });
 
 describe("refusedKeyText", () => {

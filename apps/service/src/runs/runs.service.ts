@@ -886,7 +886,11 @@ export class RunsService implements OnApplicationShutdown {
   private async failureOf(err: unknown, scoped: string, runId: string): Promise<DomainError> {
     const details = await this.failureDetails(scoped, runId);
     if (err instanceof DomainError) {
-      const told: Record<string, unknown> = { ...details, ...(err.details ?? {}) };
+      const told: Record<string, unknown> = {
+        ...(refusedKeyIn(err) ? { code: 'run_failed' } : {}),
+        ...details,
+        ...(err.details ?? {}),
+      };
       // Its owner alone is told which key it was, and reads the run itself for it.
       delete told.refused_key;
       return new DomainError(err.message, err.status, told);

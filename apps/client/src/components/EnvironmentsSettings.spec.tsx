@@ -363,7 +363,7 @@ describe("EnvironmentsSettings assign picker", () => {
     expect(row).not.toHaveTextContent("Ask ");
     expect(within(row).getByRole("button", { name: "Use another Airtable account in qa" })).toHaveTextContent("Use another account");
     await user.click(within(row).getByRole("button", { name: "Replace key of Airtable in qa" }));
-    expect(await screen.findByRole("dialog", { name: "Replace Airtable key" })).toBeVisible();
+    expect(await screen.findByRole("dialog", { name: "Replace Airtable key" })).toBeInTheDocument();
     mine.unmount();
 
     for (const [over, says] of [

@@ -773,7 +773,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
     const failedRunOf = async (wf: string): Promise<string> => {
       for (let tries = 0; tries < 100; tries++) {
         const { rows } = await db.query<{ run_id: string }>(
-          `SELECT run_id FROM runtime_runs WHERE workflow_id = $1 AND status = 'failed'`,
+          `SELECT run_id FROM runtime_runs WHERE workflow_id = $1 AND status = 'error'`,
           [wf],
         );
         if (rows[0]) return rows[0].run_id;
@@ -823,6 +823,7 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       for (const who of [owner, key]) {
         const { body: failed } = await post(who, '/api/runs/from-ir', { workflow_ir: flow }).expect(422);
         expect(failed).toMatchObject({
+          code: 'run_failed',
           detail: expect.stringMatching(/whose key GitHub refused/),
           run_id: expect.any(String),
         });
@@ -851,11 +852,12 @@ describe('replacing a key in place (e2e, the apps faked at their own addresses)'
       const old = newKey(person(1, 'nina'));
       const id = await connect('github', old);
       await test(id).expect(200);
-      const wf = await live(id, 'Branch', { ...PUSH, parameters: { owner: 'e2e', repo: 'branch' } }, LIST);
+      const trigger = { ...PUSH, parameters: { owner: 'e2e', repo: 'branch' } };
+      const wf = await live(id, 'Branch', trigger, LIST);
       const make = async (path: string, body: object): Promise<Record<string, unknown>> =>
         (await as(owner, http().post(path)).set('X-Org-Id', org).send(body).expect(201)).body;
       await make(`/api/workflows/${wf}/branches`, { name: 'reworded' });
-      const { workflow_json: flow } = await read(owner, `/api/workflows/${wf}`);
+      const flow = doc('Branch', [node({ ...trigger, metadata: { trigger: true } }), node(LIST)]);
       await make(`/api/workflows/${wf}/commit`, {
         workflow_json: { ...flow, description: 'Reworded' },
         branch: 'reworded',

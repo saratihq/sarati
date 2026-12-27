@@ -80,13 +80,13 @@ describe("TriggerActivationCard", () => {
       "production, staging: GitHub refused the key of ana@example.com. Replace keyThis trigger starts no runs.",
     );
     expect(screen.queryByText(reason)).toBeNull();
-    expect(screen.queryByRole("link", { name: /account/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open Environments" })).toBeNull();
     mine.unmount();
 
     card([activation({ ...held, refused_key: null })]);
     expect(screen.getByText(reason)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Replace key" })).toBeNull();
-    expect(screen.getByRole("link", { name: /account/i })).toHaveAttribute("href", "/integrations?picker=0");
+    expect(screen.getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/integrations?picker=0");
   });
 
   it("names the environment it is held back in while it listens in another", () => {

@@ -566,7 +566,7 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
       expect(states.slice(0, 3)).toEqual(['chosen', 'chosen', 'stale']);
       expect(new Set(states.slice(3))).toEqual(new Set(['stale']));
       const reads = query.mock.calls.filter(([sql]) =>
-        /\bFROM connections WHERE user_id = \$1 AND id = ANY\b/.test(String(sql)),
+        /\bFROM connections c WHERE c\.user_id = \$1 AND c\.id = ANY\b/.test(String(sql)),
       );
       expect(reads).toHaveLength(1);
     } finally {

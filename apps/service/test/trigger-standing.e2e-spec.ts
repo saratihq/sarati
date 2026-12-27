@@ -9,7 +9,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
-import type { ActivationHealth } from '../src/triggers/activation-health';
+import type { ActivationHealth, ActivationHealthTold } from '../src/triggers/activation-health';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
@@ -155,7 +155,11 @@ describe('how a live trigger stands (e2e, stubbed feed)', () => {
 
   async function card(id: string): Promise<ActivationHealth[]> {
     const res = await call(http().get(`/api/triggers/activations?workflow_id=${id}`)).expect(200);
-    return res.body.activations as ActivationHealth[];
+    // The card alone tells a refused key, to its owner.
+    return (res.body.activations as ActivationHealthTold[]).map(({ refused_key, ...known }) => {
+      expect(refused_key).toBeNull();
+      return known;
+    });
   }
 
   async function listed(id: string): Promise<ActivationHealth[]> {
