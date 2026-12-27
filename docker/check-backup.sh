@@ -427,7 +427,7 @@ echo "ok: with 1 GB of memory, $(sql "SELECT pg_size_pretty(pg_database_size('sa
 flip "$large"
 if docker exec backup-one sarati-check-backup > /tmp/checked.txt 2>&1; then fail 'a night with one byte changed opens'; fi
 echo "ok: a night with one byte changed does not open: $(tail -1 /tmp/checked.txt)"
-flip
+flip "$large"
 
 # ---------------------------------------------------------------- small nights
 
