@@ -453,6 +453,35 @@ describe('the on/off switch of a workflow (e2e, isolated DB)', () => {
     expect((await runsOf(wf)).map((run) => run.source)).toEqual(['webhook', 'manual']);
   });
 
+  it('a run that waits when its workflow is switched off can still be cancelled, by a member too, and the workflow stays off', async () => {
+    const wf = await deploy({
+      ...ir(
+        [
+          irNode('on', 'orchestr:webhook', {}),
+          irNode('ask', 'orchestr:wait_for_event', { topic: 'approval' }),
+        ],
+        [irEdge('on', 'ask')],
+      ),
+      name: 'Asks first',
+    });
+    await call(wf).expect(202);
+    await until(async () => (await runsOf(wf))[0]?.status === 'waiting', 'the run to wait');
+    await turn(wf, false).expect(200);
+    expect(await runsOf(wf)).toMatchObject([{ status: 'waiting' }]);
+
+    const { rows } = await db.query<{ id: string }>(`SELECT id FROM runtime_runs WHERE workflow_id = $1`, [
+      wf,
+    ]);
+    const cancelled = await as(
+      member,
+      http().post(`/api/runs/${encodeURIComponent(rows[0]!.id)}/cancel`),
+    ).expect(200);
+    expect(cancelled.body).toMatchObject({ status: 'cancelled' });
+    expect(await runsOf(wf)).toMatchObject([{ status: 'cancelled' }]);
+    expect(await detail(wf)).toMatchObject({ off_since: expect.any(String) });
+    await call(wf).expect(404);
+  });
+
   it('an owner or admin turns it, a member and a key without the right may not, and nothing changes', async () => {
     const wf = await deploy(webhook('Rights'));
     const denied = await turn(wf, false, member).expect(403);
