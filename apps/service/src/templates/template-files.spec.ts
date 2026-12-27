@@ -122,8 +122,16 @@ describe('readTemplates — template directories as templates', () => {
           says: 'Starts in {where}.',
           where: { node_id: 'fields', field: 'separator', unnamed: 'your tab' },
         },
-        does: [...does, { node_id: 'fields', says: 'Joins them' }],
+        does: [
+          { ...does[0], did: { says: 'Sent it to {where}', where: does[0]!.where } },
+          { node_id: 'fields', says: 'Joins them', did: { says: 'Joined them' } },
+        ],
         later: 'Real ones come in once you publish.',
+        result: { says: 'It is there.', from: { node_id: 'fields', field: 'result' } },
+        next: {
+          says: 'Save it.',
+          opens: { node_id: 'post', field: 'channel', label: 'Pick another channel' },
+        },
       };
       const line = { place: 1, icon: 'slack.send_channel_message' };
       expect(problemWith({ line, first_run })).toBeUndefined();
@@ -157,8 +165,81 @@ describe('readTemplates — template directories as templates', () => {
         { first_run: { begins: { says: 'In {where}', where: { field: 'channel', unnamed: 'one' } }, does } },
         /no such field/,
       ],
+      [
+        'a field its step lacks, once it is done',
+        {
+          first_run: {
+            does: [
+              { ...does[0], did: { says: 'Sent to {where}', where: { field: 'room', unnamed: 'a room' } } },
+            ],
+          },
+        },
+        /no such field/,
+      ],
+      [
+        'a result of a step it lacks',
+        { first_run: { does, result: { says: 'Done.', from: { node_id: 'gone', field: 'x' } } } },
+        /isn't a step/,
+      ],
+      ['a next that tells nothing', { first_run: { does, next: {} } }, /next says nothing and opens nothing/],
+      [
+        'a button to a step it lacks',
+        { first_run: { does, next: { opens: { node_id: 'gone', label: 'Open it' } } } },
+        /isn't a step/,
+      ],
+      [
+        'a button to a field its step lacks',
+        { first_run: { does, next: { opens: { node_id: 'post', field: 'room', label: 'Open it' } } } },
+        /no such field/,
+      ],
     ])('refuse %s', (_what, more, said) => {
       expect(problemWith(more)).toMatch(said);
+    });
+  });
+
+  describe('the Google Sheet a template can make', () => {
+    const sheet = {
+      nodes: [
+        { id: 'row', node_type: 'sheets.insert_row', parameters: { spreadsheetId: '', range: 'A:B' } },
+        { id: 'post', node_type: 'slack.send_channel_message', parameters: { channel: '' } },
+      ],
+      edges: [],
+    };
+    const make = {
+      title: 'Leads',
+      columns: ['Name', 'Email'],
+      rows: [['Sara', 'sara@example.com'], ['Tom']],
+    };
+    const read = (note: Record<string, unknown>) => {
+      const setup = [
+        { node_id: 'row', field: 'spreadsheetId', note: 'Yours.', blocks_save: true, make, ...note },
+      ];
+      write('leads', {
+        'workflow.json': sheet,
+        'template.json': { ...manifest, setup },
+        'verification.json': verification,
+      });
+      return readTemplates(root);
+    };
+
+    it('is read as written', () => {
+      const { templates, problems } = read({});
+      expect(problems).toEqual([]);
+      expect(templates[0]!.manifest.setup[0]!.make).toEqual(make);
+    });
+
+    it.each<[string, Record<string, unknown>, RegExp]>([
+      ['for another field', { field: 'range' }, /doesn't hold a Google Sheet/],
+      ["for another app's step", { node_id: 'post' }, /doesn't hold a Google Sheet/],
+      ['for a step it lacks', { node_id: 'gone' }, /doesn't hold a Google Sheet/],
+      [
+        'with a row wider than its headings',
+        { make: { ...make, rows: [['a', 'b', 'c']] } },
+        /more cells than/,
+      ],
+      ['with no headings', { make: { title: 'Leads', columns: [] } }, /columns/],
+    ])('is refused %s', (_what, note, said) => {
+      expect(read(note).problems[0]).toMatch(said);
     });
   });
 
