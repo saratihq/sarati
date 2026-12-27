@@ -266,9 +266,11 @@ export default function TemplateDetailPage() {
         </Section>
       )}
 
-      <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        Run for real against live apps on {template.verified_at} (revision {template.revision}).
-      </p>
+      {template.verified_at && (
+        <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          Run for real against live apps on {template.verified_at} (revision {template.revision}).
+        </p>
+      )}
     </div>
   );
 }

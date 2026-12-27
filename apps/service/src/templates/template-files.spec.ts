@@ -73,7 +73,11 @@ describe('readTemplates — template directories as templates', () => {
       'template.json': { ...manifest, revision: 2 },
       'verification.json': verification,
     });
-    write('no-proof', { 'workflow.json': workflow, 'template.json': manifest });
+    write('broken-proof', {
+      'workflow.json': workflow,
+      'template.json': manifest,
+      'verification.json': { ...verification, checks: [] },
+    });
     write('broken-json', {
       'workflow.json': '{',
       'template.json': manifest,
@@ -85,9 +89,18 @@ describe('readTemplates — template directories as templates', () => {
       'Not_A_Slug',
       'bad-category',
       'broken-json',
-      'no-proof',
+      'broken-proof',
       'stale-proof',
     ]);
+  });
+
+  it('reads one without a verification.json as not verified', () => {
+    write('no-proof', { 'workflow.json': workflow, 'template.json': manifest });
+    const { templates, problems } = readTemplates(root);
+    expect({ problems, proofs: templates.map((t) => t.verification) }).toEqual({
+      problems: [],
+      proofs: [null],
+    });
   });
 
   describe('a line and a first Run', () => {
