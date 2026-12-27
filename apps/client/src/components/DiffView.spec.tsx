@@ -209,6 +209,23 @@ describe("DiffView", () => {
     expect(await row("Subject")).toHaveTextContent(/hi$/);
   });
 
+  it("prints the path beside two fields of one step that share a name, and beside no other", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ path: "parameters.team_Id" }),
+          entry({ path: "parameters.team_id" }),
+          entry({ path: "parameters.limit" }),
+          entry({ path: "parameters.team_id", target_id: "other", target_name: "Other" }),
+        ],
+      }),
+    );
+    renderDiff();
+    const names = (await screen.findAllByText("Team ID")).map((name) => name.textContent);
+    expect(names).toEqual(["Team ID parameters.team_Id", "Team ID parameters.team_id", "Team ID"]);
+    expect(screen.getByText("Limit")).toHaveTextContent(/^Limit$/);
+  });
+
   it("names what changed once per step, however many fields did", async () => {
     getVersionDiff.mockResolvedValue(
       response({ entries: [entry(), entry({ path: "parameters.language", old_value: "js", new_value: "py" })] }),

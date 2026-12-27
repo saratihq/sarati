@@ -64,6 +64,19 @@ describe("ConflictResolver", () => {
     expect(dialog).not.toHaveTextContent(/node_type|orchestr:/);
   });
 
+  it("tells two fields of one step that share a name apart by their paths, on the card and when it is read out", () => {
+    const paths = ["name__of", "name_of", "parameters.team_Id", "parameters.team_id"];
+    setup([...paths.map((field_path) => fieldConflict({ field_path })), fieldConflict({ node_id: "http", node_name: "HTTP", field_path: "parameters.team_id" })]);
+    expect(screen.getAllByRole("radiogroup").map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Resolve Code · Name Of (name__of)",
+      "Resolve Code · Name Of (name_of)",
+      "Resolve Code · Team ID (parameters.team_Id)",
+      "Resolve Code · Team ID (parameters.team_id)",
+      "Resolve HTTP · Team ID",
+    ]);
+    for (const path of paths.slice(0, 3)) expect(screen.getByText(path)).toBeInTheDocument();
+  });
+
   it("sends one resolution per conflict, keyed by node and field", async () => {
     const { onResolve, onMerged } = setup([fieldConflict()]);
     await userEvent.click(screen.getByRole("radio", { name: /Use theirs/ }));
