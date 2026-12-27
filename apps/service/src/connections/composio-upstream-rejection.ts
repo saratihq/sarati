@@ -16,6 +16,12 @@ export function upstreamRejection(data: unknown): string | null {
   return reasonOf(body) ?? 'the API rejected the call';
 }
 
+/** The provider's own words in the data of a failed call, or null when it gives none. */
+export function failureReason(data: unknown): string | null {
+  const body = unwrapComposioEnvelope(data);
+  return isRecord(body) ? reasonOf(body) : null;
+}
+
 function reasonOf(body: Record<string, unknown>): string | null {
   const nested = isRecord(body.error) ? body.error : {};
   return text(body.error) ?? text(body.message) ?? text(nested.message) ?? text(nested.code);

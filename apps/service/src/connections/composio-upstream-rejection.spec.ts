@@ -1,4 +1,4 @@
-import { upstreamRejection } from './composio-upstream-rejection';
+import { failureReason, upstreamRejection } from './composio-upstream-rejection';
 
 /**
  * The body Slack actually returned when the app could not reach the channel — HTTP 200, Composio
@@ -43,5 +43,17 @@ describe('an upstream refusal hiding inside a 200', () => {
     ]) {
       expect(upstreamRejection(body)).toBeNull();
     }
+  });
+});
+
+describe('the reason of a call that failed without an error text', () => {
+  it("is the provider's own words, also inside the envelope", () => {
+    expect(failureReason({ message: '403 Forbidden' })).toBe('403 Forbidden');
+    expect(failureReason({ response_data: { error: { message: 'quota used up' } } })).toBe('quota used up');
+  });
+
+  it('is nothing when the provider gives none', () => {
+    expect(failureReason({})).toBeNull();
+    expect(failureReason(null)).toBeNull();
   });
 });
