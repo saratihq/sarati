@@ -1,8 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import { irContentKey } from "@/lib/irCompare";
 import { PAUSE_MS, useWarningCheck } from "@/lib/useWarningCheck";
-import { NO_WARNINGS, shownAtSteps, useStepWarnings } from "@/store/useStepWarnings";
+import { NO_WARNINGS, shownAtSteps, tellWarnings, useStepWarnings } from "@/store/useStepWarnings";
 
 vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<typeof api>()), checkWorkflow: vi.fn() }));
 const checkWorkflow = vi.mocked(api.checkWorkflow);
@@ -10,7 +11,7 @@ const checkWorkflow = vi.mocked(api.checkWorkflow);
 type Doc = Record<string, unknown> | null;
 const docOf = (text: string, x = 0) => ({ name: "Report", nodes: [{ id: "say", name: "Say", parameters: { text }, position: { x, y: 0 } }], edges: [] });
 const broken = (message: string): api.SaveWarning => ({ code: "broken_reference", message, node_id: "say" });
-const shown = () => useStepWarnings.getState().byStep.say?.map(({ message }) => message);
+const shown = () => useStepWarnings.getState().byStep.get("say")?.map(({ message }) => message);
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const open = (doc: Doc, id: string | null = "wf-1") =>
   renderHook(({ ir, workflowId }) => useWarningCheck(workflowId, ir), { initialProps: { ir: doc, workflowId: id } });
@@ -79,7 +80,7 @@ describe("asking what a save would warn of", () => {
     await wait(PAUSE_MS);
     checkWorkflow.mockRejectedValueOnce(new Error("no connection"));
     rerender({ ir: docOf("b"), workflowId: "wf-1" });
-    expect(shownAtSteps(docOf("b"))).toBe(true);
+    expect(shownAtSteps(docOf("b"))).toBe(false);
     await wait(PAUSE_MS);
     expect(shown()).toBeUndefined();
     expect(shownAtSteps(docOf("b"))).toBe(false);
@@ -93,6 +94,14 @@ describe("asking what a save would warn of", () => {
     await wait(PAUSE_MS);
     expect(shown()).toEqual([JSON.stringify(docOf("a"))]);
     expect(shownAtSteps(docOf("b"))).toBe(false);
+  });
+
+  it("leaves what is known of the same document, from a save too, when asking again fails", async () => {
+    open(docOf("a"));
+    tellWarnings(irContentKey(docOf("a")), [broken("said by the save")]);
+    checkWorkflow.mockRejectedValueOnce(new Error("no connection"));
+    await wait(PAUSE_MS);
+    expect(shown()).toEqual(["said by the save"]);
   });
 
   it("asks 60 times a minute at most, however the person types", async () => {

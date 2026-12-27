@@ -4613,7 +4613,7 @@ export default function IrNodeInspector({
   const pinStep = useStepSamples((s) => s.pinStep);
   const unpinStep = useStepSamples((s) => s.unpinStep);
   // Pinned means a Run replays this step's captured output instead of executing it.
-  const isPinned = useStepSamples((s) => (s.scopeKey === scopeKey ? Boolean(s.pinned[nodeId]) : false));
+  const isPinned = useStepSamples((s) => s.scopeKey === scopeKey && Object.hasOwn(s.pinned, nodeId));
 
   // Seeds the picker from the last real run as background data, so this session's samples win.
   // Cached briefly per workflow, because the inspector remounts on every node click.

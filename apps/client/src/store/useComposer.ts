@@ -8,6 +8,7 @@ import { irCanvasKey } from "@/lib/irCompare";
 import { collectMissingRequired, hasStepBeyondTrigger } from "@/lib/workflow-validation";
 import { draftSavedAs } from "@/lib/drafts";
 import { localSessionUserId } from "@/lib/localSession";
+import { own } from "@/lib/own";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { mergeOntoCanvas, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
@@ -318,7 +319,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
       });
     } else if (evt.event === "assumption") {
       set((s) => {
-        const existing = s.assumptions[evt.data.node_id] ?? [];
+        const existing = own(s.assumptions, evt.data.node_id) ?? [];
         if (existing.includes(evt.data.text)) return {};
         return { assumptions: { ...s.assumptions, [evt.data.node_id]: [...existing, evt.data.text] } };
       });
@@ -331,7 +332,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
           },
         };
         // A green re-test clears the step's standing Connect ask (mirrors the server snapshot fold).
-        if (evt.data.status === "passed" && s.connectionNeeds[evt.data.node_id]) {
+        if (evt.data.status === "passed" && own(s.connectionNeeds, evt.data.node_id)) {
           const remaining = { ...s.connectionNeeds };
           delete remaining[evt.data.node_id];
           next.connectionNeeds = remaining;
@@ -347,7 +348,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
       }));
     } else if (evt.event === "connection_resolved") {
       set((s) => {
-        if (!s.connectionNeeds[evt.data.node_id]) return {};
+        if (!own(s.connectionNeeds, evt.data.node_id)) return {};
         const remaining = { ...s.connectionNeeds };
         delete remaining[evt.data.node_id];
         return { connectionNeeds: remaining };
@@ -417,7 +418,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
       }
       const assumptions: Record<string, string[]> = {};
       for (const a of snap.assumptions) {
-        assumptions[a.node_id] = [...(assumptions[a.node_id] ?? []), a.text];
+        assumptions[a.node_id] = [...(own(assumptions, a.node_id) ?? []), a.text];
       }
       const stepResults: Record<string, StepResult> = {};
       for (const r of snap.step_results) {

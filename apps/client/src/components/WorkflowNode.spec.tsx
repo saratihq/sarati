@@ -8,6 +8,7 @@ import WorkflowNode from "@/components/WorkflowNode";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
 import { useComposer } from "@/store/useComposer";
 import { useStepSamples } from "@/store/useStepSamples";
+import { NO_WARNINGS, tellWarnings, useStepWarnings } from "@/store/useStepWarnings";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/agent", async (importOriginal) => ({
@@ -45,6 +46,17 @@ it("says on a schedule's card when it runs, and on another trigger's what starts
 
   renderNode("Orders", "orchestr:webhook", "trigger");
   expect(screen.getByText("Webhook")).toHaveAttribute("title", "Webhook");
+});
+
+it.each(["constructor", "toString"])("draws a step with the id %s like any other", (id) => {
+  vi.mocked(agent.composerStatus).mockResolvedValue({ available: false });
+  runAsAccounts.mockResolvedValue({ steps: [] });
+  tellWarnings("doc", [{ code: "broken_reference", message: "Broken", node_id: id }]);
+  renderNode(id, "gmail.send_message", "action");
+  expect(screen.getByText(id)).toBeInTheDocument();
+  expect(screen.getByTestId("node-warning").textContent).toBe("Broken reference");
+  expect(screen.queryByTestId("node-pin")).toBeNull();
+  useStepWarnings.setState(NO_WARNINGS);
 });
 
 describe("what the editor and the composer hold on a step", () => {

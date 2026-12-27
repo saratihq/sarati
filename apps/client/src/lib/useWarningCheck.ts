@@ -25,7 +25,6 @@ export function useWarningCheck(workflowId: string | null, ir: Record<string, un
       useStepWarnings.setState(NO_WARNINGS);
       return;
     }
-    useStepWarnings.setState({ asking: key });
     let older = false;
     const pause = setTimeout(() => {
       checkWorkflow(workflowId, latest.current!).then(
@@ -34,7 +33,8 @@ export function useWarningCheck(workflowId: string | null, ir: Record<string, un
         },
         // Nothing is claimed about a document nobody checked, and the save says it then; asked too often, the last answer stands.
         (e: unknown) => {
-          if (!older) useStepWarnings.setState(e instanceof ApiError && e.status === 429 ? { asking: null } : NO_WARNINGS);
+          const stands = useStepWarnings.getState().of === key || (e instanceof ApiError && e.status === 429);
+          if (!older && !stands) useStepWarnings.setState(NO_WARNINGS);
         },
       );
     }, PAUSE_MS);

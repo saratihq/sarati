@@ -5,31 +5,25 @@ import type { SaveWarning } from "@/api/client";
 import { irContentKey } from "@/lib/irCompare";
 
 interface StepWarningsState {
-  /** The document, by its content key, that is asked about now. */
-  asking: string | null;
-  /** The one `warnings` are about. */
+  /** The document, by its content key, that `warnings` are about. */
   of: string | null;
   /** What a save of it would warn of. */
   warnings: SaveWarning[];
   /** node id → what of `warnings` is about that step. */
-  byStep: Record<string, SaveWarning[] | undefined>;
+  byStep: ReadonlyMap<string, SaveWarning[]>;
 }
 
-export const NO_WARNINGS: StepWarningsState = { asking: null, of: null, warnings: [], byStep: {} };
+export const NO_WARNINGS: StepWarningsState = { of: null, warnings: [], byStep: new Map() };
 
 export const useStepWarnings = create<StepWarningsState>(() => NO_WARNINGS);
 
 export function tellWarnings(of: string, warnings: SaveWarning[]): void {
-  const byStep: StepWarningsState["byStep"] = {};
+  const byStep = new Map<string, SaveWarning[]>();
   for (const warning of warnings) {
-    if (warning.node_id) (byStep[warning.node_id] ??= []).push(warning);
+    if (warning.node_id) byStep.set(warning.node_id, [...(byStep.get(warning.node_id) ?? []), warning]);
   }
-  useStepWarnings.setState({ asking: null, of, warnings, byStep });
+  useStepWarnings.setState({ of, warnings, byStep });
 }
 
-/** Whether the editor shows what is wrong with `doc` at its steps, or is about to. */
-export function shownAtSteps(doc: Record<string, unknown>): boolean {
-  const { asking, of } = useStepWarnings.getState();
-  const key = irContentKey(doc);
-  return key === of || key === asking;
-}
+/** Whether the editor shows what is wrong with `doc` at its steps. */
+export const shownAtSteps = (doc: Record<string, unknown>): boolean => irContentKey(doc) === useStepWarnings.getState().of;

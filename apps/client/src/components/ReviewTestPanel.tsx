@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { readableJson } from "@/lib/changedValue";
 import { timeAgo } from "@/lib/format";
+import { own } from "@/lib/own";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { toast } from "@/lib/toast";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
@@ -63,7 +64,7 @@ function EntryCountCell({ count, added, sample }: { count: number; added: boolea
 
 // A step by its name, with its id where another has the name too; by its id alone once it is gone from both versions.
 function StepName({ id, steps }: { id: string; steps: ReviewTestSummary["steps"] }) {
-  const step = steps?.[id];
+  const step = steps && own(steps, id);
   if (!step) return <span className="font-mono">{id}</span>;
   return (
     <>

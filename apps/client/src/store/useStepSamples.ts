@@ -61,7 +61,7 @@ export const useStepSamples = create<StepSamplesState>((set) => ({
   pinStep: (nodeId) =>
     set((s) => {
       // You pin CAPTURED data — pinning a step with no sample would replay nothing.
-      if (!Object.prototype.hasOwnProperty.call(s.samples, nodeId) || s.pinned[nodeId]) return s;
+      if (!Object.prototype.hasOwnProperty.call(s.samples, nodeId) || Object.hasOwn(s.pinned, nodeId)) return s;
       return { pinned: { ...s.pinned, [nodeId]: true } };
     }),
   unpinStep: (nodeId) =>

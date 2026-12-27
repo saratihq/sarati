@@ -6,6 +6,7 @@ import { Pin, Zap } from "lucide-react";
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react";
 import type { NodeProps } from "@xyflow/react";
 import { DIFF_COLORS, getNodeTypeLabel, hasTwoOutputPorts, opDropsRight, opLabel, outputPortCount } from "@/lib/constants";
+import { own } from "@/lib/own";
 import { scheduleInWords, scheduleOf, scheduleOnCard } from "@/lib/schedule";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { pendingQuestionFor, useComposer } from "@/store/useComposer";
@@ -191,13 +192,13 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
   // Composer mirrors: the question chip and assumption badges render the same
   // state as the thread.
   const pinnedQuestion = useComposer((s) => pendingQuestionFor(s.questions, stepId));
-  const nodeAssumptions = useComposer((s) => s.assumptions[stepId]);
-  const stepResult = useComposer((s) => s.stepResults[stepId]);
+  const nodeAssumptions = useComposer((s) => own(s.assumptions, stepId));
+  const stepResult = useComposer((s) => own(s.stepResults, stepId));
   // Pinned for runs: a Run replays this step's captured output
   // instead of executing it.
-  const pinned = useStepSamples((s) => Boolean(s.pinned[stepId]));
+  const pinned = useStepSamples((s) => Object.hasOwn(s.pinned, stepId));
   // The composer's Connect ask shows on a step only once its answer says it has no account to run as.
-  const composerNeed = useComposer((s) => s.connectionNeeds[stepId]);
+  const composerNeed = useComposer((s) => own(s.connectionNeeds, stepId));
   const connectionNeed = useComposerConnectShows(stepId) === true ? composerNeed : undefined;
   const requestPrefill = useComposer((s) => s.requestPrefill);
 

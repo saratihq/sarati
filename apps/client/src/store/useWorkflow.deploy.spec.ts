@@ -206,11 +206,11 @@ describe("deploy: what the service flagged about the document it saved", () => {
     commitVersion.mockResolvedValue({
       id: "v2",
       version_number: 2,
-      warnings: [unchecked],
+      warnings: [{ code: "variables_not_set", message: "production lacks channel" }],
     } as Awaited<ReturnType<typeof api.commitVersion>>);
 
     expect(await useWorkflow.getState().saveDeployedEdits()).toMatchObject({ kind: "committed" });
-    expect(warnings()).toMatchObject([{ title: "Saved, with a warning", description: unchecked.message }]);
+    expect(warnings()).toMatchObject([{ title: "Saved, with a warning", description: "production lacks channel" }]);
   });
 });
 
@@ -233,16 +233,10 @@ describe("a save of what the editor shows at its steps", () => {
   afterEach(() => useStepWarnings.setState(NO_WARNINGS));
 
   describe.each([["a later save", save], ["the first one", first]])("%s", (_, act) => {
-    it.each([["shows", { of: irContentKey(doc) }], ["is about to show", { asking: irContentKey(doc) }]])("repeats none of what it %s, only what has no step", async (_, state) => {
-      useStepWarnings.setState(state);
+    it("repeats none of what it shows, only what has no step", async () => {
+      useStepWarnings.setState({ of: irContentKey(doc) });
       await act();
       expect(said()).toEqual(["production lacks channel"]);
-    });
-
-    it("says it all when they are about another document", async () => {
-      useStepWarnings.setState({ of: irContentKey({ nodes: [], edges: [] }) });
-      await act();
-      expect(said()).toEqual(["{{gone.x}}", "fails too (+1 more)"]);
     });
 
     it("says it all once the editor was left, where nothing shows it", async () => {
@@ -252,6 +246,28 @@ describe("a save of what the editor shows at its steps", () => {
       await saving;
       expect(said()).toEqual(["{{gone.x}}", "fails too (+1 more)"]);
     });
+  });
+
+  const shown = () => useStepWarnings.getState().byStep.get("start");
+  const ofAnother = () => useStepWarnings.setState({ of: irContentKey({ nodes: [], edges: [] }) });
+
+  it("puts what a later save found at the steps at once where the editor's own check hasn't answered, and says the rest", async () => {
+    ofAnother();
+    await save();
+    expect(shown()).toEqual([atStep]);
+    expect(said()).toEqual(["{{gone.x}}", "production lacks channel"]);
+  });
+
+  it("says it all then where the document was changed since, or its page is about to go", async () => {
+    ofAnother();
+    const saving = save();
+    useWorkflow.setState({ workflowJson: { nodes: [{ id: "start" }, { id: "since" }], edges: [] } });
+    await saving;
+    expect([shown(), said()]).toEqual([undefined, ["{{gone.x}}", "fails too (+1 more)"]]);
+
+    useToasts.setState({ toasts: [] });
+    await first();
+    expect([shown(), said()]).toEqual([undefined, ["{{gone.x}}", "fails too (+1 more)"]]);
   });
 });
 

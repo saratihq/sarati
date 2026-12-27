@@ -5,6 +5,7 @@ import { create } from "zustand";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
 import { isAppTriggerNode } from "@/lib/constants";
+import { own } from "@/lib/own";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const SETTLE_MS = 300;
@@ -80,7 +81,7 @@ function askSoon(): void {
 }
 
 function answersFit(canvas: Record<string, string>, answers: Record<string, Answer>): boolean {
-  return Object.keys(canvas).every((id) => answers[id]?.facts === canvas[id]);
+  return Object.keys(canvas).every((id) => own(answers, id)?.facts === canvas[id]);
 }
 
 function ask(): Promise<void> {
@@ -156,8 +157,8 @@ function current(
   { canvas, answers }: Pick<StepAccountsStore, "canvas" | "answers">,
   nodeId: string,
 ): StepAccount | null | undefined {
-  const answer = answers[nodeId];
-  return answer && answer.facts === canvas[nodeId] ? answer.step : undefined;
+  const answer = own(answers, nodeId);
+  return answer && answer.facts === own(canvas, nodeId) ? answer.step : undefined;
 }
 
 // A composer's Connect stands on an app trigger as placed; on a step only while the rule finds it no account to run as, or can't be asked (fail-open).
@@ -165,7 +166,7 @@ function composerConnectShows(
   state: Pick<StepAccountsStore, "canvas" | "answers" | "appTriggers" | "error">,
   nodeId: string,
 ): boolean | undefined {
-  if (state.appTriggers[nodeId]) return true;
+  if (own(state.appTriggers, nodeId)) return true;
   const step = current(state, nodeId);
   if (step === undefined) return state.error === null ? undefined : true;
   return step?.state === "none";
@@ -242,8 +243,8 @@ export interface StepAccountView {
 /** What one step runs as, keeping its last answer on screen while a change to it settles. */
 export function useStepAccount(nodeId: string, enabled = true): StepAccountView {
   useAskWhile(enabled);
-  const account = useStore((s) => s.answers[nodeId]?.step);
-  const settling = useStore((s) => s.answers[nodeId] !== undefined && current(s, nodeId) === undefined);
+  const account = useStore((s) => own(s.answers, nodeId)?.step);
+  const settling = useStore((s) => own(s.answers, nodeId) !== undefined && current(s, nodeId) === undefined);
   const error = useStore((s) => s.error);
   const reload = useCallback(() => reloadStepAccounts(), []);
   return { account, settling, error, reload };

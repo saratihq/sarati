@@ -31,7 +31,7 @@ export function WarningsInHeader({ onOpen }: { onOpen: (nodeId: string) => void 
 
 /** The label under a step's card; a press goes to the card, which opens the step. */
 export function WarningLabel({ nodeId }: { nodeId: string }) {
-  const warnings = useStepWarnings((s) => s.byStep[nodeId]);
+  const warnings = useStepWarnings((s) => s.byStep.get(nodeId));
   if (!warnings) return null;
   return (
     <span
@@ -54,7 +54,7 @@ const TYPED_IN = 'textarea, input:not([type="checkbox"]), [contenteditable="true
 /** What a save would warn of at this step, above its fields: while one of them is typed in it stays as it is, so that the field doesn't move. */
 export function WarningsOfStep({ nodeId }: { nodeId: string }) {
   const box = useRef<HTMLDivElement>(null);
-  const [warnings, setWarnings] = useState(() => useStepWarnings.getState().byStep[nodeId]);
+  const [warnings, setWarnings] = useState(() => useStepWarnings.getState().byStep.get(nodeId));
 
   useEffect(() => {
     const fields = box.current!.parentElement!;
@@ -64,7 +64,7 @@ export function WarningsOfStep({ nodeId }: { nodeId: string }) {
     const show = () => {
       if (isPressed || isTypedIn()) return;
       isLeft = false;
-      setWarnings(useStepWarnings.getState().byStep[nodeId]);
+      setWarnings(useStepWarnings.getState().byStep.get(nodeId));
     };
     const leave = () => {
       isLeft = true;
