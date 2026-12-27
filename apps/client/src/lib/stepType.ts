@@ -19,12 +19,24 @@ const HOLDS_FIELDS = new Set(["parameters", "settings"]);
 
 /** What to call the changed field at `path`: the field by a name, and the keys inside its value as they are written. */
 export function fieldInWords(path: string, ...values: unknown[]): string {
-  if (path === "node_type") return values.some(startsTheWorkflow) ? "Trigger" : "Type";
+  if (path === "node_type") return values.some(startsTheWorkflow) ? "Trigger" : "Step type";
   if (Object.hasOwn(OF_THE_STEP, path)) return OF_THE_STEP[path];
   const keys = keysOfPath(path);
   if (!keys) return path;
   const [field, ...inside] = keys.length > 1 && HOLDS_FIELDS.has(keys[0]) ? keys.slice(1) : keys;
   return [humanizeKey(field), ...inside].join(" › ");
+}
+
+/** The paths among one step's changed fields whose name another of them has too, so that a comparison prints them beside it. */
+export function pathsSharingAName(fields: { path: string; name: string }[]): Set<string> {
+  const firstOf = new Map<string, string>();
+  const shared = new Set<string>();
+  for (const { path, name } of fields) {
+    const first = firstOf.get(name.toLowerCase());
+    if (first === undefined) firstOf.set(name.toLowerCase(), path);
+    else if (first !== path) shared.add(first).add(path);
+  }
+  return shared;
 }
 
 /** The value at `path` as a person reads it: a step's type in words, any other as it is. */
