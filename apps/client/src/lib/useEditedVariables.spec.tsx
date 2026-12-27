@@ -48,6 +48,11 @@ describe("the variables of the workflow in the editor", () => {
   });
 
   it("are forgotten with the workflow, and an answer that comes later isn't taken for another's", async () => {
+    const known = renderHook(() => useEditedVariables("org_1"));
+    await waitFor(() => expect(held()).toEqual([channel]));
+    known.unmount();
+    expect(held()).toBeNull();
+
     let answer = (_: Variable[]) => {};
     vi.mocked(listVariables).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const { unmount } = renderHook(() => useEditedVariables("org_1"));

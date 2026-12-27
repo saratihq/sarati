@@ -109,6 +109,16 @@ describe.each([
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["an account", { accounts_missing: [noSlack] }],
+    ["a variable", { variables_missing: [channel] }],
+  ])("holds the button for %s alone", async (_, missing) => {
+    ask.mockResolvedValue(answer(missing));
+    render(shown);
+    await screen.findByRole("alert");
+    expect(button()).toBeDisabled();
+  });
+
   it("names every account and variable missing there, each with where to set it in a new tab, and holds the button", async () => {
     ask.mockResolvedValue(answer({ accounts_missing: [noSlack], variables_missing: [channel] }));
     render(shown);

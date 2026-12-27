@@ -54,11 +54,12 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     await run(
       'long',
       [
+        code('first', 'return 1;'),
         code('get', ORDERS),
         named('Each order', loop('each', '{{get.orders}}')),
         code('send', js, { onError: 'continue' }),
       ],
-      chain(['get', 'each', 'send']),
+      chain(['first', 'get', 'each', 'send']),
     );
     const { rows } = await limits.db.query(
       `SELECT output ->> 'truncated' AS cut FROM runtime_run_steps WHERE run_id LIKE '%:long' AND step_key = 'get'`,
@@ -197,6 +198,20 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     expect(await told('skipped', { loop: 'each', rounds: [0] })).toEqual(one);
   });
 
+  it('takes no other list for the one a failed step handed on instead', async () => {
+    await run(
+      'handed-on',
+      [
+        code('spare', 'return ["spare"];'),
+        code('get', 'throw new Error("down");', { onError: 'continue' }),
+        loop('each', '{{get.error ?? spare}}'),
+        code('use', 'return steps.item;'),
+      ],
+      chain(['spare', 'get', 'each', 'use']),
+    );
+    expect(await told('handed-on', { loop: 'each', rounds: [0] })).toEqual({ rounds: null, words: {} });
+  });
+
   it('says it does not know, never a number, where the list is not kept', async () => {
     const unknown = { rounds: null, words: {} };
     await run(
@@ -214,12 +229,18 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     await run(
       'other',
       [
+        code('spare', 'return { list: ["spare"] };'),
         loop('first', '["a", "b"]'),
         code('one', 'return steps.item;'),
-        loop('second', '{{first}}'),
+        loop('second', '{{spare.none ?? first ?? spare.list}}'),
         code('two', 'throw new Error("no");'),
       ],
-      [edgeOn('first', 'one'), edgeOn('first', 'second', 1), edgeOn('second', 'two')],
+      [
+        edgeOn('spare', 'first'),
+        edgeOn('first', 'one'),
+        edgeOn('first', 'second', 1),
+        edgeOn('second', 'two'),
+      ],
     );
     expect(await told('other', { loop: 'first' })).toEqual({ rounds: 2, words: {} });
     expect(await told('other', { loop: 'second' })).toEqual(unknown);

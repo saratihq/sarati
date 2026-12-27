@@ -288,6 +288,17 @@ describe("changing a variable", () => {
     expect(lines()).toHaveLength(1);
   });
 
+  it("warns without names at an environment when those can't be loaded, and not at Default, where nothing live runs", async () => {
+    listVariables.mockResolvedValue([{ ...channel, values: { prod: "#sales" } }]);
+    listLiveCodeSteps.mockRejectedValue(new Error("HTTP 500"));
+    const user = await edit("channel");
+    const warned = () => screen.queryAllByText(/^Code steps aren't checked/).map((line) => line.textContent);
+    await user.click(screen.getByRole("button", { name: "Remove the value for Default" }));
+    expect(warned()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Remove the value for production" }));
+    expect(warned()).toEqual(["Code steps aren't checked. One that reads it fails from then on."]);
+  });
+
   it("loads the list and the environments again when the variable is gone", async () => {
     changeVariable.mockRejectedValue(new ApiError("Variable not found", 404));
     const user = await edit("channel");

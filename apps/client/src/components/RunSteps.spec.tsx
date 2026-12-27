@@ -133,6 +133,17 @@ describe("a loop of more rounds than are shown at once", () => {
     expect(roundRows()).toHaveLength(50);
   });
 
+  it("shows nothing it found for another text while it looks", async () => {
+    const { user, field } = await many();
+    await user.type(field, "c7@");
+    await waitFor(() => expect(roundRows()).toEqual(["Round 8c7@example.com1.0s"]));
+    await user.clear(field);
+    await user.type(field, "c9@");
+    expect(roundRows()).toEqual([]);
+    expect(screen.getByRole("status").textContent).toBe("Looking…");
+    await waitFor(() => expect(roundRows()).toEqual(["Round 10c9@example.com1.0s"]));
+  });
+
   it("says when no round has the text, or the number", async () => {
     const { user, field } = await many();
     await user.type(field, "zoe@");
