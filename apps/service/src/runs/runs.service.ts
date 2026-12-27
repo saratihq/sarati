@@ -63,6 +63,7 @@ import type { DryRun } from '../runtime/dry-run';
 import { rawQuery } from '../database/raw-query';
 import {
   CANCELLED_STEP_ERROR,
+  CUT_OFF_STEP_ERROR,
   descendantsInFlight,
   lockRunRow,
   overActiveTime,
@@ -2167,6 +2168,8 @@ function stepLog(
     continued: s.continued,
     // A cancel stopped it: 'error' status too, though it didn't fail.
     cancelled: s.error === CANCELLED_STEP_ERROR,
+    // A restart cut it off: 'error' status and continued, though it didn't fail either.
+    cut_off: s.error === CUT_OFF_STEP_ERROR,
     // How many provider calls this step took (retry-on-fail) — 1 unless retried.
     attempts: s.attempts,
     has_output: s.hasOutput,

@@ -437,16 +437,27 @@ Right after it:
 
 A running or waiting run has a **Cancel** button in the workflow's **Runs**. It asks first, and says what the run has
 already done, which stays done. Until now only `POST /api/runs/<run-id>/cancel` did it.
+[What cancelling does](/run/runs/#cancelling).
 
-**Cancelling now takes the right to edit workflows in the workspace.** Until now anyone who could see a run could cancel
-it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the code
-`may_not_cancel`, for a run of their own too.
+- **Cancelling now takes the right to edit workflows in the workspace.** Until now anyone who could see a run could
+  cancel it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the
+  code `may_not_cancel`, for a run of their own too.
+- **Scripts:** each step of `GET /api/runs/<run-id>` has `cancelled`, `true` for one a cancel stopped. Its status is still
+  `error`.
 
-#### Scripts that use the API
+#### A failure the run went on from is no longer red
 
-- **`GET /api/workflows/<id>/versions?branch=<name>` answers `404`** for a branch the workflow doesn't have, such as one
-  deleted by its merge. Until now it gave the versions of every branch. Without `branch` it still does.
-- **Each step of `GET /api/runs/<run-id>` has `cancelled`**, `true` for one a cancel stopped. Its status is still `error`.
+A step that failed and didn't end its run, because of its error output or *Continue*, now reads *Failed, and the run went
+on.* in grey in **Runs**. Until now it looked like one that ended the run.
+
+- **Scripts:** each step of `GET /api/runs/<run-id>` has `cut_off`, `true` for one a restart cut off in a run that then
+  started over and ended without it. Such a step has `continued` as well, though it didn't fail.
+
+#### Asking for the versions of a branch that is gone
+
+This is about scripts that call `GET /api/workflows/<id>/versions?branch=<name>`. For a branch the workflow doesn't have,
+such as one deleted by its merge, the answer is now `404`. Until now it gave the versions of every branch. Without
+`branch` it still does.
 
 ### v0.2.43
 

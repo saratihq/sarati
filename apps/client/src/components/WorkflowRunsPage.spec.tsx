@@ -970,6 +970,33 @@ describe("WorkflowRunsPage", () => {
       }
     });
 
+    it("shows a failure the run went on from in muted words, and only what ended a run in red", async () => {
+      const { asked, click, steps } = await open();
+      const step = (name: string, more: Partial<api.RunStepInfo>) => ({ step_key: name, node_id: name, name, status: "error", error: "The shop is closed", ...more });
+      await click("a");
+      await act(async () =>
+        asked[0]!.answer({
+          ...answerOf("a", "error"),
+          error: "The shop is closed",
+          steps: [step("Get price", { continued: true }), step("Look up", { continued: true, cut_off: true, error: "Cut off when the service restarted." }), step("Order", { continued: false })],
+        }),
+      );
+      expect(steps()).toEqual(["Get priceFailed, and the run went on.The shop is closed", "Look upCut off when the service restarted.", "OrderThe shop is closed"]);
+      const colours = (name: string) => [...screen.getByText(name).closest("li")!.querySelectorAll<HTMLElement>("p, span[title]")].map((said) => said.style.color);
+      expect(new Set([...colours("Get price"), ...colours("Look up")])).toEqual(new Set(["var(--orchestr-ink-muted)"]));
+      expect(new Set(colours("Order"))).toEqual(new Set(["var(--orchestr-danger)"]));
+      const icon = (name: string) => screen.getByText(name).closest("li")!.querySelector("svg")!.innerHTML;
+      expect(icon("Get price")).not.toBe(icon("Order"));
+    });
+
+    it("says why a run failed when the only step of that error is one it went on from", async () => {
+      const { asked, click } = await open();
+      await click("a");
+      const handled = { step_key: "s", node_id: "s", name: "Get price", status: "error", error: "HTTP 500", continued: true };
+      await act(async () => asked[0]!.answer({ ...answerOf("a", "error"), error: "HTTP 500", steps: [handled] }));
+      expect(screen.getAllByText("HTTP 500").map((said) => said.style.color)).toEqual(["var(--orchestr-danger)", "var(--orchestr-ink-muted)"]);
+    });
+
     it("is asked for once when it has ended", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
       const { asked, click, steps } = await open();

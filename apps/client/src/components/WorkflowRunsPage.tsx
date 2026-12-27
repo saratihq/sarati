@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CircleDashed,
   CircleSlash,
+  CircleX,
   CornerDownRight,
   CornerUpLeft,
   User,
@@ -83,6 +84,9 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
   const [open, setOpen] = useState(false);
   const cancelled = step.cancelled === true;
   const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
+  const wentOn = failed && step.continued === true;
+  // Only a step that ended its run is red.
+  const quiet = cancelled || wentOn ? "var(--orchestr-ink-muted)" : null;
   const withheld = step.withheld ?? null;
   const succeeded = !withheld && (step.status === "completed" || step.status === "success");
   const duration = stepDuration(step);
@@ -97,6 +101,8 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
         <Check size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-success)" }} />
       ) : cancelled ? (
         <CircleSlash size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
+      ) : wentOn ? (
+        <CircleX size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
       ) : failed ? (
         <X size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-danger)" }} />
       ) : (
@@ -112,7 +118,7 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
           <span
             className="text-[13px] truncate"
             title={name}
-            style={{ color: cancelled ? "var(--orchestr-ink-muted)" : failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
+            style={{ color: quiet ?? (failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)") }}
           >
             {name}
           </span>
@@ -151,8 +157,13 @@ function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
             {step.decided_at ? ` · ${timeAgo(step.decided_at)}` : ""}
           </p>
         )}
+        {wentOn && !step.cut_off && (
+          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-muted)" }}>
+            Failed, and the run went on.
+          </p>
+        )}
         {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: cancelled ? "var(--orchestr-ink-muted)" : "var(--orchestr-danger)" }}>
+          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: quiet ?? "var(--orchestr-danger)" }}>
             {cancelled ? "Cancelled" : step.error}
           </p>
         )}
@@ -273,7 +284,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
           </p>
         )}
         {/* The run error usually copies the failing step's — only render it when it adds something. */}
-        {detail.error && !detail.steps.some((s) => s.error === detail.error) && (
+        {detail.error && !detail.steps.some((s) => s.error === detail.error && !s.continued) && (
           <div
             className="mt-2 py-2 px-3 rounded-lg text-[12px] break-words"
             style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}

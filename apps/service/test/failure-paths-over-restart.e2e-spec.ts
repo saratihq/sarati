@@ -373,6 +373,11 @@ describe('a handled failure over a restart (e2e, DBOS on)', () => {
       'the cancelled run unwound',
     );
     for (const name of all) expect({ name, send: await send(name) }).toEqual({ name, send: cutOffStep });
+    const read = await fetch(`${service.base}/api/runs/${encodeURIComponent((await inner('done')).id)}`);
+    const { steps } = (await read.json()) as { steps: { step_key: string }[] };
+    const told = (key: string) => steps.find(({ step_key }) => step_key === key);
+    expect(told('send')).toMatchObject({ continued: true, cut_off: true, cancelled: false });
+    expect(told('ask')).toMatchObject({ continued: true, cut_off: false, cancelled: false });
     expect(await inner('done')).toMatchObject({ status: 'completed', failed_at: null });
     expect(await inner('failed')).toMatchObject({ status: 'error', failed_at: 'tell' });
     expect(await inner('cancelled')).toMatchObject({ status: 'cancelled' });

@@ -166,7 +166,8 @@ step boom  : error — http.send_request failed: HTTP 500
   the model again only when that can help: the vendor was too busy, had a fault of its own or didn't
   answer. A wrong key or an unknown model fails the step at once.
 - **Per step** — set *On failure* to *Continue*, or give the step an
-  [error output](/build/canvas/#when-a-step-fails), so one failure does not end the run.
+  [error output](/build/canvas/#when-a-step-fails), so one failure does not end the run. In **Runs**, that step reads
+  *Failed, and the run went on.* in grey. Only a step that ended the run is red.
 - **Per run** — fire the trigger again. Send an `Idempotency-Key` header if a duplicate would
   matter.
 

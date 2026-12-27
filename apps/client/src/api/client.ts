@@ -2345,6 +2345,8 @@ export interface RunStepInfo {
   continued?: boolean;
   /** Whether a cancel stopped it, so it didn't fail though its status is `error`. */
   cancelled?: boolean;
+  /** Whether a restart cut it off and the run, started over, ended without it; `continued` too, though it didn't fail. */
+  cut_off?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   /** Whether the step returned anything — {@link getStepOutput} reads it. */
