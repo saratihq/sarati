@@ -89,7 +89,9 @@ describe("RefusedKeyNotice", () => {
     expect(told).toHaveBeenCalledTimes(1);
     stop();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByTestId("refused-key")).toHaveTextContent(/^staging: GitHub refused the key used here\. It has been replaced since\.$/);
+    const notice = screen.getByTestId("refused-key");
+    expect(notice).toHaveTextContent(/^staging: GitHub refused the key used here\. It has been replaced since\.$/);
+    expect(notice).toHaveFocus();
   });
 
   it("knows a refusal read before its key was replaced from one of the new key, whenever it is shown", () => {

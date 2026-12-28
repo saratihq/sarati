@@ -4,6 +4,8 @@ import { countOf } from "@/lib/save-warnings";
 /** What the label under a step's card says, by the code of the warning. */
 const IN_SHORT: Record<string, string | undefined> = {
   reads_failed_step: "Value may be missing",
+  reads_too_soon: "Value may be missing",
+  reply_too_soon: "Value may be missing",
   broken_reference: "Broken reference",
   waits_when_nothing_fails: "Waits longer",
   wire_not_followed: "Wire not followed",
@@ -13,6 +15,12 @@ const IN_SHORT: Record<string, string | undefined> = {
   two_last_steps: "Two last steps",
   chat_ends_in_loop: "Reply is a raw list",
   chat_waits_too_long: "No reply in time",
+  nothing_leads_here: "Nothing leads here",
+  two_replies: "Two replies",
+  reply_unheard: "Nobody hears it",
+  reply_in_loop: "First round replies",
+  way_without_reply: "A way has no reply",
+  reply_then_waits: "Caller waits longer",
   loop_without_list: "No list to go through",
   time_limit_not_used: "Time limit not used",
   fails_on_one_click: "Fails on one-click accounts",

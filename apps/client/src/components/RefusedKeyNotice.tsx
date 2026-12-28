@@ -27,6 +27,7 @@ export default function RefusedKeyNotice({
         <>
           {" "}
           <button
+            ref={leaveFocusAround}
             type="button"
             onClick={() => setOpen(true)}
             className="bg-transparent border-none p-0 cursor-pointer font-medium underline underline-offset-2"

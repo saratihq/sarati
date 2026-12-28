@@ -12,6 +12,13 @@ describe("a step's warnings in short", () => {
     [["broken_reference", "broken_reference"], "Broken reference"],
     [["waits_when_nothing_fails", "broken_reference"], "Waits longer +1"],
     [["wire_not_followed", "error_wire_not_followed"], "Wire not followed"],
+    [["reads_too_soon", "reply_too_soon", "reads_failed_step"], "Value may be missing"],
+    [["nothing_leads_here"], "Nothing leads here"],
+    [["two_replies"], "Two replies"],
+    [["reply_unheard"], "Nobody hears it"],
+    [["reply_in_loop"], "First round replies"],
+    [["way_without_reply"], "A way has no reply"],
+    [["reply_then_waits"], "Caller waits longer"],
     [["one_the_editor_does_not_know"], "Has a warning"],
   ])("of %j are %s", (codes, short) => {
     expect(inShort(codes.map((code) => about(code, "a")))).toBe(short);

@@ -27,7 +27,6 @@ import type {
   ConfigurationResponse,
 } from "@/api/client";
 
-/** The unnamed workflow's name — the ONE place it is spelled, so "was it renamed?" has one answer. */
 /** The workflows a real Run of which completed in this tab, by what their samples are kept under. */
 const ranHere = new Set<string>();
 

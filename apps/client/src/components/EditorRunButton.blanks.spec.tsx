@@ -288,6 +288,7 @@ describe("the first real Run of a template that leaves blanks", () => {
     loadOptions.mockResolvedValue({ options: LISTS.spreadsheetId!, disabled: false });
     act(() => void window.dispatchEvent(new Event("focus")));
     expect(await screen.findByRole("option", { name: "Budget" })).toBeInTheDocument();
+    await act(async () => {});
 
     // One made meanwhile joins the list; the list stays while it can't be asked for.
     loadOptions.mockResolvedValue({ options: [...LISTS.spreadsheetId!, { label: "Leads 2", value: "s-3" }], disabled: false });
