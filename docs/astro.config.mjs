@@ -93,6 +93,7 @@ export default defineConfig({
             { label: 'Configuration', slug: 'operate/configuration' },
             { label: 'Users and organizations', slug: 'operate/users' },
             { label: 'Upgrades and backups', slug: 'operate/upgrades' },
+            { label: 'Nightly backups', slug: 'operate/backups' },
             { label: 'Troubleshooting', slug: 'operate/troubleshooting' },
           ],
         },

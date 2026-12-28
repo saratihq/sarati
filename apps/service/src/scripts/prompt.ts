@@ -1,16 +1,21 @@
+import { StringDecoder } from 'node:string_decoder';
+
 /**
  * Read one line. On a terminal the input is not echoed, so the password never lands in scrollback;
  * piped input (`docker compose exec -T`) is read plainly, because there is nothing to hide from.
  */
-export function promptHidden(prompt: string): Promise<string> {
+export function promptHidden(
+  prompt: string,
+  output: NodeJS.WritableStream = process.stdout,
+): Promise<string> {
   const input = process.stdin;
-  process.stdout.write(prompt);
+  output.write(prompt);
   if (!input.isTTY) return readLine(input);
 
   input.setRawMode(true);
   input.resume();
   return new Promise((resolve) => {
-    let value = '';
+    const typed: number[] = [];
     const onData = (chunk: Buffer): void => {
       for (const byte of chunk) {
         if (byte === 0x03) process.exit(130); // Ctrl-C
@@ -18,21 +23,27 @@ export function promptHidden(prompt: string): Promise<string> {
           input.setRawMode(false);
           input.pause();
           input.removeListener('data', onData);
-          process.stdout.write('\n');
-          resolve(value);
+          output.write('\n');
+          resolve(Buffer.from(typed).toString('utf8'));
           return;
         }
-        if (byte === 0x7f || byte === 0x08) value = value.slice(0, -1);
-        else value += String.fromCharCode(byte);
+        if (byte === 0x7f || byte === 0x08) takeOffLetter(typed);
+        else typed.push(byte);
       }
     };
     input.on('data', onData);
   });
 }
 
+/** Take off the last letter of UTF-8 `bytes`: the bytes that carry it on, and the one it begins with. */
+function takeOffLetter(bytes: number[]): void {
+  while (((bytes.pop() ?? 0) & 0xc0) === 0x80);
+}
+
 /** Piped input arrives in chunks, not lines — what one read does not consume, the next one needs. */
 let pending = '';
 let ended = false;
+const decoder = new StringDecoder('utf8');
 
 // Input that ends without a newline answers its last line, and then empty lines: a closed stdin never hangs a prompt.
 function readLine(input: NodeJS.ReadStream): Promise<string> {
@@ -58,10 +69,11 @@ function readLine(input: NodeJS.ReadStream): Promise<string> {
       resolve(line);
     };
     const onData = (chunk: Buffer): void => {
-      pending += chunk.toString('utf8');
+      pending += decoder.write(chunk);
       settle();
     };
     const onEnd = (): void => {
+      pending += decoder.end();
       ended = true;
       settle();
     };

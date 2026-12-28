@@ -13,8 +13,20 @@ client_ip_from || exit 1
 PGDATA=/data/postgres
 DB_USER=sarati
 DB_NAME=sarati
+SECRETS_FILE="${SARATI_SECRETS_FILE:-/data/secrets.env}"
+
+. /usr/local/lib/sarati/runtime-env.sh
+. /usr/local/lib/sarati/backup-settings.sh
+backups=
+if take_backup_settings /run/sarati-backup/settings || [ -f /data/backup/state.json ]; then backups=1; fi
+. /usr/local/lib/sarati/restore.sh
+restore_if_asked /data "$PGDATA" "$SECRETS_FILE"
 
 if [ -n "$DATABASE_URL" ]; then
+  if [ -n "$backups" ]; then
+    echo "sarati: SARATI_BACKUP_* only backs up the bundled database, so no backup is made of the one in DATABASE_URL."
+    backups=
+  fi
   # An operator pointed us at their own Postgres: don't start ours, and don't touch their data.
   echo "sarati: using the DATABASE_URL you supplied; the bundled database stays stopped."
   sed -i '/^\[program:postgres\]/,/^$/d' /etc/supervisord.conf
@@ -38,10 +50,21 @@ fi
 mkdir -p /data
 chown node:node /data
 
+if [ -n "$backups" ]; then
+  # Whoever runs as node owns /data, and could have put a link here for root to follow.
+  [ ! -L /data/backup ] || rm /data/backup
+  mkdir -p /data/backup
+  chown -Rh backup:backup /data/backup /run/sarati-backup
+  chmod 711 /data/backup
+  chmod 400 /run/sarati-backup/settings
+  echo "sarati: nightly backups are on. The first one is made once this Sarati has an account."
+else
+  sed -i '/^\[program:backup\]/,/^$/d' /etc/supervisord.conf
+fi
+
 # The service and the agent must share one SECRET_KEY — the agent verifies sessions the service
 # issued. The service's entrypoint would generate them, but only into its own process, so they are
 # created HERE and inherited by both. Same file and same format the service already expects.
-SECRETS_FILE="${SARATI_SECRETS_FILE:-/data/secrets.env}"
 if [ ! -f "$SECRETS_FILE" ]; then
   node -e '
     const { randomBytes } = require("node:crypto");
@@ -67,7 +90,6 @@ export WORKFLOW_SERVICE_URL="${WORKFLOW_SERVICE_URL:-http://127.0.0.1:8001}"
 export DATABASE_URL
 
 # `docker exec` starts from the image environment, so leave what was computed above where the recovery tools it runs can read it.
-. /usr/local/lib/sarati/runtime-env.sh
 write_runtime_env /data/runtime.env
 chmod 600 /data/runtime.env
 chown node:node /data/runtime.env

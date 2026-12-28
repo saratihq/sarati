@@ -36,6 +36,8 @@ const RUN_HISTORY =
   "one statement on a run's history row; a workflow delete only clears its workflow_id, and it holds no lock before its foreign-key check";
 const RUN_ADMISSION =
   "runs admitted together: their inserts' foreign-key checks take their workflow and environment rows KEY SHARE, then only the workspace's admission lock, whose every holder only reads before it commits, so a workflow delete waits for it to commit, never a cycle";
+const RESTORE =
+  "a restored copy's rows, written before it is moved into place, in a database only the restore can reach (its own socket, tested in test/backup-from-now.e2e-spec.ts); no workflow delete can run beside it";
 const RUN_LOCK =
   "a run's own rows under that run's row lock, taken first, updating the run's row at most once; nothing in it reaches the workflow row, so a workflow delete waiting on the run's row only waits for it to commit, never a cycle";
 const RUN_RETENTION =
@@ -233,6 +235,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'autocommit',
     why: RUN_HISTORY,
   },
+  'service:backup/restore.ts#fromNow#runtime_runs': { in: 'transaction', why: RESTORE },
+  'service:backup/restore.ts#fromNow#runtime_trigger_activations': { in: 'transaction', why: RESTORE },
+  'service:backup/restore.ts#fromNow#trigger_waiting_events': { in: 'transaction', why: RESTORE },
+  'service:backup/restore.ts#fromNow#failure_alerts': { in: 'transaction', why: RESTORE },
   'service:runs/run-reaper.service.ts#endInterruptedRuns#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/run-reaper.service.ts#reapCrashedRuns#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/run-reaper.service.ts#reapLapsedWaits#runtime_runs': { in: 'transaction', why: RUN_LOCK },

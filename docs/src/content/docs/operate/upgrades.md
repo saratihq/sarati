@@ -453,6 +453,8 @@ Right after it:
   [It now goes on](#an-if-that-uses-a-skipped-step-finds-it-empty). Look at whether it goes the way you want.
 - **A workflow of yours starts on a Slack message,** through one-click Slack on your own Composio project.
   [See whether it says that it starts no runs](#slack-triggers-that-cant-start-arent-offered).
+- **You set a password with a letter like *ü* or *é* from the server's terminal.**
+  [Set it once more](#passwords-with-accented-letters-set-from-the-server).
 
 Before you go back to v0.2.45 or earlier:
 
@@ -581,6 +583,20 @@ When Slack is connected for the first time, Sarati now asks Composio for the old
 This is about you if a workflow posts to Slack through a one-click account. When Slack refuses a post because the person
 who connected isn't in the channel, the run now says so, and to join it with that account. Until now it showed Slack's code,
 `not_in_channel`. A script that starts a run and waits for it finds the code in the answer's `app_code`.
+
+#### Sarati can back itself up every night
+
+This is about the one-container install with its own database. Give it a bucket and a passphrase, and it makes an
+encrypted copy every night, keeps the newest seven, and emails you when something is wrong:
+[Nightly backups](/operate/backups/). Two settings on a new, empty volume
+[bring a copy back](/operate/backups/#get-back-from-a-copy).
+
+It is off until you set it up. Without the settings, nothing is copied and nothing leaves your server.
+
+#### Passwords with accented letters, set from the server
+
+`sarati-set-password`, typed into a terminal, saved a password with a letter like *ü* or *é* wrongly, so signing in with
+it failed. **If you set such a password with it, set it once more.** Passwords people chose in the browser are fine.
 
 #### Variables have a screen
 
@@ -3194,6 +3210,9 @@ which. It matters here and almost nowhere else.
 one-click triggers.** Turn the first off before the copy starts, or give the copy a key of its own.
 
 ### One container
+
+**From v0.2.46 on**, Sarati can do this by itself, every night, into a storage of your own:
+[Nightly backups](/operate/backups/). By hand it goes like this.
 
 Everything lives in one volume, so the complete backup is that volume. Stop it first: a database
 copied while it is running is not a consistent copy.
