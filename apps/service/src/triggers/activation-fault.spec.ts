@@ -1,4 +1,4 @@
-import { ActionError } from '@sarati/actions-sdk';
+import { ActionError, createDirectAuth, HttpClient } from '@sarati/actions-sdk';
 
 import { DomainError } from '../common/domain-error';
 import { ComposioRequestError } from '../connections/composio.provider';
@@ -201,5 +201,15 @@ describe('what a trigger failed for', () => {
     ['our own database', new Error('Connection terminated unexpectedly'), 'passing'],
   ] as Array<[string, unknown, string]>)('%s is %s', (_, err, cause) => {
     expect(failureOf(err, 'check').cause).toBe(cause);
+  });
+
+  it('is passing where Google says inside its error that too much was asked', async () => {
+    const said = { error: { code: 403, message: 'User Rate Limit Exceeded' } };
+    const fetchImpl = () => Promise.resolve(Response.json(said, { status: 403 }));
+    const auth = createDirectAuth({ type: 'none' }, { type: 'none' }, { fetchImpl });
+    const refusal: unknown = await new HttpClient()
+      .get('https://www.googleapis.com/drive/v3/changes', { auth })
+      .catch((err: unknown) => err);
+    expect(failureOf(refusal, 'check').cause).toBe('passing');
   });
 });
