@@ -84,8 +84,10 @@ interface Holder {
 export function loopsEnded(stepKeys: Iterable<string>, plan: DagPlan | null, completed: boolean): string[] {
   const leftARow = new Set<string>();
   const holders = new Map<string, Holder>();
+  let ranALane = false;
   for (const key of stepKeys) {
     leftARow.add(key);
+    ranALane ||= key.includes('#error/');
     let [path, within, round]: [string, string | null, number] = ['', null, 0];
     for (const mark of key.matchAll(WITHIN)) {
       const holder = key.slice(0, mark.index);
@@ -97,7 +99,8 @@ export function loopsEnded(stepKeys: Iterable<string>, plan: DagPlan | null, com
       [path, within, round] = [key.slice(0, mark.index + mark[0].length + 1), holder, at];
     }
   }
-  const all = completed && !(plan && hasErrorLane(plan));
+  // Too long a plan isn't kept in the run's row: there the lane's own rows tell.
+  const all = completed && !(plan ? hasErrorLane(plan) : ranALane);
   const behind = all || !plan ? null : stepsBehind(plan, new Set([...holders.values()].map(({ id }) => id)));
   const known = new Map<string, boolean>();
   const isOver = (key: string): boolean => {

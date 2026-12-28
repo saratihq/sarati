@@ -86,8 +86,13 @@ describe('the loops of a run known to be through', () => {
   const during = (plan: DagPlan, ...keys: string[]) => loopsEnded(keys, plan, false).sort();
 
   it('are all its steps ran in, when it completed', () => {
-    const keys = ['each#0/send', 'each#1/line#0/check', 'send#error/lane#0/x', 'poll#0:condition'];
-    expect(loopsEnded(keys, null, true).sort()).toEqual(['each', 'each#1/line', 'poll', 'send#error/lane']);
+    const keys = ['each#0/send', 'each#1/line#0/check', 'poll#0:condition'];
+    expect(loopsEnded(keys, null, true).sort()).toEqual(['each', 'each#1/line', 'poll']);
+  });
+
+  it('are only those shown to be where a lane ran and the plan is not at hand', () => {
+    const keys = ['each#0/send', 'each#1/line#0/send', 'each#2/line#0/send', 'each#2/line#0/send#error/tell'];
+    expect(loopsEnded(keys, null, true)).toEqual(['each#1/line']);
   });
 
   it('are only those shown to be where an error lane can have ended the run, which then completed', () => {
