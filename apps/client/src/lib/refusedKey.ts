@@ -16,7 +16,13 @@ export function refusedKeyIn(e: unknown): RefusedKey | null {
   return body?.refused_key ?? null;
 }
 
+const endingStep = (steps: RunStepInfo[]): RunStepInfo | undefined =>
+  steps.find((step) => step.status === "error" && !step.continued);
+
 /** The key of the step that ended a run, told to its owner only. */
 export function refusedKeyOf(steps: RunStepInfo[]): RefusedKey | null {
-  return steps.find((step) => step.status === "error" && !step.continued)?.refused_key ?? null;
+  return endingStep(steps)?.refused_key ?? null;
 }
+
+/** Whether a run ended for a refused key, whoever's it is. */
+export const endedByKey = (steps: RunStepInfo[]): boolean => endingStep(steps)?.fix === "key";

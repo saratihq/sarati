@@ -538,7 +538,7 @@ the same connection, so every step, trigger and environment that uses it goes on
 [What happens to its triggers](/build/connections/#replace-a-key).
 
 - **A run, trigger or editor that stops for your refused key** has **Replace key** beside the message. It used to ask
-  for a second account.
+  for a second account. A failed run then [goes on with the new key](/run/runs/#running-a-failed-run-again).
 - **Under Environments, Replace is now called Use another account,** because that is what it does.
 - **Reconnect is only for connections made by signing in.** On a pasted key, **Replace key** stands in its place.
 - **A key you paste for GitHub is checked too,** and the connection says whose it is.

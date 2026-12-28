@@ -14,6 +14,7 @@ import * as api from "@/api/client";
 import type { AgainOffer, ListedRun, RunDetail } from "@/api/client";
 import { DRY_RUN_EXPLAINED } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
+import { endedByKey } from "@/lib/refusedKey";
 import { endedInARound } from "@/lib/runRounds";
 import { isActive } from "@/lib/runSoFar";
 import { statusMeta } from "@/lib/runStatus";
@@ -108,6 +109,7 @@ function RunDetailPanel({
   detail,
   error,
   notAgain,
+  runAgain,
   onOpenRun,
 }: {
   runId: string;
@@ -115,6 +117,8 @@ function RunDetailPanel({
   error: string | null;
   /** Why the run can't be run again, where that has to be said. */
   notAgain: ReactNode;
+  /** The button to run it again, where something in its steps comes first. */
+  runAgain: ReactNode;
   /** Opens a run of this page; false for one it doesn't hold. */
   onOpenRun: (runId: string) => boolean;
 }) {
@@ -168,6 +172,7 @@ function RunDetailPanel({
         ) : (
           <RunSteps detail={detail} runId={runId} />
         )}
+        {runAgain}
         {detail.unattributed_decision && (
           <p
             className="text-[11px] m-0 mt-2 flex items-center gap-1"
@@ -244,6 +249,9 @@ function RunRow({
 }) {
   const known = again === "unknown" ? null : again;
   const offer = isOpen && known?.refusal === null ? known : null;
+  // With the refused key it would fail again, so the way to a new one comes first.
+  const keyFirst = detail !== null && endedByKey(detail.steps);
+  const runAgain = offer && <RunAgainButton runId={run.id} offer={offer} underSteps={keyFirst} onStarted={onAgain} onStale={onStale} />;
   // Open, a run that a round of a loop ended says so in full under its row.
   const shownError = isOpen && detail && endedInARound(detail.steps, detail.error) ? null : run.error;
   return (
@@ -307,7 +315,7 @@ function RunRow({
           {formatDuration(run.duration_ms)}
         </span>
         <span
-          className={`order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden ${offer ? "md:mr-20" : ""}`}
+          className={`order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden ${offer && !keyFirst ? "md:mr-20" : ""}`}
           style={{ color: "var(--orchestr-danger)" }}
           title={shownError ?? undefined}
         >
@@ -338,13 +346,14 @@ function RunRow({
           </Button>
         </div>
       )}
-      {offer && <RunAgainButton runId={run.id} offer={offer} onStarted={onAgain} onStale={onStale} />}
+      {!keyFirst && runAgain}
       {isOpen && (
         <RunDetailPanel
           runId={handle}
           detail={detail}
           error={error}
           notAgain={again === "unknown" ? <AgainUnknown onRetry={onStale} /> : known && <WhyNotAgain offer={known} run={run} />}
+          runAgain={keyFirst && runAgain}
           onOpenRun={onOpenRun}
         />
       )}

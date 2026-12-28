@@ -83,6 +83,12 @@ export const routeTaken = (taken: TakenOver | undefined, key: string): number | 
 export const hasAnswer = (taken: TakenOver | undefined, key: string): boolean =>
   own(taken?.ops, key) !== undefined;
 
+/** What the op `key` returned in an earlier run; null where it failed there, or never was. */
+export function outputTaken(taken: TakenOver | undefined, key: string): { value: unknown } | null {
+  const op = own(taken?.ops, key);
+  return op && 'output' in op ? { value: op.output } : null;
+}
+
 /** The step `key` as an earlier run finished it. */
 export const stepOver = (taken: TakenOver | undefined, key: string): StepOver | undefined =>
   own(taken?.steps, key);

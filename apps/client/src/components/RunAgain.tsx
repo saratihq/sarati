@@ -191,11 +191,14 @@ function RunAgainDialog({
 export function RunAgainButton({
   runId,
   offer,
+  underSteps = false,
   onStarted,
   onStale,
 }: {
   runId: string;
   offer: AgainOffer;
+  /** Stands under the run's steps, not in the row's corner. */
+  underSteps?: boolean;
   onStarted: (newRunId: string) => void;
   /** Asks what is offered now, which `offer` is once this settles. */
   onStale: () => Promise<void>;
@@ -208,7 +211,7 @@ export function RunAgainButton({
     setAsking("now");
   };
   return (
-    <div className="max-md:px-3.5 max-md:pb-3 md:absolute md:right-10 md:top-2">
+    <div className={underSteps ? "mt-3" : "max-md:px-3.5 max-md:pb-3 md:absolute md:right-10 md:top-2"}>
       <Button ref={opener} variant="secondary" size="sm" className="md:h-7" pending={asking === "soon"} onClick={() => void ask()}>
         Run again
       </Button>

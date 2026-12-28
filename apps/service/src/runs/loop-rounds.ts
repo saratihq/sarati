@@ -13,6 +13,7 @@ import { readingInPlan } from '../runtime/reference-grammar';
 import { resolveReference } from '../runtime/reference-resolver';
 import { hasErrorLane, itemRound, TRIGGER_NAME, VARS_NAME, whileRound } from '../runtime/run-names';
 import { stepNameIn, type TruncatedValue, truncatedValueOf } from '../runtime/run-recorder.service';
+import { listScope, type TakenOver } from '../runtime/taken-over';
 
 /** What is told of a loop's rounds. */
 export interface LoopRounds {
@@ -32,8 +33,8 @@ export interface RoundsAsked {
 
 /** The run read: its row, and what its durable workflow holds whole of what the row and its steps' rows keep the start of. */
 export interface RunOfLoops {
-  row: Pick<RuntimeRunEntity, 'id' | 'plan' | 'status' | 'vars'>;
-  startedWith: () => Promise<{ plan: DagPlan; scope: Record<string, unknown> } | null>;
+  row: Pick<RuntimeRunEntity, 'id' | 'plan' | 'status' | 'vars' | 'againOf'>;
+  startedWith: () => Promise<{ plan: DagPlan; scope: Scope; takenOver?: TakenOver } | null>;
   stepReturned: (stepKey: string) => Promise<{ value: unknown } | null>;
 }
 
@@ -240,13 +241,17 @@ async function itemsOf(
     loop,
   );
   if (!kept) return null;
+  // One that began in the run this one goes on from made its list with the variables of then.
+  const taken = run.row.againOf && read.has(VARS_NAME) ? (await run.startedWith())?.takenOver : undefined;
   const scope: Scope = { ...kept.get('') };
+  const madeWith = (key: string): Scope => listScope(taken, key, scope);
   for (const { path, loop: outer, round } of within) {
-    const list = outer?.kind === 'forEach' ? listOf(plan, outer, scope) : null;
+    const key = path.slice(0, path.lastIndexOf('#'));
+    const list = outer?.kind === 'forEach' ? listOf(plan, outer, madeWith(key)) : null;
     if (outer?.kind === 'forEach' && !list) return null;
     Object.assign(scope, knownIn(outer, list, round), kept.get(path));
   }
-  return listOf(plan, loop, scope);
+  return listOf(plan, loop, madeWith(`${within.at(-1)?.path ?? ''}${loop.id}`));
 }
 
 /** What a round of `loop` fills in and can be read back: what the round before a while loop's gave can't. */

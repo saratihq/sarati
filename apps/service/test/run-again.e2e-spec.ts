@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
+import { type FetchLike, guardedFetch } from '@sarati/actions-sdk';
 import { Client } from 'pg';
 import request from 'supertest';
 
@@ -11,8 +12,9 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ShuttingDown } from '../src/common/shutdown-deadline';
 import { DbosRuntime } from '../src/dbos/dbos-runtime';
-import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionsService, KEY_CHECK_FETCH } from '../src/connections/connections.service';
 import { OrgManagementService } from '../src/orgs/org-management.service';
+import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import type { AgainOffer } from '../src/run-again/offer';
 import { uncountedFailure } from '../src/runs/failed-run-counter';
 import { RunReaperService } from '../src/runs/run-reaper.service';
@@ -94,9 +96,27 @@ class Model implements AgentModelPort {
   }
 }
 
+/** Airtable at its own address, which knows only the keys in `good`; every other address is asked itself. */
+class Airtable {
+  readonly good = new Set<string>();
+  /** The key each record was sent with, and what it was answered. */
+  readonly records: Array<[key: string, status: number]> = [];
+
+  readonly fetch: FetchLike = async (input, init) => {
+    const { hostname, pathname } = new URL(String(input));
+    if (hostname !== 'api.airtable.com') return guardedFetch(input, init);
+    const key = new Headers(init?.headers).get('authorization')?.split(' ').at(-1) ?? '';
+    const status = this.good.has(key) ? 200 : 401;
+    if (pathname.endsWith('/Orders')) this.records.push([key, status]);
+    if (status === 401) return Response.json({ error: { type: 'AUTHENTICATION_REQUIRED' } }, { status });
+    return Response.json({ id: 'usr1', email: 'nina@e2e.local', createdTime: '', fields: {} });
+  };
+}
+
 describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
   const told = new App();
   const model = new Model();
+  const airtable = new Airtable();
   let app: INestApplication;
   let db: Client;
   let dbos: Client;
@@ -175,6 +195,15 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       steps.map(({ step_key, status, taken_over }) => [step_key, { status, taken_over }]),
     );
   };
+  const roundsOf = async ({ run_id }: Run, loop: string, rounds: number[]): Promise<unknown> =>
+    (await post(`/api/runs/${run_id}/loop-rounds`, { loop, rounds }).expect(200)).body as unknown;
+  const productionOf = async (): Promise<string> =>
+    (
+      await db.query<{ id: string }>(
+        `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
+        [org],
+      )
+    ).rows[0]!.id;
   const turn = (workflow: string, on: boolean) =>
     as(owner.session, http().put(`/api/workflows/${workflow}/switch`))
       .send({ on })
@@ -203,6 +232,10 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AGENT_MODEL_CALL)
       .useValue(model)
+      .overrideProvider(SDK_ACTIONS_FETCH)
+      .useValue(airtable.fetch)
+      .overrideProvider(KEY_CHECK_FETCH)
+      .useValue(airtable.fetch)
       .overrideProvider(ThrottlerStorage)
       .useValue({
         increment: () =>
@@ -500,6 +533,78 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     await press(run, versions[1]!.version_id).expect(201);
     await reaches(workflow, 'completed', 1);
     expect(['a', 'b', 'c', 'd', 'after'].map((id) => told.count(`/loop/${id}`))).toEqual([1, 1, 2, 1, 1]);
+  }, 60_000);
+
+  it('goes on with the new key where the app refused the one it had, and leaves alone what was done', async () => {
+    airtable.good.add('old-key');
+    const { body: connection } = await post('/api/connections', {
+      provider: 'airtable',
+      credential: { value: 'old-key' },
+      display_name: 'Work',
+    }).expect(201);
+    await post(`/api/connections/${connection.id}/test`, {}).expect(200);
+    const slot = `/api/environments/${await productionOf()}/slots/airtable`;
+    await as(owner.session, http().put(slot)).send({ connection_id: connection.id }).expect(200);
+    const record = { baseId: 'app1', tableId: 'Orders', fields: { Order: '{{trigger.body.order}}' } };
+    const nodes = [
+      hook,
+      send('key', 'first'),
+      irNode('file', 'airtable.create_record', record),
+      send('key', 'last'),
+    ];
+    const workflow = await deploy(doc(nodes, chain(['trigger', 'first', 'file', 'last'])));
+    airtable.good.delete('old-key');
+    const run = await failed(workflow, { order: 3 });
+    const refusedIn = async ({ run_id }: Run) => {
+      const { steps } = (await get(`/api/runs/${run_id}`).expect(200)).body as {
+        steps: Array<{ step_key: string; refused_key: { replaced: boolean } | null }>;
+      };
+      return steps.map(({ step_key, refused_key }) => [step_key, refused_key?.replaced ?? null]);
+    };
+    expect(await refusedIn(run)).toEqual([
+      ['first', null],
+      ['file', false],
+    ]);
+    expect(await offered(run)).toMatchObject({
+      done: [{ name: 'first' }],
+      from: { name: 'file' },
+      unsure: [],
+    });
+
+    airtable.good.add('new-key');
+    await post(`/api/connections/${connection.id}/key`, { credential: { value: 'new-key' } }).expect(200);
+    expect((await refusedIn(run)).at(-1)).toEqual(['file', true]);
+    const again = await goesOn(workflow, run);
+    expect(airtable.records).toEqual([
+      ['old-key', 401],
+      ['new-key', 200],
+    ]);
+    expect(['first', 'last'].map((id) => told.count(`/key/${id}`))).toEqual([1, 1]);
+    expect(await stepsOf(again)).toEqual({
+      first: { status: 'completed', taken_over: true },
+      file: { status: 'completed', taken_over: false },
+      last: { status: 'completed', taken_over: false },
+    });
+    expect((await refusedIn(again)).map(([, refused]) => refused)).toEqual([null, null, null]);
+  }, 60_000);
+
+  it('tells of the rounds of a loop whose list the run before it had made, however long that is', async () => {
+    // Far more than the 16,000 characters a step's row keeps of what it returned.
+    const js = `return [0, 1, 2, 3, 4].map((i) => ({ i, email: 'c' + i + '@e2e.local', note: 'x'.repeat(5000) }));`;
+    const url = `${told.base}/rounds/{{item.i}}`;
+    const nodes = [
+      hook,
+      irNode('get', 'orchestr:code', { language: 'js', code: js }),
+      irNode('each', 'orchestr:loop', { items: '{{get}}' }),
+      irNode('send', 'http.send_request', { method: 'POST', url, body: {} }),
+    ];
+    const workflow = await deploy(doc(nodes, chain(['trigger', 'get', 'each', 'send'])));
+    told.says.set('/rounds/2', 422);
+    const run = await failed(workflow);
+    told.says.delete('/rounds/2');
+    const all = { rounds: 5, words: { 0: 'c0@e2e.local', 4: 'c4@e2e.local' } };
+    expect(await roundsOf(run, 'each', [0, 4])).toEqual(all);
+    expect(await roundsOf(await goesOn(workflow, run), 'each', [0, 4])).toEqual(all);
   }, 60_000);
 
   it('goes on after the limit of steps ended it, which sent nothing, with as many steps again', async () => {
@@ -877,11 +982,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       as(owner.session, http().patch('/api/variables/channel')).send({ values: { [production]: value } });
 
     beforeAll(async () => {
-      const { rows } = await db.query<{ id: string }>(
-        `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
-        [org],
-      );
-      production = rows[0]!.id;
+      production = await productionOf();
       const values = { [production]: '#old' };
       await post('/api/variables', { name: 'channel', type: 'text', values }).expect(201);
     });
@@ -899,6 +1000,33 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
         { to: '#old', order: 3 },
         { to: '#new', order: 3 },
       ]);
+    }, 60_000);
+
+    it('leaves a loop that had begun the list it made, which the page tells of too', async () => {
+      await set('#then').expect(200);
+      const nodes = [
+        hook,
+        irNode('each', 'orchestr:loop', { items: '["a", "b"]', item_var: 'one' }),
+        irNode('to', 'orchestr:loop', { items: '["{{$vars.channel}}", "z"]' }),
+        irNode('send', 'http.send_request', {
+          method: 'POST',
+          url: `${told.base}/lists/{{one}}{{itemIndex}}`,
+          body: { to: '{{item}}' },
+        }),
+      ];
+      const workflow = await deploy(doc(nodes, chain(['trigger', 'each', 'to', 'send'])));
+      told.says.set('/lists/a1', 422);
+      const run = await failed(workflow);
+      told.says.delete('/lists/a1');
+      await set('#now').expect(200);
+      const again = await goesOn(workflow, run);
+      expect(told.bodies.get('/lists/a0')).toEqual([{ to: '#then' }]);
+      expect(told.bodies.get('/lists/b0')).toEqual([{ to: '#now' }]);
+      expect(await roundsOf(again, 'each#0/to', [0, 1])).toEqual({
+        rounds: 2,
+        words: { 0: '#then', 1: 'z' },
+      });
+      expect(await roundsOf(again, 'each#1/to', [0, 1])).toEqual({ rounds: 2, words: { 0: '#now', 1: 'z' } });
     }, 60_000);
 
     it('without a value refuses the run, which can be run again with its event once it has one', async () => {

@@ -12,7 +12,7 @@ import { DagInterpreter } from '../runtime/dag-interpreter';
 import { HeldData } from '../runtime/held-data';
 import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
-import type { TakenOver } from '../runtime/taken-over';
+import { outputTaken, type TakenOver } from '../runtime/taken-over';
 import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { runBegins, traceLink } from '../tracing/load';
@@ -362,22 +362,25 @@ export class DbosRuntime {
     return { runId, status: 'running' };
   }
 
-  /** The whole plan a run was started with, and its trigger's data and variables by name; null when no workflow holds the run. */
-  async startedWith(runId: string): Promise<{ plan: DagPlan; scope: Record<string, unknown> } | null> {
+  /** The whole plan a run was started with, its trigger's data and variables by name, and what it took over from the run it goes on from; null when no workflow holds the run. */
+  async startedWith(
+    runId: string,
+  ): Promise<{ plan: DagPlan; scope: Record<string, unknown>; takenOver?: TakenOver } | null> {
     await this.outsideWorkflowOnceLaunched();
     const status = await DBOS.retrieveWorkflow(runId).getStatus();
     const [args] = (status?.input ?? []) as [PlanWorkflowArgs?];
-    return args ? { plan: args.plan, scope: args.initialScope ?? {} } : null;
+    return args ? { plan: args.plan, scope: args.initialScope ?? {}, takenOver: args.takenOver } : null;
   }
 
-  /** What a step made of one op returned in a run, whole, as a replay reads it; null when that isn't recorded. */
+  /** What a step made of one op returned in a run, or in the one it took the step over from, whole, as a replay reads it; null when that isn't recorded. */
   async stepReturned(runId: string, planId: string, stepKey: string): Promise<{ value: unknown } | null> {
     await this.outsideWorkflowOnceLaunched();
     const name = `step|${planId}:${stepKey}`;
     // Bare, outside the app, every op is read.
     const ops = await DBOS.listWorkflowSteps(runId, await this.ops?.placeOf(runId, name));
     const op = ops?.find((one) => one.name === name);
-    return op && !op.error ? { value: op.output } : null;
+    if (op) return op.error ? null : { value: op.output };
+    return outputTaken((await this.startedWith(runId))?.takenOver, stepKey);
   }
 
   private async outsideWorkflowOnceLaunched(): Promise<void> {

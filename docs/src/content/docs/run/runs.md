@@ -199,6 +199,9 @@ often, decide beforehand what a failure does:
 earlier one finished isn't done again, and the steps behind it get its results. The two runs link to each other. A
 cancelled run in which a step had failed can be run again too, once no step of it is still working.
 
+If an app refused your key, [replace it](/build/connections/#replace-a-key) first: **Replace key** is at the step that
+failed, and **Run again** stands under the steps. The new run goes on with the new key.
+
 The dialog names what is done and stays so, and warns of what may happen twice:
 
 - **A step that may have worked.** *Slack didn't answer, but it may have worked. Look there first.* A step whose app
