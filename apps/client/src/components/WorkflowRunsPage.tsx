@@ -1,31 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
-  AlertTriangle,
-  Check,
   ChevronDown,
   ChevronRight,
-  CircleDashed,
-  CircleSlash,
-  CircleX,
   CornerDownRight,
   CornerUpLeft,
   User,
-  X,
 } from "lucide-react";
 import * as api from "@/api/client";
-import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
-import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
+import type { AgainOffer, ListedRun, RunDetail } from "@/api/client";
+import { DRY_RUN_EXPLAINED } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
+import { endedByKey, refusedKeyOf } from "@/lib/refusedKey";
+import { endedInARound } from "@/lib/runRounds";
 import { isActive } from "@/lib/runSoFar";
+import { statusMeta } from "@/lib/runStatus";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
+import { useRefusalNow } from "@/store/useNewKeys";
 import { mayEditWorkflows, useOrgs, useWorkspace } from "@/store/useOrgs";
 import CancelRunDialog from "./CancelRunDialog";
-import RunStepOutput from "./RunStepOutput";
+import { AgainUnknown, RunAgainButton, RunAgainLinks, WhyNotAgain } from "./RunAgain";
+import { RunSteps, StoppedByARound } from "./RunSteps";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
 import { Button } from "./ui/button";
@@ -38,26 +37,7 @@ const LIST_POLL_MS = 3000;
 /** How often an ended run is asked for again while a step of it still closes: a cancelled one's wait takes up to ten seconds. */
 const CLOSING_POLLS = 20;
 
-// Status presentation — one source for the dot, label, and text color.
-const STATUS_META: Record<api.RunStatus, { label: string; color: string }> = {
-  completed: { label: "Completed", color: "var(--orchestr-success)" },
-  error: { label: "Failed", color: "var(--orchestr-danger)" },
-  cancelled: { label: "Cancelled", color: "var(--orchestr-ink-muted)" },
-  running: { label: "Running", color: "var(--orchestr-ai-bright)" },
-  waiting: { label: "Waiting", color: "var(--orchestr-warning)" },
-};
-
-// A dry run sent nothing, so it never borrows the word or the green of a run that did.
-function statusMeta(status: string, dry = false) {
-  const meta = (STATUS_META as Record<string, { label: string; color: string }>)[status] ?? {
-    label: status,
-    color: "var(--orchestr-ink-muted)",
-  };
-  if (!dry) return meta;
-  if (status === "completed") return { label: "Dry run", color: "var(--orchestr-ink-muted)" };
-  if (status === "error") return { label: "Dry run failed", color: meta.color };
-  return meta;
-}
+const offerOf = (id: string): Promise<AgainOffer | "unknown"> => api.getRunAgainOffer(id).catch(() => "unknown" as const);
 
 function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
   const meta = statusMeta(status, dry);
@@ -71,133 +51,6 @@ function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
         {meta.label}
       </span>
     </span>
-  );
-}
-
-function stepDuration(step: RunStepInfo): string | null {
-  if (!step.started_at || !step.finished_at) return null;
-  const ms = new Date(step.finished_at).getTime() - new Date(step.started_at).getTime();
-  return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
-}
-
-function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
-  const [open, setOpen] = useState(false);
-  const cancelled = step.cancelled === true;
-  const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
-  const wentOn = failed && step.continued === true;
-  // Only a step that ended its run is red.
-  const quiet = cancelled || wentOn ? "var(--orchestr-ink-muted)" : null;
-  const withheld = step.withheld ?? null;
-  const succeeded = !withheld && (step.status === "completed" || step.status === "success");
-  const duration = stepDuration(step);
-  const name = step.name || step.node_id;
-  const outputLabel = `Output of ${name}`;
-
-  return (
-    <li className="flex items-start gap-2.5 py-2">
-      {withheld ? (
-        <CircleDashed size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
-      ) : succeeded ? (
-        <Check size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-success)" }} />
-      ) : cancelled ? (
-        <CircleSlash size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
-      ) : wentOn ? (
-        <CircleX size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
-      ) : failed ? (
-        <X size={14} className="mt-0.5 shrink-0" style={{ color: "var(--orchestr-danger)" }} />
-      ) : (
-        <span
-          className={`mt-1.5 ml-0.5 mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-            isActive(step.status) ? "animate-pulse" : ""
-          }`}
-          style={{ background: isActive(step.status) ? statusMeta(step.status).color : "var(--orchestr-ink-faint)" }}
-        />
-      )}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <span
-            className="text-[13px] truncate"
-            title={name}
-            style={{ color: quiet ?? (failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)") }}
-          >
-            {name}
-          </span>
-          {duration && (
-            <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {duration}
-            </span>
-          )}
-          {step.has_output && !withheld && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="ml-auto -my-1"
-              aria-expanded={open}
-              aria-label={outputLabel}
-              onClick={() => setOpen(!open)}
-            >
-              Output
-              {open ? <ChevronDown /> : <ChevronRight />}
-            </Button>
-          )}
-        </div>
-        {step.waiting && (
-          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }} data-testid="run-step-waiting">
-            {waitingLabel(step.waiting)}
-          </p>
-        )}
-        {step.decided_by && (
-          <p
-            className="text-[11px] m-0 mt-1 flex items-center gap-1"
-            style={{ color: "var(--orchestr-ink-subtle)" }}
-            data-testid="run-step-decider"
-          >
-            <User size={11} className="shrink-0" />
-            Resolved by {step.decided_by.name || step.decided_by.email || "a teammate"}
-            {step.decided_at ? ` · ${timeAgo(step.decided_at)}` : ""}
-          </p>
-        )}
-        {wentOn && !step.cut_off && (
-          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-            Failed, and the run went on.
-          </p>
-        )}
-        {step.error && (
-          <p className="text-[12px] m-0 mt-1 break-words" style={{ color: quiet ?? "var(--orchestr-danger)" }}>
-            {cancelled ? "Cancelled" : step.error}
-          </p>
-        )}
-        {withheld && (
-          <p
-            className="text-[12px] m-0 mt-1 break-words"
-            style={{ color: "var(--orchestr-ink-muted)" }}
-            data-testid="run-step-withheld"
-          >
-            {withheldSummary(withheld)}
-          </p>
-        )}
-        {/* Non-fatal honesty notes: the step ran, but the rail ignored an input or
-            a `{{ref}}` resolved to nothing. Amber, not error-red — a dropped input
-            made visible. Null/empty → nothing renders. */}
-        {step.warnings && step.warnings.length > 0 && (
-          <div
-            className="mt-1.5 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5"
-            style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
-            data-testid="run-step-warnings"
-          >
-            <AlertTriangle size={13} className="shrink-0 mt-[2px]" />
-            <div className="min-w-0">
-              {step.warnings.map((w, i) => (
-                <p key={i} className={`text-[11px] leading-snug break-words m-0 ${i > 0 ? "mt-0.5" : ""}`}>
-                  {w}
-                </p>
-              ))}
-            </div>
-          </div>
-        )}
-        {open && <RunStepOutput runId={runId} stepKey={step.step_key} label={outputLabel} />}
-      </div>
-    </li>
   );
 }
 
@@ -252,7 +105,24 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
 }
 
 // The expanded panel under a clicked run — its step log.
-function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDetail | null; error: string | null }) {
+function RunDetailPanel({
+  runId,
+  detail,
+  error,
+  notAgain,
+  runAgain,
+  onOpenRun,
+}: {
+  runId: string;
+  detail: RunDetail | null;
+  error: string | null;
+  /** Why the run can't be run again, where that has to be said. */
+  notAgain: ReactNode;
+  /** The button to run it again, where something in its steps comes first. */
+  runAgain: ReactNode;
+  /** Opens a run of this page; false for one it doesn't hold. */
+  onOpenRun: (runId: string) => boolean;
+}) {
   if (error) {
     return (
       <div
@@ -270,6 +140,7 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
       </div>
     );
   }
+  const stoppedBy = endedInARound(detail.steps, detail.error);
   return (
     <div className="px-3.5 pb-3">
       <div className="pt-1 border-t" style={{ borderColor: "var(--orchestr-line)" }}>
@@ -278,6 +149,8 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
             A dry run. {DRY_RUN_EXPLAINED}
           </p>
         )}
+        <RunAgainLinks detail={detail} onOpen={onOpenRun} />
+        {notAgain}
         {detail.waiting && (
           <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }} data-testid="run-waiting">
             {`${waitingLabel(detail.waiting)}.`} <RunWaitingNote waiting={detail.waiting} />
@@ -292,17 +165,15 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
             {detail.error}
           </div>
         )}
+        {stoppedBy && <StoppedByARound step={stoppedBy} runId={runId} inEnvironment={Boolean(detail.environment)} />}
         {detail.steps.length === 0 ? (
           <p className="text-[12px] m-0 mt-2" style={{ color: "var(--orchestr-ink-muted)" }}>
             No step log for this run.
           </p>
         ) : (
-          <ul className="list-none m-0 p-0 divide-y divide-white/5">
-            {detail.steps.map((step) => (
-              <StepRow key={step.step_key} step={step} runId={runId} />
-            ))}
-          </ul>
+          <RunSteps detail={detail} runId={runId} />
         )}
+        {runAgain}
         {detail.unattributed_decision && (
           <p
             className="text-[11px] m-0 mt-2 flex items-center gap-1"
@@ -329,10 +200,12 @@ const STARTED_BY_A_PERSON: ReadonlySet<string | null> = new Set(["manual", "api"
 
 /** "Ada", "Ada’s key Nightly" or "your assistant Grok Build"; null for a run you started yourself. */
 function whoStarted(run: ListedRun, userId: string | null): string | null {
+  const by = run.started_by;
+  // Whoever ran it again, whatever started the run before it.
+  if (by?.kind === "person" && by.id) return by.id === userId ? null : by.name || by.email || "a teammate";
   if (userId === null || !STARTED_BY_A_PERSON.has(run.source)) return null;
   const yours = run.triggered_by.id === userId;
   const person = run.triggered_by.name || run.triggered_by.email || "a teammate";
-  const by = run.started_by;
   if (!by || by.kind === "person") return yours ? null : person;
   const what = by.kind === "agent" ? "assistant" : "key";
   return [yours ? "your" : `${person}’s`, what, by.name].filter(Boolean).join(" ");
@@ -355,6 +228,10 @@ function RunRow({
   onCancel,
   detail,
   error,
+  again,
+  onAgain,
+  onStale,
+  onOpenRun,
 }: {
   run: ListedRun;
   handle: string;
@@ -365,7 +242,30 @@ function RunRow({
   onCancel?: () => void;
   detail: RunDetail | null;
   error: string | null;
+  /** What running it again would do, `unknown` where that couldn't be read; null until it is, and for a run that didn't fail. */
+  again: AgainOffer | "unknown" | null;
+  onAgain: (newRunId: string) => void;
+  onStale: () => Promise<void>;
+  onOpenRun: (runId: string) => boolean;
 }) {
+  const known = again === "unknown" ? null : again;
+  const offer = isOpen && known?.refusal === null ? known : null;
+  // With the refused key it would fail again, so the way to a new one comes first.
+  const keyFirst = detail !== null && endedByKey(detail.steps);
+  const refused = useRefusalNow(detail && refusedKeyOf(detail.steps));
+  const runAgain = offer && (
+    <RunAgainButton
+      runId={run.id}
+      offer={offer}
+      underSteps={keyFirst}
+      quiet={refused !== null && !refused.replaced}
+      onStarted={onAgain}
+      onStale={onStale}
+    />
+  );
+  // Open, a run that a round of a loop or a refused key ended says so in full under its row.
+  const saidBelow = isOpen && detail !== null && (keyFirst || endedInARound(detail.steps, detail.error) !== null);
+  const shownError = saidBelow ? null : run.error;
   return (
     <li id={`run-${run.id}`} className="relative" style={{ borderColor: "var(--orchestr-line)" }}>
       <button
@@ -427,11 +327,11 @@ function RunRow({
           {formatDuration(run.duration_ms)}
         </span>
         <span
-          className="order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden"
+          className={`order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden ${offer && !keyFirst ? "md:mr-20" : ""}`}
           style={{ color: "var(--orchestr-danger)" }}
-          title={run.error ?? undefined}
+          title={shownError ?? undefined}
         >
-          {run.error ?? ""}
+          {shownError ?? ""}
         </span>
         {isOpen ? (
           <ChevronDown size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
@@ -458,7 +358,17 @@ function RunRow({
           </Button>
         </div>
       )}
-      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} />}
+      {!keyFirst && runAgain}
+      {isOpen && (
+        <RunDetailPanel
+          runId={handle}
+          detail={detail}
+          error={error}
+          notAgain={again === "unknown" ? <AgainUnknown onRetry={onStale} /> : known && <WhyNotAgain offer={known} run={run} />}
+          runAgain={keyFirst && runAgain}
+          onOpenRun={onOpenRun}
+        />
+      )}
     </li>
   );
 }
@@ -489,6 +399,7 @@ export default function WorkflowRunsPage() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [again, setAgain] = useState<{ of: string; offer: AgainOffer | "unknown" } | null>(null);
   const [shown, setShown] = useState<Shown>("everyone");
   const [count, setCount] = useState(PAGE);
   const [more, setMore] = useState<"loading" | "failed" | null>(null);
@@ -497,10 +408,11 @@ export default function WorkflowRunsPage() {
   const [cancelling, setCancelling] = useState<ListedRun | null>(null);
   const [asked, setAsked] = useState(0);
 
-  // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
   const runParam = searchParams.get("run");
-  const deepLinkConsumed = useRef(false);
+  // The run to open and scroll to, once the list holds it: at first the one the ?run=<id> link names.
+  const [wanted, setWanted] = useState<string | null>(runParam);
+  useEffect(() => setWanted(runParam), [runParam]);
   // The linked run when the list doesn't hold it.
   const [linked, setLinked] = useState<ListedRun | "gone" | null>(null);
   const latestLoad = useRef(0);
@@ -558,15 +470,17 @@ export default function WorkflowRunsPage() {
   }, [anyActive, load, count]);
 
   useEffect(() => {
-    if (deepLinkConsumed.current || !runParam || !runs) return;
-    const target = runNamed(runs, runParam) ?? linkedRun;
+    if (!wanted || !runs) return;
+    const target = runNamed(runs, wanted) ?? (wanted === runParam ? linkedRun : null);
     if (!target) return;
-    deepLinkConsumed.current = true;
+    setWanted(null);
+    setDetail(null);
+    setDetailError(null);
     setExpanded(target.id);
     requestAnimationFrame(() => {
       document.getElementById(`run-${target.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     });
-  }, [runParam, runs, linkedRun]);
+  }, [wanted, runParam, runs, linkedRun]);
 
   // Expanded run: fetch its step log, and keep re-fetching until it has ended.
   useEffect(() => {
@@ -597,6 +511,48 @@ export default function WorkflowRunsPage() {
     };
   }, [expanded, asked]);
 
+  const mayRunAgain =
+    detail !== null && (detail.status === "error" || detail.status === "cancelled") && !detail.dry_run && !detail.run_again;
+  const askAgain = useCallback(async (id: string) => setAgain({ of: id, offer: await offerOf(id) }), []);
+  useEffect(() => {
+    setAgain(null);
+    if (!expanded || !mayRunAgain) return;
+    let closed = false;
+    void offerOf(expanded).then((offer) => {
+      if (!closed) setAgain({ of: expanded, offer });
+    });
+    return () => {
+      closed = true;
+    };
+  }, [expanded, mayRunAgain]);
+
+  // Whoever asked last: a step still at work is asked about until it has ended.
+  const atWork = again?.of === expanded && again.offer !== "unknown" && again.offer.refusal === "at_work";
+  useEffect(() => {
+    if (!expanded || !atWork) return;
+    let closed = false;
+    const ask = async () => {
+      const offer = await offerOf(expanded);
+      if (closed) return;
+      // While it asks every few seconds, the run reads as it did before.
+      if (offer !== "unknown") setAgain({ of: expanded, offer });
+      if (offer === "unknown" || offer.refusal === "at_work") next = setTimeout(() => void ask(), LIST_POLL_MS);
+      // The run itself is asked for again only so often, so the step's end may not have been read.
+      else setAsked((n) => n + 1);
+    };
+    let next = setTimeout(() => void ask(), LIST_POLL_MS);
+    return () => {
+      closed = true;
+      clearTimeout(next);
+    };
+  }, [expanded, atWork]);
+
+  const openRun = (runId: string): boolean => {
+    if (!runs || !runNamed(runs, runId)) return false;
+    setWanted(runId);
+    return true;
+  };
+
   const toggle = (id: string) => {
     setDetail(null);
     setDetailError(null);
@@ -605,9 +561,12 @@ export default function WorkflowRunsPage() {
 
   const cancelled = () => {
     setCancelling(null);
-    setAsked(asked + 1);
+    setAsked((n) => n + 1);
     void load(count);
   };
+
+  /** The list and the opened run are read on timers of their own; the buttons of an open row go by the run. */
+  const statusOf = (run: ListedRun) => (expanded === run.id && detail ? detail.status : run.status);
 
   const rowOf = (run: ListedRun) => ({
     run,
@@ -616,9 +575,17 @@ export default function WorkflowRunsPage() {
     isOpen: expanded === run.id,
     onToggle: () => toggle(run.id),
     // A called run ends only with the run that called it.
-    onCancel: mayEdit && isActive(run.status) && run.source !== "sub_workflow" ? () => setCancelling(run) : undefined,
+    onCancel: mayEdit && isActive(statusOf(run)) && run.source !== "sub_workflow" ? () => setCancelling(run) : undefined,
     detail,
     error: detailError,
+    again: expanded === run.id && again?.of === run.id ? again.offer : null,
+    onAgain: (newRunId: string) => {
+      setAgain(null);
+      setWanted(newRunId);
+      void load(count);
+    },
+    onStale: () => askAgain(run.id),
+    onOpenRun: openRun,
   });
 
   return (

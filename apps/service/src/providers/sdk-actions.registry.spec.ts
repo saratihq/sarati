@@ -1,3 +1,4 @@
+import { isTriggerNode } from '../compiler/compile-ir';
 import {
   composioToolFor,
   declaredProps,
@@ -133,6 +134,14 @@ describe('Composio universal-fallback catalog (data/composio_catalog.json)', () 
     // A TRUE phantom — in NEITHER catalog — is not routable (still 422s at commit, 400s at run).
     expect(isRoutableActionType('slack.update_profile')).toBe(false);
     expect(isRoutableActionType('nope.definitely_not_real')).toBe(false);
+  });
+
+  it('names no action so that a step of it is taken for the start of its workflow', () => {
+    const starts = [...sdkCatalogEntries(), ...loadComposioCatalog()]
+      .map((row) => String(row.type))
+      .filter((node_type) => isTriggerNode({ node_type }));
+    expect(starts).toEqual([]);
+    expect(composioToolFor('pagerduty.get_a_trigger_action')?.slug).toBe('PAGERDUTY_GET_A_TRIGGER');
   });
 
   it('appends Composio rows for gaps and tags every survivor source:composio', () => {

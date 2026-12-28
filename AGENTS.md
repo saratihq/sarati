@@ -47,8 +47,11 @@ exported symbols and type fields, one line each.
 These strings are written into saved data, issued tokens, live cookies or the database itself.
 **Renaming one is a data migration — never a find-and-replace, and never part of a rebrand.**
 
-- Node types (`orchestr:agent`, `orchestr:code`, `orchestr:if`, …) and the `orchestr_actions`
+- Node types (`orchestr:agent`, `orchestr:code`, `orchestr:if`, `orchestr:respond`, …) and the `orchestr_actions`
   catalog — in every saved workflow document.
+- A Reply step's kind `reply` — in `runtime_runs.plan`, the DBOS arguments of every run of one and
+  `runtime_run_steps.kind` — and `runtime_runs.answered_by`, the key of the step that answered: with either
+  renamed, a run that has answered would answer again.
 - The `orchestr:local` session issuer — in every issued local-session token — and its `method`
   (`password` | `oidc`) and `idp` claims, which decide whether a session still works after the
   sign-in configuration changes.
@@ -88,6 +91,14 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`; `admin` is
   kept for team workspaces), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
   did — in `domain_events`. The trim and the daily count find the first four by name.
+- The event `connection.key_replaced` (`app`, `environments`, `same_account`) and its subject type `connection` — in
+  `domain_events` of every workspace whose environments used the connection.
+- The mark of a refused key (`connection_id`, `key_revision`, `trouble` `refused` or `unreadable`, `note`) and its name
+  `refused_key` — in `runtime_run_steps`, in an activation's `fault` and in the recorded refusal of a step of every
+  in-flight run: who is told whose key it was is decided from it at each reading.
+- The columns `connections.key_revision` and `account_revision`, `runtime_trigger_activations.key_revision` and
+  `trigger_retired_webhooks.refused_key_revision` — counts compared with one another: setting one back leaves a
+  webhook on a key that is gone, or starts a trigger's events anew.
 - The scope names of a team workspace's keys and agents (`workflow:view`, `workflow:propose`,
   `workflow:call`, `run:preview`, `connection:list`, `connection:use`) — in `api_keys.scopes` and
   `agent_grants.scopes` of each. A release before them must know none of the names, so that such a key can do
@@ -131,6 +142,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `waitsRoutedByStep` answers for a plan that carries it — the field is absent on every run started
   before it existed, which keeps those runs receiving on each wait's authored topic, and changing the
   answer for a given plan moves in-flight receives, so it needs a new field.
+- The `skippedStepsFirst` field of the durable workflow's checkpointed args — absent on every run started before
+  skipped steps settled first, which keeps those runs settling each as its turn comes; a run read by the other rule
+  goes another way than its history, and may do a step twice.
 - The `traceparent` field of the durable workflow's checkpointed args and its W3C form
   (`00-<trace id>-<span id>-0<0|1>`) — in every run a request started while tracing was on; a change
   takes an in-flight run out of its request's trace.
@@ -138,7 +152,7 @@ These strings are written into saved data, issued tokens, live cookies or the da
   of every claimed decision, and sent again until its run takes it; a different key lands a second copy.
 - The sub-workflow charge key `<scoped run id>|<step key>` — in `runtime_sub_workflow_charges.call_key` of every call an
   agent's step charged; a different key charges a call its step makes again after a crash a second time.
-- The DBOS workflow names `orchestr.runPlan` and `orchestr.runPlan.v2`, and the default DBOS application
+- The DBOS workflow names `orchestr.runPlan`, `orchestr.runPlan.v2` and `orchestr.runPlan.v3`, and the default DBOS application
   version `orchestr-1` — in `dbos.workflow_status` of every in-flight run; renaming any leaves those runs
   unrecoverable, and the reaper ends any of them holding a decision.
 - The sequenced engine's op names and what it records under them — `step|<plan id>:<step key>` (an
@@ -148,9 +162,22 @@ These strings are written into saved data, issued tokens, live cookies or the da
   refusal's `status` and `details` — in `dbos.operation_outputs` of every in-flight `orchestr.runPlan.v2`
   run, whose replay checks each name
   and reads each shape; a change needs a new workflow name.
+- What that error says in `sent` of what its step sent (`nothing`, `refused`, `unanswered`) — in
+  `dbos.operation_outputs` of every run kept. Absent, or `unanswered`, it may have worked, which is also
+  what a run from before v0.2.44 says; no replay reads it, and running the run again does.
+- The `takenOver` field of the durable workflow's checkpointed args, its shape (`TakenOver`) and the op keys in it (a step's
+  key, an agent's `#<round>:model` and `:tool:<call id>`, `wait|<step key>`, `deadline|<step key>`) — in every
+  `orchestr.runPlan.v3` run, which answers those ops from it and is itself read when it is run again; a v3 run
+  otherwise records what a v2 run does.
+- `runtime_runs.again_of`, a scoped run id, and the shape of `runtime_runs.start_data` (`scope`, `pins`) — in every run
+  that was run again, and in every run refused before it began.
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.
+- The slug of every template shipped (its directory's name under `apps/service/data/templates`) — in
+  `workflows.template_slug` of each workflow saved from it since migration 093; renaming or reusing one changes what
+  the first real Run of those workflows says and starts with, and so does a changed start event or step id under the
+  same slug: either needs a new one.
 - The `workflows.source` value `example` and the `example: true` mark in `domain_events.payload` — the
   first is how a person's example is found again, so renaming it makes everyone a second one; the
   second keeps examples out of our counts.

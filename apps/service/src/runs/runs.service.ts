@@ -14,6 +14,7 @@ import { varsUsedByAgent } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
 import type { EnvConfig } from '../config/env.config';
+import { refusedKeyIn, refusedKeysToldTo, storedRefusedKey } from '../connections/refused-key';
 import { isIdShape } from '../database/ids';
 import {
   ENDED_RUN_STATUSES,
@@ -49,7 +50,7 @@ import {
   valuesSet,
 } from '../environments/run-values';
 import { computeDiff } from '../ir/diff';
-import type { WorkflowIR } from '../ir/models';
+import { deepEqual, type WorkflowIR } from '../ir/models';
 import { recordedMarkerOf } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
@@ -64,6 +65,8 @@ import {
   CANCELLED_STEP_ERROR,
   CUT_OFF_STEP_ERROR,
   descendantsInFlight,
+  type KeptStart,
+  keptStartOf,
   lockRunRow,
   overActiveTime,
   PARKED_STEP,
@@ -73,6 +76,8 @@ import {
   recordStop,
   REFUSED_RUN_ERROR_PREFIX,
   refuseUnstarted,
+  type NewerRun,
+  runAgainOf,
   RunRecorderService,
   stepNameIn,
   type RunAdmission,
@@ -85,7 +90,10 @@ import type { RunMeter } from '../runtime/run-meter';
 import type { SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import type { PolicySubject } from '../policy/policy.service';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
-import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
+import type { TakenOver } from '../runtime/taken-over';
+import type { Answer } from '../runtime/run-answers';
+import type { RunHandle, RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
+import { extractChatReply } from '../runtime/terminal-output';
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
@@ -101,6 +109,14 @@ import {
   visibleRunParams,
   type RunAccess,
 } from './run-access';
+import {
+  loopNames,
+  type LoopRounds,
+  loopRounds,
+  loopsEnded,
+  planInRow,
+  type RoundsAsked,
+} from './loop-rounds';
 import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
@@ -166,6 +182,12 @@ export interface RunDispatchOptions {
   authored?: boolean;
   /** Who or what started it, null for a trigger's; every way in has to say. */
   startedBy: Maker | null;
+  /** The run this one runs again, by its scoped id. */
+  againOf?: string;
+  /** What it takes over from that run, to go on from where it stopped. */
+  takenOver?: TakenOver;
+  /** The values of the plan's variables that whoever starts it was shown: with others now it doesn't start. */
+  variablesSeen?: Record<string, VariableValue>;
 }
 
 /** Dispatch options for the IR entry points, which additionally resolve the caller's org. */
@@ -173,6 +195,14 @@ export type IrRunOptions = RunDispatchOptions & { activeOrgId?: string | null };
 
 /** What an entry point asks to run: a raw client-supplied plan, or a workflow document. */
 export type PlanSource = { plan: RunPlan } | { ir: WorkflowIR };
+
+/** Who tests a step, and in which workspace. */
+interface TestedBy {
+  externalUserId: string;
+  activeOrgId?: string | null;
+  /** The person signed in, who is told which of their own keys it failed for; none for a key or an agent. */
+  signedIn?: string | null;
+}
 
 /** Read options for {@link RunsService.getRun}. */
 export interface GetRunOptions {
@@ -187,6 +217,14 @@ export interface StepOutput {
   output_preview: string | null;
   /** Too large to store whole: `output_preview` is the head, and this says what was cut. */
   output_truncated: { size_chars: number; max_chars: number } | null;
+}
+
+/** A run another one runs again, or the other way round. */
+export interface RunLink {
+  /** Null once it is deleted. */
+  run_id: string | null;
+  status: string | null;
+  started_at: string | null;
 }
 
 /** One end of a sub-workflow call, as run detail reports it. */
@@ -337,6 +375,10 @@ function decisionView(
 /** A run's detail shape: status + provenance + the per-step log. */
 export type RunDetail = RunStatus & {
   /** The run that called this one, when a sub-workflow call started it. */
+  /** The run this one runs again; its `run_id` is null once that run is deleted. */
+  again_of: RunLink | null;
+  /** The run that runs this one again; null while none does, or it was cancelled. */
+  run_again: RunLink | null;
   called_by: SubWorkflowRunLink | null;
   /** The runs this one started by calling other workflows. */
   calls: SubWorkflowRunLink[];
@@ -360,6 +402,10 @@ export type RunDetail = RunStatus & {
   unattributed_decision: { decided_by: Decider | null; decided_at: string | null } | null;
   /** Set while the run is `waiting`: what it waits for, and until when. */
   waiting: RunWaiting | null;
+  /** The names of the loops its steps ran in, by id; absent where the caller is not shown its steps. */
+  loop_names?: Record<string, string>;
+  /** Those of them known to have gone through all their rounds, by key (`each`, `each#811/line`); one that isn't named may still go on, or was cut off. */
+  loops_ended?: string[];
   /** Set for a key or agent of a team workspace that is not shown the run whole: what it is told instead. */
   told?: TeamRunTold;
 };
@@ -391,6 +437,20 @@ export interface AdmittedRun {
   runId: string;
   /** Asked `forHandle` by a caller who takes a handle instead once the service stops. */
   outcome: (forHandle?: boolean) => Promise<RunResult>;
+}
+
+/** What a run answered, by {@link extractChatReply}; `ended` false when its Reply step did while the run goes on. */
+export interface RunAnswer {
+  run_id: string;
+  answer: unknown;
+  ended: boolean;
+}
+
+/** A run whose caller waits for its answer. */
+export interface AnsweringRun {
+  runId: string;
+  /** Settles as its Reply step has answered, else as the run ends; asked once, `forHandle` as `outcome` is. */
+  answer: (forHandle?: boolean) => Promise<RunAnswer>;
 }
 
 function placeOf(meta: Pick<RunStartMeta, 'orgId' | 'environment' | 'environmentId'>): ValuePlace {
@@ -434,6 +494,17 @@ function provenanceOf(opts: IrRunOptions): RunStartMeta {
     startedBy: opts.startedBy,
   };
 }
+
+const startDataFrom = ({ againOf, initialScope, pins }: RunDispatchOptions): KeptStart =>
+  againOf === undefined
+    ? { scope: withoutVariables(initialScope ?? {}), ...(pins ? { pins } : {}) }
+    : { again_of: againOf };
+
+/** Refuses a run whose variables have other values than whoever starts it was shown. */
+export const variablesChanged = (): DomainError =>
+  new DomainError('A variable just changed. Look again before you run it.', 409, {
+    code: 'run_again_variables_changed',
+  });
 
 /** What the caller of a run refused for its variables is told, for one recorded under `runId`. */
 function refusedRun(err: DomainError, runId: string): DomainError {
@@ -529,7 +600,8 @@ export class RunsService implements OnApplicationShutdown {
   async recordGivenUp(opts: RunDispatchOptions & { runId: string }, reason: string): Promise<void> {
     const { externalUserId, runId } = opts;
     const scoped = this.scopedRunId(externalUserId, runId);
-    await this.recorder?.runRefused(scoped, runId, externalUserId, reason, provenanceOf(opts), false);
+    const start = startDataFrom(opts);
+    await this.recorder?.runRefused(scoped, runId, externalUserId, reason, provenanceOf(opts), false, start);
   }
 
   /** Whether a run started as `externalUserId` holds the id. */
@@ -597,7 +669,10 @@ export class RunsService implements OnApplicationShutdown {
       // A plan no run may start on is refused as it starts, so it holds nothing.
       size: planRefusal(plan)
         ? 0
-        : startHeldBytes({ plan, pins: opts.pins, initialScope: opts.initialScope }, true),
+        : startHeldBytes(
+            { plan, pins: opts.pins, initialScope: opts.initialScope, takenOver: opts.takenOver },
+            true,
+          ),
     }));
     try {
       return await recorder.runsAdmitted(
@@ -637,6 +712,7 @@ export class RunsService implements OnApplicationShutdown {
         dryRun: Boolean(opts.dryRun),
         orgId: workspaces[i] ?? null,
         startedBy: opts.startedBy,
+        againOf: opts.againOf ?? null,
       };
       const scopedRunId = this.scopedRunId(opts.externalUserId, runId);
       return { opts, admission: { scopedRunId, runId, userId: opts.externalUserId, plan, meta, limits } };
@@ -659,6 +735,7 @@ export class RunsService implements OnApplicationShutdown {
           if (!plan.vars && !plan.allVars) return run;
           const place = placeOf(meta);
           const vars = valuesGiven(plan, place, await at(place));
+          if (run.opts.variablesSeen && !deepEqual(vars, run.opts.variablesSeen)) throw variablesChanged();
           return {
             opts: { ...run.opts, initialScope: withVariables(run.opts.initialScope, vars) },
             admission: { ...run.admission, meta: { ...meta, vars } },
@@ -670,8 +747,9 @@ export class RunsService implements OnApplicationShutdown {
       const [run] = prepared;
       const { scopedRunId, runId, userId, meta } = run!.admission;
       const message = `${REFUSED_RUN_ERROR_PREFIX}${err.message}`;
+      const start = startDataFrom(run!.opts);
       const held =
-        (await this.recorder?.runRefused(scopedRunId, runId, userId, message, meta, false)) === false;
+        (await this.recorder?.runRefused(scopedRunId, runId, userId, message, meta, false, start)) === false;
       if (!held) throw refusedRun(err, runId);
       return [{ ...run!, refusal: err }];
     }
@@ -745,9 +823,15 @@ export class RunsService implements OnApplicationShutdown {
           orgId: opts.orgId,
           chatChannelKey: opts.chatChannelKey,
           limits,
+          takenOver: opts.takenOver,
         });
       };
-      const durable = await this.startDurable(scoped, recorded ? null : admission, start);
+      const durable = await this.startDurable(
+        scoped,
+        recorded ? null : admission,
+        start,
+        startDataFrom(opts),
+      );
       return { runId, outcome: (forHandle) => this.settle(durable.result(forHandle), scoped, runId) };
     }
     const running = this.inProcess.get(scoped);
@@ -774,6 +858,7 @@ export class RunsService implements OnApplicationShutdown {
     scoped: string,
     unrecorded: PlanAdmission | null,
     start: () => Promise<DurableRun>,
+    data: KeptStart,
   ): Promise<DurableRun> {
     const em = this.dataSource?.manager;
     if (!em) return start();
@@ -786,7 +871,7 @@ export class RunsService implements OnApplicationShutdown {
       return await start();
     } catch (err) {
       // A stop before DBOS launched leaves the run as a crash would, for the next boot to re-arm.
-      if (!(err instanceof ShuttingDown)) await this.refuseIfNeverStarted(em, scoped, err);
+      if (!(err instanceof ShuttingDown)) await this.refuseIfNeverStarted(em, scoped, err, data);
       throw err;
     }
   }
@@ -815,13 +900,18 @@ export class RunsService implements OnApplicationShutdown {
   }
 
   // Run history says the start failed, and a resend of its id takes the run over; a workflow DBOS holds for it is left to run.
-  private async refuseIfNeverStarted(em: EntityManager, scoped: string, cause: unknown): Promise<void> {
+  private async refuseIfNeverStarted(
+    em: EntityManager,
+    scoped: string,
+    cause: unknown,
+    start: KeptStart,
+  ): Promise<void> {
     try {
       await em.transaction(async (tx) => {
         await lockRunRow(tx, scoped);
         if (this.dbosEnabled && (await this.dbos.holdsWorkflow(scoped))) return;
         const why = isValueMissing(cause) ? cause.message : `it could not be started: ${errorMessage(cause)}`;
-        await refuseUnstarted(tx, scoped, why);
+        await refuseUnstarted(tx, scoped, why, start);
       });
     } catch (err) {
       this.logger.error(`run ${scoped} could not be started, nor recorded as refused: ${errorMessage(err)}`);
@@ -879,7 +969,14 @@ export class RunsService implements OnApplicationShutdown {
   private async failureOf(err: unknown, scoped: string, runId: string): Promise<DomainError> {
     const details = await this.failureDetails(scoped, runId);
     if (err instanceof DomainError) {
-      return new DomainError(err.message, err.status, { ...details, ...(err.details ?? {}) });
+      const told: Record<string, unknown> = {
+        ...(refusedKeyIn(err) ? { code: 'run_failed' } : {}),
+        ...details,
+        ...(err.details ?? {}),
+      };
+      // Its owner alone is told which key it was, and reads the run itself for it.
+      delete told.refused_key;
+      return new DomainError(err.message, err.status, told);
     }
     // By its recorded code: DBOS hands the run's caller its end as a plain error.
     if (isRunLimitReached(err)) {
@@ -926,7 +1023,7 @@ export class RunsService implements OnApplicationShutdown {
     const refusal = planRefusal(plan);
     if (refusal) {
       const em = this.dataSource?.manager;
-      if (em) await this.refuseIfNeverStarted(em, scoped, refusal);
+      if (em) await this.refuseIfNeverStarted(em, scoped, refusal, startDataFrom(opts));
       throw refusal;
     }
     this.waiters.set(scoped, durable);
@@ -1035,6 +1132,7 @@ export class RunsService implements OnApplicationShutdown {
       subWorkflowDepth: number;
       subWorkflowBudget: { remaining: number };
       ownErrorLanePaths: boolean;
+      skippedStepsFirst: boolean;
       budgetCharged: boolean;
       subWorkflowRoot: string;
       /** The runs between the root and the caller, the caller last. */
@@ -1048,7 +1146,7 @@ export class RunsService implements OnApplicationShutdown {
       /** The variables the caller holds, and the workspace of the CHILD's workflow, which has the ones it lacks. */
       variables: { callers: Record<string, VariableValue>; orgId: string | null };
     },
-  ): Promise<RunResult> {
+  ): Promise<{ result: RunResult; given: Answer | null }> {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
     const { callers, orgId } = opts.variables;
     const variables = await this.calledRunVariables(plan, callers, placeOf({ ...opts, orgId }), {
@@ -1058,6 +1156,7 @@ export class RunsService implements OnApplicationShutdown {
     // A called run runs again whole after its caller's step is cut off: its earlier attempt's charges go first.
     if (opts.budgetCharged) await this.recorder?.forgetSubWorkflowCharges(opts.subWorkflowRoot, scoped);
     const calledAgain = await this.recorder?.begunEarlier(scoped);
+    if (calledAgain) await this.recorder?.forgetAnswer(scoped);
     await this.recorder?.runStarted(scoped, opts.runId, opts.externalUserId, plan, {
       workflowId: opts.workflowId,
       workflowVersionId: opts.workflowVersionId,
@@ -1096,6 +1195,7 @@ export class RunsService implements OnApplicationShutdown {
           subWorkflowDepth: opts.subWorkflowDepth,
           subWorkflowBudget: opts.subWorkflowBudget,
           ownErrorLanePaths: opts.ownErrorLanePaths,
+          skippedStepsFirst: opts.skippedStepsFirst,
           budgetCharged: opts.budgetCharged,
           subWorkflowRoot: opts.subWorkflowRoot,
           subWorkflowLineage: [...opts.lineage, scoped],
@@ -1109,8 +1209,15 @@ export class RunsService implements OnApplicationShutdown {
         this.waiters.delete(scoped);
       }
     };
-    // Part of its caller's step: an in-process caller's cancel reaches it here, and a durable caller's as `endRun` ends it.
-    return caller ? caller.nest(run) : callInStep(run);
+    let given: Answer | null = null;
+    const stop = this.interpreter.answers.listen(scoped, (answer) => (given = answer));
+    try {
+      // Part of its caller's step: an in-process caller's cancel reaches it here, and a durable caller's as `endRun` ends it.
+      const result = await (caller ? caller.nest(run) : callInStep(run));
+      return { result, given };
+    } finally {
+      stop();
+    }
   }
 
   // Read under the root's lock once the called run is registered: an end that commits first is seen here, and one after it reaches the run as `endRun` ends the tree.
@@ -1146,6 +1253,40 @@ export class RunsService implements OnApplicationShutdown {
     return this.admit(plan, dispatch);
   }
 
+  /** {@link startIr} for a caller who waits for the run's answer only: what the run does after it is its own affair. */
+  async startAnswering(ir: WorkflowIR, opts: IrRunOptions): Promise<AnsweringRun> {
+    const { plan, dispatch, runId } = await this.compileIr(ir, opts);
+    let stop = (): void => undefined;
+    // Listening from before the run starts, which may answer before its start is over.
+    const given = new Promise<RunAnswer>((resolve) => {
+      const scoped = this.scopedRunId(dispatch.externalUserId, runId);
+      stop = this.interpreter.answers.listen(scoped, (answer) =>
+        resolve({ run_id: runId, answer: answer.value, ended: false }),
+      );
+    });
+    let run: AdmittedRun;
+    try {
+      run = await this.admit(plan, dispatch);
+    } catch (err) {
+      stop();
+      throw err;
+    }
+    const atItsEnd = async (forHandle?: boolean): Promise<RunAnswer> => {
+      const result = await run.outcome(forHandle);
+      return { run_id: runId, answer: extractChatReply(ir, result, null), ended: true };
+    };
+    return { runId, answer: (forHandle) => Promise.race([given, atItsEnd(forHandle)]).finally(stop) };
+  }
+
+  /** The answer of a WorkflowIR's run with a BOUNDED wait, as {@link runFromIrBounded} waits for its result. */
+  async answerFromIrBounded(
+    ir: WorkflowIR,
+    opts: IrRunOptions & { awaitMs: number },
+  ): Promise<RunAnswer | RunHandle> {
+    const { runId, answer } = await this.startAnswering(ir, opts);
+    return this.settleWithin(answer(true), runId, opts.awaitMs);
+  }
+
   /** {@link startIr} for WorkflowIRs that start together or not at all; each entry is its run, or why it could not compile or start, and the rest still run. */
   async startIrTogether(
     entries: ReadonlyArray<{ ir: WorkflowIR; opts: IrRunOptions }>,
@@ -1165,12 +1306,12 @@ export class RunsService implements OnApplicationShutdown {
   private async compileIr(
     ir: WorkflowIR,
     opts: IrRunOptions,
-  ): Promise<{ plan: DagPlan; dispatch: RunDispatchOptions }> {
+  ): Promise<{ plan: DagPlan; dispatch: RunDispatchOptions; runId: string }> {
     if (opts.workflowId) await this.runnableWorkflow(opts.workflowId, opts.activeOrgId ?? null);
     const runId = opts.runId ?? randomUUID();
     const plan = await this.compile({ ir }, opts, runId);
     assertPinnedWhole(ir, opts.pins ?? {});
-    return { plan, dispatch: { ...opts, runId, orgId: opts.orgId ?? opts.activeOrgId ?? null } };
+    return { plan, runId, dispatch: { ...opts, runId, orgId: opts.orgId ?? opts.activeOrgId ?? null } };
   }
 
   private async assertAuthored(source: PlanSource, opts: IrRunOptions): Promise<void> {
@@ -1244,6 +1385,8 @@ export class RunsService implements OnApplicationShutdown {
         opts.externalUserId,
         message,
         provenanceOf(opts),
+        true,
+        startDataFrom(opts),
       );
       throw new DomainError(message, 400, {
         code: 'compile_failed',
@@ -1255,11 +1398,11 @@ export class RunsService implements OnApplicationShutdown {
   }
 
   // Past `awaitMs`, or once the service starts to stop, the caller takes a handle; the run's outcome lands on its row, which a poll reads.
-  private async settleWithin(
-    pending: Promise<RunResult>,
+  private async settleWithin<T extends object>(
+    pending: Promise<T>,
     runId: string,
     awaitMs: number,
-  ): Promise<RunOutcome> {
+  ): Promise<T | RunHandle> {
     const stopping = this.deadline.signal;
     let handBack!: () => void;
     const handedBack = new Promise<null>((resolve) => (handBack = () => resolve(null)));
@@ -1283,7 +1426,7 @@ export class RunsService implements OnApplicationShutdown {
   async testStep(
     node: { id: string; node_type: string; name?: string; parameters?: Record<string, unknown> },
     sampleScope: Record<string, unknown>,
-    opts: { externalUserId: string; activeOrgId?: string | null },
+    opts: TestedBy,
   ): Promise<RunResult> {
     const ir = {
       version: '1',
@@ -1335,9 +1478,7 @@ export class RunsService implements OnApplicationShutdown {
   async testAgent(
     ir: WorkflowIR,
     nodeId: string,
-    opts: {
-      externalUserId: string;
-      activeOrgId?: string | null;
+    opts: TestedBy & {
       /** The workflow the document is of, which a document over the maximum size must be saved in. */
       workflowId?: string | null;
       input?: string;
@@ -1387,20 +1528,35 @@ export class RunsService implements OnApplicationShutdown {
   // No recorder: a test is transient and never written to run history. Its place is held until it ends, its caller gone or not.
   private async runTest(
     plan: DagPlan,
-    opts: { externalUserId: string; activeOrgId?: string | null },
+    opts: TestedBy,
     test: { initialScope: Record<string, unknown>; chatChannelKey?: string | null },
   ): Promise<RunResult> {
     const limits = await this.decideLimits(opts.activeOrgId ?? null);
-    return this.tests.run(opts.activeOrgId ?? opts.externalUserId, maxRunningTests(limits?.workspace), () =>
-      this.interpreter.run(plan, {
-        externalUserId: opts.externalUserId,
-        runId: this.scopedRunId(opts.externalUserId, randomUUID()),
-        durable: new PassThroughDurableStep(),
-        orgId: opts.activeOrgId ?? null,
-        limits: limits?.run,
-        ...test,
-      }),
+    const tested = this.tests.run(
+      opts.activeOrgId ?? opts.externalUserId,
+      maxRunningTests(limits?.workspace),
+      () =>
+        this.interpreter.run(plan, {
+          externalUserId: opts.externalUserId,
+          runId: this.scopedRunId(opts.externalUserId, randomUUID()),
+          durable: new PassThroughDurableStep(),
+          orgId: opts.activeOrgId ?? null,
+          limits: limits?.run,
+          ...test,
+        }),
     );
+    return tested.catch(async (err: unknown) => {
+      throw await this.withKeyTold(err, opts.signedIn ?? null);
+    });
+  }
+
+  // A test is recorded nowhere, so its refusal itself tells the key's owner which one it was.
+  private async withKeyTold(err: unknown, viewer: string | null): Promise<unknown> {
+    const mark = refusedKeyIn(err);
+    if (!(err instanceof DomainError) || mark === null) return err;
+    const em = this.dataSource?.manager;
+    const [told = null] = em ? await refusedKeysToldTo(em, viewer, [mark]) : [];
+    return new DomainError(err.message, err.status, { ...err.details, refused_key: told });
   }
 
   /** End a test-agent step stream so its subscribers' SSE close with the run (never leaks). */
@@ -1474,6 +1630,8 @@ export class RunsService implements OnApplicationShutdown {
         waiting: null,
         called_by: null,
         calls: [],
+        again_of: null,
+        run_again: null,
       };
     }
 
@@ -1496,6 +1654,8 @@ export class RunsService implements OnApplicationShutdown {
     const shown = !access.teamKey || seesSteps(access.teamKey, row);
     const steps = em ? await stepRows(em, scoped, shown && (withOutputs || row.dryRun)) : [];
     const deciders = em ? await decidersOf(em, steps, row.decidedBy) : new Map<string, Decider>();
+    const marks = steps.map((s) => storedRefusedKey(s.refusedKey));
+    const refused = em ? await refusedKeysToldTo(em, access.signedIn ?? null, marks) : [];
     const unattributed = unattributedDecisionOf(row, steps);
     const facts = {
       started_at: row.startedAt?.toISOString() ?? null,
@@ -1524,6 +1684,8 @@ export class RunsService implements OnApplicationShutdown {
         waiting: waiting && { kind: waiting.kind, until: null },
         called_by: null,
         calls: [],
+        again_of: null,
+        run_again: null,
         told,
       };
     }
@@ -1533,11 +1695,23 @@ export class RunsService implements OnApplicationShutdown {
       ...decisionView(runDecisionOf(steps, unattributed), deciders),
       unattributed_decision: unattributed ? decisionView(unattributed, deciders) : null,
       waiting,
-      steps: steps.map((s) => ({
+      steps: steps.map((s, i) => ({
         ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
         withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
+        refused_key: refused[i] ?? null,
+        fix: marks[i] ? 'key' : null,
       })),
+      loop_names: loopNames(
+        steps.map((s) => s.stepKey),
+        stepNames,
+      ),
+      loops_ended: loopsEnded(
+        steps.map((s) => s.stepKey),
+        planInRow(row),
+        status.status === 'completed',
+      ),
       ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
+      ...(em ? await this.againLinks(em, row, access) : { again_of: null, run_again: null }),
       ...facts,
       variables: row.vars,
     };
@@ -1547,13 +1721,43 @@ export class RunsService implements OnApplicationShutdown {
   async stepOutput(runId: string, stepKey: string, access: RunAccess): Promise<StepOutput | null> {
     const em = this.dataSource?.manager;
     if (!em) return null;
-    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    const row = await this.runShowingSteps(em, runId, access);
     if (!row) return null;
-    if (access.teamKey && !seesSteps(access.teamKey, row)) {
-      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
-    }
     const step = await em.findOne(RuntimeRunStepEntity, { where: { runId: row.id, stepKey } });
     return step ? { step_key: step.stepKey, ...outputOf(step.output) } : null;
+  }
+
+  /** The rounds of a loop of a run; null when the caller can't read the run, or it holds no such loop. */
+  async loopRounds(
+    runId: string,
+    loopKey: string,
+    asked: RoundsAsked,
+    access: RunAccess,
+  ): Promise<LoopRounds | null> {
+    const em = this.dataSource?.manager;
+    if (!em) return null;
+    const row = await this.runShowingSteps(em, runId, access);
+    if (!row) return null;
+    const run = {
+      row,
+      startedWith: async () => (this.dbosEnabled ? this.dbos.startedWith(row.id) : null),
+      stepReturned: async (key: string) =>
+        this.dbosEnabled ? this.dbos.stepReturned(row.id, row.planId, key) : null,
+    };
+    return loopRounds(em, run, loopKey, asked);
+  }
+
+  /** The run, without what it ended with, for a caller who may see what its steps returned; null when they can't read it. */
+  private async runShowingSteps(
+    em: EntityManager,
+    runId: string,
+    access: RunAccess,
+  ): Promise<RuntimeRunEntity | null> {
+    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    if (row && access.teamKey && !seesSteps(access.teamKey, row)) {
+      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
+    }
+    return row;
   }
 
   /**
@@ -1591,6 +1795,46 @@ export class RunsService implements OnApplicationShutdown {
       called_by: parentRow ? runLink(parentRow, run.parentStepKey, parentRow.step_names) : null,
       calls: children.map((child) => runLink(child, child.parent_step_key, run.plan?.step_names)),
     };
+  }
+
+  // The run it runs again and the one that runs it again, as far as the caller sees them.
+  private async againLinks(
+    em: EntityManager,
+    { id, againOf }: Pick<RuntimeRunEntity, 'id' | 'againOf'>,
+    access: RunAccess,
+  ): Promise<{ again_of: RunLink | null; run_again: RunLink | null }> {
+    const kept = againOf === null ? await keptStartOf(em, id) : null;
+    const before = kept && 'again_of' in kept ? kept.again_of : againOf;
+    const newer = await runAgainOf(em, id);
+    const after = newer && !(await this.neverBegan(newer)) ? newer.id : null;
+    const rows = await rawQuery<{ id: string; run_id: string; status: string; started_at: Date | null }>(
+      em,
+      `SELECT r.id, r.run_id, r.status, r.started_at
+         FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id
+        WHERE r.id IN ($1, $2) AND ${runReachSql(3, 4)}`,
+      [before, after, access.orgIds, access.pinned],
+    );
+    const link = (row: (typeof rows)[number]): RunLink => ({
+      run_id: row.run_id,
+      status: row.status,
+      started_at: row.started_at?.toISOString() ?? null,
+    });
+    const earlier = rows.find((row) => row.id === before);
+    const later = rows.find((row) => row.id === after);
+    return {
+      again_of:
+        before === null ? null : earlier ? link(earlier) : { run_id: null, status: null, started_at: null },
+      run_again: later ? link(later) : null,
+    };
+  }
+
+  /** The run `runRef` names, for one who may act on it; null when there is none, or it isn't theirs to touch. */
+  async actionable(runRef: string, access: RunAccess): Promise<RuntimeRunEntity | null> {
+    if (!this.dataSource) return null;
+    const { row } = await this.resolveActionableRun(this.dataSource.manager, runRef, access, {
+      without: 'outputs',
+    });
+    return row;
   }
 
   /** The caller's most recent COMPLETED run of a workflow, as the editor's sample data; `skipKeys` leaves out those a key or an agent of theirs started. User-scoped: one member's payloads aren't another's. */
@@ -1674,9 +1918,12 @@ export class RunsService implements OnApplicationShutdown {
       started_by_kind: string | null;
       started_by_id: string | null;
       started_by_name: string | null;
+      person_email: string | null;
+      person_name: string | null;
     }> = await this.dataSource.query(
       `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
               r.started_by_kind, r.started_by_id, r.started_by_name,
+              ${shownEmailSql('p')} AS person_email, p.name AS person_name,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
               r.workflow_version_id, v.version_number,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
@@ -1684,6 +1931,7 @@ export class RunsService implements OnApplicationShutdown {
          LEFT JOIN workflows w ON w.id = r.workflow_id
          LEFT JOIN workflow_versions v ON v.id = r.workflow_version_id
          LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN users p ON r.started_by_kind = 'person' AND p.id = r.started_by_id
         WHERE ${where}
         ORDER BY r.started_at DESC
         LIMIT $${params.length}`,
@@ -1714,7 +1962,10 @@ export class RunsService implements OnApplicationShutdown {
       finished_at: r.finished_at?.toISOString() ?? null,
       duration_ms: durationMs(r.started_at, r.finished_at),
       triggered_by: { id: r.triggered_by, email: r.triggered_by_email, name: r.triggered_by_name },
-      started_by: r.started_by_kind ? { kind: r.started_by_kind, name: r.started_by_name } : null,
+      started_by:
+        r.started_by_kind === 'person'
+          ? { kind: 'person', id: r.started_by_id, email: r.person_email, name: r.person_name }
+          : r.started_by_kind && { kind: r.started_by_kind, name: r.started_by_name },
     }));
   }
 
@@ -1942,6 +2193,16 @@ export class RunsService implements OnApplicationShutdown {
     return this.settling.has(scoped);
   }
 
+  /** The runs at work in this process, those that ended and still have a step under way among them. */
+  atWorkHere(): string[] {
+    return this.held.ids();
+  }
+
+  /** Whether `newer` ended before it did anything, so that the run it was to run again can be run again by another. */
+  async neverBegan({ id, idle, unbegun }: NewerRun): Promise<boolean> {
+    return idle || (unbegun && !(await this.dbos.holdsWorkflow(id)));
+  }
+
   /** Cancels a top-level run of an erased workspace through the one end a cancel takes; whether it ended it now. */
   async cancelForErasure(scoped: string): Promise<boolean> {
     const em = this.dataSource?.manager;
@@ -2162,6 +2423,8 @@ function stepLog(
     pinned: s.pinned,
     // Errored-but-tolerated (continue-on-fail): 'error' status, run went on.
     continued: s.continued,
+    // Its result is the earlier run's, which this run goes on from.
+    taken_over: s.takenOver,
     // A cancel stopped it: 'error' status too, though it didn't fail.
     cancelled: s.error === CANCELLED_STEP_ERROR,
     // A restart cut it off: 'error' status and continued, though it didn't fail either.

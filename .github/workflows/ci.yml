@@ -66,27 +66,58 @@ jobs:
       # (core must never import apps/service/src/ee), unit and e2e for every package.
       - run: ${{ matrix.run }}
 
+  # On a machine of its own, since it moves the clock. It always reports, and does its work only when there is something to prove.
+  backup-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: look
+        name: Whether something of the backups, the image or this file changed
+        run: sh .github/backup-changed.sh "${{ github.event.pull_request.base.sha || github.event.before }}"
+      - uses: pnpm/action-setup@v4
+        if: steps.look.outputs.backup == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.look.outputs.backup == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+      - if: steps.look.outputs.backup == 'true'
+        run: pnpm install --frozen-lockfile --filter @sarati/service
+      - if: steps.look.outputs.backup == 'true'
+        name: Backups upload into a locked bucket, and nothing deletes them before the lock ends
+        run: SARATI_CHECK_THROWAWAY=1 sh docker/check-backup-lock.sh
+
   # The name the branch rules require. GitHub counts a skipped required check as passed, so this
   # one always runs, and a part that failed, was cancelled or never ran turns it red.
   check:
-    needs: gate
+    needs: [gate, backup-lock]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           GATE: ${{ needs.gate.result }}
+          BACKUP_LOCK: ${{ needs.backup-lock.result }}
         run: |
           test "$GATE" = success || { echo "::error::a part of the gate did not succeed (together: '$GATE')"; exit 1; }
+          test "$BACKUP_LOCK" = success || { echo "::error::the lock on backups was not proven ('$BACKUP_LOCK')"; exit 1; }
 
   # Proves the stack still comes up, which a per-image build cannot: the compose file, the
   # proxy routing and the shared SECRET_KEY between service and agent are only exercised together.
   # Publishing lives in release.yml, driven by a version tag.
   stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: look
+        name: Whether something of the backups, the image or this file changed
+        run: sh .github/backup-changed.sh "${{ github.event.pull_request.base.sha || github.event.before }}"
       # Every image builds from the workspace root — the lockfile lives there, so a package
       # cannot be built from its own directory.
       - run: |
@@ -297,5 +328,12 @@ jobs:
             || { echo "::error::Postgres did not shut down cleanly"; tail -60 one-stop.log; exit 1; }
           test "$took" -lt 20 || { echo "::error::the stop took ${took}s"; exit 1; }
           echo "one-container stop: the held stream ended by the service's stop $(( at - began ))s in, Postgres shut down cleanly, in ${took}s"
+      # The last two, since they move the machine's clock.
+      - if: steps.look.outputs.backup == 'true'
+        name: The one-container install comes back from its nightly copy, goes on from now, and says why when it can't
+        run: SARATI_CHECK_THROWAWAY=1 sh docker/check-restore.sh sarati-one:ci
+      - if: steps.look.outputs.backup == 'true'
+        name: The one-container install backs itself up every night, keeps seven, opens them again, and says when it can't
+        run: SARATI_CHECK_THROWAWAY=1 sh docker/check-backup.sh sarati-one:ci one-bundled
       - if: failure()
         run: docker compose logs --no-color | tail -100

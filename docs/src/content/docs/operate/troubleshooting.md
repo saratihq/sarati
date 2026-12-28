@@ -245,9 +245,12 @@ The environment's account for that app can't serve a trigger or step of the vers
 is for another app, it no longer works, or it is of the wrong kind — one that uses its own credentials where
 only a one-click account runs the trigger or step, or a one-click one for a trigger that signs in
 with its own. A trigger listens as the environment's account even when it names one of its own, so
-picking an account on the trigger does not help. Pick a working account under
-**Integrations → Environments** and promote again. **Reconnect** under Integrations connects a new
-account, which the environment uses only once an owner or admin picks it there.
+picking an account on the trigger does not help. **From v0.2.46 on**, the **Publish** and **Promote** windows
+[set the account](/run/environments/#connections-belong-to-the-environment) where there is none or it no longer
+works. Otherwise pick a working account under **Integrations → Environments** and promote again. If the message says
+that the app **refused the key** of the account, its owner's [**Replace key**](/build/connections/#replace-a-key) is
+enough. **Reconnect**, for one made by signing in, connects a new account, which the environment uses only once an
+owner or admin picks it there.
 
 "This trigger starts no runs" on the workflow overview, under **Not listening**, means the trigger
 waits for the environment's account, and starts once a working one is picked. A trigger whose own account stopped
@@ -309,8 +312,8 @@ account can reach it. Then rename. See [Rename and delete](/run/environments/#re
 ## A run ends in `error`
 
 The run and the failing step both carry the reason, for example
-`http.send_request failed: HTTP 500`. There is no retry button — see
-[Runs](/run/runs/#when-a-step-fails) for the three things that do exist.
+`http.send_request failed: HTTP 500`. Mend what it names, then press **Run again** on the run: it goes on
+from the step that failed. **From v0.2.46 on**; see [Runs](/run/runs/#when-a-step-fails).
 
 ## A run is stuck `running`
 
@@ -510,18 +513,17 @@ log: free some space first.
 ## The composer is not there
 
 Without an Anthropic key the composer is absent, not broken: **New workflow** opens a bare canvas and
-the editor has no Composer panel. An organization's empty dashboard says which of the two reasons it
-is; in your personal workspace, look for a missing key first.
+the editor has no Composer panel. There are two reasons; look for a missing key first. Up to v0.2.44 an
+organization's empty dashboard says which one it is.
 
-**"AI composer needs an Anthropic API key — add one under Settings"**, or in an organization
-**"… for Acme — an owner or admin adds it in Settings"** — the workspace you are in has no key. An
+**The workspace you are in has no key.** Up to v0.2.44: *"AI composer needs an Anthropic API key"*. An
 organization uses its own key, never yours: an owner or admin adds one under **Provider keys** on its page in
 Settings. In your personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
 other tab that was already open.
 
-**"AI composer isn't configured on this instance — see docs"** — the agent container is missing the
-shared secret, so it can neither verify your session nor read the stored key. `docker compose` passes
-it for you; a hand-rolled deployment has to. Check it landed:
+**The agent container has no shared secret.** Up to v0.2.44: *"AI composer isn't configured on this instance"*. Without
+it the agent can neither verify your session nor read the stored key. `docker compose` passes it for you; a
+hand-rolled deployment has to. Check it landed:
 
 ```bash
 docker compose exec agent printenv SECRET_KEY
@@ -693,7 +695,9 @@ another app, the account picked on the step connects a different app — pick on
 says its account isn't active, the sign-in picked on the step was never finished or has expired —
 pick another of your accounts for the app on the step. A sign-in made without one-click can also end
 when the service or its database goes down in the moment after the app renewed it and before Sarati
-saved that: reconnect it. If it says the step runs only on a one-click (managed) account, its action
+saved that: reconnect it. If it says the app refused its key, press **Replace key** beside the message, or
+[under Integrations](/build/connections/#replace-a-key).
+If it says the step runs only on a one-click (managed) account, its action
 runs only through one-click sign-in — connect the app that way, and pick that account if the step
 names another. See [Connections](/build/connections/#using-one-in-a-step).
 
@@ -701,9 +705,10 @@ Under an environment the message names it instead —
 `production has no Gmail account yet, so "Email me the report" can't run there`,
 `The Gmail account for production is for Slack`, `The Slack account for production uses its own
 credentials`, or `The Gmail account for production no longer works` — and an owner or admin picks a
-working account under **Integrations → Environments**. **Reconnect** connects a new account, which the
-environment uses only once it is picked there; if the old one works again by itself, its owner's
-**Test** under **Integrations** is enough.
+working account under **Integrations → Environments**. `GitHub refused the key of the account for production` needs no
+other account: the key's owner presses **Replace key** there. If an account works again by itself, **Test** is enough.
+**Reconnect**, for one made by signing in, connects a new account, which the environment uses only once it is picked
+there.
 
 ## An AI Agent step says it has no Claude account
 

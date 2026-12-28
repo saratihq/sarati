@@ -354,6 +354,7 @@ export class WorkflowsReadService {
       description: wf.description ?? '',
       org_id: wf.orgId,
       source: wf.source,
+      template_slug: wf.templateSlug,
       active: isWorkflowLive(wf),
       ...(await this.switches.viewOf(wf)),
       nodes: docList(doc?.nodes),

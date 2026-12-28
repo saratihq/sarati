@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { SCHEMA_LOCK, connectOrExit } from './connect.mjs';
+import { connectOrExit, lockSchema, unlockSchema } from './connect.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = join(here, '..', 'db', 'schema.sql');
@@ -34,7 +34,7 @@ if (!url) {
 
 const client = await connectOrExit(url);
 try {
-  await client.query('SELECT pg_advisory_lock($1)', [SCHEMA_LOCK]);
+  await lockSchema(client);
   const existing = await client.query(`SELECT to_regclass('public.users') IS NOT NULL AS present`);
   if (existing.rows[0]?.present) {
     // Already initialized — skip (idempotent) rather than clobber. `db:migrate`
@@ -51,7 +51,7 @@ try {
     await client.query(schema);
     console.log('Schema applied. The database is ready.');
   }
-  await client.query('SELECT pg_advisory_unlock($1)', [SCHEMA_LOCK]);
+  await unlockSchema(client);
 } finally {
   await client.end();
 }

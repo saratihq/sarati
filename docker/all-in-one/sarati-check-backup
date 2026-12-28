@@ -1,0 +1,18 @@
+#!/bin/sh
+# docker exec -it sarati sarati-check-backup [--ask]: runs as the backup's own user, with the settings boot.sh kept for it.
+if [ ! -f /data/backup/state.json ]; then
+  echo 'Backups are not set up here, or none was tried yet.' >&2
+  exit 1
+fi
+[ "$(id -u)" = 0 ] || { echo 'Run this as root, as docker exec does by itself.' >&2; exit 1; }
+cd /opt/sarati/service || exit 1
+# The passphrase comes before the lock: a prompt somebody left open would keep every backup from being made.
+exec su-exec backup sh -c '
+  . /run/sarati-backup/settings
+  if [ "$*" = --ask ]; then
+    ASKED_PASSPHRASE=$(node dist/scripts/ask-passphrase.cli.js) || exit 1
+    export ASKED_PASSPHRASE
+  fi
+  exec 9> /data/backup/lock
+  flock -n 9 || { echo "A backup or a check is running right now. Try again in a few minutes." >&2; exit 1; }
+  exec node dist/scripts/check-backup.cli.js "$@"' sh "$@"

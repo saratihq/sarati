@@ -18,12 +18,15 @@ import { irContentKey } from "@/lib/irCompare";
 import { sayBranchGone } from "@/lib/goneBranch";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { useEditedVariables } from "@/lib/useEditedVariables";
+import { useWarningCheck } from "@/lib/useWarningCheck";
 import { useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { composerCovers } from "@/lib/composerCovers";
 import { SaratiLoader } from "./SaratiLogo";
 import ComposerCanvas from "./ComposerCanvas";
 import MissingFields from "./MissingFields";
+import { WarningsInHeader } from "./StepWarnings";
 import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
 import ExampleStrip from "@/components/ExampleStrip";
 import SetupChecklist from "./SetupChecklist";
@@ -178,6 +181,8 @@ export default function WorkflowEditPage() {
   // Deploy gate: the same per-node required-field walk the compose page's
   // Create gate uses, so an incomplete node is caught here, not at run time.
   const missing = useMissingToSave(workflowJson);
+  useWarningCheck(id ?? null, state === "ready" ? workflowJson : null);
+  useEditedVariables(useWorkflow((s) => s.editOrgId));
   const canvas = useRef<CanvasHandle>(null);
 
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
@@ -352,8 +357,10 @@ export default function WorkflowEditPage() {
               }}
             />
           )}
-          {dirty && missing.length > 0 && !branchProtected && (
+          {dirty && missing.length > 0 && !branchProtected ? (
             <MissingFields missing={missing} onOpen={openStep} />
+          ) : (
+            state === "ready" && <WarningsInHeader onOpen={openStep} />
           )}
           <Button
             ref={saveButton}
@@ -451,7 +458,7 @@ export default function WorkflowEditPage() {
           message={
             "goneBranch" in resumeDraft
               ? `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}, made on “${resumeDraft.goneBranch}”, which is gone. ${branchProtected ? "Main is protected, so you can open them there but not save them." : "Continue them on main, or start fresh from main's saved version."}`
-              : `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the saved version.`
+              : `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Start fresh deletes them and opens the saved version.`
           }
           onContinue={handleResume}
           onStartFresh={handleStartFresh}

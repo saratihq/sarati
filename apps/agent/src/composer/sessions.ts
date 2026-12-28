@@ -27,6 +27,8 @@ export interface ComposerSession {
   /** The Agent SDK's session id — set after the first turn, used for resume. */
   sdkSessionId: string | null;
   workflowId: string | null;
+  /** The unsaved workflow's draft while `workflowId` is null; null for one from before drafts had an id. */
+  draftId: string | null;
   /** The durable composer_threads row this session writes through to (null = memory-only). */
   threadId: string | null;
   /** The verified caller identity (the session's `sub`, the account id) the thread is keyed by. */
@@ -228,12 +230,17 @@ export class SessionStore implements OnApplicationShutdown {
     this.sweeper.unref();
   }
 
-  create(workflowId: string | null, draftIr: WorkflowIr | null): ComposerSession {
+  create(
+    workflowId: string | null,
+    draftIr: WorkflowIr | null,
+    draftId: string | null = null,
+  ): ComposerSession {
     if (this.sessions.size >= MAX_SESSIONS) this.evictOldestIdle();
     const session: ComposerSession = {
       id: randomUUID(),
       sdkSessionId: null,
       workflowId,
+      draftId,
       threadId: null,
       userKey: null,
       persist: null,
@@ -296,6 +303,20 @@ export class SessionStore implements OnApplicationShutdown {
         session.lastUsedAt = Date.now();
         return session;
       }
+    }
+    return undefined;
+  }
+
+  /** The user's live session about `subject` while nobody has written in it. */
+  findUnwritten(
+    ownerSub: string,
+    subject: { workflowId: string | null; draftId: string | null },
+  ): ComposerSession | undefined {
+    for (const session of this.sessions.values()) {
+      if (session.threadId || session.busy || session.seq > 0 || !ownedBy(session, ownerSub)) continue;
+      if (session.workflowId !== subject.workflowId || session.draftId !== subject.draftId) continue;
+      session.lastUsedAt = Date.now();
+      return session;
     }
     return undefined;
   }

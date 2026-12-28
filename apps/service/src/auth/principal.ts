@@ -70,6 +70,11 @@ export function isOrgPinned(principal: Principal): boolean {
   return !reachesOrg(principal, null);
 }
 
+/** The person signed in, who alone is told what is only theirs; null for a key or an agent. */
+export function signedIn(principal: Principal): string | null {
+  return principal.kind === 'user' ? principal.user.id : null;
+}
+
 /** The scopes to hold this principal to; a session is not scope-limited, so it holds them all. */
 export function principalScopes(principal: Principal): string[] | null {
   return principal.kind === 'api_key' ? principal.scopes : null;

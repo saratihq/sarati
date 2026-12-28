@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  ActionError,
   type AuthHandle,
   type AuthScheme,
   type DropdownResult,
@@ -10,9 +11,11 @@ import {
 import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { isRecord } from '../common/json-util';
 import { refusalDetails } from '../common/refusal-details';
 import { ComposioProvider } from '../connections/composio.provider';
 import { ConnectionsService } from '../connections/connections.service';
+import { oneClickRefusal } from '../connections/one-click-refusals';
 import { actionStep, noAccountMessage } from '../connections/run-as-account';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { sdkAction, isSdkActionType } from './sdk-actions.registry';
@@ -21,11 +24,15 @@ import { DryRunHttpClient } from './dry-run-http-client';
 import { withheldWrite } from './dry-run-marker';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import { causedBy } from '../tracing/load';
-import { resolveSdkAuthHandle, type SdkAuthContext } from './sdk-auth';
+import { type DecidedStep, refusedKeyError, resolveSdkAuthHandle, type UsedKey } from './sdk-auth';
+import { beforeSending, havingSent } from '../runtime/what-was-sent';
 import type { RunActionInput, RunActionResult } from './managed-integration-provider';
+import { WriteLog } from './write-log';
 
 /** Test-only fetch in place of the network hop: the SDK's SSRF-guarded one for a direct credential, `composioFetch`'s for a managed one. */
 export const SDK_ACTIONS_FETCH = Symbol('SDK_ACTIONS_FETCH');
+
+const HTTP_REQUEST = 'http.send_request';
 
 /**
  * Runs OUR clean-room SDK actions IN-PROCESS — the first rail in the router's resolution priority. Owns credential
@@ -35,6 +42,7 @@ export const SDK_ACTIONS_FETCH = Symbol('SDK_ACTIONS_FETCH');
 @Injectable()
 export class SdkActionsProvider {
   private readonly logger = new Logger(SdkActionsProvider.name);
+  private readonly oneClick = new WeakSet<AuthHandle>();
 
   constructor(
     // Optional so the provider stays `new`-able in unit tests without DI.
@@ -57,7 +65,28 @@ export class SdkActionsProvider {
     }
     // Only a run names a step; an account check (the identity probe) runs none, so its failure names none.
     const decided = input.stepName ? { step: actionStep(input), where: input } : undefined;
-    const auth = await this.authFor(input, input.actionId, input.auth, action.auth, decided);
+    const writes = new WriteLog({ readsMayAct: input.actionId === HTTP_REQUEST });
+    let key: UsedKey | null = null;
+    const signsInWith = (used: UsedKey): void => {
+      key = used;
+    };
+    try {
+      const auth = await beforeSending(() =>
+        this.authFor(input, input.actionId, input.auth, action.auth, { decided, writes, signsInWith }),
+      );
+      return await this.execute(action, input, auth, writes, { key, decided });
+    } finally {
+      writes.close();
+    }
+  }
+
+  private async execute(
+    action: NonNullable<ReturnType<typeof sdkAction>>,
+    input: RunActionInput,
+    auth: AuthHandle,
+    writes: WriteLog,
+    signedIn: { key: UsedKey | null; decided: DecidedStep | undefined },
+  ): Promise<RunActionResult> {
     // A dry run refuses mutating requests; otherwise a deterministic Idempotency-Key stops a crash-replay double-firing.
     const dryRun = input.dryRun ? new DryRunHttpClient() : null;
     const http =
@@ -68,7 +97,10 @@ export class SdkActionsProvider {
       return dryRun && dryRun.skipped.length > 0 ? skippedResult(dryRun) : { output };
     } catch (err) {
       if (dryRun && dryRun.skipped.length > 0) return skippedResult(dryRun);
-      throw this.toStepError(input.actionId, err);
+      throw havingSent(
+        await this.toStepError(input.actionId, err, { ...signedIn, oneClick: this.oneClick.has(auth) }),
+        writes.sentBefore(err),
+      );
     }
   }
 
@@ -112,30 +144,67 @@ export class SdkActionsProvider {
     actionId: string,
     auth: unknown,
     scheme: AuthScheme,
-    decided?: SdkAuthContext['decided'],
+    {
+      decided,
+      writes,
+      signsInWith,
+    }: { decided?: DecidedStep; writes?: WriteLog; signsInWith?: (key: UsedKey) => void } = {},
   ): Promise<AuthHandle> {
-    return resolveSdkAuthHandle(
+    const fetchImpl = writes ? writes.fetch(this.fetchImpl) : this.fetchImpl;
+    let managed = false;
+    const handle = await resolveSdkAuthHandle(
       scheme,
       {
         externalUserId: owner.externalUserId,
         auth,
         ...(this.connections ? { connections: this.connections } : {}),
-        managedTransport: (accountId, personId) => this.managedTransport(owner, accountId, personId),
-        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+        managedTransport: async (accountId, personId) => {
+          managed = true;
+          const transport = await this.managedTransport(owner, accountId, personId);
+          return transport && writes ? writes.transport(transport) : transport;
+        },
+        ...(fetchImpl ? { fetchImpl } : {}),
         ...(decided ? { decided } : {}),
+        ...(signsInWith ? { signsInWith } : {}),
       },
       noAccountMessage(decided?.step ?? actionStep({ actionId })),
     );
+    if (managed) this.oneClick.add(handle);
+    return handle;
   }
 
   /** Map an SDK failure to a structured 422 step failure carrying the normalized, secret-free message. */
-  private toStepError(actionId: string, err: unknown): DomainError {
-    const message = errorMessage(err);
+  private async toStepError(
+    actionId: string,
+    err: unknown,
+    { key, decided, oneClick }: { key: UsedKey | null; decided: DecidedStep | undefined; oneClick: boolean },
+  ): Promise<DomainError> {
+    const plain = oneClick ? oneClickRefusal(actionId, appCodeOf(err)) : null;
+    const message = plain?.message ?? errorMessage(err);
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
+    const refused =
+      decided && this.connections ? await refusedKeyError(err, key, decided, this.connections) : null;
+    if (refused) return causedBy(refused, err);
     const limit = monthlyLimitOf(err);
-    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? undefined;
-    return causedBy(new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details), err);
+    const answered = answeredWith(err);
+    const details =
+      limit?.details ??
+      refusalDetails(err, ANSWER_TOO_LARGE) ??
+      (plain ? { ...answered, ...plain.details } : answered);
+    const failure = new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details);
+    failure.cause = err;
+    return causedBy(failure, err);
   }
+}
+
+// The HTTP status the app failed it with, which tells its refusal from no answer.
+function answeredWith(err: unknown): Record<string, unknown> | undefined {
+  return err instanceof ActionError && err.status >= 400 ? { app_status: err.status } : undefined;
+}
+
+/** The app's own code for a refusal, where its action passes it on. */
+function appCodeOf(err: unknown): unknown {
+  return err instanceof ActionError && isRecord(err.detail) ? err.detail.error : undefined;
 }
 
 function placeholderAfter(err: unknown): string {

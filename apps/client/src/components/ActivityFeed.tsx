@@ -39,6 +39,7 @@ import { FOCUS_ROWS } from "@/lib/useKeepFocus";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import ActedThrough from "./ActedThrough";
 import ConflictResolver from "./ConflictResolver";
+import BranchVariables, { type WorkflowPlace } from "./BranchVariables";
 import DiffView from "./DiffView";
 import { SaratiLoader } from "./SaratiLogo";
 import MergeBlockedNote from "./MergeBlockedNote";
@@ -209,8 +210,8 @@ interface ReviewFeedCardProps {
   review: ReviewSummary;
   initiallyExpanded: boolean;
   busy: boolean;
-  /** Named environments for the pre-merge test's env picker. */
-  environments: EnvironmentSummary[] | null;
+  /** Where the workflow lives: its environments for the pre-merge test, and the values of the variables the branch reads. */
+  place: WorkflowPlace;
   /** `shownVersionId` is the source head the card showed, so a branch that moved since is refused rather than approved unseen; answers whether it was recorded. */
   onApproval: (
     review: ReviewSummary,
@@ -317,7 +318,7 @@ function ReviewFeedCard({
   review,
   initiallyExpanded,
   busy,
-  environments,
+  place,
   onApproval,
   onMergeRequest,
   updateOffer,
@@ -528,6 +529,7 @@ function ReviewFeedCard({
                 toVersionId={shown?.source}
                 fromBranch={review.target_branch}
                 toBranch={review.source_branch}
+                below={(diff) => actionable && <BranchVariables diff={diff} place={place} />}
               />
             )}
           </div>
@@ -539,7 +541,7 @@ function ReviewFeedCard({
               reviewId={review.id}
               sourceBranch={review.source_branch}
               shown={shown}
-              environments={environments}
+              environments={place.environments}
               result={testResult}
               current={testIsCurrent(testResult, detail)}
               gate={
@@ -920,6 +922,7 @@ export default function ActivityFeed({
 
   // The environments of the workflow's own workspace, not the active one; kept across refetches so a failure never blanks it.
   const [environments, setEnvironments] = useState<EnvironmentSummary[] | null>(null);
+  const [orgId, setOrgId] = useState<string | null>(null);
   const [orgless, setOrgless] = useState(false);
   const [envsFailed, setEnvsFailed] = useState(false);
   const envsAsked = useRef(0);
@@ -930,6 +933,7 @@ export default function ActivityFeed({
       const wf = await api.getWorkflow(workflowId);
       const res = await listEnvironments(wf.org_id);
       if (asked !== envsAsked.current) return;
+      setOrgId(wf.org_id ?? null);
       setOrgless(!wf.org_id);
       setEnvironments(res.environments);
       setEnvsFailed(false);
@@ -949,6 +953,10 @@ export default function ActivityFeed({
   const sortedEnvs = useMemo(
     () => (environments ? [...environments].sort((a, b) => Number(b.is_prod) - Number(a.is_prod)) : null),
     [environments],
+  );
+  const place = useMemo(
+    () => ({ orgId, environments: sortedEnvs, liveIn: new Set(envPointers.map((pointer) => pointer.environment)) }),
+    [orgId, sortedEnvs, envPointers],
   );
 
   useEffect(() => {
@@ -1438,12 +1446,14 @@ export default function ActivityFeed({
             </Tooltip>
           )}
           <span className="ml-auto inline-flex items-center gap-2.5 shrink-0">
-            <span
-              className="text-[10px] opacity-0 group-hover/vcard:opacity-100 transition-opacity"
-              style={{ color: "var(--orchestr-ink-subtle)" }}
-            >
-              {isHead ? "click to open in the editor" : `click to edit from v${v.version_number}`}
-            </span>
+            {!isHead && (
+              <span
+                className="text-[10px] opacity-0 group-hover/vcard:opacity-100 transition-opacity"
+                style={{ color: "var(--orchestr-ink-subtle)" }}
+              >
+                click to edit from v{v.version_number}
+              </span>
+            )}
             {hasParent && (
               <button
                 onClick={() => toggleDiff(v.id)}
@@ -1473,6 +1483,11 @@ export default function ActivityFeed({
 
         {/* Actions row */}
         <div className="flex items-center gap-1.5 mt-2.5 flex-wrap">
+          {isHead && (
+            <Button variant="secondary" size="sm" asChild>
+              <Link href={editHref}>Open in the editor</Link>
+            </Button>
+          )}
           {/* Promote: points an environment at this version, via the field-diff confirm. */}
           {!canMovePointers && (
             <Tooltip content={ENV_POINTER_GATE.promote}>
@@ -1772,7 +1787,7 @@ export default function ActivityFeed({
                   review={item.review}
                   initiallyExpanded={item.review.id === initialReviewId}
                   busy={busy}
-                  environments={sortedEnvs}
+                  place={place}
                   onApproval={handleApproval}
                   onMergeRequest={handleMergeRequest}
                   updateOffer={updateOffer?.reviewId === item.review.id ? updateOffer : null}

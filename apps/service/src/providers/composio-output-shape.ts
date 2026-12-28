@@ -68,14 +68,17 @@ function readRange(raw: unknown, props: Props): ReadRange | null {
   const first = Array.isArray(ranges) ? ranges.find(isRecord) : undefined;
   if (!first) return null;
   const range = str(first.range) ?? str(props.range);
-  if (range === undefined) return null;
+  const spreadsheetId = str(body.spreadsheetId) ?? str(body.spreadsheet_id) ?? str(props.spreadsheetId);
+  if (range === undefined || spreadsheetId === undefined) return null;
   const majorDimension = str(first.majorDimension);
   const values = rowsOf(first.values);
-  return {
+  const read = {
+    spreadsheetId,
     range,
     ...(majorDimension !== undefined ? { majorDimension } : {}),
     ...(values !== undefined ? { values } : {}),
   };
+  return read;
 }
 
 function createSpreadsheet(raw: unknown, props: Props): Created | null {

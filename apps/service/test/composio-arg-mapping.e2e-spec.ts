@@ -45,6 +45,7 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
   let githubConnId = '';
   let calendarConnId = '';
   let docsConnId = '';
+  let pagerdutyConnId = '';
 
   beforeAll(async () => {
     const e2eUrl = await createE2eDatabase(ADMIN_URL);
@@ -126,6 +127,8 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     await connections.setStatus(calendarConnId, 'active');
     docsConnId = (await connections.createManaged(userA, 'docs', 'ca_argmap_docs')).id;
     await connections.setStatus(docsConnId, 'active');
+    pagerdutyConnId = (await connections.createManaged(userA, 'pagerduty', 'ca_argmap_pagerduty')).id;
+    await connections.setStatus(pagerdutyConnId, 'active');
   }, 30_000);
 
   afterAll(async () => {
@@ -420,6 +423,58 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     } finally {
       await store(rows[0]!.secret);
     }
+  });
+
+  it("(x) an action on PagerDuty's triggers is a step behind the workflow's start, never a second start", async () => {
+    const step = (id: string, node_type: string, parameters: object) => ({
+      id,
+      name: id,
+      node_type,
+      type_version: 1,
+      parameters,
+      position: { x: 0, y: 0 },
+      metadata: {},
+    });
+    const act = (id: string, action: string, parameters: object = {}) =>
+      step(id, `pagerduty.${action}`, { connectionId: pagerdutyConnId, ...parameters });
+    const nodes = [
+      step('hook', 'orchestr:webhook', {}),
+      act('look', 'get_a_trigger_action', { id: '{{trigger.body.id}}' }),
+      act('make', 'create_a_trigger_action'),
+      act('change', 'update_a_trigger_action', { id: '{{look.id}}' }),
+      act('add', 'add_service_to_incident_workflow_trigger_action', { id: 'T1', service__id: 'S1' }),
+    ];
+    const edges = nodes.slice(1).map(({ id }, i) => ({
+      id: `to-${id}`,
+      source_node_id: nodes[i]!.id,
+      source_port: 0,
+      target_node_id: id,
+      target_port: 0,
+      port_type: 'main',
+    }));
+    const workflow_json = {
+      version: '1.0',
+      name: 'look after triggers',
+      nodes,
+      edges,
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: {},
+    };
+    const saved = await asA(http().post('/api/deploy').send({ workflow_json })).expect(201);
+    expect(saved.body.warnings).toEqual([]);
+
+    const run = await asA(
+      http()
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir: workflow_json, trigger_payload: { body: { id: 'T1' } } }),
+    ).expect(201);
+    expect(Object.keys(run.body.outputs as object)).toEqual(['trigger', 'look', 'make', 'change', 'add']);
+    expect(toolCalls).toEqual([
+      { tool: 'PAGERDUTY_GET_A_TRIGGER', args: { id: 'T1' } },
+      { tool: 'PAGERDUTY_CREATE_A_TRIGGER', args: {} },
+      { tool: 'PAGERDUTY_UPDATE_A_TRIGGER', args: { id: 'srv_1' } },
+      { tool: 'PAGERDUTY_ADD_SERVICE_TO_INCIDENT_WORKFLOW_TRIGGER', args: { id: 'T1', service__id: 'S1' } },
+    ]);
   });
 
   describe('an emptied field', () => {

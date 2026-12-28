@@ -25,10 +25,12 @@ export function actualOf(row: RuntimeTriggerActivationEntity): ActualActivation 
     connection: connectionOf(row),
     paused: row.paused,
     webhookUrl: row.webhookUrl,
-    // A snapshot recorded before migration 032 has no URL.
+    keyRevision: row.keyRevision,
+    // A snapshot recorded before migration 032 has no URL, and one before 090 no key revision.
     materialized: row.materialized && {
       ...row.materialized,
       webhookUrl: row.materialized.webhookUrl ?? null,
+      keyRevision: row.materialized.keyRevision ?? 0,
     },
   };
 }

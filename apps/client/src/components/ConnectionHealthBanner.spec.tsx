@@ -55,7 +55,7 @@ describe("ConnectionHealthBanner", () => {
     render(<ConnectionHealthBanner nodes={nodes} />);
 
     const banner = await screen.findByTestId("connection-health-banner");
-    expect(banner).toHaveTextContent("The Gmail connection needs reconnecting — fix it in Integrations.");
+    expect(banner).toHaveTextContent("The Gmail connection needs attention — fix it in Integrations.");
     expect(runAsAccounts).toHaveBeenCalledWith({ nodes });
     expect(listConnections).toHaveBeenCalledWith("gmail");
   });
@@ -83,7 +83,7 @@ describe("ConnectionHealthBanner", () => {
     render(<ConnectionHealthBanner nodes={[{ id: "remind", node_type: "slack.create_a_reminder" }]} />);
 
     expect(await screen.findByTestId("connection-health-banner")).toHaveTextContent(
-      "The Team Slack connection needs reconnecting",
+      "The Team Slack connection needs attention",
     );
   });
 
@@ -104,13 +104,35 @@ describe("ConnectionHealthBanner", () => {
     expect(screen.queryByTestId("connection-health-banner")).not.toBeInTheDocument();
   });
 
+  it("leads the owner of a refused key to a new one, whichever way a step comes to it, and names the rest as before", async () => {
+    const refused: api.RefusedKey = { connection_id: "h1", app: "GitHub", account: "ana@example.com", trouble: "refused", replaced: false, note: null };
+    connections([connection("h1", "github", "failed"), connection("g1", "gmail", "expired")], {
+      github: [connection("h1", "github", "failed")],
+      gmail: [connection("g1", "gmail", "expired")],
+    });
+    runAsAccounts.mockResolvedValue({
+      steps: [
+        { ...step("issues", "github", "none"), refused_key: refused },
+        { ...step("chosen", "github", "inactive"), refused_key: refused },
+        { ...step("mail", "gmail", "none"), refused_key: null },
+      ],
+    });
+    render(<ConnectionHealthBanner nodes={[mail, { id: "chosen", node_type: "github.list_issues", parameters: { connectionId: "h1" } }]} />);
+
+    await waitFor(() => expect(screen.getAllByTestId("connection-health-banner")).toHaveLength(2));
+    const [key, rest] = screen.getAllByTestId("connection-health-banner");
+    expect(key).toHaveTextContent(/^GitHub refused the key of ana@example\.com\. Replace key$/);
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeInTheDocument();
+    expect(rest).toHaveTextContent(/^The Gmail connection needs attention — fix it in Integrations\.$/);
+  });
+
   it("still flags an account a step chose that isn't active, and keeps it when the run-as ask fails", async () => {
     connections([connection("c1", "slack", "expired")]);
     runAsAccounts.mockRejectedValue(new Error("offline"));
     render(<ConnectionHealthBanner nodes={[{ id: "post", node_type: "slack.post", parameters: { connectionId: "c1" } }]} />);
 
     expect(await screen.findByTestId("connection-health-banner")).toHaveTextContent(
-      "The Slack connection needs reconnecting",
+      "The Slack connection needs attention",
     );
   });
 });

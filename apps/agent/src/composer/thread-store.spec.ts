@@ -48,6 +48,8 @@ const THREAD_ROW = {
   last_seq: 3,
 };
 
+const WF_1 = { workflowId: 'wf-1', draftId: 'draft-1' };
+
 describe('ThreadStore.resolve (find-or-create)', () => {
   it('returns the existing (user, workflow) thread without inserting', async () => {
     const { pool, calls } = poolOf((c) =>
@@ -56,7 +58,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         : Promise.reject(new Error('unexpected insert')),
     );
     const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
-    const thread = await store.resolve('user_1', 'wf-1');
+    const thread = await store.resolve('user_1', WF_1);
     expect(thread).toEqual({
       id: 'thread-1',
       userKey: 'user_1',
@@ -65,21 +67,21 @@ describe('ThreadStore.resolve (find-or-create)', () => {
       lastSeq: 3,
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.values).toEqual(['user_1', 'wf-1']);
+    expect(calls[0]!.values).toEqual(['user_1', 'wf-1', null]);
   });
 
-  it('creates the row when missing — null workflow keys the ONE scratch thread', async () => {
+  it('creates the row when missing, an unsaved workflow’s under its draft', async () => {
     const { pool, calls } = poolOf((c) =>
       c.text.includes('INSERT')
         ? Promise.resolve({ rows: [{ ...THREAD_ROW, workflow_id: null, last_seq: 0 }], rowCount: 1 })
         : Promise.resolve({ rows: [], rowCount: 0 }),
     );
     const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
-    const thread = await store.resolve('user_1', null);
+    const thread = await store.resolve('user_1', { workflowId: null, draftId: 'draft-1' });
     expect(thread.workflowId).toBeNull();
     expect(thread.lastSeq).toBe(0);
     expect(calls.map((c) => c.text.includes('INSERT'))).toEqual([false, true]);
-    expect(calls[1]!.values).toEqual(['user_1', null]);
+    expect(calls[1]!.values).toEqual(['user_1', null, 'draft-1']);
   });
 
   it('losing a concurrent create falls back to the winner row (ON CONFLICT DO NOTHING)', async () => {
@@ -92,7 +94,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         : Promise.resolve({ rows: [THREAD_ROW], rowCount: 1 });
     });
     const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
-    const thread = await store.resolve('user_1', 'wf-1');
+    const thread = await store.resolve('user_1', WF_1);
     expect(thread.id).toBe('thread-1');
     expect(selects).toBe(2);
   });

@@ -220,6 +220,18 @@ describe("FlowCanvas when it opens", () => {
     expect((await open(390, { preparsedNodes: steps.slice(0, 1) })).zoom()).toBe(FRAME.maxZoom);
   });
 
+  it("keeps an editor's middle when the canvas gets wider, as when there is no composer beside it after all", async () => {
+    const { container, zoom } = await open(1440, { editable: true });
+    const transform = () => container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform;
+    const left = () => Number(/translate\(([-\d.]+)px/.exec(transform())![1]);
+    const [leftBefore, zoomBefore] = [left(), zoom()];
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(390 + 452);
+    fireEvent(window, new Event("resize"));
+
+    await waitFor(() => expect(left()).toBeCloseTo(leftBefore + 226));
+    expect(zoom()).toBe(zoomBefore);
+  });
+
   it("goes to a step added on a phone, at a size that can be read", async () => {
     const holding = (count: number) => ({
       nodes: steps.slice(0, count).map((s) => ({ id: s.key, name: s.name, node_type: "orchestr:code", position: s.position, parameters: {} })),

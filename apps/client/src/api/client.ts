@@ -1367,6 +1367,8 @@ export interface WorkflowDetailResponse extends Partial<WorkflowSwitchView> {
   org_id?: string | null;
   /** How it came to be; `example` for the one saving the example makes. */
   source?: string;
+  /** The template it was first saved from; null for any other. */
+  template_slug?: string | null;
   active: boolean;
   nodes: Record<string, unknown>[];
   edges: Record<string, unknown>[];
@@ -1412,11 +1414,15 @@ export interface ConfigurationResponse {
 /** Create a workflow; `live: false` saves v1 as a draft whoever saves it. */
 export async function deployWorkflow(
   workflow_json: Record<string, unknown>,
-  opts: { live?: boolean } = {},
+  opts: { live?: boolean; template?: string } = {},
 ): Promise<DeployResult> {
   return request("/deploy", {
     method: "POST",
-    body: JSON.stringify({ workflow_json, ...(opts.live === false ? { live: false } : {}) }),
+    body: JSON.stringify({
+      workflow_json,
+      ...(opts.live === false ? { live: false } : {}),
+      ...(opts.template ? { template_slug: opts.template } : {}),
+    }),
   });
 }
 
@@ -1919,6 +1925,10 @@ export interface DiffResponse {
   entries: DiffEntry[];
   summary: string;
   renames?: RenamePair[];
+  /** The workspace variables the newer side reads and neither the older one nor their common version does, once for each step that does. */
+  variables_added?: Array<{ name: string; node_id: string; node_name: string }>;
+  /** The newer side's Code steps that mention `$vars`, which `variables_added` can't cover. */
+  code_steps_with_variables?: Array<{ node_id: string; node_name: string }>;
 }
 
 /** Version numbers are per-branch, so each side needs an id or a branch — the service 400s a bare ambiguous number. */
@@ -2059,6 +2069,8 @@ export interface BlockedStep {
   reason: "empty_slot" | "wrong_app_slot" | "needs_managed_slot" | "inactive_slot" | StepAccountRefusal;
   /** What the run would fail with. */
   message: string;
+  /** Your pasted key whose replacement puts it right; absent from a service that doesn't say. */
+  refused_key?: RefusedKey | null;
 }
 
 /** What "Test this branch" already knows before it runs, for you and the chosen environment. */
@@ -2365,7 +2377,7 @@ export interface ListedRun extends RunSummary {
   /** Whose run it is: who started it, or who set up the trigger that did. */
   triggered_by: { id: string; email: string | null; name: string | null };
   /** Whether they started it themselves or a key or agent of theirs did; null for a trigger's, or where nobody recorded it. */
-  started_by?: Pick<MadeBy, "kind" | "name"> | null;
+  started_by?: (Pick<MadeBy, "kind" | "name"> & { id?: string | null; email?: string | null }) | null;
 }
 
 export interface RunStepInfo {
@@ -2379,6 +2391,8 @@ export interface RunStepInfo {
   pinned?: boolean;
   /** Whether the run went on after its error. */
   continued?: boolean;
+  /** Whether its result is the earlier run's, which this run goes on from. */
+  taken_over?: boolean;
   /** Whether a cancel stopped it, so it didn't fail though its status is `error`. */
   cancelled?: boolean;
   /** Whether a restart cut it off and the run, started over, ended without it; `continued` too, though it didn't fail. */
@@ -2390,6 +2404,10 @@ export interface RunStepInfo {
   /** What a dry run recorded in place of an output, for a step it did not carry out. */
   withheld?: DryRunMarker | null;
   error?: string | null;
+  /** The pasted key it failed for, told to that key's owner only. */
+  refused_key?: RefusedKey | null;
+  /** What puts it right: `key` a new one from its owner, whoever reads this; absent from a service that doesn't say. */
+  fix?: "key" | null;
   /** Non-fatal honesty warnings: inputs the action ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[] | null;
   /** Set while this step is parked — a run can wait on several steps at once. */
@@ -2409,6 +2427,16 @@ export interface StepOutput {
   output_truncated: { size_chars: number; max_chars: number } | null;
 }
 
+/** What is told of a loop's rounds, which count from 0. */
+export interface LoopRounds {
+  /** How many it has; null where that isn't known, and for a loop that repeats until a condition. */
+  rounds: number | null;
+  /** What each round asked about worked on, in a word; none for one that has no word. */
+  words: Record<number, string>;
+  /** Every round whose word holds the text looked for. */
+  found?: number[];
+}
+
 /** One end of a sub-workflow call — the run that called this one, or one it called. */
 export interface SubWorkflowRunLink {
   run_id: string;
@@ -2419,6 +2447,74 @@ export interface SubWorkflowRunLink {
   workflow_id: string | null;
   workflow_name: string | null;
   status: string;
+}
+
+/** A run that runs another again, or is run again by one. */
+export interface RunLink {
+  /** Null once it is deleted. */
+  run_id: string | null;
+  status: RunStatus | null;
+  started_at: string | null;
+}
+
+/** An unfinished step of a run, with what of its work is done. */
+export interface AgainPart {
+  name: string;
+  parts: string[];
+}
+
+/** One version a failed run can be run again with. */
+export interface AgainVersion {
+  /** Null for a run of a draft, which has no version. */
+  version_id: string | null;
+  version_number: number | null;
+  live: boolean;
+  /** What is different in going on from where the run stopped; null where it can only start over. */
+  goes_on: { changed: string[]; added: string[]; gone: string[]; asked_again: string[] } | null;
+  /** The step this version can't go on for. */
+  in_the_way: { why: "changed" | "new_value" | "moved" | "asked_again" | "too_large"; step: string; rounds: number | null } | null;
+  /** The variables whose values are others than the run had. */
+  variables: string[];
+  /** Why no run of it can start now. */
+  cannot_start: string | null;
+}
+
+/** What running a failed run again would do, or why it can't be. */
+export interface AgainOffer {
+  refusal:
+    | "not_failed"
+    | "again"
+    | "switched_off"
+    | "at_work"
+    | "called"
+    | "test"
+    | "no_right"
+    | "no_promote"
+    | "no_workflow"
+    | "personal"
+    | "environment_deleted"
+    | "never_began"
+    | "no_data"
+    | "cannot_tell"
+    | null;
+  /** The steps it waits for, where it is refused as `at_work`. */
+  at_work: string[];
+  /** The live one first. */
+  versions: AgainVersion[];
+  /** What is done, in the order it began: a step, or so many rounds of a loop. */
+  done: { name: string; rounds: number | null }[];
+  /** The steps that failed and that the run went on from: only a run from the beginning runs them again. `parts` is what of them is done. */
+  failed: { name: string; app: string | null; may_have_worked: boolean; no_answer: boolean; parts: string[] }[];
+  /** The step it goes on from, and the round of its loop. */
+  from: { name: string; round: number | null } | null;
+  /** The unfinished steps that may have worked all the same; `app` is what they write to. One that is `too_large` did work, and its result couldn't be kept. */
+  unsure: { name: string; app: string | null; no_answer: boolean; too_large: boolean }[];
+  /** The called workflows that start over, with their steps that are done. */
+  called: AgainPart[];
+  /** The AI Agents that go on half-way, with their calls that are done. */
+  agents: AgainPart[];
+  /** The apps it failed for the key of, where that key's place was taken since by one that is, or may be, another account's. */
+  other_account: string[];
 }
 
 /** Someone who decided a wait; `name` and `email` are null once their account is gone. */
@@ -2439,6 +2535,10 @@ export interface RunWaiting {
 
 export interface RunDetail extends RunSummary {
   steps: RunStepInfo[];
+  /** The names of the loops its steps ran in, by id. */
+  loop_names?: Record<string, string>;
+  /** The loops known to have gone through all their rounds, by key. */
+  loops_ended?: string[];
   outputs?: Record<string, unknown> | null;
   /** The one person every decision on the run names, at the latest — null when they differ. */
   decided_by?: RunDecider | null;
@@ -2447,6 +2547,10 @@ export interface RunDetail extends RunSummary {
   unattributed_decision?: { decided_by: RunDecider | null; decided_at: string | null } | null;
   /** Set while the run is waiting: a decision a person owes before a timer, then whichever is due first. */
   waiting?: RunWaiting | null;
+  /** The run this one runs again. */
+  again_of?: RunLink | null;
+  /** The run that runs this one again; null while none does, or it was cancelled. */
+  run_again?: RunLink | null;
   /** The run that called this one, when another workflow started it. */
   called_by?: SubWorkflowRunLink | null;
   /** The runs this one started by calling other workflows. */
@@ -2496,8 +2600,30 @@ export async function getRun(runId: string, opts?: { stepOutputs: boolean }): Pr
   return request(`/runs/${encodeURIComponent(runId)}${opts?.stepOutputs === false ? "?step_outputs=false" : ""}`);
 }
 
+/** What running a failed run again would do; `runId` is its handle in the list. */
+export async function getRunAgainOffer(runId: string): Promise<AgainOffer> {
+  return request(`/runs/${encodeURIComponent(runId)}/again`);
+}
+
+/** Runs a failed run again as a new run: from where it stopped, or from the beginning. */
+export async function runAgain(runId: string, choice: { version_id: string | null; from: "failure" | "beginning"; variables: string[] }): Promise<{ run_id: string }> {
+  return request(`/runs/${encodeURIComponent(runId)}/again`, { method: "POST", body: JSON.stringify(choice) });
+}
+
 export async function getStepOutput(runId: string, stepKey: string): Promise<StepOutput> {
   return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
+}
+
+/** How many rounds a loop of a run has, with a word for each of `rounds`, and the rounds whose word holds `text`. */
+export async function getLoopRounds(
+  runId: string,
+  loop: string,
+  asked: { rounds?: readonly number[]; text?: string },
+): Promise<LoopRounds> {
+  return request(`/runs/${encodeURIComponent(runId)}/loop-rounds`, {
+    method: "POST",
+    body: JSON.stringify({ loop, ...asked }),
+  });
 }
 
 /** Cancels a run, so no further step starts; the answer is how it ended, which for one that had ended already is not `cancelled`. */
@@ -2563,10 +2689,31 @@ export async function composeMerge(
   });
 }
 
-/** Move the live pointer to a version (default: head). Returns the now-live number. */
+/** What a save of `workflow_json` would warn of, each at its step; nothing is saved. `workflowId` is null for one never saved. */
+export async function checkWorkflow(
+  workflowId: string | null,
+  workflow_json: Record<string, unknown>,
+): Promise<{ warnings: SaveWarning[] }> {
+  return request(
+    `/workflows/${workflowId === null ? "" : `${workflowId}/`}check`,
+    { method: "POST", body: JSON.stringify({ workflow_json }) },
+    // Asked while the person types: a session that ended is theirs to notice at the next save.
+    { redirectOn401: false },
+  );
+}
+
+/** An account a release sets in its environment; `replaces` is the one shown as set there, null for none. */
+export interface AccountToSet {
+  app: string;
+  connection_id: string;
+  replaces: string | null;
+}
+
+/** Move the live pointer to a version (default: head), setting `accounts` in production with it or neither. Returns the now-live number. */
 export async function publishWorkflow(
   workflowId: string,
   versionNumber?: number,
+  accounts: AccountToSet[] = [],
 ): Promise<{
   status: string;
   workflow_id: string;
@@ -2579,17 +2726,19 @@ export async function publishWorkflow(
 }> {
   return request(`/workflows/${workflowId}/publish`, {
     method: "POST",
-    body: JSON.stringify(
-      versionNumber != null ? { version_number: versionNumber } : {},
-    ),
+    body: JSON.stringify({
+      ...(versionNumber != null ? { version_number: versionNumber } : {}),
+      ...(accounts.length > 0 ? { accounts } : {}),
+    }),
   });
 }
 
-/** Point an environment the workspace has at a version (publish ≡ promote-to-prod); 404 once it is gone. Idempotent. */
+/** Point an environment the workspace has at a version (publish ≡ promote-to-prod), setting `accounts` there with it or neither; 404 once it is gone. Idempotent. */
 export async function promoteToEnvironment(
   workflowId: string,
   target: { environment_id: string } | { environment: string },
   versionId: string,
+  accounts: AccountToSet[] = [],
 ): Promise<{
   status: string;
   workflow_id: string;
@@ -2606,7 +2755,7 @@ export async function promoteToEnvironment(
 }> {
   return request(`/workflows/${workflowId}/promote`, {
     method: "POST",
-    body: JSON.stringify({ ...target, version_id: versionId }),
+    body: JSON.stringify({ ...target, version_id: versionId, ...(accounts.length > 0 ? { accounts } : {}) }),
   });
 }
 
@@ -2777,10 +2926,28 @@ export async function listConnections(app?: string): Promise<{
 export type StepAccountRefusal = "none" | "several" | "stale" | "inactive" | "wrong_app" | "needs_managed";
 
 /** How a step gets its account on a Default run, or why it has none. */
+/** A pasted key of yours that its app refused, or that can no longer be read. */
+export interface RefusedKey {
+  connection_id: string;
+  /** Which of the connection's keys it was, by how often that was replaced; absent from a service that doesn't say. */
+  key_revision?: number;
+  /** The app's name, as people read it. */
+  app: string;
+  /** What you know the account by; null when nothing names it, and once the key was replaced. */
+  account: string | null;
+  trouble: "refused" | "unreadable";
+  /** Whether the connection has had a new key since. */
+  replaced: boolean;
+  /** What the app answered, or what a trigger does meanwhile. */
+  note: string | null;
+}
+
 export type StepAccountState = "chosen" | "only" | StepAccountRefusal;
 
 /** One step's account on a Default run, as the run would decide it. */
 export interface StepAccount {
+  /** Your pasted key whose replacement puts it right; absent from a service that doesn't say. */
+  refused_key?: RefusedKey | null;
   node_id: string;
   node_name: string;
   app: string;
@@ -2843,6 +3010,57 @@ export async function renameConnection(
   return request(`/connections/${id}`, {
     method: "PATCH",
     body: JSON.stringify({ display_name: displayName ?? "" }),
+  });
+}
+
+/** What a person has to say yes to before a key is replaced: the 409 of {@link replaceKey}. */
+export interface KeyQuestion {
+  code: "KEY_UNCHECKED" | "CONFIRM_ACCOUNT" | "KEY_MODE" | "ACCOUNT_UNKNOWN";
+  /** Sent back as `confirmed`, it answers this question and no other. */
+  confirm: string;
+  /** Whose the new key is, and the old one; null where nobody could say. */
+  account: AccountIdentity | null;
+  was: AccountIdentity | null;
+  /** Set where one key is for an app's test data and the other for its live data. */
+  mode: { was: "test" | "live"; now: "test" | "live" } | null;
+}
+
+/** A webhook that starts no runs with a new key; `reason` is null while it is still being set up. */
+export interface WebhookAfterKey {
+  workflow_id: string;
+  workflow_name: string;
+  environment: string;
+  reason: string | null;
+}
+
+/** POST /connections/:id/key: the connection with its new key, and what became of its triggers. */
+export interface KeyReplaced {
+  connection: Connection;
+  /** Which of the connection's keys the new one is: a {@link RefusedKey} of a lower one is over. */
+  key_revision: number;
+  /** What the check of the new key left open; null when the app accepts it. */
+  detail: string | null;
+  same_account: boolean;
+  /** Its triggers' events: those since the old key stopped working come in now, or what waited is dropped and they start from now. */
+  events: "catching_up" | "from_now" | null;
+  /** The `unlisted` ones are in workflows this person can't open. */
+  webhooks: {
+    listening: number;
+    failed: WebhookAfterKey[];
+    failed_unlisted: number;
+    setting_up: WebhookAfterKey[];
+    setting_up_unlisted: number;
+  };
+}
+
+/** Put a new pasted key in the place of a connection's old one; `confirmed` is the {@link KeyQuestion.confirm} a person said yes to. */
+export async function replaceKey(
+  id: string,
+  body: { credential: unknown; confirmed?: string },
+): Promise<KeyReplaced> {
+  return request(`/connections/${encodeURIComponent(id)}/key`, {
+    method: "POST",
+    body: JSON.stringify(body),
   });
 }
 
@@ -2964,7 +3182,7 @@ export interface TriggerTrouble {
   /** It takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
   kind: "not_listening" | "held" | "failing" | "refusing" | "waiting";
   /** What puts it right; null when nobody has to do anything, or it isn't known yet. */
-  fix: "account" | "version" | "trigger" | null;
+  fix: "account" | "key" | "version" | "trigger" | null;
   since: string | null;
   since_at_least: boolean;
   lasting: boolean;
@@ -3009,6 +3227,8 @@ export interface TriggerActivationHealth {
   } | null;
   /** Null while nothing is wrong; absent from a service that doesn't say yet. */
   trouble?: TriggerTrouble | null;
+  /** The pasted key it is in trouble for, told to that key's owner only. */
+  refused_key?: RefusedKey | null;
 }
 
 export async function listTriggerActivations(
@@ -3114,13 +3334,13 @@ export async function clearWebhookSecret(
 }
 
 // ─── Chat trigger intake (orchestr:chat) ───
-// Synchronous front door: POST a message, the run executes, the terminal node's output returns as `reply`.
+// Synchronous front door: POST a message, the run executes, and what it answers returns as `reply`.
 // The server mints a session id when the caller omits one; thread it across turns.
 
 export interface ChatTurnResponse {
   run_id: string;
   session_id: string;
-  /** The terminal node's output — shape is workflow-defined (e.g. an LLM node's `{ text }`). */
+  /** The run's answer — shape is workflow-defined (e.g. an LLM node's `{ text }`). */
   reply: unknown;
 }
 

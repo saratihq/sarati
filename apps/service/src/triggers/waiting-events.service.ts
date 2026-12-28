@@ -58,7 +58,7 @@ export interface WaitingEvent {
 /** What an activation listens to and as whom: what its waiting events were sent for. */
 export type Listening = Pick<
   RuntimeTriggerActivationEntity,
-  'kind' | 'triggerType' | 'props' | 'connectionId'
+  'kind' | 'triggerType' | 'props' | 'connectionId' | 'keyRevision'
 >;
 
 interface EventRow {
@@ -354,17 +354,19 @@ export function beingChanged(): DomainError {
   });
 }
 
-// The same trigger with the same settings, and the same account: that connection, or one whose app gave the same account for both.
+// The same trigger with the same settings, and the same account: that connection, unless a key of another account took its place since, or one whose app gave the same account for both.
 async function listensToTheSame(tx: EntityManager, before: Listening, after: Listening): Promise<boolean> {
   if (before.kind !== after.kind || before.triggerType !== after.triggerType) return false;
   if (!deepEqual(before.props ?? {}, after.props ?? {})) return false;
-  if (before.connectionId === after.connectionId) return true;
-  if (!before.connectionId || !after.connectionId) return false;
-  const rows = await rawQuery<{ provider: string; account: unknown }>(
+  if (!before.connectionId || !after.connectionId) return before.connectionId === after.connectionId;
+  const rows = await rawQuery<{ id: string; provider: string; account: unknown; account_revision: number }>(
     tx,
-    `SELECT provider, account FROM connections WHERE id = ANY($1::uuid[])`,
+    `SELECT id, provider, account, account_revision FROM connections WHERE id = ANY($1::uuid[])`,
     [[before.connectionId, after.connectionId]],
   );
+  const was = rows.find((row) => row.id === before.connectionId);
+  if (was && before.keyRevision < was.account_revision) return false;
+  if (before.connectionId === after.connectionId) return true;
   const [one, other] = rows.map((row) => ({ app: row.provider, account: storedAccount(row.account) }));
   // An app that names only the workspace, as Slack does, doesn't say whose account it is.
   if (one?.account?.subject !== 'user' || other?.account?.subject !== 'user') return false;

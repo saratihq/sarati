@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkflowVersionSummary } from "@/api/client";
-import { draftKeyOf, draftsOfGoneBranches, dropDraft, dropDraftsOf, dropEveryDraft, loadDrafts, saveDraft, unsavedWorkflows, withBase } from "@/lib/drafts";
+import { changesIn, draftKeyOf, draftSavedAs, draftsOfGoneBranches, draftToOpen, deleteNewDraft, dropDraft, dropDraftsOf, dropEveryDraft, editedWorkflows, endSavedDraft, hasEnded, loadDrafts, nameOfDraft, newWorkflowDrafts, saveDraft, withBase } from "@/lib/drafts";
 import type { WorkflowDraft } from "@/lib/drafts";
 
 const draft = (name = "My flow"): WorkflowDraft => ({
@@ -100,7 +100,79 @@ describe("dropDraftsOf", () => {
   });
 });
 
-describe("unsavedWorkflows and dropEveryDraft", () => {
+describe("newWorkflowDrafts", () => {
+  it("has each workflow never saved once, by its newer draft where two tabs keep the same, and none of a saved one", () => {
+    keep("user_1", null, "a", { ...draft("Leads"), id: "d-1", savedAt: "2026-03-10T12:01:00.000Z" });
+    keep("user_1", null, "b", { ...draft("Leads"), id: "d-1", savedAt: "2026-03-10T12:03:00.000Z" });
+    keep("user_1", null, "c", { ...draft("Orders"), id: "d-2", savedAt: "2026-03-10T12:02:00.000Z" });
+    keep("user_1", "wf_1", "d");
+    keep("user_2", null, "e");
+    expect(newWorkflowDrafts("user_1").map((d) => [d.name, d.savedAt.slice(14, 16), d.copy])).toEqual([["Leads", "03", undefined], ["Orders", "02", undefined]]);
+  });
+
+  it("has one that two tabs left in different states twice, the older with what opens just that", () => {
+    keep("user_1", null, "a", { ...draft("Leads"), id: "d-1", savedAt: "2026-03-10T12:01:00.000Z" });
+    keep("user_1", null, "b", { ...draft("Leads"), ir: { nodes: [{ id: "n2" }], edges: [] }, id: "d-1", savedAt: "2026-03-10T12:03:00.000Z" });
+    expect(newWorkflowDrafts("user_1").map((d) => d.copy)).toEqual([undefined, "a"]);
+    const opened = (id: string, copy: string | null) => (draftToOpen("user_1", id, copy)?.ir.nodes as { id: string }[] | undefined)?.[0]!.id;
+    expect([opened("d-1", null), opened("new", "a"), opened("d-2", null)]).toEqual(["n2", "n1", undefined]);
+  });
+});
+
+describe("a draft that ended", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const D = "0f0f0f0f-0000-4000-8000-000000000001";
+  const at = (minute: number) => `2026-03-10T12:0${minute}:00.000Z`;
+  const stepped = (step: string) => ({ nodes: [{ id: step }], edges: [] });
+
+  it("takes along what went into it or says the same, never another tab's own work, and is remembered for a month as the workflow it was saved as", () => {
+    vi.useFakeTimers({ now: new Date("2026-03-10T13:00:00.000Z") });
+    keep("user_1", null, "a", { ...draft("As it opened"), ir: stepped("n2"), id: D, savedAt: at(1), made: { first: at(1) } });
+    keep("user_1", null, "b", { ...draft("Own work, older"), ir: stepped("n3"), id: D, savedAt: at(2), made: { first: at(1), b: at(2) } });
+    keep("user_1", null, "c", { ...draft("Saved"), id: D, savedAt: at(4), made: { c: at(4) } });
+    keep("user_1", null, "d", { ...draft("Other"), id: "d-2" });
+    keep("user_2", null, "e", { ...draft(), id: D });
+    endSavedDraft("user_1", D, { made: { first: at(1), saving: at(3) }, ir: { ...draft().ir, name: "Saved" } }, "wf_9");
+
+    expect([names("user_1", null).sort(), names("user_2", null)]).toEqual([["Other", "Own work, older"], ["My flow"]]);
+    const ended = (made: Record<string, string>, user = "user_1") => hasEnded(user, D, made);
+    expect([ended({ first: at(1) }), ended({ first: at(1), saving: at(2) }), ended({ c: at(4) })]).toEqual([true, true, true]);
+    expect([ended({ first: at(1), saving: at(4) }), ended({ first: at(1), b: at(2) }), ended({ first: at(1) }, "user_2")]).toEqual([false, false, false]);
+    expect([draftSavedAs("user_1", "wf_9"), draftSavedAs("user_1", "wf_8"), draftSavedAs("user_2", "wf_9")]).toEqual([D, undefined, undefined]);
+
+    vi.setSystemTime(new Date("2026-04-11T13:00:00.000Z"));
+    deleteNewDraft("user_1", loadDrafts("user_1", null).find((d) => d.id === "d-2")!);
+    expect(draftSavedAs("user_1", "wf_9")).toBeUndefined();
+  });
+
+  it("stays the workflow it was saved as, and ended, when another tab's own work goes too", () => {
+    keep("user_1", null, "b", { ...draft("Own work"), id: D, savedAt: at(2), made: { first: at(1), b: at(2) } });
+    endSavedDraft("user_1", D, { made: { first: at(1), saving: at(3) }, ir: stepped("n2") }, "wf_9");
+    deleteNewDraft("user_1", loadDrafts("user_1", null)[0]!);
+    expect(names("user_1", null)).toEqual([]);
+    expect(draftSavedAs("user_1", "wf_9")).toBe(D);
+    expect([hasEnded("user_1", D, { saving: at(3) }), hasEnded("user_1", D, { b: at(2) })]).toEqual([true, true]);
+  });
+
+  it("from an earlier release goes by when that kept it", () => {
+    keep("user_1", null, "old", { ...draft(), savedAt: at(2) });
+    const [old] = loadDrafts("user_1", null);
+    expect(changesIn(old!)).toEqual({ old: at(2) });
+    deleteNewDraft("user_1", old!);
+    expect([at(2), at(3)].map((then) => hasEnded("user_1", "old", { old: then }))).toEqual([true, false]);
+  });
+});
+
+it.each([
+  [{ name: " Leads ", ir: { name: "Other" } }, "Leads"],
+  [{ name: "", ir: { name: "Untitled workflow 2" } }, "Untitled workflow 2"],
+  [{ name: "  ", ir: {} }, "Untitled workflow"],
+])("%j is called %s", (kept, name) => {
+  expect(nameOfDraft({ ...draft(), ...kept })).toBe(name);
+});
+
+describe("editedWorkflows and dropEveryDraft", () => {
   const at = (minute: number, d: WorkflowDraft): WorkflowDraft => ({ ...d, savedAt: `2026-03-10T12:0${minute}:00.000Z` });
 
   it("names each workflow with unsaved edits once, newest first, whatever branch, version or tab they are on", () => {
@@ -109,21 +181,19 @@ describe("unsavedWorkflows and dropEveryDraft", () => {
     keep("user_1", "wf_1#v2", "c", at(3, draft("Orders")));
     keep("user_1", "wf_2", "a", at(4, draft("Leads")));
     keep("user_2", "wf_3", "a", at(5, draft("Somebody else's")));
-    expect(unsavedWorkflows("user_1")).toEqual(["Leads", "Orders"]);
+    expect(editedWorkflows("user_1")).toEqual(["Leads", "Orders"]);
   });
 
-  it("counts every new workflow as its own, named or not", () => {
+  it("leaves out the drafts of new workflows", () => {
     keep("user_1", null, "a", at(1, draft("Weekly report")));
-    keep("user_1", null, "b", at(2, draft("  ")));
-    keep("user_1", null, "c", at(3, draft("")));
-    expect(unsavedWorkflows("user_1")).toEqual(["", "", "Weekly report"]);
+    expect(editedWorkflows("user_1")).toEqual([]);
   });
 
   it("leaves out a draft that changes nothing on the version it was made on", () => {
     const base = { versionId: "v-1", ir: draft().ir };
     keep("user_1", "wf_1", "a", { ...draft("Unchanged"), base });
     keep("user_1", "wf_2", "a", { ...draft("Changed"), ir: { nodes: [], edges: [] }, base });
-    expect(unsavedWorkflows("user_1")).toEqual(["Changed"]);
+    expect(editedWorkflows("user_1")).toEqual(["Changed"]);
   });
 
   it("forgets every draft this account keeps here, and nothing of another account", () => {
@@ -131,15 +201,15 @@ describe("unsavedWorkflows and dropEveryDraft", () => {
     keep("user_2", "wf_1", "a");
     window.localStorage.setItem("theme", "dark");
     dropEveryDraft("user_1");
-    expect([unsavedWorkflows("user_1"), unsavedWorkflows("user_2")]).toEqual([[], ["My flow"]]);
+    expect([editedWorkflows("user_1"), editedWorkflows("user_2")]).toEqual([[], ["My flow"]]);
     expect(window.localStorage.getItem("theme")).toBe("dark");
   });
 
   it.each([null, undefined, ""])("has nothing to name or forget for the signed-out id %s", (userId) => {
     keep("user_1", "wf_1", "a");
-    expect(unsavedWorkflows(userId)).toEqual([]);
+    expect(editedWorkflows(userId)).toEqual([]);
     dropEveryDraft(userId);
-    expect(unsavedWorkflows("user_1")).toEqual(["My flow"]);
+    expect(editedWorkflows("user_1")).toEqual(["My flow"]);
   });
 });
 

@@ -2,7 +2,7 @@ import { Column, Entity, Index, PrimaryColumn } from 'typeorm';
 
 import type { RegisteredWebhook } from '../../triggers/registered-webhook';
 
-/** An app webhook whose delete failed or waits for its account to be active, retried by later reconciles until it succeeds or can never succeed. */
+/** An app webhook its app has not answered that it deleted, kept as long as the connection it was registered with is there (#11). */
 @Entity('trigger_retired_webhooks')
 @Index('ix_trigger_retired_webhooks_workflow', ['workflowId'])
 export class TriggerRetiredWebhookEntity {
@@ -28,6 +28,10 @@ export class TriggerRetiredWebhookEntity {
   /** Why the last delete failed, as thrown — for the operator; never shown on a trigger. */
   @Column({ name: 'last_error', type: 'text', nullable: true })
   lastError!: string | null;
+
+  /** The `key_revision` of its connection its app refused the delete with, or didn't answer that it deleted it; it is asked again only with a later key. */
+  @Column({ name: 'refused_key_revision', type: 'integer', nullable: true })
+  refusedKeyRevision!: number | null;
 
   @Column({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

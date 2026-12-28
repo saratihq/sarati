@@ -7,32 +7,46 @@ import Link from "next/link";
 import { AlertTriangle, Braces, Check, Clock, Copy, MessageCircle, Pin, Play, Plus, Search, Send, ShieldCheck, Sparkles, Trash2, Webhook, Workflow, Wrench, X, Zap } from "lucide-react";
 import * as api from "@/api/client";
 import type { AccountIdentity, AgentStep, Connection, DropdownOption, NodeParamSchema, NodeTypeEntry, StepCallableWorkflow, TriggerCatalogEntry } from "@/api/client";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 import { useStepSamples } from "@/store/useStepSamples";
+import { useStepVariables } from "@/store/useStepVariables";
+import type { Variable } from "@/api/variables";
 import { catalogEntryFor } from "./NodeCatalogPanel";
+import { AnswerBox, ReplyNote } from "./AnswerBox";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
-import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
+import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel, LIST_FIELD_KINDS } from "@/lib/constants";
+import { REPLY_STEP } from "@/lib/answering";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
+import { notesOn } from "@/lib/firstRun";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { fieldName } from "@/lib/format";
 import { FieldInput, FieldNote, FieldSelect, FieldTextarea, FieldWords, StepField } from "./StepField";
+import { DynamicOptionsField, FIELD_CLASS, FIELD_STYLE, OPTION_STYLE, SelectField } from "./ListField";
+import { CodeVariables, NoValueNotes, VariableRows } from "./StepVariables";
+import { WarningsOfStep } from "./StepWarnings";
 import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
+import { refusedKeyIn } from "@/lib/refusedKey";
 import { clocksChange, cronOf, dayName, dayTimeOf, WEEK } from "@/lib/schedule";
 import { stepCallability } from "@/lib/stepCallability";
 import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
 import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
+import { canStartARun, holdsData, personIn } from "@/lib/runStart";
 import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
+import { givenByDefault, variablesNamedIn, VARS_ROOT } from "@/lib/variableRefs";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
+import { useTemplate } from "@/store/useTemplate";
+import { withoutAddresses, withoutLinks } from "@/lib/withoutAddresses";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 import { DOCS_URL } from "./HeaderLinks";
 import { Button } from "./ui/button";
 import { useTypeahead } from "./ui/menu";
@@ -72,14 +86,6 @@ function agentModelParam(value: unknown): { provider?: string; model?: string } 
   return undefined;
 }
 
-const FIELD_CLASS = "w-full h-8 px-2 rounded-lg text-[12px] outline-none";
-const FIELD_STYLE = {
-  background: "var(--orchestr-field)",
-  border: "1px solid var(--orchestr-line)",
-  color: "var(--orchestr-ink)",
-} as const;
-const OPTION_STYLE = { background: "var(--orchestr-surface-card)" } as const;
-
 // `ssr:false` is required: CodeMirror's modules touch the DOM at load, which breaks Next's prerender.
 const CodeMirrorEditor = dynamic(() => import("./CodeMirrorEditor"), {
   ssr: false,
@@ -107,13 +113,6 @@ const EMPTY_SAMPLES: Record<string, unknown> = {};
 const runSamplesFetchedAt = new Map<string, number>();
 
 // Catalog kinds carrying an enum; static ones inline their options, dynamic ones load live.
-const DROPDOWN_KINDS = new Set([
-  "DROPDOWN",
-  "STATIC_DROPDOWN",
-  "MULTI_SELECT_DROPDOWN",
-  "STATIC_MULTI_SELECT_DROPDOWN",
-  "DYNAMIC",
-]);
 const MULTI_KINDS = new Set(["MULTI_SELECT_DROPDOWN", "STATIC_MULTI_SELECT_DROPDOWN"]);
 // Multi-line prop kinds, in both catalog dialects: the SDK's LONG_TEXT and the control nodes' longText.
 const LONG_TEXT_KINDS = new Set(["LONG_TEXT", "LONGTEXT"]);
@@ -171,73 +170,6 @@ function toOptions(raw: readonly unknown[]): DropdownOption[] {
     }
   }
   return out;
-}
-
-/**
- * Enum control (single or multi) that preserves each option's original value type; a current value
- * outside the list is kept as an extra option so an AI-authored value is never silently dropped.
- */
-function SelectField({
-  options,
-  value,
-  multiple,
-  placeholder,
-  onChange,
-}: {
-  options: DropdownOption[];
-  value: unknown;
-  multiple: boolean;
-  placeholder?: string;
-  onChange: (value: unknown) => void;
-}) {
-  const norm = options.map((o, i) => ({ key: String(i), label: o.label, value: o.value, sval: String(o.value) }));
-
-  if (multiple) {
-    const selected = Array.isArray(value) ? value.map((v) => String(v)) : [];
-    return (
-      <FieldSelect
-        multiple
-        value={selected}
-        onChange={(e) => {
-          const picked = Array.from(e.target.selectedOptions).map((opt) => {
-            const hit = norm.find((n) => n.sval === opt.value);
-            return hit ? hit.value : opt.value;
-          });
-          onChange(picked);
-        }}
-        className="w-full px-2 py-1.5 rounded-lg text-[12px] outline-none"
-        style={FIELD_STYLE}
-      >
-        {norm.map((n) => (
-          <option key={n.key} value={n.sval} style={OPTION_STYLE}>
-            {n.label}
-          </option>
-        ))}
-      </FieldSelect>
-    );
-  }
-
-  const sval = value === null || value === undefined ? "" : String(value);
-  const known = norm.some((n) => n.sval === sval);
-  return (
-    <FieldSelect
-      value={sval}
-      onChange={(e) => {
-        const hit = norm.find((n) => n.sval === e.target.value);
-        onChange(hit ? hit.value : e.target.value);
-      }}
-      className={FIELD_CLASS}
-      style={FIELD_STYLE}
-    >
-      {sval === "" && <option value="">{placeholder ?? "Select…"}</option>}
-      {sval !== "" && !known && <option value={sval}>{sval}</option>}
-      {norm.map((n) => (
-        <option key={n.key} value={n.sval} style={OPTION_STYLE}>
-          {n.label}
-        </option>
-      ))}
-    </FieldSelect>
-  );
 }
 
 /** The value `text` holds, `undefined` for a blank one; null while it is not JSON. */
@@ -441,86 +373,6 @@ function JsonParamField({
   );
 }
 
-/**
- * Dropdown whose options load from `POST /node-types/:type/options`, refetching when the step's
- * connection changes. Any failure degrades to the plain text field so authoring is never blocked,
- * under the reason a disabled result gives.
- */
-function DynamicOptionsField({
-  nodeType,
-  prop,
-  value,
-  connectionId,
-  multiple,
-  onChange,
-  fallback,
-  connectionHint,
-}: {
-  nodeType: string;
-  prop: string;
-  value: unknown;
-  connectionId: string | undefined;
-  multiple: boolean;
-  onChange: (value: unknown) => void;
-  fallback: ReactNode;
-  /** Hint for the no-connection degrade only; worded by the caller, since each surface differs. */
-  connectionHint?: string;
-}) {
-  const [ready, setReady] = useState<{ options: DropdownOption[]; placeholder?: string } | null>(null);
-  const [disabledReason, setDisabledReason] = useState<string | null>(null);
-  useEffect(() => {
-    // Deliberately no synchronous reset: the `cancelled` guard drops stale responses instead.
-    let cancelled = false;
-    api
-      .loadNodeTypeOptions(nodeType, { prop, ...(connectionId ? { connection_id: connectionId } : {}) })
-      .then((res) => {
-        if (cancelled) return;
-        if (!res.disabled && Array.isArray(res.options) && res.options.length > 0) {
-          setReady({ options: res.options, placeholder: res.placeholder });
-          setDisabledReason(null);
-        } else {
-          setReady(null); // disabled/empty → keep the text fallback
-          setDisabledReason(res.disabled && res.placeholder ? res.placeholder : null);
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setReady(null); // 404 / transient → text fallback
-        setDisabledReason(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [nodeType, prop, connectionId]);
-
-  if (!ready) {
-    const hint = connectionHint ?? (connectionId ? disabledReason : null);
-    return (
-      <>
-        {fallback}
-        {hint && (
-          <FieldNote
-            className="text-[10px] m-0 mt-1 leading-snug"
-            style={{ color: "var(--orchestr-ink-subtle)" }}
-            data-testid={`dynamic-options-hint-${prop}`}
-          >
-            {hint}
-          </FieldNote>
-        )}
-      </>
-    );
-  }
-  return (
-    <SelectField
-      options={ready.options}
-      value={value}
-      multiple={multiple}
-      placeholder={ready.placeholder}
-      onChange={onChange}
-    />
-  );
-}
-
 /** A pickable field discovered in a step's live sample — the keys that lead to it, and what it holds. */
 interface SampleField {
   keys: string[];
@@ -637,47 +489,57 @@ function upstreamStepsFor(doc: Record<string, unknown>, nodeId: string): Upstrea
   return out;
 }
 
-/** What a field's `{{ref}}` tokens resolve to: the interpolated text, or the un-sampled step keys. */
-type RefPreview = { kind: "resolved"; text: string } | { kind: "missing"; steps: string[] };
+/** What a field's `{{ref}}` tokens resolve to: the interpolated text, the un-sampled step keys, or the variables without a value here. */
+type RefPreview = { kind: "resolved"; text: string; ofDefault: boolean } | { kind: "missing"; steps: string[] } | { kind: "noValue"; names: string[] };
 
 const PREVIEW_MAX = 80;
 
 /**
  * Client-side twin of the runtime's string interpolation, for the field preview. Returns null when
  * there is nothing to preview: no refs, or a reserved `{{$…}}` ref the runtime owns — an account
- * reference previews as the step's own account when this editor knows it. In a text that is `spelledOut`
- * JSON, a reference is what its escapes stand for.
+ * reference previews as the step's own account when this editor knows it, and a variable as its value in
+ * Default. In a text that is `spelledOut` JSON, a reference is what its escapes stand for.
  */
 function resolveRefsPreview(
   value: string,
   samples: Record<string, unknown>,
-  account?: AccountIdentity | null,
-  spelledOut = false,
+  { account, spelledOut, variables }: { account: AccountIdentity | null; spelledOut: boolean; variables: Variable[] | null },
 ): RefPreview | null {
   if (value.search(REFERENCE) === -1) return null;
   let reserved = false;
+  let ofDefault = false;
   const missing = new Set<string>();
+  const noValue = new Set<string>();
+  const byDefault = givenByDefault(variables ?? []);
+  const known = variables ? { ...samples, [VARS_ROOT]: byDefault } : samples;
   const out = value.replace(REFERENCE, (_m, written: string) => {
     const ref = spelledOut ? String(readJson(`"${written}"`)?.value ?? written) : written;
     if (isAccountRef(ref)) {
-      const known = accountRefValue(ref, account);
-      if (known === null) reserved = true;
-      return known ?? "";
+      const own = accountRefValue(ref, account);
+      if (own === null) reserved = true;
+      return own ?? "";
     }
-    const { names, value: cur } = lookUp(ref, samples);
-    // `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
-    if (names.some((name) => !name || name.startsWith("$"))) reserved = true;
-    for (const name of names) if (!Object.hasOwn(samples, name)) missing.add(name);
+    // A run needs a value for each variable that is named, also for one behind a `??` it never comes to.
+    for (const name of variables ? variablesNamedIn(ref) : []) {
+      if (name === null) reserved = true;
+      else if (!Object.hasOwn(byDefault, name)) noValue.add(name);
+    }
+    const { names, value: cur } = lookUp(ref, known);
+    ofDefault ||= names.includes(VARS_ROOT);
+    // The rest of the `$`-space (e.g. {{$auth.token}}) is the runtime's — don't preview it
+    if (names.some((name) => !name || (name.startsWith("$") && !Object.hasOwn(known, name)))) reserved = true;
+    for (const name of names) if (!Object.hasOwn(known, name)) missing.add(name);
     if (cur === null || cur === undefined) return ""; // field absent in the sample → empty, not "no sample"
     if (typeof cur === "string") return cur;
     if (typeof cur === "number" || typeof cur === "boolean") return String(cur);
     return JSON.stringify(cur) ?? "";
   });
   if (reserved) return null;
+  if (noValue.size > 0) return { kind: "noValue", names: [...noValue] };
   if (missing.size > 0) return { kind: "missing", steps: [...missing] };
   const oneLine = out.replace(/\s+/g, " ").trim();
   const text = oneLine.length > PREVIEW_MAX ? `${oneLine.slice(0, PREVIEW_MAX - 1)}…` : oneLine;
-  return { kind: "resolved", text };
+  return { kind: "resolved", text, ofDefault };
 }
 
 /** A quiet "no sample yet" nudge naming the un-sampled step(s) a field references. */
@@ -937,12 +799,19 @@ function NoMatchingFields({ steps }: { steps: { step: UpstreamStep; all: SampleF
   );
 }
 
-/** The open list of a {@link ReferenceTextInput}: the account the step runs as, then every earlier step's output and the fields in it. */
+/** What the list of a field holds, as its button and the list itself are called. */
+function whatToInsert({ steps, variables }: { steps: boolean; variables: boolean }): string {
+  const held = [steps && "data from an earlier step", variables && "a variable"].filter(Boolean);
+  return `Insert ${held.join(" or ") || "your account's details"}`;
+}
+
+/** The open list of a {@link ReferenceTextInput}: the account the step runs as, then every earlier step's output and the fields in it, then the variables. */
 function ReferencePicker({
   ref,
   place,
   me,
   upstream,
+  variables,
   onPick,
   onTriggerSample,
 }: {
@@ -950,6 +819,7 @@ function ReferencePicker({
   place: CSSProperties;
   me: ReturnType<typeof accountFields>;
   upstream: UpstreamStep[];
+  variables: Variable[];
   /** Takes a reference, and whether the caret goes inside its braces. */
   onPick: (reference: string, caretInside: boolean) => void;
   onTriggerSample: (payload: unknown) => void;
@@ -969,8 +839,9 @@ function ReferencePicker({
       })),
     [upstream],
   );
-  const isSearchable = steps.reduce((rows, { all }) => rows + 1 + all.length, me.length) > ROWS_IN_SIGHT;
+  const isSearchable = steps.reduce((rows, { all }) => rows + 1 + all.length, me.length + variables.length) > ROWS_IN_SIGHT;
   const shownMe = me.filter((f) => holds(f.label, query));
+  const shownVariables = variables.filter(({ name }) => holds(name, query));
   // A field is found by its name, a step's whole output by the step's.
   const shown = useMemo(
     () =>
@@ -1040,16 +911,16 @@ function ReferencePicker({
           />
         </div>
       )}
-      {shownMe.length + shown.length === 0 ? (
+      {shownMe.length + shown.length + shownVariables.length === 0 ? (
         <NoMatchingFields steps={steps} />
       ) : (
         <div
           role="menu"
-          aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
+          aria-label={whatToInsert({ steps: upstream.length > 0, variables: variables.length > 0 })}
           className="min-h-0 py-1.5 overflow-y-auto overscroll-contain"
         >
           {shownMe.length > 0 && (
-            <div style={shown.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
+            <div style={shown.length + shownVariables.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
               <div className="px-3 pt-1 pb-0.5">
                 <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
                   Me
@@ -1084,7 +955,8 @@ function ReferencePicker({
               className="px-3 pt-1 pb-1.5 text-[10px] leading-snug"
               style={{ color: "var(--orchestr-ink-subtle)" }}
             >
-              Insert data from an earlier step. Test a step to pick its individual{" "}
+              {variables.length > 0 ? "Insert data from an earlier step, or a variable further down." : "Insert data from an earlier step."} Test a step
+              to pick its individual{" "}
               <span className="font-mono">.field</span>s.
             </div>
           )}
@@ -1157,6 +1029,11 @@ function ReferencePicker({
               )}
             </div>
           ))}
+          {shownVariables.length > 0 && (
+            <div style={shown.length > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}>
+              <VariableRows variables={shownVariables} onPick={(reference) => onPick(reference, false)} />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -1200,7 +1077,7 @@ function EmptyValuesQuestion({
   const { labels, first } = whereToGet(doc, missing, samples);
   const name = first && (first.name?.trim() || first.id);
   const trigger = first && nodeIsTrigger(first) ? kindOf(first.node_type) : null;
-  const isPastedHere = trigger !== null && !TAKES_SAMPLES.has(trigger);
+  const isPastedHere = trigger !== null && PASTED_IN_PLACE.has(trigger);
   return (
     <div
       ref={comeIntoView}
@@ -1238,7 +1115,7 @@ function EmptyValuesQuestion({
   );
 }
 
-/** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to the step's own account — at the cursor. */
+/** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to a variable, or to the step's own account — at the cursor. */
 function ReferenceTextInput({
   value,
   onChange,
@@ -1250,6 +1127,7 @@ function ReferenceTextInput({
   spelledOut = false,
   account = null,
   suggestMe = false,
+  takesVariables = true,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -1266,7 +1144,11 @@ function ReferenceTextInput({
   account?: AccountIdentity | null;
   /** A recipient field: an empty one offers "Send to me". */
   suggestMe?: boolean;
+  /** Whether a variable can be what the field needs, which no list is. */
+  takesVariables?: boolean;
 }) {
+  const known = useStepVariables((s) => s.variables);
+  const variables = takesVariables ? known : null;
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1333,7 +1215,8 @@ function ReferenceTextInput({
 
   const me = accountFields(account);
   const myEmail = me.find((f) => f.field === "email");
-  const preview = resolveRefsPreview(value, samples, account, spelledOut);
+  const preview = resolveRefsPreview(value, samples, { account, spelledOut, variables });
+  const holdsMore = { steps: upstream.length > 0, variables: Boolean(variables?.length) };
   return (
     <div className="flex flex-col gap-0.5">
     <div className={`flex gap-1 ${multiline ? "items-start" : "items-center"}`}>
@@ -1359,13 +1242,13 @@ function ReferenceTextInput({
           style={FIELD_STYLE}
         />
       )}
-      {(upstream.length > 0 || me.length > 0) && (
+      {(holdsMore.steps || holdsMore.variables || me.length > 0) && (
         <button
           ref={btnRef}
           type="button"
           onClick={() => (menu ? setMenu(null) : openMenu())}
-          aria-label={upstream.length > 0 ? "Insert data from an earlier step" : "Insert your account's details"}
-          title={upstream.length > 0 ? "Insert data from an earlier step" : "Insert your account's details"}
+          aria-label={whatToInsert(holdsMore)}
+          title={whatToInsert(holdsMore)}
           className="shrink-0 h-8 w-8 flex items-center justify-center rounded-lg cursor-pointer"
           style={{
             background: "var(--orchestr-field)",
@@ -1380,7 +1263,7 @@ function ReferenceTextInput({
         createPortal(
           <>
             <div className="fixed inset-0 z-40" onClick={backToField} />
-            <ReferencePicker ref={menuRef} place={menu} me={me} upstream={upstream} onPick={insertToken} onTriggerSample={onTriggerSample} />
+            <ReferencePicker ref={menuRef} place={menu} me={me} upstream={upstream} variables={variables ?? []} onPick={insertToken} onTriggerSample={onTriggerSample} />
           </>,
           document.body,
         )}
@@ -1396,28 +1279,29 @@ function ReferenceTextInput({
         Send to me · {myEmail.value}
       </button>
     )}
-    {preview &&
-      (preview.kind === "resolved" ? (
-        <FieldNote
-          className="text-[10px] m-0 px-0.5 truncate"
-          style={{ color: "var(--orchestr-ink-subtle)" }}
-          title={preview.text}
-          data-testid="ref-preview"
-        >
-          → {preview.text === "" ? "(empty)" : preview.text}
-        </FieldNote>
-      ) : (
-        <FieldNote
-          className="text-[10px] m-0 px-0.5 truncate"
-          style={{ color: "var(--orchestr-ink-subtle)" }}
-          data-testid="ref-preview-missing"
-        >
-          → {missingSampleHint(preview.steps, upstream)}
-        </FieldNote>
-      ))}
+    {preview?.kind === "resolved" && (
+      <FieldNote
+        className="text-[10px] m-0 px-0.5 flex whitespace-pre"
+        style={{ color: "var(--orchestr-ink-subtle)" }}
+        title={preview.text}
+        data-testid="ref-preview"
+      >
+        <span className="truncate">→ {preview.text === "" ? "(empty)" : preview.text}</span>
+        {preview.ofDefault && <span className="shrink-0"> · with Default&apos;s value</span>}
+      </FieldNote>
+    )}
+    {preview?.kind === "missing" && (
+      <FieldNote className="text-[10px] m-0 px-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }} data-testid="ref-preview-missing">
+        → {missingSampleHint(preview.steps, upstream)}
+      </FieldNote>
+    )}
+    {preview?.kind === "noValue" && <NoValueNotes names={preview.names} variables={variables ?? []} />}
     </div>
   );
 }
+
+/** What a chat trigger's run is started with. */
+const EXAMPLE_CHAT = { chatInput: "Hi! What can you help me with?", sessionId: "example", action: null };
 
 // Native canvas trigger kinds: the node_types the service's isTriggerNode recognises.
 const MANUAL_TRIGGER = "orchestr:trigger";
@@ -1431,8 +1315,8 @@ const API_URL_CONFIGURED = Boolean(process.env.NEXT_PUBLIC_API_URL);
 const CHAT_ENV = "production";
 
 type TriggerKind = "manual" | "webhook" | "schedule" | "chat" | "tool" | "app";
-/** The kinds whose own settings have a Sample event. */
-const TAKES_SAMPLES: ReadonlySet<TriggerKind> = new Set(["webhook", "schedule", "app"]);
+/** The kinds a sample event is pasted for in the question itself; the others are opened for it. */
+const PASTED_IN_PLACE: ReadonlySet<TriggerKind> = new Set(["manual", "chat", "tool"]);
 function kindOf(nodeType?: string): TriggerKind {
   if (nodeType === WEBHOOK_TRIGGER) return "webhook";
   if (nodeType === SCHEDULE_TRIGGER) return "schedule";
@@ -1443,7 +1327,7 @@ function kindOf(nodeType?: string): TriggerKind {
   return "manual";
 }
 
-/** THE reply-rendering seam: turns the terminal node's unknown-shaped output into display text. */
+/** THE reply-rendering seam: turns an answer of unknown shape into display text. */
 function renderReply(reply: unknown): string {
   if (reply === null || reply === undefined) return "";
   if (typeof reply === "string") return reply;
@@ -1830,8 +1714,10 @@ function TriggerTypeConfig({
   workflowId,
   updateIrNode,
   samples,
+  triggerGiven,
   onTriggerSample,
   onClearTriggerSample,
+  onOpenStep,
 }: {
   node: IrNodeShape;
   workflowId: string | null;
@@ -1840,8 +1726,10 @@ function TriggerTypeConfig({
     patch: { node_type?: string; parameters?: Record<string, unknown>; metadata?: Record<string, unknown> },
   ) => void;
   samples: Record<string, unknown>;
+  triggerGiven: boolean;
   onTriggerSample: (payload: unknown) => void;
   onClearTriggerSample: () => void;
+  onOpenStep?: (nodeId: string) => void;
 }) {
   const [catalog, setCatalog] = useState<TriggerCatalogEntry[] | null>(null);
   const [q, setQ] = useState("");
@@ -1870,6 +1758,8 @@ function TriggerTypeConfig({
   const chatUrl = workflowId ? api.absoluteApiUrl(`/api/chat/${workflowId}/${CHAT_ENV}`) : null;
 
   const pick = (entry: TriggerCatalogEntry) => {
+    // A Run would start the new kind with the old one's event.
+    if (entry.type !== type) onClearTriggerSample();
     // Native control triggers carry no connection and no marker; the service knows them by node_type.
     const native =
       entry.type === WEBHOOK_TRIGGER ||
@@ -2011,7 +1901,7 @@ function TriggerTypeConfig({
                           ? e.type.split(".")[0]
                           : undefined
                     }
-                    desc={e.description}
+                    desc={e.description && withoutAddresses(e.description)}
                     active={e.type === type}
                     onClick={() => pick(e)}
                   />
@@ -2124,6 +2014,8 @@ function TriggerTypeConfig({
               )}
             </div>
 
+            <AnswerBox onOpenStep={onOpenStep} />
+
             <div className="space-y-2">
               <StepField name="Greeting" look="small">
                 <FieldInput
@@ -2161,9 +2053,12 @@ function TriggerTypeConfig({
             <ChatTryIt workflowId={workflowId} placeholder={typeof params.placeholder === "string" ? params.placeholder : undefined} />
           </div>
         ) : (
-          <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            Save this workflow to get its chat endpoint.
-          </p>
+          <>
+            <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              Save this workflow to get its chat endpoint.
+            </p>
+            <AnswerBox onOpenStep={onOpenStep} />
+          </>
         ))}
 
       {kind === "schedule" && (
@@ -2182,13 +2077,24 @@ function TriggerTypeConfig({
       )}
 
       {kind === "tool" && (
-        <ToolTriggerConfig params={params} setParam={setParam} fallbackName={node.name ?? ""} />
+        <>
+          <ToolTriggerConfig params={params} setParam={setParam} fallbackName={node.name ?? ""} />
+          <AnswerBox onOpenStep={onOpenStep} />
+        </>
       )}
 
-      {kind === "app" && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
+      {kind === "app" && catalog !== null && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
+      {/* The open picker above shows the same. */}
+      {kind === "app" && catalog === null && !picking && (
+        <RetryRegion error={catalogError} onRetry={loadCatalog}>
+          <div className="py-3 flex justify-center">
+            <SaratiLoader size={18} />
+          </div>
+        </RetryRegion>
+      )}
 
       {/* "What does this trigger send?" — sample capture on the trigger node itself. */}
-      {TAKES_SAMPLES.has(kind) && (
+      {kind !== "manual" && (
         <TriggerSampleSection
           kind={kind}
           exampleEvent={
@@ -2199,9 +2105,12 @@ function TriggerTypeConfig({
                     scheduled_at: new Date().toISOString(),
                     timezone: typeof params.timezone === "string" && params.timezone ? params.timezone : "UTC",
                   }
-                : undefined
+                : kind === "chat"
+                  ? EXAMPLE_CHAT
+                  : undefined
           }
-          samples={samples}
+          event={samples.trigger}
+          given={triggerGiven}
           onSample={onTriggerSample}
           onClear={onClearTriggerSample}
         />
@@ -2468,9 +2377,6 @@ function GenericVerifyFields({
   );
 }
 
-const hasFields = (sample: unknown): boolean =>
-  sample != null && (typeof sample !== "object" || Object.keys(sample).length > 0);
-
 /**
  * "Sample event" on the trigger node itself; the payload lands in the same trigger sample every
  * `.field` picker reads. Kind decides the capture affordances.
@@ -2478,32 +2384,52 @@ const hasFields = (sample: unknown): boolean =>
 function TriggerSampleSection({
   kind,
   exampleEvent,
-  samples,
+  event,
+  given,
   onSample,
   onClear,
 }: {
   kind: TriggerKind;
   /** A provider-shaped example payload (SDK-authored `sample`, or the schedule's own shape). */
   exampleEvent?: unknown;
-  samples: Record<string, unknown>;
+  event: unknown;
+  /** Whether the person gave `event`; else it came with their last run. */
+  given: boolean;
   onSample: (payload: unknown) => void;
   onClear: () => void;
 }) {
   // A run by hand carries an empty one, which has no field to pick.
-  const captured = hasFields(samples.trigger);
+  const captured = holdsData(event);
+  const waitsForUse = canStartARun(event) && !given && kind !== "schedule";
   return (
     <div className="rounded-md p-2.5 space-y-1.5" style={{ border: "1px solid var(--orchestr-line)" }} data-testid="trigger-sample-section">
       <span className="block text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
         Sample event
       </span>
       {captured ? (
-        <div className="flex items-center gap-1.5 text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }} data-testid="trigger-sample-chip">
+        <div
+          ref={leaveFocusAround}
+          className="flex items-center gap-1.5 text-[10px]"
+          style={{ color: "var(--orchestr-ink-muted)" }}
+          data-testid="trigger-sample-chip"
+        >
           <Check size={11} style={{ color: "var(--orchestr-success)" }} className="shrink-0" />
-          <span>Sample loaded — later steps can pick its fields.</span>
+          <span className="min-w-0 wrap-anywhere">{sampleSaid(kind, given, event)}</span>
+          {waitsForUse && (
+            <button
+              ref={leaveFocusAround}
+              type="button"
+              onClick={() => onSample(event)}
+              className="ml-auto shrink-0 bg-transparent border-none cursor-pointer underline underline-offset-2 p-0"
+              style={{ color: "var(--orchestr-ink)" }}
+            >
+              Use for Run
+            </button>
+          )}
           <button
             type="button"
             onClick={onClear}
-            className="ml-auto shrink-0 bg-transparent border-none cursor-pointer underline underline-offset-2 p-0"
+            className={`${waitsForUse ? "" : "ml-auto"} shrink-0 bg-transparent border-none cursor-pointer underline underline-offset-2 p-0`}
             style={{ color: "var(--orchestr-ink-subtle)" }}
             data-testid="trigger-sample-clear"
           >
@@ -2531,14 +2457,22 @@ function TriggerSampleSection({
           </p>
         </div>
       )}
-      {(kind === "webhook" || kind === "app") && (
+      {kind !== "schedule" && (
         // -mx-3 rejoins TriggerCatch's own px-3 gutter to this card's padding.
         <div className="-mx-3">
-          <TriggerCatch onSample={onSample} pasteOnly={kind === "app"} />
+          <TriggerCatch onSample={onSample} pasteOnly={kind !== "webhook"} />
         </div>
       )}
     </div>
   );
+}
+
+/** Whose event the trigger holds, and what starts with it. */
+function sampleSaid(kind: TriggerKind, given: boolean, event: unknown): string {
+  if (kind === "schedule" || !canStartARun(event)) return "Sample loaded — later steps can pick its fields.";
+  if (given) return "Your sample. Run, Dry run and step tests use it.";
+  const person = personIn(event);
+  return `From your last run${person ? ` (${person})` : ""}. Only step tests use it.`;
 }
 
 /** Soft 5-field shape check for a cron expression — the service parses for real at promote. */
@@ -2999,7 +2933,8 @@ function AppTriggerConfig({
   if (!entry) {
     return (
       <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        This trigger is set. It starts runs once a version with it is published.
+        This trigger isn&apos;t in the list here, so its fields can&apos;t be shown. Once its version is live, the workflow&apos;s
+        page says whether it works.
       </p>
     );
   }
@@ -3008,7 +2943,7 @@ function AppTriggerConfig({
     <div className="space-y-2">
       {entry.description && (
         <p className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          {entry.description}
+          {withoutAddresses(entry.description)}
         </p>
       )}
       {needsConnection &&
@@ -3034,7 +2969,7 @@ function AppTriggerConfig({
             <AlertTriangle size={11} className="shrink-0 mt-[1px]" />
             <span>
               Production has no {appDisplayName(app ?? "")}
-              {" account yet — this trigger can't go live until one is assigned under "}
+              {" account yet. One is picked when this is published, or now under "}
               <Link href="/integrations" target="_blank" className="underline" style={{ color: "inherit" }}>
                 Integrations
               </Link>
@@ -3057,7 +2992,7 @@ function AppTriggerConfig({
               className="text-[11px] p-2 rounded-lg leading-relaxed whitespace-pre-line"
               style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             >
-              {spec.description.replace(/\*\*/g, "").trim()}
+              {withoutLinks(spec.description).replace(/\*\*/g, "").trim()}
             </p>
           ) : null;
         }
@@ -3094,7 +3029,7 @@ function AppTriggerConfig({
                 multiple={isMulti}
                 onChange={(v) => setParam(key, v)}
               />
-            ) : DROPDOWN_KINDS.has(t) ? (
+            ) : LIST_FIELD_KINDS.has(t) ? (
               <DynamicOptionsField
                 nodeType={entry.type}
                 prop={key}
@@ -3140,7 +3075,7 @@ function AppTriggerConfig({
             )}
             {saysMore(spec, key) && (
               <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {spec?.description}
+                {withoutLinks(spec?.description ?? "")}
               </FieldNote>
             )}
           </StepField>
@@ -3411,19 +3346,19 @@ function IfEditor({
 /** What fills the list of a step's fields where a Code step has none to offer. */
 function howToListFields(s: UpstreamStep): string {
   if (s.triggerKind === "manual") return "Started by hand, it brings no data.";
-  if (s.triggerKind && TAKES_SAMPLES.has(s.triggerKind)) return "Open that step and load a sample event to list its fields.";
-  if (s.isTrigger) return "Its fields show here after a run that brings some.";
+  if (s.isTrigger) return "Open that step and load a sample event to list its fields.";
   if (s.sample !== undefined) return "What it gave has no fields.";
   return s.testable ? "Test that step to list its fields." : "Run the workflow once to list its fields.";
 }
 
 /**
  * The Code node's in-scope data map: every upstream step as the exact token the snippet reads it by
- * (`trigger` or `steps.<id>`), with its sampled paths. Click copies — an insert would fight the caret.
+ * (`trigger` or `steps.<id>`), with its sampled paths, then the variables. Click copies — an insert would fight the caret.
  */
 function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   const [copied, setCopied] = useState<string | null>(null);
-  if (upstream.length === 0) return null;
+  const variables = useStepVariables((s) => s.variables) ?? [];
+  if (upstream.length + variables.length === 0) return null;
   const tokenFor = (s: UpstreamStep, keys: string[] = []): string =>
     s.isTrigger ? `trigger${codePath(keys)}` : `steps${codePath([s.refKey, ...keys])}`;
   const copy = (token: string) => {
@@ -3482,6 +3417,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
             </div>
           );
         })}
+        {variables.length > 0 && <CodeVariables variables={variables} copied={copied} onCopy={copy} />}
       </div>
       <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Click one to copy it.
@@ -3673,6 +3609,7 @@ function LoopEditor({
               onChange={onItemsChange}
               json
               spelledOut={jsonIn(items.trim()) !== null}
+              takesVariables={false}
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
@@ -3932,7 +3869,12 @@ function ConnectionSelectField({
                 ))}
               </FieldSelect>
             )}
-            {runAs && (
+            {settled?.refused_key && (
+              <div className="text-[11px] mt-1.5 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
+                <RefusedKeyNotice refused={settled.refused_key} />
+              </div>
+            )}
+            {runAs && !settled?.refused_key && (
               <FieldNote
                 className="text-[11px] m-0 mt-1.5 leading-snug"
                 style={{ color: settled?.state === "only" ? "var(--orchestr-ink-muted)" : "var(--orchestr-warning)" }}
@@ -3941,7 +3883,7 @@ function ConnectionSelectField({
                 {runAs}
               </FieldNote>
             )}
-            {settled?.state === "none" && appSlug && (
+            {settled?.state === "none" && !settled.refused_key && appSlug && (
               <ConnectAppButton
                 app={appSlug}
                 appName={appName}
@@ -4185,7 +4127,7 @@ function AgentTestPanel({
     | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; answer: string }
-    | { phase: "error"; message: string }
+    | { phase: "error"; message: string; refused: api.RefusedKey | null }
   >({ phase: "idle" });
   const streamRef = useRef<api.StepStream | null>(null);
 
@@ -4236,7 +4178,7 @@ function AgentTestPanel({
         setState({ phase: "done", answer: typeof out?.text === "string" ? out.text : "" });
       })
       .catch((e) => {
-        setState({ phase: "error", message: whyTestFailed(e) ?? "The agent test failed." });
+        setState({ phase: "error", message: whyTestFailed(e) ?? "The agent test failed.", refused: refusedKeyIn(e) });
       })
       .finally(() => {
         streamRef.current?.close();
@@ -4327,7 +4269,17 @@ function AgentTestPanel({
           </p>
         </div>
       )}
-      {state.phase === "error" && (
+      {state.phase === "error" && state.refused && (
+        <div
+          ref={showResult}
+          role="alert"
+          className="text-[10.5px] mt-2 p-2 rounded-lg leading-snug"
+          style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-danger)", color: "var(--orchestr-danger)" }}
+        >
+          <RefusedKeyNotice refused={state.refused} />
+        </div>
+      )}
+      {state.phase === "error" && !state.refused && (
         <FieldNote
           ref={showResult}
           role="alert"
@@ -4510,7 +4462,7 @@ function CallWorkflowEditor({
       <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {isAgentTool
           ? "The agent decides when to run this workflow and fills its input itself."
-          : "Runs this workflow's live version in the current environment, on your accounts, and its last step's output becomes this step's result."}
+          : "Runs this workflow's live version in the current environment, on your accounts. What it answers becomes this step's result, once its whole run has ended."}
       </p>
     </div>
   );
@@ -4520,12 +4472,18 @@ export default function IrNodeInspector({
   nodeId,
   onClose,
   onOpenStep,
+  landOn,
 }: {
   nodeId: string;
   onClose: () => void;
   /** Opens another step's settings in place of these. */
   onOpenStep?: (nodeId: string) => void;
+  /** The field that takes the focus, once it is there. */
+  landOn?: string;
 }) {
+  const land = useCallback((field: HTMLDivElement | null) => {
+    field?.querySelector<HTMLElement>("input, select, textarea, [contenteditable='true']")?.focus();
+  }, []);
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const updateIrNode = useWorkflow((s) => s.updateIrNode);
   const addSwitchCase = useWorkflow((s) => s.addSwitchCase);
@@ -4537,17 +4495,17 @@ export default function IrNodeInspector({
   const node = ((workflowJson?.nodes as IrNodeShape[]) ?? []).find((n) => n.id === nodeId) ?? null;
 
   // Scopes live samples to THIS document, so a prior workflow's samples can't leak in.
-  const scopeKey =
-    workflowId ?? (typeof workflowJson?.name === "string" && workflowJson.name ? workflowJson.name : "draft");
+  const scopeKey = useWorkflow(sampleScopeOf);
   const samples = useStepSamples((s) => (s.scopeKey === scopeKey ? s.samples : EMPTY_SAMPLES));
   const setSample = useStepSamples((s) => s.setSample);
   const onTriggerSample = (payload: unknown) => setSample(scopeKey, "trigger", payload);
+  const triggerGiven = useStepSamples((s) => s.scopeKey === scopeKey && s.triggerGiven);
   const clearSample = useStepSamples((s) => s.clearSample);
   const seedBackground = useStepSamples((s) => s.seedBackground);
   const pinStep = useStepSamples((s) => s.pinStep);
   const unpinStep = useStepSamples((s) => s.unpinStep);
   // Pinned means a Run replays this step's captured output instead of executing it.
-  const isPinned = useStepSamples((s) => (s.scopeKey === scopeKey ? Boolean(s.pinned[nodeId]) : false));
+  const isPinned = useStepSamples((s) => s.scopeKey === scopeKey && Object.hasOwn(s.pinned, nodeId));
 
   // Seeds the picker from the last real run as background data, so this session's samples win.
   // Cached briefly per workflow, because the inspector remounts on every node click.
@@ -4573,6 +4531,7 @@ export default function IrNodeInspector({
     const base = workflowJson ? upstreamStepsFor(workflowJson, nodeId) : [];
     return base.map((s) => ({ ...s, sample: samples[s.refKey] }));
   }, [workflowJson, nodeId, samples]);
+  const hasVariables = useStepVariables((s) => Boolean(s.variables?.length));
   const [schema, setSchema] = useState<NodeTypeEntry | null>(null);
   // A null `schema` can't distinguish "not in the catalog" from "not fetched yet", so the
   // broken-node banner must wait on this or every legit action flashes broken while it loads.
@@ -4622,14 +4581,16 @@ export default function IrNodeInspector({
     | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; input: Record<string, unknown>; output: unknown; missing: string[]; warnings: string[] }
-    | { phase: "error"; message: string; input: Record<string, unknown>; missing: string[] }
+    | { phase: "error"; message: string; refused: api.RefusedKey | null; input: Record<string, unknown>; missing: string[] }
   >({ phase: "idle" });
+  const { template } = useTemplate();
   // Which side of the data panel is showing (Input | Output).
   const [dataTab, setDataTab] = useState<"input" | "output">("output");
 
   if (!node) return null;
   const params = node.parameters ?? {};
   const nameProblem = stepNameProblem(node.name);
+  const templateNotes = notesOn(template, node as Record<string, unknown>);
   // Each of these node types owns its own params through a dedicated editor below, so the generic
   // field form must exclude them (see the filter under `keys`).
   const isSwitch = node.node_type === "orchestr:switch";
@@ -4638,6 +4599,7 @@ export default function IrNodeInspector({
   const isAgent = node.node_type === "orchestr:agent";
   const isIf = node.node_type === "orchestr:if";
   const isCallWorkflow = node.node_type === "orchestr:call_workflow";
+  const isReply = node.node_type === REPLY_STEP;
   // Schema keys first (declared order), then extra keys the document carries. A trigger's params
   // belong entirely to TriggerTypeConfig, so the generic form renders none of them.
   const keys = nodeIsTrigger(node)
@@ -4673,7 +4635,14 @@ export default function IrNodeInspector({
 
   // A single-step test runs as you on Default, so a step the service can give no account can only fail.
   const accountRefusal =
-    needsConnection && account && !settling ? refusalFor(account, node.name || node.id) : null;
+    needsConnection && account && !settling
+      ? account.refused_key
+        ? `Replace the ${account.refused_key.app} key above first.`
+        : refusalFor(account, node.name || node.id)
+      : null;
+  // "Needs setup" is the step type's mark, so it goes once this step runs, and waits for the first answer so it never flashes.
+  const isSetUp = account === undefined ? runAsError === null : account?.message === null;
+  const support = schema?.support?.tier === "needs_setup" && isSetUp ? undefined : schema?.support;
 
   // Emptied, these are not set, so their default applies; in a text or a choice "" can be meant, so there it stays.
   const unsetWhenEmptied = (key: string): boolean =>
@@ -4770,6 +4739,7 @@ export default function IrNodeInspector({
       setTest({
         phase: "error",
         message: whyTestFailed(e) ?? "The test run failed.",
+        refused: refusedKeyIn(e),
         input: scope,
         missing,
       });
@@ -4842,7 +4812,7 @@ export default function IrNodeInspector({
     const kind = (spec?.type ?? "").toUpperCase();
     const value = params[key];
     if (Array.isArray(spec?.options) && spec.options.length > 0) return "select";
-    if (DROPDOWN_KINDS.has(kind) && node.node_type) return "dropdown";
+    if (LIST_FIELD_KINDS.has(kind) && node.node_type) return "dropdown";
     // Before the value's own type: a JSON field holding `4` or `true` is still a JSON field.
     const structured = kind === "ARRAY" || kind === "JSON" || kind === "OBJECT";
     if (structured || touchedKeys.get(key) === "json") return "json";
@@ -4854,7 +4824,7 @@ export default function IrNodeInspector({
   };
 
   // The fx hatch exists only where the widget isn't already the expression input, and only once
-  // there are earlier steps to reference or an expression to leave.
+  // there are earlier steps or variables to reference or an expression to leave.
   const FX_KINDS = new Set<FieldKind>(["select", "dropdown", "checkbox", "number", "json"]);
   const fxActive = (key: string): boolean => {
     const kind = fieldKindFor(key);
@@ -4866,7 +4836,7 @@ export default function IrNodeInspector({
     return fxKeys[key] ?? value.includes("{{");
   };
   const fxCapable = (key: string): boolean =>
-    FX_KINDS.has(fieldKindFor(key)) && ((upstream.length > 0 && !isLiteral(key)) || fxActive(key));
+    FX_KINDS.has(fieldKindFor(key)) && (((upstream.length > 0 || hasVariables) && !isLiteral(key)) || fxActive(key));
   const toggleFx = (key: string) => {
     const turningOn = !fxActive(key);
     if (!turningOn) {
@@ -5011,6 +4981,7 @@ export default function IrNodeInspector({
    * the cursor. Keys always render in schema order, never regrouped.
    */
   const isOptionalHidden = (key: string): boolean => {
+    if (key === landOn) return false;
     const spec = schema?.parameters?.[key];
     if (spec?.required || (spec?.type ?? "").toUpperCase() === "MARKDOWN") return false;
     if (touchedKeys.has(key)) return false;
@@ -5039,7 +5010,7 @@ export default function IrNodeInspector({
           className="text-[11px] m-0 p-2 rounded-lg leading-relaxed whitespace-pre-line"
           style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
         >
-          {spec.description.replace(/\*\*/g, "").trim()}
+          {withoutLinks(spec.description).replace(/\*\*/g, "").trim()}
         </p>
       );
     }
@@ -5061,16 +5032,16 @@ export default function IrNodeInspector({
       </button>
     );
     return (
-      <StepField key={key} name={name} required={spec?.required} action={hatch}>
+      <StepField key={key} ref={key === landOn && schemaResolved ? land : undefined} name={name} required={spec?.required} action={hatch}>
         {fieldFor(key)}
         {spec?.required && isFieldEmpty(params[key]) && (
           <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
             Required
           </FieldNote>
         )}
-        {saysMore(spec, key) && (
+        {(templateNotes.has(key) || saysMore(spec, key)) && (
           <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {spec?.description}
+            {templateNotes.get(key) ?? withoutLinks(spec?.description ?? "")}
           </FieldNote>
         )}
       </StepField>
@@ -5103,10 +5074,10 @@ export default function IrNodeInspector({
             className="text-[10px] mt-0.5 flex items-center gap-1.5 min-w-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
-            <span className="truncate" title={schema?.support?.reason}>
+            <span className="truncate" title={support?.reason}>
               {nodeIsTrigger(node) ? triggerKindLabel(node.node_type) : getNodeTypeLabel(node.node_type ?? "")}
             </span>
-            <SupportBadge support={schema?.support} />
+            <SupportBadge support={support} />
             <span aria-hidden>·</span>
             {/* The node id IS the reference key, so it's shown to make `{{id}}` legible. */}
             <span className="font-mono truncate" title={`Reference this step as {{${node.id}}}`}>
@@ -5156,12 +5127,13 @@ export default function IrNodeInspector({
             </div>
           </div>
         )}
-        {schema?.description && !nodeIsTrigger(node) && (
+        <WarningsOfStep key={node.id} nodeId={node.id} />
+        {schema?.description && !nodeIsTrigger(node) && !isReply && (
           <p
             className="text-[11px] p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
           >
-            {schema.description}
+            {withoutAddresses(schema.description)}
           </p>
         )}
         {nodeIsTrigger(node) && (
@@ -5170,8 +5142,10 @@ export default function IrNodeInspector({
             workflowId={workflowId}
             updateIrNode={updateIrNode}
             samples={samples}
+            triggerGiven={triggerGiven}
             onTriggerSample={onTriggerSample}
             onClearTriggerSample={() => clearSample("trigger")}
+            onOpenStep={onOpenStep}
           />
         )}
         {needsConnection && (
@@ -5328,6 +5302,7 @@ export default function IrNodeInspector({
         ) : (
           <>
             {keys.filter((key) => !isOptionalHidden(key)).map(renderParamField)}
+            {isReply && <ReplyNote node={node} />}
             {hiddenOptionalCount > 0 && (
               <button
                 type="button"
@@ -5379,14 +5354,20 @@ export default function IrNodeInspector({
             <span className="font-mono">{`{{${node.id}}}`}</span>.
           </p>
         )}
-        {/* Only explained when the {} button is actually on screen, i.e. when earlier steps exist. */}
-        {!isBroken && !isCode && upstream.length > 0 && !(keys.length > 0 && keys.every(isLiteral)) && (
+        {/* Only explained when the {} button is actually on screen, i.e. when earlier steps or variables exist. */}
+        {!isBroken && !isCode && (upstream.length > 0 || hasVariables) && !(keys.length > 0 && keys.every(isLiteral)) && (
           <p className="text-[10px] mt-2 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                 containing an HTML entity (swc #11568). */}
-            Use the <Braces size={11} className="inline align-[-1px]" />{" "}button on a field to insert an
-            earlier step&apos;s output — or type {"{{step_id.path}}"} yourself ({"{{trigger.path}}"} for
-            the trigger).
+            Use the <Braces size={11} className="inline align-[-1px]" />{" "}button on a field to insert{" "}
+            {upstream.length > 0 ? (
+              <>
+                an earlier step&apos;s output{hasVariables && " or a variable"} — or type {"{{step_id.path}}"} yourself ({"{{trigger.path}}"} for
+                the trigger).
+              </>
+            ) : (
+              "a variable."
+            )}
           </p>
         )}
 
@@ -5579,8 +5560,9 @@ export default function IrNodeInspector({
             )}
             {!isBroken && (
               <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                Runs just this step with its current inputs and shows the real output — its fields then
-                appear in the data picker of later steps.
+                {isReply
+                  ? "Shows the answer filled in. Nobody gets it."
+                  : "Runs just this step with its current inputs and shows the real output — its fields then appear in the data picker of later steps."}
               </p>
             )}
             {/* A step test hits the provider for real, so say so, in the shared wording. */}
@@ -5736,8 +5718,8 @@ export default function IrNodeInspector({
                       )} yet, so empty values were used — that's the usual cause of this failure. Open the data picker ({}) on any field and paste or catch a sample event, then test again.`}
                   </p>
                 )}
-                <p
-                  className="text-[10.5px] m-0 p-2 rounded-lg leading-snug break-words"
+                <div
+                  className="text-[10.5px] p-2 rounded-lg leading-snug break-words"
                   style={{
                     background: "var(--orchestr-field)",
                     border: "1px solid var(--orchestr-danger)",
@@ -5745,8 +5727,8 @@ export default function IrNodeInspector({
                   }}
                   data-testid="test-step-error"
                 >
-                  {test.message}
-                </p>
+                  {test.refused ? <RefusedKeyNotice refused={test.refused} /> : test.message}
+                </div>
                 {/* The input shows even on failure — that's where the reason usually is. */}
                 {Object.keys(test.input ?? {}).length > 0 && (
                   <>

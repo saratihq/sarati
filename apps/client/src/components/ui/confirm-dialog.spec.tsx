@@ -29,6 +29,12 @@ describe("ConfirmDialog: its confirm", () => {
   });
 });
 
+it("ConfirmDialog holds its place for a moment once it is closed, against the second of two quick taps", () => {
+  const { unmount } = render(<ConfirmDialog open message="It happens." onConfirm={vi.fn()} onCancel={vi.fn()} />);
+  unmount();
+  expect(document.querySelector("[data-place-held]")).toBeInTheDocument();
+});
+
 describe("ConfirmDialog: wide, for what it shows at length", () => {
   const wide = () =>
     render(

@@ -92,6 +92,8 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
   const read = (bearer: string, runId: string): request.Test => as(bearer, http().get(`/api/runs/${runId}`));
   const stepOutput = (bearer: string, runId: string, stepKey: string): request.Test =>
     as(bearer, http().get(`/api/runs/${runId}/step-output`)).query({ step_key: stepKey });
+  const loopRounds = (bearer: string, runId: string): request.Test =>
+    as(bearer, http().post(`/api/runs/${runId}/loop-rounds`)).send({ loop: 'each', rounds: [0] });
   const readByTool = (bearer: string, runId: string): Promise<ToolAnswer> =>
     callWithKey(baseUrl, bearer, 'orchestr_get_run', { run_id: runId, include_step_outputs: true });
   const list = async (
@@ -270,6 +272,22 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
     expect((await stepOutput(owner.session, direct.run_id, 'look').expect(200)).body.output).toBe(HIDDEN);
   });
 
+  it('is told what a Reply step answered, also of a run that then failed, and nothing its steps returned', async () => {
+    const reply = node('reply', 'Reply', 'orchestr:respond', { answer: 'On it' });
+    const id = await deploy(callable('replies', say('look', 'Look up', HIDDEN), reply, failing()));
+    const { run_id: runId, ...answer } = (await invoke(starter, id).expect(200)).body;
+    expect(answer).toEqual({ status: 'answered', output: 'On it' });
+    let run: Record<string, unknown> = {};
+    for (let i = 0; i < 200 && run.status !== 'error'; i++) {
+      run = (await read(starter, runId).expect(200)).body;
+    }
+    expect(run).toMatchObject({ status: 'error', output: 'On it', failed_node_id: 'invoice', steps: [] });
+    const tool = await readByTool(starter, runId);
+    expect(tool.structuredContent).toMatchObject({ status: 'error', result: 'On it', steps: [] });
+    expect(JSON.stringify([run, tool])).not.toContain(HIDDEN);
+    expect((await read(onlooker, runId).expect(200)).body).not.toHaveProperty('output');
+  });
+
   it('is told only how it ended of a real run another key or agent started, whatever it may do itself', async () => {
     const id = await deploy(callable('outlined', say('say', 'Say', HIDDEN)));
     const runId = (await invoke(starter, id).expect(200)).body.run_id as string;
@@ -283,10 +301,11 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
         note: 'In a team workspace only the key or agent that started this run sees more than how it ended.',
       });
       expect(run).not.toHaveProperty('output');
-      expect((await stepOutput(bearer, runId, 'say').expect(403)).body).toEqual({
-        detail: run.note,
-        code: 'steps_not_shown',
-      });
+      const refused = { detail: run.note, code: 'steps_not_shown' };
+      expect((await stepOutput(bearer, runId, 'say').expect(403)).body).toEqual(refused);
+      expect((await loopRounds(bearer, runId).expect(403)).body).toEqual(refused);
+      expect(run).not.toHaveProperty('loop_names');
+      expect(run).not.toHaveProperty('loops_ended');
       const tool = await readByTool(bearer, runId);
       expect(tool.structuredContent).toMatchObject({ status: 'completed', steps: [] });
       expect(JSON.stringify([run, tool, await list(bearer, id)])).not.toContain(HIDDEN);

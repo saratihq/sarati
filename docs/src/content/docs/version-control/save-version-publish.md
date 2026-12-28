@@ -70,6 +70,10 @@ to go through. The version is live all the same.
 Its trigger is set up at the same time. If the trigger can't listen, the message says so and why; the
 version is live all the same. See [Changing a live app trigger](/build/triggers/#changing-a-live-app-trigger).
 
+**From v0.2.46 on**, the **Publish** and **Promote** windows also
+[set the accounts](/run/environments/#connections-belong-to-the-environment) the version needs and the environment
+doesn't have yet.
+
 ## Switching a workflow off
 
 The **On** switch at the top of a workflow's page stops it without taking anything back. It is one switch for all
@@ -80,7 +84,7 @@ While a workflow is off:
 
 - **Nothing starts it.** Its schedule and its app triggers start no runs, and what comes in isn't run. A webhook
   and a chat answer `404` with *This workflow is switched off.* A **Call workflow** step, your AI assistant and the API are
-  told the same.
+  told the same, and no failed run can be [run again](/run/runs/#running-a-failed-run-again).
 - **Runs under way finish,** and so do the calls they had already made to other workflows. To stop one,
   [cancel it](/run/runs/#cancelling). Events that [wait for room](/build/triggers/#events-that-wait-for-room) are thrown
   away.

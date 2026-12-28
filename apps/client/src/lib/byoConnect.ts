@@ -1,7 +1,7 @@
 "use client";
 
 import * as api from "@/api/client";
-import type { AuthScheme } from "@/api/client";
+import type { AuthScheme, NodeTypeEntry } from "@/api/client";
 import { appDisplayName } from "@/lib/connections";
 import { openSignInWindow, type SignInWindow } from "@/lib/signInWindow";
 
@@ -14,6 +14,9 @@ export interface ByoApp {
   name: string;
   scheme: AuthScheme;
 }
+
+/** An app with no form of its own here takes its key as it stands. */
+export const unlistedApp = (slug: string): ByoApp => ({ slug, name: appDisplayName(slug), scheme: { type: "custom" } });
 
 /** A token people make for their own account: what the app calls it, and where it is made. */
 export interface PersonalToken {
@@ -32,14 +35,59 @@ const PERSONAL_TOKENS: Record<string, PersonalToken> = {
   },
 };
 
+/** Where the key of an app is made, for one that asks what the key may do or is paid for apart from the app itself. */
+const KEY_HINTS: Record<string, string> = {
+  buffer:
+    "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures. Pick the longest time; after it the key stops working.",
+  claude:
+    "Make a key at https://platform.claude.com/keys/api-keys. You need credit there first: buy some, or claim what comes with Claude Max, Ultra or Team.",
+  gemini:
+    "Make a key at https://aistudio.google.com/apikey. Some models are free up to a limit; for the others, set up billing there.",
+  mistral: "Make a key at https://console.mistral.ai/api-keys. It answers only with a paid Mistral plan, or with credit and pay-as-you-go switched on there.",
+  openai:
+    "Make a key at https://platform.openai.com/api-keys. You need credit there first: buy some, or claim what comes with ChatGPT Pro or Business.",
+};
+
+export function keyHintOf({ slug }: ByoApp): string | undefined {
+  return KEY_HINTS[slug];
+}
+
+/** What people look for when an app reaches it for them. */
+const FOUND_BY: Record<string, string> = {
+  buffer: "linkedin company page facebook page instagram threads bluesky mastodon twitter social media",
+};
+
+/** Whether an app is what `search` looks for: every word is in its name, or starts a word of what it reaches. */
+export function appMatches({ slug, name }: { slug: string; name: string }, search: string): boolean {
+  const named = `${slug} ${name}`.toLowerCase();
+  const reaches = ` ${FOUND_BY[slug] ?? ""}`;
+  return search
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => named.includes(word) || (word !== "" && reaches.includes(` ${word}`)));
+}
+
 /** The token an OAuth app takes in place of a sign-in, if it has one. */
 export function personalTokenOf({ slug, scheme }: ByoApp): PersonalToken | null {
   return scheme.type === "oauth2" ? (PERSONAL_TOKENS[slug] ?? null) : null;
 }
 
-/** Every SDK app with a non-`none` auth scheme; rows are per-action, so the first scheme per slug wins. */
+/** The apps somebody can connect with a credential of their own. */
 export async function loadByoApps(): Promise<ByoApp[]> {
-  const { node_types } = await api.listNodeTypes("orchestr");
+  return byoAppsIn((await api.listNodeTypes("orchestr")).node_types);
+}
+
+/** The app in `catalog` that connects with a key here: it takes one, and there is no one-click sign-in for it. Null for any other. */
+export async function keyAppIn(catalog: NodeTypeEntry[], slug: string): Promise<ByoApp | null> {
+  const app = byoAppsIn(catalog).find((one) => one.slug === slug);
+  if (!app || (app.scheme.type === "oauth2" && !personalTokenOf(app))) return null;
+  const { managed_available: managed } = await api.getConnectionCapabilities();
+  if (managed && (await api.listManagedApps()).apps.some((one) => one.slug === slug)) return null;
+  return app;
+}
+
+/** Every SDK app with a non-`none` auth scheme; rows are per-action, so the first scheme per slug wins. */
+function byoAppsIn(node_types: NodeTypeEntry[]): ByoApp[] {
   const bySlug = new Map<string, AuthScheme>();
   for (const nt of node_types) {
     const scheme = nt.authScheme;

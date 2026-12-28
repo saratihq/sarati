@@ -245,6 +245,46 @@ describe('runs endpoint on the general-DAG engine (e2e, isolated DB)', () => {
     expect(String(res.body.outputs.after)).toContain('errored: ');
   });
 
+  it('the wire a save tells you to draw gives a step its value, and runs it no more often than before', async () => {
+    const node = (id: string, name: string, node_type: string, parameters: object) => ({
+      ...{ id, name, node_type, type_version: 1, parameters },
+      ...{ position: { x: 0, y: 0 }, metadata: {} },
+    });
+    const edge = (source_node_id: string, target_node_id: string) => ({
+      ...{ id: `${source_node_id}-${target_node_id}`, source_node_id, target_node_id },
+      ...{ source_port: 0, target_port: 0, port_type: 'main' },
+    });
+    const drawn = (...more: ReturnType<typeof edge>[]) => ({
+      ...{ version: '1', name: 'paid orders', description: '' },
+      nodes: [
+        node('hook', 'New order', 'orchestr:webhook', { httpMethod: 'POST', path: 'paid' }),
+        node('paid', 'Paid?', 'orchestr:if', { left: '{{ $json.paid }}', op: 'eq', right: 'yes' }),
+        node('price', 'Get price', 'http.send_request', { method: 'GET', url: `${echoUrl}/price` }),
+        node('send', 'Send', 'text.concat', { texts: ['Paid at ', '{{price.body.path}}'], separator: '' }),
+      ],
+      edges: [edge('hook', 'paid'), edge('hook', 'price'), edge('paid', 'send'), ...more],
+      ...{ settings: { execution_order: 'v1', extra: {} }, metadata: {} },
+    });
+    const post = (path: string, body: object) => request(app.getHttpServer()).post(path).send(body);
+    const warningsOf = async (workflow_json: object): Promise<string[]> => {
+      const { body } = await post('/api/deploy', { workflow_json }).expect(201);
+      return (body.warnings as Array<{ message: string }>).map(({ message }) => message);
+    };
+    const sentBy = async (workflow_ir: object, paid: string): Promise<unknown> => {
+      const run = await post('/api/runs/from-ir', { workflow_ir, trigger_payload: { paid } }).expect(201);
+      return run.body.outputs.send;
+    };
+
+    expect(await warningsOf(drawn())).toEqual([
+      '"Send" can fail: it uses "Get price" but doesn\'t wait for it. Draw a wire from "Get price" to "Paid?", which comes before "Send".',
+    ]);
+    const wired = drawn(edge('price', 'paid'));
+    expect(await warningsOf(wired)).toEqual([]);
+    expect([await sentBy(wired, 'yes'), await sentBy(wired, 'no')]).toEqual(['Paid at /price', undefined]);
+    // The wire it doesn't name: one straight to the step makes it run whatever the If says.
+    expect(await sentBy(drawn(edge('price', 'send')), 'no')).toBe('Paid at /price');
+  });
+
   it('a loop goes through a list typed into its Items, and a save warns of one that can never have a list', async () => {
     const looping = (items: string) => ({
       version: '1',

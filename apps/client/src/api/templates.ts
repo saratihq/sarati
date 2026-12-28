@@ -22,7 +22,8 @@ export interface TemplateSummary {
   categories: string[];
   shows: string;
   revision: number;
-  verified_at: string;
+  /** The day it ran with real accounts; null for one that hasn't yet. */
+  verified_at: string | null;
   trigger: { type: string; kind: string | null } | null;
   apps: TemplateApp[];
   ai_providers: string[];
@@ -32,6 +33,8 @@ export interface TemplateSummary {
   available: boolean;
   blocked_by: TemplateBlocker[];
   node_types: string[];
+  /** Its line on an empty dashboard and canvas: where it stands among them, and the step type whose icon it has; null for one without a line. */
+  line: { place: number; icon: string } | null;
 }
 
 /** A blank field the person fills in. */
@@ -40,15 +43,37 @@ export interface TemplateSetupNote {
   field: string;
   note: string;
   blocks_save: boolean;
+  /** The Google Sheet that can be made for it: its headings, and example rows under them. */
+  make?: { title: string; columns: string[]; rows?: string[][] };
+}
+
+/** A line said of a template's first real Run; `{where}` in it stands for what `where` finds. */
+export interface TemplateSentence {
+  says: string;
+  where?: { node_id?: string; field: string; unnamed: string };
+}
+
+/** What a template's Run says before it starts and once it ended, and what every Run of it starts with. */
+export interface TemplateFirstRun {
+  start?: Record<string, unknown>;
+  begins?: TemplateSentence;
+  /** One line per thing it writes or spends; `did` says the same once it is done. */
+  does: Array<TemplateSentence & { node_id: string; did?: TemplateSentence }>;
+  later?: string;
+  /** What a run came to: the text the step returned under `field`, else `says`. */
+  result?: { says: string; from?: { node_id: string; field: string } };
+  /** What comes after that, until the workflow is published, and `live` what is left to do from then on; `opens` is a button to a step, for as long as `field` holds what the template put there. */
+  next?: { says?: string; live?: string; opens?: { node_id: string; field?: string; label: string } };
 }
 
 /** A template's page: its summary, its document, and how to set it up. */
 export interface TemplateDetail extends TemplateSummary {
   workflow: Record<string, unknown>;
   setup: TemplateSetupNote[];
+  first_run: TemplateFirstRun | null;
   how_to_change: string[];
   checks: Array<{ check: string; observed: string }>;
-  verified_commit: string;
+  verified_commit: string | null;
 }
 
 export function listTemplates(): Promise<{ templates: TemplateSummary[] }> {

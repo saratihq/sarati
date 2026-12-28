@@ -116,6 +116,12 @@ warnings remain, and why the commit would still be refused, if it would. So an a
 mistake right before it commits. `orchestr_validate` gives the old ones too. A list of more than a
 hundred ends with how many more there are.
 
+**From v0.2.40 on**, `orchestr_context` lists the workspace's [variables](/build/variables/) by name and
+type, without their values. In your personal workspace, `orchestr_get_run` gives the values that run was
+given. **From v0.2.46 on**, `orchestr_diff` names the variables the newer version starts to read, under
+`variables_added`, and its Code steps that use `$vars`, under `code_steps_with_variables`: which variables
+those read isn't checked.
+
 `main` is not protected until you [protect it](/version-control/branches/#protect-a-branch). Until
 then a key with `workflow:write` can commit straight to it; protected, every change waits for a
 review someone else approves.
@@ -161,6 +167,10 @@ Calling one **runs the live automation**. That is what it is for, so it counts a
 an hour. The call waits 15 seconds for an answer; a longer run returns a run id, and reading that
 run takes `workflow:read` — a key without it is told so instead of being pointed at a tool it
 cannot see.
+
+The `status` says what came back: `completed` when the run is over, `running` when there is no answer yet, and
+`answered` when a [Reply step](/build/steps/#with-a-reply-step) has given the `result` and the run goes on. Then there
+is nothing to wait for. `POST /api/workflows/<id>/invoke` says the same.
 
 A key holding only `workflow:invoke` can run those automations and see nothing of how they are
 built. When one fails, it gets the error and the run's id, and an AI Agent's answer comes without the

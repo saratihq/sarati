@@ -2,6 +2,7 @@ import { validateForSave } from '../compose/author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { failureChanges, TooManyWays } from './failure-changes';
 import { failureLines } from './failure-words';
+import { RunOrder } from './run-order';
 
 class Doc {
   private readonly nodes: IRNode[] = [];
@@ -258,6 +259,28 @@ describe('what is said of a large document', () => {
       expect(said).toMatch(/N{70,79}…/);
       expect(said.length).toBeLessThan(1_500);
     }
+  });
+
+  it('looks for the wire to draw only for the warnings that are told, however many steps read too soon', () => {
+    const count = 500;
+    const looked = jest.spyOn(RunOrder.prototype, 'whereToWire');
+    const { warnings } = saved(
+      built((doc) => {
+        for (const id of ids(count)) {
+          const others = ids(count).filter((other) => other !== id);
+          doc.step(id, { texts: others.map((other) => `{{${other}.text}}`) });
+          doc.wire('t', id);
+        }
+      }),
+    );
+    const told = warnings.map(({ message }) => message);
+    expect(told[0]).toBe(
+      `"s0" can fail: it uses "s1" but doesn't wait for it. Draw a wire from "s1" to "s0".`,
+    );
+    expect(told).toHaveLength(101);
+    expect(told.at(-1)).toBe('And 249,400 more.');
+    expect(looked.mock.calls.length).toBeLessThan(1_000);
+    looked.mockRestore();
   });
 
   it('is found in no time that grows with the square of the spaces in a reference', () => {

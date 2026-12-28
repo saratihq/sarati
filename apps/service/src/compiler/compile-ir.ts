@@ -47,6 +47,11 @@ export function isTriggerNode(
   return node.metadata?.trigger === true;
 }
 
+/** The ONE Reply-step predicate: the step that answers whoever waits for a run. */
+export function isReplyNode(node: Pick<IRNode, 'node_type'>): boolean {
+  return node.node_type === 'orchestr:respond';
+}
+
 /** A Code step, whose text is run as it is written: no reference in it is filled. */
 export function isCodeNode(node: Pick<IRNode, 'node_type'>): boolean {
   return node.node_type === ORCHESTR_CODE;

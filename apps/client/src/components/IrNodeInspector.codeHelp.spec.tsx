@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/components/CodeMirrorEditor", () => ({ default: () => null }));
@@ -45,7 +45,7 @@ it.each([
   ["orchestr:trigger", "Started by hand, it brings no data."],
   ["orchestr:webhook", "Open that step and load a sample event to list its fields."],
   ["orchestr:schedule", "Open that step and load a sample event to list its fields."],
-  ["orchestr:chat", "Its fields show here after a run that brings some."],
+  ["orchestr:chat", "Open that step and load a sample event to list its fields."],
   ["slack.send", "Test that step to list its fields."],
   ["orchestr:call_workflow", "Run the workflow once to list its fields."],
 ])("says what lists the fields of %s, which has given nothing yet", async (node_type, says) => {
@@ -54,7 +54,7 @@ it.each([
 });
 
 it("doesn't ask for a test of a step that gave plain text", async () => {
-  useStepSamples.getState().setSample("Digest", "fetch", "sent");
+  useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "fetch", "sent");
   await open("orchestr:code");
   expect(within(await screen.findByTestId("code-upstream-refs")).getByText("What it gave has no fields.")).toBeInTheDocument();
 });

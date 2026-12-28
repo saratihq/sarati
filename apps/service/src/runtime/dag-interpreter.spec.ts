@@ -11,6 +11,7 @@ import type { ManagedIntegrationProvider } from '../providers/managed-integratio
 import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import type { CodeRunner } from './code-runner';
+import { ScriptedAgentModel } from './agent.testkit';
 import { DagInterpreter } from './dag-interpreter';
 import { eventTopicFor } from './event-wait';
 import type { DagActionNode, DagNode, DagPlan, Guard } from './dag-plan';
@@ -1618,6 +1619,136 @@ describe.each(['action', 'code'] as const)('the tries of a step that a restart c
     const tooLarge = new DomainError('too large', 422, { code: ANSWER_TOO_LARGE });
     expect(await tried(null, tooLarge)).toEqual({
       ...{ tries: 1, failed: [[1, { error: 'too large' }]], ended: 'too large' },
+    });
+  });
+});
+
+describe('a step that reads one on a way the run did not take', () => {
+  const never = { left: false, op: 'truthy' } as const;
+  const isNot = { left: '{{skipped.v}}', op: 'ne', right: 100 } as const;
+  const check: DagNode = { kind: 'if', id: 'check', condition: never, guards: [] };
+  const skipped = action('skipped', {}, [guard('check', 0)]);
+  const beside = [guard('check', 1)];
+  const said = action('said', {}, [guard('reads', 0)]);
+  const started = (nodes: DagNode[], skippedStepsFirst?: boolean, others = 0) => {
+    const busy = Array.from({ length: others }, (_, i) => action(`busy${i}`, {}, beside));
+    return new DagInterpreter(echoProvider()).run(plan([check, ...busy, ...nodes]), {
+      externalUserId: 'u',
+      skippedStepsFirst,
+    });
+  };
+  const readers: Array<[string, DagNode[]]> = [
+    ['an If', [{ kind: 'if', id: 'reads', condition: isNot, guards: beside }, said]],
+    ['a Switch', [{ kind: 'switch', id: 'reads', cases: [{ condition: isNot }], guards: beside }, said]],
+    [
+      'a loop that goes round while',
+      [
+        {
+          kind: 'while',
+          id: 'reads',
+          condition: { left: '{{skipped.v}}', op: 'truthy' },
+          maxIterations: 5,
+          body: plan([action('round')]),
+          guards: beside,
+        },
+        said,
+      ],
+    ],
+    ['an action', [action('reads', { got: '{{skipped.v}}' }, beside), said]],
+  ];
+
+  it.each(readers)('finds it empty and goes on: %s, whichever was added first', async (_kind, reads) => {
+    for (const nodes of [
+      [skipped, ...reads],
+      [...reads, skipped],
+    ]) {
+      expect((await started(nodes)).outputs.said).toMatchObject({ ran: 'act.said' });
+    }
+  });
+
+  it.each(readers)('finds it empty with as many at work as may be: %s', async (_kind, reads) => {
+    const { outputs } = await started([...reads, skipped], undefined, 7);
+    expect(outputs.said).toMatchObject({ ran: 'act.said' });
+  });
+
+  it('says in either order that a loop over it was given nothing', async () => {
+    const loop: DagNode = {
+      kind: 'forEach',
+      id: 'reads',
+      name: 'Each row',
+      items: '{{skipped.v}}',
+      itemVar: 'item',
+      body: plan([action('round')]),
+      guards: beside,
+    };
+    for (const nodes of [
+      [skipped, loop],
+      [loop, skipped],
+    ]) {
+      await expect(started(nodes)).rejects.toThrow(
+        'The loop "Each row" has no list to go through: its Items gave nothing.',
+      );
+    }
+  });
+
+  it('reaches a whole way of skipped steps, one after the other', async () => {
+    const { outputs } = await started([
+      { kind: 'if', id: 'reads', condition: { ...isNot, left: '{{last.v}}' }, guards: beside },
+      said,
+      skipped,
+      action('next', {}, [guard('skipped')]),
+      action('last', {}, [guard('next')]),
+    ]);
+    expect(outputs.said).toMatchObject({ ran: 'act.said' });
+  });
+
+  it('still fails on a step there is none of', async () => {
+    const typo = action('reads', { got: '{{skiped.v}}' }, beside);
+    await expect(started([typo, skipped])).rejects.toThrow('points at unknown step "skiped"');
+  });
+
+  describe('in a run from before skipped steps settled first', () => {
+    const unknown = 'points at unknown step "skipped"';
+
+    it.each(readers.filter(([, [reads]]) => reads!.kind !== 'while'))(
+      'fails where it always did: %s added before it',
+      async (_kind, reads) => {
+        expect((await started([skipped, ...reads], false)).outputs.said).toBeDefined();
+        await expect(started([...reads, skipped], false)).rejects.toThrow(unknown);
+      },
+    );
+
+    it.each<[string, DagNode]>([
+      ['a step that calls it', { kind: 'callWorkflow', id: 'w', workflowId: 'child', input: {}, guards: [] }],
+      [
+        'the tool of an agent',
+        {
+          kind: 'agent',
+          id: 'ask',
+          systemPrompt: '',
+          model: { provider: 'claude', model: 'm' },
+          maxSteps: 2,
+          tools: [{ kind: 'workflow', name: 'child', workflowId: 'child' }],
+          guards: [],
+        },
+      ],
+    ])('hands its rule to the workflow it calls, by %s', async (_by, call) => {
+      const rules: boolean[] = [];
+      for (const skippedStepsFirst of [undefined, false]) {
+        const model = new ScriptedAgentModel([
+          { toolCalls: [{ id: 'c1', name: 'child', input: {} }] },
+          { text: 'done', toolCalls: [] },
+        ]);
+        const interpreter = new DagInterpreter(echoProvider(), undefined, undefined, undefined, model);
+        interpreter.setSubWorkflowRunner({
+          run: (_call, ctx) => {
+            rules.push(ctx.skippedStepsFirst);
+            return Promise.resolve({});
+          },
+        });
+        await interpreter.run(plan([call]), { externalUserId: 'u', skippedStepsFirst });
+      }
+      expect(rules).toEqual([true, false]);
     });
   });
 });

@@ -41,15 +41,16 @@ export function heldVariables(scope: Record<string, unknown>): Record<string, Va
 
 /** Whether a called run of `plan` is given its caller's variables: it reads one, or calls a workflow that they are passed on to. */
 export function takesVariables(plan: DagPlan): boolean {
-  return plan.vars !== undefined || plan.allVars === true || callsWorkflow(plan);
+  return plan.vars !== undefined || plan.allVars === true || callsAnother(plan);
 }
 
-function callsWorkflow(plan: DagPlan): boolean {
+/** Whether a step of `plan`, or a tool of an AI Agent in it, runs another workflow. */
+export function callsAnother(plan: DagPlan): boolean {
   return plan.nodes.some(
     (node) =>
       node.kind === 'callWorkflow' ||
       (node.kind === 'agent' && node.tools.some((tool) => tool.kind === 'workflow')) ||
-      childPlans(node).some(callsWorkflow),
+      childPlans(node).some(callsAnother),
   );
 }
 
@@ -114,6 +115,7 @@ const FAILS: ReadonlySet<DagNode['kind']> = new Set([
   'code',
   'agent',
   'callWorkflow',
+  'reply',
   'waitForEvent',
 ]);
 const NO_OUTPUT: ReadonlySet<DagNode['kind']> = new Set(['if', 'switch', 'delay', 'parallel']);
@@ -152,7 +154,8 @@ export function neverFinishes(plan: DagPlan): boolean {
   return false;
 }
 
-const hasErrorLane = (plan: DagPlan): boolean =>
+/** Whether a step of the plan, or of one inside it, has an error lane, which ends the run once it ran. */
+export const hasErrorLane = (plan: DagPlan): boolean =>
   plan.nodes.some(
     (node) => ('onErrorBranch' in node && node.onErrorBranch) || childPlans(node).some(hasErrorLane),
   );

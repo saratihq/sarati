@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowRunsPage from "@/components/WorkflowRunsPage";
 import { useAuth } from "@/store/useAuth";
+import { announceNewKey, useNewKeys } from "@/store/useNewKeys";
 import { useToasts } from "@/lib/toast";
 import { useApprovals } from "@/store/useApprovals";
 import { useOrgs } from "@/store/useOrgs";
@@ -14,6 +15,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getRun: vi.fn(),
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
+  getRunAgainOffer: vi.fn(),
+  getLoopRounds: vi.fn(() => Promise.resolve({ rounds: null, words: {} })),
   cancelRun: vi.fn(),
   listWaitingRuns: vi.fn(async () => ({ runs: [] })),
 }));
@@ -29,6 +32,7 @@ vi.mock("@/components/WorkflowDetail", () => ({
 const listRuns = vi.mocked(api.listRuns);
 const getRun = vi.mocked(api.getRun);
 const getStepOutput = vi.mocked(api.getStepOutput);
+const getRunAgainOffer = vi.mocked(api.getRunAgainOffer);
 const cancelRun = vi.mocked(api.cancelRun);
 
 const ME = "u-me";
@@ -52,6 +56,7 @@ describe("WorkflowRunsPage", () => {
     vi.useRealTimers();
     getRun.mockReset();
     getStepOutput.mockReset();
+    getRunAgainOffer.mockReset().mockRejectedValue(new Error("offline"));
     useAuth.setState({ user: null });
   });
 
@@ -274,6 +279,19 @@ describe("WorkflowRunsPage", () => {
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { expanded: false }));
       expect(cancels().map((button) => button.textContent)).toEqual(["Cancel run"]);
+    });
+
+    it("makes way for Run again once the opened run has ended, though the list still says it runs", async () => {
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      const goes_on = { changed: [], added: [], gone: [], asked_again: [] };
+      const nothing = { at_work: [], done: [], failed: [], unsure: [], called: [], agents: [], other_account: [] };
+      getRunAgainOffer.mockResolvedValue({ ...nothing, refusal: null, from: null, versions: [{ ...version, goes_on }] });
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "a", status: "running" })] });
+      getRun.mockResolvedValue({ ...run({ run_id: "a", status: "error" }), steps: [] });
+      render(<WorkflowRunsPage />);
+      await userEvent.click(await screen.findByRole("button", { expanded: false }));
+      expect(await screen.findByRole("button", { name: "Run again" })).toBeInTheDocument();
+      expect(cancels()).toEqual([]);
     });
 
     it("says first what is done and what no longer waits, and leaves the run alone when told to", async () => {
@@ -629,6 +647,29 @@ describe("WorkflowRunsPage", () => {
   });
 
   // The markers are a dry run's own, as a live instance recorded them.
+  it("a step your own refused key ended leads to a new one, and to anyone else reads as it was recorded", async () => {
+    const error = "GitHub refused the key of the account for production, so \"Post\" can't run there. The owner of the GitHub key replaces it under Integrations.";
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
+    listRuns.mockResolvedValue({ runs: [run({ status: "error", error })] });
+    const step = { step_key: "post", node_id: "post", status: "error", error } as api.RunStepInfo;
+    for (const [told, environment] of [[refused_key, "production"], [null, "production"], [null, null]] as const) {
+      getRun.mockResolvedValue({ ...run({ status: "error", error }), environment, steps: [{ ...step, refused_key: told, fix: "key" }] });
+      const { unmount } = render(<WorkflowRunsPage />);
+      await userEvent.setup().click(await screen.findByRole("button", { expanded: false }));
+      if (told) expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of me@example.com.Replace key");
+      if (told) expect(screen.queryByText(error)).not.toBeInTheDocument();
+      else {
+        await screen.findByText(/^Run ID:/);
+        expect(screen.getByText(error)).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
+      }
+      const link = screen.queryByRole("link", { name: "Open Environments" });
+      if (told || !environment) expect(link).not.toBeInTheDocument();
+      else expect(link).toHaveAttribute("href", "/integrations?picker=0#environments");
+      unmount();
+    }
+  });
+
   it("an opened dry run says what it did with each step it did not carry out", async () => {
     listRuns.mockResolvedValue({ runs: [run({ run_id: "r-dry", dry_run: true })] });
     getRun.mockResolvedValue({
@@ -842,7 +883,7 @@ describe("WorkflowRunsPage", () => {
   describe("what a step returned", () => {
     const steps: api.RunStepInfo[] = [
       { step_key: "list", node_id: "list", name: "List the orders", status: "completed", has_output: true },
-      { step_key: "loop#1/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
+      { step_key: "late#error/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
       { step_key: "hold", node_id: "hold", name: null, status: "completed", has_output: false },
     ];
     const returned = (output: unknown, over: Partial<api.StepOutput> = {}): api.StepOutput => ({
@@ -874,7 +915,7 @@ describe("WorkflowRunsPage", () => {
 
       await user.click(outputButton("Ship it"));
       expect((await screen.findByRole("region", { name: "Output of Ship it" })).textContent).toBe('{\n  "order": 2\n}');
-      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "loop#1/ship"]]);
+      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "late#error/ship"]]);
       expect(outputButton("Ship it")).toHaveAttribute("aria-expanded", "true");
       expect(outputButton("List the orders")).toHaveAttribute("aria-expanded", "false");
 
@@ -936,6 +977,38 @@ describe("WorkflowRunsPage", () => {
         '"node_5" ran Refunds· Failed',
       ]);
       expect(within(links).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["up", "down", "old"].map((id) => `/workflows/wf-2/runs?run=${id}`));
+    });
+  });
+
+  describe("a failed run, opened", () => {
+    const why = "Google refused the message: 2,000 emails is the most a day.";
+    const openFailed = async (step_key: string) => {
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1", status: "error", error: why })] });
+      getRun.mockResolvedValue({
+        ...run({ run_id: "r-1", status: "error", error: why }),
+        loop_names: { each: "Each order" },
+        steps: [{ step_key, node_id: "send", name: "Send the email", status: "error", error: why }],
+      });
+      render(<WorkflowRunsPage />);
+      const row = (await screen.findAllByRole("button", { expanded: false }))[0]!;
+      expect(within(row).getByText(why)).toBeInTheDocument();
+      await userEvent.click(row);
+      await screen.findByText(/^Run ID/);
+      return row;
+    };
+
+    it("that a round of a loop ended says once, on top, which step it was, in which round, and why", async () => {
+      const row = await openFailed("each#2000/send");
+      expect(screen.getByTestId("run-stopped-by").textContent).toBe(`Send the email failed in round 2,001. ${why}`);
+      expect(within(row).queryByText(why)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Each order, failed/ })).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("that a step outside a loop ended keeps the reason in its row and on the step", async () => {
+      const row = await openFailed("send");
+      expect(within(row).getByText(why)).toBeInTheDocument();
+      expect(screen.getAllByText(why)).toHaveLength(2);
+      expect(screen.queryByTestId("run-stopped-by")).not.toBeInTheDocument();
     });
   });
 
@@ -1032,6 +1105,123 @@ describe("WorkflowRunsPage", () => {
       expect(asked).toHaveLength(4);
     });
 
+    const refused = (refusal: api.AgainOffer["refusal"]): api.AgainOffer => ({
+      ...{ refusal, at_work: refusal === "at_work" ? ["Ask the warehouse"] : [], versions: [], done: [], failed: [], from: null },
+      ...{ unsure: [], called: [], agents: [], other_account: [] },
+    });
+
+    it("says so where it can't be read whether it can be run again, until it can", async () => {
+      getRunAgainOffer.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(refused("called"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "error")));
+      expect(await screen.findByText(/^Couldn't check whether this can run again\./)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(await screen.findByText("Another workflow called this run: run that one again.")).toBeInTheDocument();
+      expect(screen.queryByText(/^Couldn't check/)).not.toBeInTheDocument();
+    });
+
+    it("that is still at work when it is checked again is asked about until it has ended", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      getRunAgainOffer.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(refused("at_work")).mockResolvedValue(refused("called"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
+      await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
+      expect(await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.')).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.queryByText(/is still working/)).not.toBeInTheDocument();
+      expect(screen.getByText("Another workflow called this run: run that one again.")).toBeInTheDocument();
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(3);
+    });
+
+    it("whose button was pressed as another was opened leaves that one its own", async () => {
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      const offer = { ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] };
+      let late = (_: api.AgainOffer) => {};
+      getRunAgainOffer.mockResolvedValueOnce(offer).mockReturnValueOnce(new Promise((resolve) => (late = resolve))).mockResolvedValue(refused("called"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "error")));
+      await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
+      await click("b");
+      await act(async () => asked[1]!.answer(answerOf("b", "error")));
+      await screen.findByText("Another workflow called this run: run that one again.");
+      await act(async () => late(offer));
+      expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+    });
+
+    it("has the button after the way to a new key, where a refused one ended it, and else before its steps", async () => {
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      getRunAgainOffer.mockResolvedValue({ ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] });
+      const { asked, click } = await open();
+      const key: api.RefusedKey = { connection_id: "c1", key_revision: 0, app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
+      const endedBy = (step: Partial<api.RunStepInfo>) => {
+        const run = answerOf("a", "error");
+        return { ...run, steps: [{ ...run.steps[0]!, status: "error", error: "It stopped here", ...step }] };
+      };
+      const isBefore = (one: HTMLElement, other: HTMLElement) => (one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      await click("a");
+      await act(async () => asked[0]!.answer(endedBy({ fix: "key", refused_key: key })));
+      const button = await screen.findByRole("button", { name: "Run again" });
+      const newKey = screen.getByRole("button", { name: "Replace key" });
+      expect(isBefore(newKey, button)).toBe(true);
+      expect([newKey.dataset.variant, button.dataset.variant]).toEqual(["secondary", "ghost"]);
+      act(() => announceNewKey("c1", 1));
+      expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
+      expect(button.dataset.variant).toBe("secondary");
+      act(() => useNewKeys.setState({}, true));
+
+      await click("a");
+      await click("a");
+      await act(async () => asked[1]!.answer(endedBy({ fix: "key", refused_key: { ...key, replaced: true } })));
+      expect(isBefore(await screen.findByText(/It has been replaced since\./), await screen.findByRole("button", { name: "Run again" }))).toBe(true);
+
+      await click("a");
+      await click("a");
+      await act(async () => asked[2]!.answer(endedBy({})));
+      expect(isBefore(await screen.findByRole("button", { name: "Run again" }), screen.getByText("It stopped here"))).toBe(true);
+    });
+
+    it("whose step is still at work isn't asked about any more once it is closed", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      getRunAgainOffer.mockResolvedValue(refused("at_work"));
+      const { asked, click } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
+      await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.');
+      const count = getRunAgainOffer.mock.calls.length;
+      await click("a");
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(count);
+    });
+
+    it("that was cancelled gets its button once the step still at work has ended, and shows that step's end", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
+      const offer = { ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] };
+      getRunAgainOffer.mockResolvedValueOnce(refused("at_work")).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(offer);
+      const { asked, click, steps } = await open();
+      const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a", "cancelled")));
+      expect(await screen.findByText('"Ask the warehouse" is still working. Once it is done, you can run this again.')).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(3_500));
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/^"Ask the warehouse" is still working/)).toBeInTheDocument();
+      await later();
+      const ended = answerOf("a", "cancelled");
+      await waitFor(() => expect(asked).toHaveLength(2));
+      await act(async () => asked[1]!.answer({ ...ended, steps: [{ ...ended.steps[0]!, node_id: "ended" }] }));
+      expect(screen.getByRole("button", { name: "Run again" })).toBeInTheDocument();
+      expect(steps()).toEqual(["ended"]);
+      const count = getRunAgainOffer.mock.calls.length;
+      await later();
+      expect(getRunAgainOffer).toHaveBeenCalledTimes(count);
+      expect(asked).toHaveLength(2);
+    });
+
     it("is asked for again after a cancel until the step that was under way has closed, though not for ever", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
       const { asked, click } = await open();
@@ -1042,7 +1232,7 @@ describe("WorkflowRunsPage", () => {
       await later();
       expect(asked).toHaveLength(2);
       await act(async () => asked[1]!.answer(cancelled("a", { status: "error", cancelled: true, error: "Cancelled before it finished" })));
-      expect(screen.getByText("Cancelled", { selector: "p" })).toBeInTheDocument();
+      expect(screen.getByText("Cancelled", { selector: "div" })).toBeInTheDocument();
       await later();
       expect(asked).toHaveLength(2);
 

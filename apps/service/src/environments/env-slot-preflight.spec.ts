@@ -1,6 +1,13 @@
 import { DomainError } from '../common/domain-error';
+import type { PastedKey } from '../connections/refused-key';
 import type { RunAsAccounts } from '../connections/run-as-account';
-import { assertEnvSlotsCover, envSlotGaps, slotGapsRefusal, stepsRefusedIn } from './env-slot-preflight';
+import {
+  accountGapsOf,
+  assertEnvSlotsCover,
+  envSlotGaps,
+  slotGapsRefusal,
+  stepsRefusedIn,
+} from './env-slot-preflight';
 
 const staging = { id: 'env-staging', name: 'staging' };
 
@@ -10,15 +17,18 @@ function slots(
   inactive: string[] = [],
   heldFor: Record<string, string> = {},
   oneClick: string[] = [],
+  refusedKeys: string[] = [],
 ): RunAsAccounts {
   const unused = (): Promise<never> => Promise.reject(new Error('an environment run never asks the runner'));
   return {
     resolveSlotConnection: (_env, app) => {
       const id = filled[app];
-      const status = inactive.includes(app) ? 'expired' : 'active';
+      const refused = refusedKeys.includes(app);
+      const status = refused || inactive.includes(app) ? 'expired' : 'active';
+      const key: PastedKey | undefined = refused ? { revision: 0, trouble: 'refused' } : undefined;
       const provider = heldFor[app] ?? app;
       const managed = oneClick.includes(app);
-      return Promise.resolve(id ? { id, ownerUserId: 'owner', status, provider, managed } : null);
+      return Promise.resolve(id ? { id, ownerUserId: 'owner', status, provider, managed, key } : null);
     },
     resolveClusterConnection: unused,
     environmentPlaceOf: () => Promise.resolve({ name: staging.name, personal: false }),
@@ -133,6 +143,34 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       code: 'environment_slots_empty',
       apps: ['claude', 'gmail'],
     });
+  });
+
+  it('sends whoever owns a refused key to that key, a step’s or a trigger’s, and only the others to another account', async () => {
+    const refused = async (doc: unknown, inactive: string[], keys: string[]): Promise<DomainError> =>
+      (await assertEnvSlotsCover(
+        doc,
+        staging,
+        slots({ claude: 'c', slack: 's', gmail: 'g', asana: 'a' }, inactive, {}, [], keys),
+      ).catch((e: unknown) => e)) as DomainError;
+
+    const one = await refused(document, [], ['gmail']);
+    expect(one.message).toBe(
+      'Gmail refused the key of the account for staging, so "mail" can\'t run there. The owner of the Gmail key replaces it under Integrations.',
+    );
+    expect(one.details).toMatchObject({
+      code: 'environment_slots_inactive',
+      steps: [{ node_id: 'mail', reason: 'inactive_slot' }],
+    });
+
+    expect((await refused(document, ['slack'], ['gmail'])).message).toBe(
+      'The Slack account for staging no longer works; Gmail refused the key of the account for staging, so "post" and "mail" can\'t run there. An owner or admin of the workspace picks an account of their own for Slack under Integrations → Environments. The owner of the Gmail key replaces it under Integrations.',
+    );
+
+    const watch = { ...node('watch', 'asana.new_task'), name: 'New task', metadata: { trigger: true } };
+    const started = await refused({ nodes: [watch, ...document.nodes.slice(1)] }, [], ['asana']);
+    expect(started.message).toBe(
+      'Asana refused the key of the account for staging, so "New task" can\'t run there. The owner of the Asana key replaces it under Integrations.',
+    );
   });
 
   it('refuses a slot whose account can’t serve its steps, saying why, apart from empty and inactive ones', async () => {
@@ -277,10 +315,40 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       expect(answered?.details).toEqual(thrown.details);
     });
 
+    it('says them one app and reason at a time, each in the words of the refusal', async () => {
+      const posts = Array.from({ length: 5 }, (_, i) => node(`post ${i + 1}`, 'slack.send_channel_message'));
+      const many = { nodes: [...watching({}).nodes, ...posts] };
+      const filled = { asana: 'a', slack: 's', gmail: 'g' };
+      const accounts = slots(filled, ['asana'], { gmail: 'github' }, [], ['slack']);
+      expect(accountGapsOf(await envSlotGaps(many, staging, accounts))).toEqual([
+        {
+          app: 'claude',
+          reason: 'empty_slot',
+          why: 'staging has no Claude account yet, so "think" can\'t run there.',
+        },
+        {
+          app: 'gmail',
+          reason: 'wrong_app_slot',
+          why: 'The Gmail account for staging is for another app, so "mail" can\'t run there.',
+        },
+        {
+          app: 'asana',
+          reason: 'inactive_slot',
+          why: 'The Asana account for staging no longer works, so "New task" can\'t run there.',
+        },
+        {
+          app: 'slack',
+          reason: 'inactive_slot',
+          why: 'Slack refused the key of the account for staging, so "post", "post 1", "post 2" and 3 more can\'t run there.',
+        },
+      ]);
+    });
+
     it('finds no gaps, and so no refusal, once every slot serves the trigger and steps', async () => {
       const gaps = await envSlotGaps(watching({}), staging, slots({ ...covered, asana: 'a' }));
       expect(gaps).toEqual({ triggers: [], steps: [], place: null });
       expect(slotGapsRefusal(gaps)).toBeNull();
+      expect(accountGapsOf(gaps)).toEqual([]);
     });
 
     it('never holds a branch test to a trigger, which the test does not stand up', async () => {

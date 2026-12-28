@@ -71,6 +71,7 @@ const managedRef: ManagedConnectionRef = {
   authType: 'managed',
   status: 'active',
   connectedAccountId: 'ca__test',
+  keyRevision: 0,
 };
 
 const GMAIL_PROFILE = {
@@ -122,6 +123,38 @@ describe('SdkActionsProvider', () => {
     expect(calls[0]!.body).toMatchObject({ connected_account_id: 'ca__test' });
   });
 
+  it('tells a one-click account to join the channel, and leaves an own app to the action’s own words', async () => {
+    const refused = { ok: false, error: 'not_in_channel' };
+    const { impl } = fakeFetch((url) => ({
+      status: 200,
+      body: url.includes('/tools/execute/proxy') ? { data: refused, status: 200, headers: {} } : refused,
+    }));
+    const failure = async (ref: ManagedConnectionRef, credential?: unknown) => {
+      const provider = new SdkActionsProvider(connections({ ref, credential }), impl, ...managed());
+      return provider
+        .runAction({
+          externalUserId: 'user-1',
+          actionId: 'slack.send_channel_message',
+          props: { channel: 'C1', text: 'hi' },
+          auth: { connectionId: 'conn-1' },
+        })
+        .catch((e: unknown) => e as DomainError);
+    };
+
+    expect(await failure(managedRef)).toMatchObject({
+      status: 422,
+      message:
+        "slack.send_channel_message failed: The Slack account this step uses isn't in that channel, so nothing was posted. Join the channel with that account, then run this again.",
+      details: { code: 'refused_by_app', app_code: 'not_in_channel' },
+    });
+    const own = await failure(
+      { ...managedRef, authType: 'oauth2', connectedAccountId: null },
+      { access_token: 'tok_own' },
+    );
+    expect(own).toMatchObject({ status: 422 });
+    expect((own as DomainError).message).not.toContain('Join it in Slack');
+  });
+
   it('runs a DIRECT/BYO connection straight to the provider with a bearer token', async () => {
     const { impl, calls } = fakeFetch((url) => {
       expect(url).toContain('gmail.googleapis.com');
@@ -129,7 +162,7 @@ describe('SdkActionsProvider', () => {
     });
     const provider = new SdkActionsProvider(
       connections({
-        ref: { id: 'conn-2', authType: 'oauth2', status: 'active', connectedAccountId: null },
+        ref: { id: 'conn-2', authType: 'oauth2', status: 'active', connectedAccountId: null, keyRevision: 0 },
         credential: { access_token: 'tok_direct' },
       }),
       impl,
@@ -166,6 +199,22 @@ describe('SdkActionsProvider', () => {
 
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).status).toBe(422);
+    expect((err as DomainError).details).toEqual({ app_status: 401 });
+  });
+
+  it('names no status of the app where none answered', async () => {
+    const lost = () => Promise.reject(new TypeError('fetch failed', { cause: new Error('socket hang up') }));
+    const provider = new SdkActionsProvider(connections({ ref: managedRef }), lost, ...managed());
+    const err = await provider
+      .runAction({
+        externalUserId: 'user-1',
+        actionId: 'gmail.get_profile',
+        props: {},
+        auth: { connectionId: 'conn-1' },
+      })
+      .catch((e: unknown) => e);
+    expect((err as DomainError).status).toBe(422);
+    expect((err as DomainError).details).toBeUndefined();
   });
 
   it('errors 404 when the referenced connection does not exist', async () => {
@@ -217,7 +266,7 @@ describe('SdkActionsProvider', () => {
     const { impl, calls } = fakeFetch(() => ({ status: 200, body: {} }));
     const provider = new SdkActionsProvider(
       connections({
-        ref: { id: 'conn-x', authType: 'token', status: 'active', connectedAccountId: null },
+        ref: { id: 'conn-x', authType: 'token', status: 'active', connectedAccountId: null, keyRevision: 0 },
         credential,
       }),
       impl,
@@ -261,7 +310,13 @@ describe('SdkActionsProvider', () => {
       }));
       const provider = new SdkActionsProvider(
         connections({
-          ref: { id: 'conn-b', authType: 'token', status: 'active', connectedAccountId: null },
+          ref: {
+            id: 'conn-b',
+            authType: 'token',
+            status: 'active',
+            connectedAccountId: null,
+            keyRevision: 0,
+          },
           credential: { username, password: 'tok' },
         }),
         impl,

@@ -6,6 +6,11 @@ import type {
   ComposioToolkit,
   ComposioTriggerType,
 } from '../connections/composio.provider';
+import {
+  NO_SLACK_MESSAGES,
+  OLD_SLACK_ACCOUNT,
+  SLACK_APP_WITH_MESSAGES,
+} from '../connections/composio-slack-app';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import { ComposioTriggerProvider } from './composio-trigger.provider';
 
@@ -67,23 +72,33 @@ const SAMPLE_MANAGED_TOOLKITS: ComposioToolkit[] = [
 
 interface FakeComposio {
   isConfigured: jest.Mock<Promise<boolean>, []>;
+  projectOf: jest.Mock<Promise<string | null>, []>;
   listTriggerTypes: jest.Mock<Promise<ComposioTriggerType[]>, []>;
   listManagedToolkits: jest.Mock<Promise<ComposioToolkit[]>, []>;
   createTriggerInstance: jest.Mock;
   deleteTriggerInstance: jest.Mock;
   listTriggerInstances: jest.Mock<Promise<ListedTriggerInstance[]>, []>;
+  managedAppInUse: jest.Mock<Promise<string | null>, []>;
+  managedAppOfAccount: jest.Mock<Promise<string | null>, [unknown, string]>;
 }
+
+const answered = (app: string | null | undefined | Error): Promise<string | null> =>
+  app instanceof Error ? Promise.reject(app) : Promise.resolve(app ?? null);
 
 function makeProvider(opts?: {
   configured?: boolean;
   types?: ComposioTriggerType[] | Error;
   managed?: ComposioToolkit[] | Error;
   secret?: string;
+  slackApp?: string | null | Error;
+  /** The app Slack account `ca_1` is on; `slackApp` when absent. */
+  accountApp?: string | null | Error;
 }): { provider: ComposioTriggerProvider; fake: FakeComposio } {
   const types = opts?.types ?? SAMPLE_TYPES;
   const managed = opts?.managed ?? SAMPLE_MANAGED_TOOLKITS;
   const fake: FakeComposio = {
     isConfigured: jest.fn(() => Promise.resolve(opts?.configured ?? true)),
+    projectOf: jest.fn(() => Promise.resolve((opts?.configured ?? true) ? 'project-1' : null)),
     listTriggerTypes: jest.fn(() =>
       types instanceof Error ? Promise.reject(types) : Promise.resolve(types),
     ),
@@ -97,12 +112,14 @@ function makeProvider(opts?: {
         { id: 'ti_live', connectedAccountId: 'ca_live', pause: null },
       ]),
     ),
+    managedAppInUse: jest.fn(() => answered(opts?.slackApp)),
+    managedAppOfAccount: jest.fn<Promise<string | null>, [unknown, string]>(() =>
+      answered(opts && 'accountApp' in opts ? opts.accountApp : opts?.slackApp),
+    ),
   };
   // The webhook secret is the scope's project's, not read from env.
   const keys = {
     composioWebhookSecret: () => Promise.resolve(opts?.secret ?? ''),
-    composioPartition: (scope: { kind: string; userId?: string; orgId?: string }) =>
-      `${scope.kind}:${scope.userId ?? scope.orgId ?? ''}`,
   } as unknown as PlatformKeysService;
   const provider = new ComposioTriggerProvider(fake as unknown as ComposioProvider, keys);
   return { provider, fake };
@@ -208,6 +225,77 @@ describe('ComposioTriggerProvider', () => {
       const entries = await provider.catalog(SCOPE);
       expect(entries).toHaveLength(4); // fail-open: every trigger kept
       expect(entries.some((e) => e.category === 'spotify')).toBe(true);
+    });
+  });
+
+  describe('triggers for Slack messages', () => {
+    const slackTrigger = (slug: string): ComposioTriggerType => ({
+      slug,
+      name: slug,
+      description: '',
+      toolkitSlug: 'slack',
+      type: 'webhook',
+      config: {},
+    });
+    const REACTION = 'SLACK_MESSAGE_REACTION_ADDED';
+    const MESSAGES = [
+      'SLACK_CHANNEL_MESSAGE_RECEIVED',
+      'SLACK_DIRECT_MESSAGE_RECEIVED',
+      'SLACK_RECEIVE_BOT_MESSAGE',
+      'SLACK_RECEIVE_MESSAGE',
+    ];
+    const on = (
+      slackApp: string | null | Error,
+      ofAccount: { accountApp?: string | null | Error } = {},
+    ): ReturnType<typeof makeProvider> =>
+      makeProvider({
+        ...ofAccount,
+        types: [REACTION, ...MESSAGES].map(slackTrigger),
+        managed: [{ slug: 'slack', name: 'Slack' }],
+        slackApp,
+      });
+
+    it('are left out, and said never to fire, where another app than the one that is sent them is in use', async () => {
+      const { provider } = on('ma_another');
+      expect((await provider.catalog(SCOPE)).map((e) => e.name)).toEqual([REACTION]);
+      for (const slug of MESSAGES) {
+        expect(await provider.neverFires(SCOPE, slug, 'ca_1')).toEqual({
+          reason: `${NO_SLACK_MESSAGES}.`,
+          fix: 'version',
+        });
+      }
+      expect(await provider.neverFires(SCOPE, REACTION, 'ca_1')).toBeNull();
+    });
+
+    it.each([
+      ['the app that is sent them is in use', SLACK_APP_WITH_MESSAGES],
+      ['nobody has connected Slack yet, or Composio names no app', null],
+      ['the app can’t be read', new Error('composio 502')],
+    ])('are offered and set up when %s', async (_, slackApp) => {
+      const { provider } = on(slackApp);
+      expect(await provider.catalog(SCOPE)).toHaveLength(5);
+      for (const slug of MESSAGES) expect(await provider.neverFires(SCOPE, slug, 'ca_1')).toBeNull();
+    });
+
+    it('are the only ones the app is asked for when a trigger is set up', async () => {
+      const { provider, fake } = on('ma_another');
+      await provider.neverFires(SCOPE, 'GITHUB_COMMIT_EVENT', 'ca_1');
+      expect(fake.managedAppOfAccount).not.toHaveBeenCalled();
+      expect(fake.managedAppInUse).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['sent them, where new accounts are not', SLACK_APP_WITH_MESSAGES, 'ma_another', null],
+      ['sent them, where nothing is known of new ones', SLACK_APP_WITH_MESSAGES, null, null],
+      ['not sent them, where new accounts are', 'ma_another', SLACK_APP_WITH_MESSAGES, 'account'],
+      ['not sent them, where nothing is known of new ones', 'ma_another', null, 'version'],
+      ['not sent them, where the app of new ones can’t be read', 'ma_another', new Error('502'), 'version'],
+    ])('are judged by the app of the trigger’s own account: %s', async (_, accountApp, slackApp, fix) => {
+      const { provider, fake } = on(slackApp, { accountApp });
+      const never = await provider.neverFires(SCOPE, 'SLACK_RECEIVE_MESSAGE', 'ca_1');
+      expect(never?.fix ?? null).toBe(fix);
+      if (fix === 'account') expect(never!.reason).toBe(`${OLD_SLACK_ACCOUNT}.`);
+      expect(fake.managedAppOfAccount).toHaveBeenCalledWith(SCOPE, 'ca_1');
     });
   });
 

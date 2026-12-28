@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { useSignOut } from "@/components/SignOutQuestion";
-import { draftKeyOf, saveDraft, unsavedWorkflows } from "@/lib/drafts";
+import { draftKeyOf, editedWorkflows, newWorkflowDrafts, saveDraft } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { useAuth } from "@/store/useAuth";
@@ -78,7 +78,7 @@ describe("signing out on purpose", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Leave" })).toHaveFocus();
     expect(api.signOut).not.toHaveBeenCalled();
-    expect(unsavedWorkflows("u1")).toHaveLength(2);
+    expect(editedWorkflows("u1")).toHaveLength(2);
   });
 
   it("signs out and deletes them on a yes, held as busy until the service answers", async () => {
@@ -93,9 +93,9 @@ describe("signing out on purpose", () => {
     expect([yes.textContent, aloud()]).toEqual(["Signing out…", "Signing out…"]);
     await user.click(yes);
     expect(api.signOut).toHaveBeenCalledTimes(1);
-    expect(unsavedWorkflows("u1")).toHaveLength(1);
+    expect(editedWorkflows("u1")).toHaveLength(1);
     await act(async () => answer());
-    expect(unsavedWorkflows("u1")).toHaveLength(0);
+    expect(editedWorkflows("u1")).toHaveLength(0);
   });
 
   it("keeps them, and says why, when the service didn't confirm it", async () => {
@@ -105,7 +105,7 @@ describe("signing out on purpose", () => {
     await user.click(screen.getByRole("button", { name: "Sign out and delete" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(toast.error).toHaveBeenCalledWith("Couldn't sign out", "Can't reach the Sarati server.");
-    expect(unsavedWorkflows("u1")).toEqual(["Invoice sync"]);
+    expect(editedWorkflows("u1")).toEqual(["Invoice sync"]);
   });
 
   it("still deletes them when another tab ended the session while it asked", async () => {
@@ -113,7 +113,7 @@ describe("signing out on purpose", () => {
     const user = await leave();
     clearLocalSession();
     await user.click(screen.getByRole("button", { name: "Sign out and delete" }));
-    expect(unsavedWorkflows("u1")).toEqual([]);
+    expect(editedWorkflows("u1")).toEqual([]);
     expect(api.signOut).toHaveBeenCalledTimes(1);
     expect(reload).not.toHaveBeenCalled();
   });
@@ -125,7 +125,7 @@ describe("signing out on purpose", () => {
     const user = await leave();
     expect(screen.getByRole("dialog", { name: "Sign out?" })).toHaveTextContent("“Invoice sync”");
     await user.click(screen.getByRole("button", { name: "Sign out and delete" }));
-    expect(unsavedWorkflows("u1")).toEqual([]);
+    expect(editedWorkflows("u1")).toEqual([]);
     expect(api.signOut).toHaveBeenCalledTimes(1);
   });
 
@@ -143,7 +143,7 @@ describe("signing out on purpose", () => {
 
       expect(api.signOut).not.toHaveBeenCalled();
       expect(reload).toHaveBeenCalledTimes(1);
-      expect([unsavedWorkflows("u1"), unsavedWorkflows("u2")]).toEqual([[], ["Yann's"]]);
+      expect([editedWorkflows("u1"), editedWorkflows("u2")]).toEqual([[], ["Yann's"]]);
     },
   );
 
@@ -156,14 +156,24 @@ describe("signing out on purpose", () => {
   });
 
   it.each<[string, Array<[string, string | null]>, string]>([
-    ["a new workflow without a name", [["", null]], "to a new workflow will"],
-    ["several of those", [["A", "a"], ["", null], ["", null]], "to “A” and 2 new workflows will"],
-    ["three", [["A", "a"], ["B", "b"], ["C", "c"]], "to “A”, “B”, and “C” will"],
+    ["a draft", [["Late payments", null]], "Your draft “Late payments” will be deleted. It's only in this browser."],
+    ["a draft without a name", [["", null]], "Your draft “Untitled workflow” will be deleted. It's only in this browser."],
+    ["several drafts", [["A", null], ["B", null], ["C", null]], "Your 3 drafts will be deleted. They're only in this browser."],
+    ["a draft and edits", [["A", null], ["B", "b"]], "Your draft “A” and your unsaved edits to “B” will be deleted. They're only in this browser."],
+    ["edits to three", [["A", "a"], ["B", "b"], ["C", "c"]], "Your unsaved edits to “A”, “B”, and “C” will be deleted from this browser."],
     ["one more than it names", [["A", "a"], ["B", "b"], ["C", "c"], ["D", "d"]], "to “A”, “B”, “C”, and 1 more workflow will"],
-    ["many", [["A", "a"], ["B", "b"], ["C", "c"], ["D", "d"], ["", null], ["", null]], "to “A”, “B”, “C”, and 3 more workflows will"],
-  ])("says it in one sentence for %s", async (_, drafts, words) => {
+    ["many", [["A", "a"], ["B", "b"], ["C", "c"], ["D", "d"], ["E", "e"]], "to “A”, “B”, “C”, and 2 more workflows will"],
+  ])("says it as the dashboard calls it for %s", async (_, drafts, words) => {
     for (const [name, id] of drafts) keep(name, id);
     await leave();
     expect(screen.getByRole("dialog")).toHaveTextContent(words);
+  });
+
+  it("asks about a draft too, and deletes it on a yes", async () => {
+    keep("Late payments", null);
+    const user = await leave();
+    expect(api.signOut).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Sign out and delete" }));
+    await waitFor(() => expect(newWorkflowDrafts("u1")).toEqual([]));
   });
 });

@@ -3,12 +3,15 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { principalScopes, type Principal } from '../auth/principal';
+import { missingScope } from '../auth/scope-enforcer';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
 import { varsUsedBy } from '../compiler/vars-used';
 import { type OnOneClick, runVerdict, type ValidationError } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
+import { appName } from '../connections/app-name';
 import { ConnectionsService } from '../connections/connections.service';
+import { anAccount } from '../connections/environment-account-texts';
 import { isIdShape } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { EnvironmentEntity } from '../database/entities/environment.entity';
@@ -16,18 +19,29 @@ import { OrganizationEntity } from '../database/entities/organization.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowEnvPointerEntity } from '../database/entities/workflow-env-pointer.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
-import { environmentByName } from '../environments/env-lookup';
+import { environmentByName, type EnvironmentLock } from '../environments/env-lookup';
 import { canonicalEnvName, ENV_NAME_SHAPE, PROD_ENV } from '../environments/env-name';
 import {
+  appNeedsOf,
   appsOnOneClick,
+  appsRefused,
   assertEnvSlotsCover,
   envSlotGaps,
   type EnvSlotGaps,
 } from '../environments/env-slot-preflight';
-import { EnvironmentsService } from '../environments/environments.service';
+import { EnvironmentsService, type SlotChange } from '../environments/environments.service';
 import { envPointerSql, prodAlias } from '../environments/live-versions';
-import { holdValues } from '../environments/run-values';
+import {
+  holdValues,
+  type MissingVariable,
+  missingOf,
+  missingRefusal,
+  type ValuePlace,
+  valuesAt,
+} from '../environments/run-values';
+import { assertNobodyElseUsed } from '../environments/shared-accounts';
 import { EventsService } from '../events/events.service';
+import { holdMember, lockOrgForWrite } from '../orgs/org-row-lock';
 import { OrgsService } from '../orgs/orgs.service';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import { lockWorkflowForPointerMove } from './workflow-row-lock';
@@ -40,6 +54,12 @@ export type PromoteTarget = { environmentId: string } | { environment: string };
 
 /** Where a pointer goes: the environment row an org workflow's pointer is on, held by the caller, or an org-less workflow's environment name. */
 export type PointerEnvironment = EnvironmentEntity | string;
+
+function valuePlaceOf(env: PointerEnvironment): ValuePlace {
+  return typeof env === 'string'
+    ? { orgId: null, environment: env, environmentId: null }
+    : { orgId: env.orgId, environment: env.name, environmentId: env.id };
+}
 
 /** Environments that may only be promoted from the default branch. */
 const MAIN_ONLY_ENVS = new Set([PROD_ENV, 'uat']);
@@ -163,9 +183,13 @@ export class EnvPointersService {
     }
   }
 
-  /** The production a publish, a restore or a first version moves, held FOR SHARE until the caller commits; 404 for an org without one. */
-  productionFor(em: EntityManager, orgId: string | null): Promise<PointerEnvironment> {
-    return orgId ? environmentByName(em, orgId, PROD_ENV, true) : Promise.resolve(PROD_ENV);
+  /** The production a publish, a restore or a first version moves, held until the caller commits as {@link lockFor} its `accounts` says; 404 for an org without one. */
+  productionFor(
+    em: EntityManager,
+    orgId: string | null,
+    accounts: readonly SlotChange[] = [],
+  ): Promise<PointerEnvironment> {
+    return orgId ? environmentByName(em, orgId, PROD_ENV, lockFor(accounts)) : Promise.resolve(PROD_ENV);
   }
 
   /**
@@ -247,19 +271,20 @@ export class EnvPointersService {
     return pointers;
   }
 
-  /** Promote: point an environment the workspace has (a name it lacks is 404, never created) at a version; {@link MAIN_ONLY_ENVS} promote from the default branch only, an org workflow needs an owner/admin, and a re-promote writes nothing. */
+  /** Promote: point an environment the workspace has (a name it lacks is 404, never created) at a version; {@link MAIN_ONLY_ENVS} promote from the default branch only, an org workflow needs an owner/admin, and a re-promote writes nothing. `accounts` are set there with it or not at all ({@link setAccounts}). */
   async promote(
     workflowId: string,
     target: PromoteTarget,
     versionId: string,
     actor: Principal,
+    accounts: readonly SlotChange[] = [],
   ): Promise<Record<string, unknown>> {
     if ('environment' in target && !ENV_NAME_SHAPE.test(target.environment)) {
       throw new DomainError('Invalid environment name', 400);
     }
 
     const oneClick = await this.catalog.oneClickAt({ workflowId });
-    const { result, environmentId } = await this.dataSource.transaction(async (em) => {
+    const { result, environmentId, reassigned } = await this.dataSource.transaction(async (em) => {
       await lockWorkflowForPointerMove(em, workflowId);
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
       if (!wf) throw new DomainError(`Workflow ${workflowId} not found`, 404);
@@ -271,8 +296,9 @@ export class EnvPointersService {
       });
       if (!version) throw notFound;
 
+      await this.holdOrgForAccounts(em, wf, accounts, actor);
       // Taken first and held until commit: a rename or delete of it waits, and a name one took away is refused.
-      const env = await this.promotedEnvironment(em, wf, target);
+      const env = await this.promotedEnvironment(em, wf, target, accounts);
       const environment = typeof env === 'string' ? env : env.name;
       if (MAIN_ONLY_ENVS.has(environment) && wf.defaultBranchId && version.branchId !== wf.defaultBranchId) {
         throw new DomainError(
@@ -281,6 +307,7 @@ export class EnvPointersService {
         );
       }
       await this.assertMayPromote(em, wf.orgId, environment, actor);
+      const reassigned = await this.setAccounts(em, env, version, accounts, actor);
       const warnings = await this.assertEnvCanRun(em, env, version, oneClick);
 
       const currentVersionId =
@@ -316,25 +343,88 @@ export class EnvPointersService {
           warnings,
         },
         environmentId: typeof env === 'string' ? null : env.id,
+        reassigned,
       };
     });
-    // Pointer moved (committed) → reconcile this workflow's activations.
-    return { ...result, triggers: await this.triggerSignals.settle(workflowId, environmentId) };
+    return { ...result, triggers: await this.settle(workflowId, environmentId, reassigned) };
   }
 
-  // An org workflow's environment row, held FOR SHARE until commit; an org-less workflow has none, so only a name reaches it.
+  /** After a pointer moved (committed): sets up this workflow's triggers, and with its accounts `reassigned` those of every other workflow the environment runs; answers how this one's stand. */
+  async settle(
+    workflowId: string,
+    environmentId: string | null,
+    reassigned: boolean,
+  ): ReturnType<TriggerSignalsService['settle']> {
+    const triggers = await this.triggerSignals.settle(workflowId, environmentId);
+    if (reassigned && environmentId) await this.environments.enqueueEnvWorkflows(environmentId);
+    return triggers;
+  }
+
+  /** Holds the org row of a release that brings accounts, then its person's member row, before {@link assertMayPromote} reads their role and before its environment and the accounts, as every write that sets one does (#20). */
+  async holdOrgForAccounts(
+    em: EntityManager,
+    wf: WorkflowEntity,
+    accounts: readonly SlotChange[],
+    actor: Principal,
+  ): Promise<void> {
+    if (accounts.length === 0 || !wf.orgId) return;
+    await lockOrgForWrite(em, wf.orgId);
+    await holdMember(em, wf.orgId, actor.user.id);
+  }
+
+  /** Sets the accounts a release brings for its environment, in its transaction: after {@link assertMayPromote}, which people need no more than, and before {@link assertEnvCanRun} judges the version on them; one that takes a working account from another workflow there is refused too, and any refusal leaves nothing set. Answers whether a slot changed. */
+  async setAccounts(
+    em: EntityManager,
+    env: PointerEnvironment,
+    version: WorkflowVersionEntity,
+    accounts: readonly SlotChange[],
+    actor: Principal,
+  ): Promise<boolean> {
+    if (accounts.length === 0) return false;
+    if (typeof env === 'string') {
+      throw new DomainError(
+        'This workflow is in no workspace, so its environments have no accounts to set',
+        422,
+      );
+    }
+    if (!mayWriteAccounts(actor))
+      throw missingScope([ASSIGN_SCOPE], `it sets the accounts ${env.name} runs as`);
+    const needed = new Set(
+      (await appNeedsOf(version.workflowIr ?? version.workflowJson)).map(({ app }) => app),
+    );
+    const stray = accounts.find(({ app }) => !needed.has(app));
+    if (stray) {
+      throw new DomainError(
+        `Version ${version.versionNumber} runs nothing as ${anAccount(appName(stray.app))}`,
+        422,
+      );
+    }
+    const open = appsRefused(await this.slotGapsFor(em, env, version));
+    const filled = await this.environments.fillSlots(em, env, accounts, actor.user.id, open);
+    const taken = filled.filter((slot) => slot.took_working).map(({ app }) => app);
+    await assertNobodyElseUsed(em, env, version.workflowId, taken);
+    return filled.length > 0;
+  }
+
+  /** Whether this caller may set the accounts of the org's environments with a release: the right to promote, and a key the scope that assigns one. */
+  async maySetAccounts(em: EntityManager, orgId: string, actor: Principal): Promise<boolean> {
+    return mayWriteAccounts(actor) && (await this.promoteRightMissing(em, orgId, actor)) === null;
+  }
+
+  // An org workflow's environment row, held until commit; an org-less workflow has none, so only a name reaches it.
   private async promotedEnvironment(
     em: EntityManager,
     wf: WorkflowEntity,
     target: PromoteTarget,
+    accounts: readonly SlotChange[],
   ): Promise<PointerEnvironment> {
     if ('environment' in target) {
       return wf.orgId
-        ? environmentByName(em, wf.orgId, target.environment, true)
+        ? environmentByName(em, wf.orgId, target.environment, lockFor(accounts))
         : normalizeEnv(target.environment);
     }
     if (!wf.orgId) throw new DomainError('Environment not found', 404);
-    return this.environments.byIdForOrg(em, wf.orgId, target.environmentId, 'pessimistic_read');
+    return this.environments.byIdForOrg(em, wf.orgId, target.environmentId, lockFor(accounts));
   }
 
   /** Refuse a promote, publish or restore of a version no live run of which can succeed (`runVerdict`), whose steps or app triggers the environment's slots can't serve, by the run-as slot rule, or that reads a variable not set there ({@link holdVariables}); creating a workflow live asks only the last. `oneClick`: whether one-click accounts work in its workspace, for an environment without slots. Answers with what to warn of. */
@@ -369,11 +459,21 @@ export class EnvPointersService {
     env: PointerEnvironment,
     document: Record<string, unknown>,
   ): Promise<void> {
-    const place =
-      typeof env === 'string'
-        ? { orgId: null, environment: env, environmentId: null }
-        : { orgId: env.orgId, environment: env.name, environmentId: env.id };
-    return holdValues(em, varsUsedBy(document), place);
+    return holdValues(em, varsUsedBy(document), valuePlaceOf(env));
+  }
+
+  /** The variables `version` reads that have no value under `env`, and the refusal {@link holdVariables} would give for them; it holds nothing. */
+  async missingVariablesFor(
+    em: EntityManager,
+    env: PointerEnvironment,
+    version: WorkflowVersionEntity,
+  ): Promise<{ missing: MissingVariable[]; refusal: DomainError | null }> {
+    const place = valuePlaceOf(env);
+    const missing = missingOf(
+      varsUsedBy(version.workflowIr ?? version.workflowJson),
+      await valuesAt(em, place),
+    );
+    return { missing, refusal: missingRefusal(missing, place) };
   }
 
   /** What `env`'s slots can't serve in `version`, the gaps `assertEnvCanRun` refuses; an org-less workflow's environment has no slots to ask. */
@@ -419,6 +519,18 @@ export class EnvPointersService {
     const role = await this.orgs.roleOf(em, actor.user.id, orgId);
     return role === 'owner' || role === 'admin' ? null : 'role';
   }
+}
+
+// How a pointer move holds its environment, by its first lock on the row: FOR SHARE beside other moves, and alone where it takes an account's place, so nobody goes live on that one once its users are counted (#20).
+function lockFor(accounts: readonly SlotChange[]): EnvironmentLock {
+  return accounts.some(({ replaces }) => replaces !== null) ? 'for_no_key_update' : 'pessimistic_read';
+}
+
+// What assigning an environment's account takes of a key, on its own route too.
+const ASSIGN_SCOPE = 'connection:write';
+
+function mayWriteAccounts(actor: Principal): boolean {
+  return scopeSatisfied(principalScopes(actor), ASSIGN_SCOPE);
 }
 
 /** Env names are case-insensitive slugs — lowercase at the pointer seam (like tags). */

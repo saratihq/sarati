@@ -7,8 +7,9 @@ import { kindAt } from "@/lib/changedValue";
 import type { NodeDiffDetail, NodeParamChange } from "@/lib/diffHelpers";
 import { focusContainer, rememberOpener } from "@/lib/focusReturn";
 import { useDialogKeys } from "@/lib/useDialogKeys";
-import { fieldInWords, stepTypeLabel, typeInWords } from "@/lib/stepType";
+import { fieldInWords, pathsSharingAName, stepTypeLabel, typeInWords } from "@/lib/stepType";
 import ChangedValue from "./ChangedValue";
+import FieldPath from "./FieldPath";
 import NodeIcon from "./NodeIcon";
 import StepId from "./StepId";
 import { Button } from "@/components/ui/button";
@@ -43,7 +44,9 @@ const COLORS = {
   divider: "var(--orchestr-line)",
 };
 
-function ChangeRow({ change }: { change: NodeParamChange }) {
+const nameOf = (change: NodeParamChange) => fieldInWords(change.path, change.oldValue, change.newValue);
+
+function ChangeRow({ change, nameShared }: { change: NodeParamChange; nameShared: boolean }) {
   const accent = change.kind === "added" ? COLORS.add : change.kind === "removed" ? COLORS.remove : COLORS.modify;
   const [before, after] = [change.oldValue, change.newValue].map((value) => typeInWords(change.path, value));
   const kind = kindAt(change.path);
@@ -54,8 +57,9 @@ function ChangeRow({ change }: { change: NodeParamChange }) {
         <span className="text-[10px] font-semibold" style={{ color: accent }}>
           {symbol}
         </span>
-        <span className="font-mono text-[11px]" style={{ color: "var(--orchestr-ink)" }}>
-          {fieldInWords(change.path, change.oldValue, change.newValue)}
+        <span className="font-mono text-[11px]" style={{ color: "var(--orchestr-ink)" }} title={change.path}>
+          {nameOf(change)}
+          {nameShared && <FieldPath path={change.path} />}
         </span>
         {kind === "part" && change.kind === "removed" && (
           <span className="text-[11px]" style={{ color: COLORS.muted }}>
@@ -71,7 +75,18 @@ function ChangeRow({ change }: { change: NodeParamChange }) {
   );
 }
 
-function Section({ label, changes, defaultOpen }: { label: string; changes: NodeParamChange[]; defaultOpen: boolean }) {
+function Section({
+  label,
+  changes,
+  shared,
+  defaultOpen,
+}: {
+  label: string;
+  changes: NodeParamChange[];
+  /** The paths whose field's name another change of the step has too. */
+  shared: Set<string>;
+  defaultOpen: boolean;
+}) {
   const [open, setOpen] = useState(defaultOpen);
   if (changes.length === 0) return null;
   return (
@@ -95,7 +110,7 @@ function Section({ label, changes, defaultOpen }: { label: string; changes: Node
       {open && (
         <div className="px-4 pb-1 space-y-2">
           {changes.map((c, i) => (
-            <ChangeRow key={`${c.path}-${i}`} change={c} />
+            <ChangeRow key={`${c.path}-${i}`} change={c} nameShared={shared.has(c.path)} />
           ))}
         </div>
       )}
@@ -125,6 +140,8 @@ function Drawer({ detail, nodeType, onClose, onJumpToNode }: ParamDiffDrawerProp
     }
     return map;
   }, [detail]);
+
+  const shared = useMemo(() => pathsSharingAName(detail.changes.map((c) => ({ path: c.path, name: nameOf(c) }))), [detail]);
 
   // Summary counters at the top of the drawer.
   const counts = useMemo(() => {
@@ -241,7 +258,7 @@ function Drawer({ detail, nodeType, onClose, onJumpToNode }: ParamDiffDrawerProp
             if (changes.length === 0) return null;
             // Parameters expand by default. Position collapses unless it's the only change.
             const defaultOpen = section === "parameters" || section === "name" || section === "type";
-            return <Section key={section} label={SECTION_LABEL[section]} changes={changes} defaultOpen={defaultOpen} />;
+            return <Section key={section} label={SECTION_LABEL[section]} changes={changes} shared={shared} defaultOpen={defaultOpen} />;
           })}
 
           {detail.changes.length === 0 && (

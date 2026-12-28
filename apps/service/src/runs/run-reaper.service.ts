@@ -9,6 +9,7 @@ import { rawMutate, rawQuery } from '../database/raw-query';
 import { DbosRuntime } from '../dbos/dbos-runtime';
 import { RUN_ACTIVE_SECONDS } from '../entitlements/run-limits';
 import {
+  CANCELLED_STEP_ERROR,
   CLEAR_CLAIM,
   CLEAR_SLOT,
   CLEAR_WAIT,
@@ -150,17 +151,16 @@ export class RunReaperService implements OnApplicationBootstrap, OnModuleDestroy
     // (B) a parked wait past its window means nothing will resume the run — unless a decision is on its way to it.
     const timedOutWaits = await this.reapLapsedWaits(seconds);
 
-    // (C) a step outlives only a run that has ended; a live run's step can span its park.
+    // (C) a step outlives only a run that has ended, and goes on here past a cancel; a live run's step can span its park.
     const orphanSteps = await rawMutate(
       em,
       `UPDATE runtime_run_steps s
           SET status = 'error', finished_at = now(),
-              error = COALESCE(s.error, $2)
-        WHERE s.status = 'running' AND s.started_at < ${cutoff}
-          AND NOT EXISTS (
-            SELECT 1 FROM runtime_runs r WHERE r.id = s.run_id AND r.status IN ('running', 'waiting')
-          )`,
-      [seconds, REAPED_STEP_ERROR],
+              error = CASE WHEN r.status = 'cancelled' THEN $3 ELSE COALESCE(s.error, $2) END
+         FROM runtime_runs r
+        WHERE r.id = s.run_id AND r.status NOT IN ('running', 'waiting')
+          AND s.status = 'running' AND s.started_at < ${cutoff} AND NOT s.run_id = ANY($4)`,
+      [seconds, REAPED_STEP_ERROR, CANCELLED_STEP_ERROR, this.runs.atWorkHere()],
     );
     // A claim a cancel left for its wait's resume, on a run ended so long ago that the resume never came.
     await rawMutate(
@@ -235,7 +235,7 @@ export class RunReaperService implements OnApplicationBootstrap, OnModuleDestroy
       if (!(await this.resumesNowhere(run))) continue;
       ended += await em.transaction(async (tx) => {
         await lockRunRow(tx, run.id);
-        return endInterruptedRun(tx, run.id, floor);
+        return endInterruptedRun(tx, run.id, floor, INTERRUPTED_RUN_ERROR);
       });
     }
     return ended;
@@ -322,8 +322,13 @@ export class RunReaperService implements OnApplicationBootstrap, OnModuleDestroy
   }
 }
 
-// A decision on its way to the run is credited, as every end that can't take one credits it.
-async function endInterruptedRun(em: EntityManager, runId: string, floor: Date): Promise<number> {
+/** End the run `runId`, its row locked by the caller, with `error` if it started before `floor` and is still going, and every open step and wait of it; 1 when it did. A decision on its way to the run is credited, as every end that can't take one credits it. */
+export async function endInterruptedRun(
+  em: EntityManager,
+  runId: string,
+  floor: Date,
+  error: string,
+): Promise<number> {
   const leads = claimLeads((await parkedSteps(em, runId)).filter((s) => s.claimedAt !== null));
   const latest = latestClaim(leads);
   const ended = await rawMutate(
@@ -333,7 +338,7 @@ async function endInterruptedRun(em: EntityManager, runId: string, floor: Date):
             decided_by = CASE WHEN $4::uuid IS NULL OR r.decided_at > $5::timestamptz THEN r.decided_by ELSE $4::uuid END,
             decided_at = GREATEST(r.decided_at, $5::timestamptz)
       WHERE r.id = $2 AND ${leftGoing('r')}`,
-    [floor, runId, INTERRUPTED_RUN_ERROR, latest?.claimedBy ?? null, latest?.claimedAt ?? null],
+    [floor, runId, error, latest?.claimedBy ?? null, latest?.claimedAt ?? null],
   );
   if (ended === 0) return 0;
   await endParkedSteps(

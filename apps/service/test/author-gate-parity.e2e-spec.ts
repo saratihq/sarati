@@ -132,6 +132,36 @@ describe('author-gate ↔ compiler parity (e2e, isolated DB, mock auth)', () => 
     await http().delete(`/api/workflows/${wf}`).expect(200);
   });
 
+  it('says in words at every door which entry of a document is empty', async () => {
+    const nodes = [
+      node('start', 'orchestr:trigger'),
+      node('step', 'text.concat', { texts: ['hi'], separator: '' }),
+    ];
+    const edges = [laneless('start', 'step')];
+    const seed = doc('empty entries', nodes, edges);
+    const wf = (await http().post('/api/deploy').send({ workflow_json: seed }).expect(201)).body
+      .workflow_id as string;
+    for (const [list, count, empty] of [
+      ['nodes', nodes.length, { ...seed, nodes: [...nodes, null] }],
+      ['edges', edges.length, { ...seed, edges: [...edges, null] }],
+    ] as const) {
+      const said = `Entry ${count + 1} of "${list}" is empty.`;
+      for (const [door, status, body] of [
+        ['/api/deploy', 422, { workflow_json: empty }],
+        [`/api/workflows/${wf}/commit`, 422, { workflow_ir: empty }],
+        ['/api/runs/from-ir', 400, { workflow_ir: empty }],
+      ] as const) {
+        const res = await http().post(door).send(body);
+        expect([door, res.status, String(res.body.detail)]).toEqual([
+          door,
+          status,
+          expect.stringContaining(said),
+        ]);
+      }
+    }
+    await http().delete(`/api/workflows/${wf}`).expect(200);
+  });
+
   it('refuses the two wirings the compiler would drop in silence: an unknown lane, a tool edge to a trigger', async () => {
     const seed = doc(
       'parity refusals',

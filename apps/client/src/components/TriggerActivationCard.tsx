@@ -10,6 +10,8 @@ import { formatCount, formatDateTime } from "@/lib/format";
 import { scheduleInWords, scheduleOf } from "@/lib/schedule";
 import { healthView, scoped, troubleText, type HealthView } from "@/lib/triggerHealth";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
+import OpenEnvironmentsLink from "./OpenEnvironmentsLink";
+import RefusedKeyNotice from "./RefusedKeyNotice";
 
 type OffView = Pick<WorkflowSwitchView, "off_since" | "off_by" | "off_made_by">;
 
@@ -20,6 +22,7 @@ function statusOf(
   hasUnpublished: boolean,
   runtime: HealthView | null,
   switched: OffView | null,
+  canPublish: boolean,
 ): { dot: string; text: ReactNode } {
   if (switched?.off_since) {
     return {
@@ -35,7 +38,7 @@ function statusOf(
   }
   if (manual) return { dot: "var(--orchestr-ink-subtle)", text: "Runs on demand — never fires on its own" };
   if (liveVersion == null) {
-    return { dot: "var(--orchestr-warning)", text: "Not live yet — publish a version to start it" };
+    return { dot: "var(--orchestr-warning)", text: canPublish ? "Not live yet — publish a version to start it" : "Not live yet. An owner or admin publishes it." };
   }
   const trouble = troubleText(runtime);
   if (trouble) return { dot: "var(--orchestr-warning)", text: trouble };
@@ -104,6 +107,7 @@ export default function TriggerActivationCard({
   hasUnpublished,
   switched = null,
   health,
+  canPublish = true,
 }: {
   workflowId: string;
   nodes: Array<Record<string, unknown>> | null;
@@ -112,6 +116,8 @@ export default function TriggerActivationCard({
   /** How the workflow's switch stands; null while unknown. */
   switched?: OffView | null;
   health?: TriggerActivationHealth[] | null;
+  /** Whether this person may publish. */
+  canPublish?: boolean;
 }) {
   const trigger = findTriggerNode(nodes);
   const place = useRef<HTMLElement>(null);
@@ -139,7 +145,7 @@ export default function TriggerActivationCard({
   // Manual triggers have no runtime health to show, and nor does a workflow that is off.
   const runtime = manual || switched?.off_since ? null : healthView(health ?? null);
   // Save ≠ Live: manual never auto-fires; anything else is live only once a version carrying it is published.
-  const status = statusOf(manual, liveVersion, hasUnpublished, runtime, switched);
+  const status = statusOf(manual, liveVersion, hasUnpublished, runtime, switched, canPublish);
   // Off, nothing is set up to tell its schedule: the newest version does, while that is the live one.
   const kept =
     switched?.off_since && nodeType === "orchestr:schedule" && liveVersion != null && !hasUnpublished
@@ -214,15 +220,16 @@ export default function TriggerActivationCard({
               {h.reason}
             </span>
           ))}
-          {runtime.wantsAccount && (
-            <Link
-              href="/integrations?picker=0"
-              className="text-[11px] self-start underline underline-offset-2"
-              style={{ color: "var(--orchestr-ink)" }}
+          {runtime.refusedKeys.map(({ environments, refused }) => (
+            <div
+              key={`${refused.connection_id}-${refused.note}`}
+              className="text-[11px] leading-snug"
+              style={{ color: "var(--orchestr-danger)" }}
             >
-              Open Environments
-            </Link>
-          )}
+              <RefusedKeyNotice refused={refused} where={environments?.join(", ")} />
+            </div>
+          ))}
+          {runtime.wantsAccount && <OpenEnvironmentsLink className="text-[11px] self-start" />}
           {runtime.checked && (
             <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {runtime.checked}

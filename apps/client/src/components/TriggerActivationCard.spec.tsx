@@ -1,7 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TriggerActivationHealth, TriggerTrouble } from "@/api/client";
+import type { RefusedKey, TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import TriggerActivationCard from "@/components/TriggerActivationCard";
+import { useToasts } from "@/lib/toast";
+import { warnOfTrigger } from "@/lib/triggerHealth";
 
 let query = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query) }));
@@ -56,6 +58,14 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByRole("link", { name: "Change it in the editor" })).toHaveAttribute("href", "/workflows/wf-1/edit");
   });
 
+  it("says of one that isn't live what to do, and to someone who may not publish who does it", () => {
+    const shown = (canPublish: boolean) => <TriggerActivationCard workflowId="wf-1" nodes={nodes} liveVersion={null} hasUnpublished health={[]} canPublish={canPublish} />;
+    const { rerender } = render(shown(true));
+    expect(screen.getByText("Not live yet — publish a version to start it")).toBeInTheDocument();
+    rerender(shown(false));
+    expect(screen.getByText("Not live yet. An owner or admin publishes it.")).toBeInTheDocument();
+  });
+
   it("says since when it is off and by whom, a key or assistant of theirs named, and nothing its trigger last said", () => {
     const off = { off_since: "2026-12-25T15:52:00.000Z", off_by: "Nina Vale", off_made_by: { kind: "agent", name: "Helper", client_id: "c" } } as const;
     const health = [activation({ listening: false, last_error: "HTTP 404", trouble: trouble("not_listening") })];
@@ -77,6 +87,32 @@ describe("TriggerActivationCard", () => {
     expect(screen.queryByText(/^Live/)).toBeNull();
     expect(screen.queryByText(/Trigger error/)).toBeNull();
     expect(screen.queryByText("Not checked yet")).toBeNull();
+  });
+
+  it("asks its owner for a new key where theirs was refused, once for every environment, and sends anyone else to the accounts", () => {
+    const reason = "GitHub refused the key of the account for production. The owner of the GitHub key replaces it under Integrations.";
+    const refused_key: RefusedKey = { connection_id: "c1", app: "GitHub", account: "ana@example.com", trouble: "refused", replaced: false, note: "This trigger starts no runs." };
+    const held = { held_back_by_slot: true, listening: false, status: "error" as const, last_error: reason, trouble: trouble("not_listening", "key") };
+    const mine = card([activation({ ...held, refused_key }), activation({ ...held, environment: "staging", environment_id: "e2", refused_key })]);
+    expect(screen.getByTestId("refused-key")).toHaveTextContent(
+      "production, staging: GitHub refused the key of ana@example.com. Replace keyThis trigger starts no runs.",
+    );
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open Environments" })).toBeNull();
+    mine.unmount();
+
+    const told = (replaced: boolean) => {
+      useToasts.setState({ toasts: [] });
+      warnOfTrigger("Published", [activation({ ...held, refused_key: { ...refused_key, account: replaced ? null : "ana@example.com", replaced } })]);
+      return useToasts.getState().toasts.map(({ description }) => description);
+    };
+    expect(told(false)).toEqual(["GitHub refused the key of ana@example.com. Replace it under Integrations."]);
+    expect(told(true)).toEqual(["GitHub refused the key used here. It has been replaced since."]);
+
+    card([activation({ ...held, refused_key: null })]);
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Replace key" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/integrations?picker=0#environments");
   });
 
   it("names the environment it is held back in while it listens in another", () => {
@@ -393,7 +429,7 @@ describe("TriggerActivationCard", () => {
   it("links to the environments only where an account there puts it right", () => {
     const link = () => screen.queryByRole("link", { name: "Open Environments" });
     const lost = card([activation({ held_back_by_slot: true, listening: false, status: "error", last_error: REFUSAL, trouble: trouble("not_listening", "account") })]);
-    expect(link()?.getAttribute("href")).toBe("/integrations?picker=0");
+    expect(link()?.getAttribute("href")).toBe("/integrations?picker=0#environments");
     lost.unmount();
     card([activation({ status: "error", last_error: "Slack answered 500", trouble: trouble("failing", "trigger") })]);
     expect(link()).toBeNull();

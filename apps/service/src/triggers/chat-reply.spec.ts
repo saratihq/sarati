@@ -6,8 +6,8 @@ import type { RunResult } from '../runtime/run-plan';
 import { extractChatReply, lastStepsRunTogether } from '../runtime/terminal-output';
 
 /**
- * The deterministic chat-reply rule: reply = the future respond
- * node's output if present, else the unique terminal leaf, else the LAST-EXECUTED leaf
+ * The deterministic chat-reply rule: reply = what a Reply step gave in a workflow that has
+ * one, else the unique terminal leaf, else the LAST-EXECUTED leaf
  * (never an arbitrary output key). These pure-function tests pin that contract.
  */
 function node(id: string, nodeType = 'text.concat'): IRNode {
@@ -56,14 +56,14 @@ describe('extractChatReply — the deterministic terminal-node rule', () => {
       [node('chat', 'orchestr:chat'), node('step'), node('sink')],
       [edge('chat', 'step'), edge('step', 'sink')],
     );
-    const reply = extractChatReply(doc, result({ step: '[hi]', sink: 'reply=[hi]' }, ['step', 'sink']));
+    const reply = extractChatReply(doc, result({ step: '[hi]', sink: 'reply=[hi]' }, ['step', 'sink']), null);
     expect(reply).toBe('reply=[hi]');
   });
 
   it('the chat trigger itself is never treated as a leaf', () => {
     // A lone chat node with a single step: the step (not the trigger) is the leaf.
     const doc = ir([node('chat', 'orchestr:chat'), node('only')], [edge('chat', 'only')]);
-    expect(extractChatReply(doc, result({ only: 'answer' }, ['only']))).toBe('answer');
+    expect(extractChatReply(doc, result({ only: 'answer' }, ['only']), null)).toBe('answer');
   });
 
   it('multiple leaves: the LAST-EXECUTED leaf wins (via the ordered trace), not an arbitrary key', () => {
@@ -74,9 +74,9 @@ describe('extractChatReply — the deterministic terminal-node rule', () => {
     );
     const outputs = { a: '1', b: '2', leafA: 'A', leafB: 'B' };
     // leafB executed last → it is the reply.
-    expect(extractChatReply(doc, result(outputs, ['a', 'b', 'leafA', 'leafB']))).toBe('B');
+    expect(extractChatReply(doc, result(outputs, ['a', 'b', 'leafA', 'leafB']), null)).toBe('B');
     // Flip the execution order → leafA is now last.
-    expect(extractChatReply(doc, result(outputs, ['b', 'a', 'leafB', 'leafA']))).toBe('A');
+    expect(extractChatReply(doc, result(outputs, ['b', 'a', 'leafB', 'leafA']), null)).toBe('A');
   });
 
   it('multiple leaves: an error lane’s handler that ran last wins, though its step is keyed under its source', () => {
@@ -97,23 +97,23 @@ describe('extractChatReply — the deterministic terminal-node rule', () => {
       { nodeId: 'boom', node: 'boom', output: outputs.boom },
       { nodeId: 'boom#error/h', node: 'h', output: 'H' },
     ];
-    expect(extractChatReply(doc, { planId: 'p', outputs, trace })).toBe('H');
+    expect(extractChatReply(doc, { planId: 'p', outputs, trace }, null)).toBe('H');
   });
 
-  it('SEAM: a future first-class orchestr:respond node takes precedence over the leaf rule', () => {
+  it('a workflow with a Reply step answers by that alone: what one gave, or nothing', () => {
     const doc = ir(
-      [node('chat', 'orchestr:chat'), node('respond', 'orchestr:respond'), node('sink')],
-      [edge('chat', 'respond'), edge('respond', 'sink')],
+      [node('chat', 'orchestr:chat'), node('reply', 'orchestr:respond'), node('save')],
+      [edge('chat', 'reply'), edge('reply', 'save')],
     );
-    // Even though `sink` is the leaf, the respond node's output is the reply.
-    expect(
-      extractChatReply(doc, result({ respond: 'the answer', sink: 'ignored' }, ['respond', 'sink'])),
-    ).toBe('the answer');
+    const ran = result({ reply: 'the answer', save: 'row 12' }, ['reply', 'save']);
+    expect(extractChatReply(doc, ran, { value: 'the answer' })).toBe('the answer');
+    expect(extractChatReply(doc, ran, { value: null })).toBeNull();
+    expect(extractChatReply(doc, result({ save: 'row 12' }, ['save']), null)).toBeNull();
   });
 
   it('no leaf (defensive) → null', () => {
     const doc = ir([node('chat', 'orchestr:chat')], []);
-    expect(extractChatReply(doc, result({}, []))).toBeNull();
+    expect(extractChatReply(doc, result({}, []), null)).toBeNull();
   });
 
   // A stored document may omit `port_type`, and `edgePortType` says absent = main. Reading it as a
@@ -129,10 +129,15 @@ describe('extractChatReply — the deterministic terminal-node rule', () => {
     // The guard sent the run down the other branch, so `leaf` never produced an output.
     const stoppedShort = result({ gate: 'internal state' }, ['gate']);
 
-    const explicit = extractChatReply(ir(nodes, [edge('chat', 'gate'), edge('gate', 'leaf')]), stoppedShort);
+    const explicit = extractChatReply(
+      ir(nodes, [edge('chat', 'gate'), edge('gate', 'leaf')]),
+      stoppedShort,
+      null,
+    );
     const omitted = extractChatReply(
       ir(nodes, [laneless('chat', 'gate'), laneless('gate', 'leaf')]),
       stoppedShort,
+      null,
     );
 
     expect(omitted).toEqual(explicit);
@@ -153,7 +158,7 @@ async function answerOf(doc: WorkflowIR, trigger: Record<string, unknown>): Prom
     externalUserId: 'u',
     initialScope: { trigger },
   });
-  return extractChatReply(doc, run);
+  return extractChatReply(doc, run, null);
 }
 
 describe('extractChatReply — a workflow that ends in a loop', () => {
@@ -259,7 +264,7 @@ describe('extractChatReply — a workflow that ends in a loop', () => {
   it('answers with the rounds a finished run kept, when only its outputs are left', () => {
     const doc = ir([chat, each('loop'), says('hi')], [wire('chat', 'loop'), wire('loop', 'hi')]);
     const kept = { trigger: { names }, loop: [{ hi: 'hi Ann' }] };
-    expect(extractChatReply(doc, { planId: 'p', outputs: kept, trace: [] })).toEqual(kept.loop);
+    expect(extractChatReply(doc, { planId: 'p', outputs: kept, trace: [] }, null)).toEqual(kept.loop);
   });
 
   it('answers with the rounds of a While loop too', async () => {

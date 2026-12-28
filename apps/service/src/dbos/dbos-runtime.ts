@@ -12,12 +12,21 @@ import { DagInterpreter } from '../runtime/dag-interpreter';
 import { HeldData } from '../runtime/held-data';
 import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
+import { outputTaken, type TakenOver } from '../runtime/taken-over';
 import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { runBegins, traceLink } from '../tracing/load';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
+import { RecordedOps } from './recorded-ops';
+import type { PlanWorkflowArgs, RecordedRun } from './recorded-run';
 import { RecoveryGuard } from './recovery-guard';
-import { RUN_PLAN_V2_WORKFLOW, RUN_PLAN_WORKFLOW, RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
+import {
+  RUN_PLAN_V2_WORKFLOW,
+  RUN_PLAN_V3_WORKFLOW,
+  RUN_PLAN_WORKFLOW,
+  RUN_PLAN_WORKFLOWS,
+  SEQUENCED_WORKFLOWS,
+} from './run-plan-workflow';
 import { RunsUnderWay } from './runs-under-way';
 import { SequencedDurableStep, dbosOps } from './sequenced-durable-step';
 
@@ -31,25 +40,6 @@ let activeGuard: RecoveryGuard | null = null;
 let activeHeld: HeldData | null = null;
 let activeRuns = new RunsUnderWay();
 const durableStep = new DbosDurableStep();
-
-/** The plain-data args the durable workflow checkpoints. */
-interface PlanWorkflowArgs {
-  plan: DagPlan;
-  externalUserId: string;
-  runId?: string;
-  initialScope?: Record<string, unknown>;
-  pins?: Record<string, unknown>;
-  environment?: string | null;
-  environmentId?: string | null;
-  orgId?: string | null;
-  chatChannelKey?: string | null;
-  /** Set on every run started since waits on a shared topic receive on their own step's; absent on one recovered from before. */
-  sharedTopicsByStep?: boolean;
-  /** The per-run limits it was admitted under, so a replay never asks again; absent on a run admitted before limits existed. */
-  limits?: RunLimits;
-  /** The request that started it, in the form of the W3C header of that name; absent without one, or with tracing off as it started. */
-  traceparent?: string;
-}
 
 type Engine = Pick<
   RunOptions,
@@ -123,6 +113,8 @@ async function runPlanOn(
     // Checkpointed so a resume re-publishes to the same `workflow:env:session` channel.
     chatChannelKey: args.chatChannelKey,
     limits: args.limits ?? null,
+    takenOver: args.takenOver,
+    skippedStepsFirst: args.skippedStepsFirst === true,
     ...engine,
   });
 }
@@ -151,6 +143,12 @@ const runPlanV2Workflow = DBOS.registerWorkflow(
   { name: RUN_PLAN_V2_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
 );
 
+const runPlanV3Workflow = DBOS.registerWorkflow(
+  (args: PlanWorkflowArgs) =>
+    runPlan(args, new SequencedDurableStep(dbosOps()), { everyWaitByStep: true, budgetCharged: true }, null),
+  { name: RUN_PLAN_V3_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
+);
+
 // A workflow in one of these has ended, on whichever build ran it.
 const ENDED: ReadonlySet<string> = new Set([
   StatusString.SUCCESS,
@@ -175,6 +173,20 @@ function resumable(status: WorkflowStatus): boolean {
     status.executorId === DBOS.executorID &&
     status.applicationVersion === DBOS.applicationVersion
   );
+}
+
+const ENDING_MS = 2_000;
+const ENDING_POLL_MS = 25;
+
+// The workflow of a run whose row says that it has ended, which DBOS says a moment later; null for one that hasn't by then.
+async function onceEnded(runId: string): Promise<WorkflowStatus | null> {
+  const until = Date.now() + ENDING_MS;
+  for (;;) {
+    const [held] = await DBOS.listWorkflows({ workflowIDs: [runId], loadInput: true, loadOutput: false });
+    if (held && ENDED.has(held.status)) return held;
+    if (!held || !resumable(held) || Date.now() >= until) return null;
+    await new Promise((resolve) => setTimeout(resolve, ENDING_POLL_MS));
+  }
 }
 
 // The runtime's calls start, steer and read workflows; one made from inside a workflow would be recorded as its op.
@@ -215,6 +227,7 @@ export class DbosRuntime {
     @Optional() config?: ConfigService<{ env: EnvConfig }, true>,
     @Optional() held?: HeldData,
     @Optional() deadline?: ShutdownDeadline,
+    @Optional() private readonly ops?: RecordedOps,
   ) {
     this.maxBytes = config?.get('env', { infer: true }).maxRequestBodyBytes ?? 0;
     activeInterpreter = interpreter;
@@ -263,6 +276,7 @@ export class DbosRuntime {
       orgId?: string | null;
       chatChannelKey?: string | null;
       limits?: RunLimits;
+      takenOver?: TakenOver;
     },
   ): Promise<DurableRun> {
     for (const data of Object.values(opts.initialScope ?? {})) {
@@ -273,9 +287,11 @@ export class DbosRuntime {
     if (refusal) throw refusal;
     await this.outsideWorkflowOnceLaunched();
     try {
-      const handle = await DBOS.startWorkflow(runPlanV2Workflow, { workflowID: opts.runId })({
+      const workflow = opts.takenOver ? runPlanV3Workflow : runPlanV2Workflow;
+      const handle = await DBOS.startWorkflow(workflow, { workflowID: opts.runId })({
         plan,
         ...opts,
+        skippedStepsFirst: true,
         ...traceLink(),
       });
       return { result: (forHandle) => this.underWay.answered(opts.runId, handle.getResult(), forHandle) };
@@ -284,6 +300,21 @@ export class DbosRuntime {
       const held = DBOS.retrieveWorkflow<RunResult>(opts.runId);
       return { result: (forHandle) => this.underWay.answered(opts.runId, held.getResult(), forHandle) };
     }
+  }
+
+  /** What a run that has ended started with and what each of its ops came to; null where its record is gone, or isn't one the sequenced engine kept. */
+  async recordOf(runId: string): Promise<RecordedRun | null> {
+    await this.outsideWorkflowOnceLaunched();
+    const held = await onceEnded(runId);
+    if (!held || !SEQUENCED_WORKFLOWS.has(held.workflowName)) return null;
+    const [args] = (held.input ?? []) as [PlanWorkflowArgs?];
+    const ops = await DBOS.listWorkflowSteps(runId);
+    if (!args?.plan || !ops) return null;
+    return {
+      args,
+      ops,
+      cancelled: held.status !== StatusString.ERROR && held.status !== StatusString.SUCCESS,
+    };
   }
 
   /** Whether a workflow holds the run id, on any engine and in any state. */
@@ -343,6 +374,27 @@ export class DbosRuntime {
       return { runId, status: 'error', error: status.status };
     }
     return { runId, status: 'running' };
+  }
+
+  /** The whole plan a run was started with, its trigger's data and variables by name, and what it took over from the run it goes on from; null when no workflow holds the run. */
+  async startedWith(
+    runId: string,
+  ): Promise<{ plan: DagPlan; scope: Record<string, unknown>; takenOver?: TakenOver } | null> {
+    await this.outsideWorkflowOnceLaunched();
+    const status = await DBOS.retrieveWorkflow(runId).getStatus();
+    const [args] = (status?.input ?? []) as [PlanWorkflowArgs?];
+    return args ? { plan: args.plan, scope: args.initialScope ?? {}, takenOver: args.takenOver } : null;
+  }
+
+  /** What a step made of one op returned in a run, or in the one it took the step over from, whole, as a replay reads it; null when that isn't recorded. */
+  async stepReturned(runId: string, planId: string, stepKey: string): Promise<{ value: unknown } | null> {
+    await this.outsideWorkflowOnceLaunched();
+    const name = `step|${planId}:${stepKey}`;
+    // Bare, outside the app, every op is read.
+    const ops = await DBOS.listWorkflowSteps(runId, await this.ops?.placeOf(runId, name));
+    const op = ops?.find((one) => one.name === name);
+    if (op) return op.error ? null : { value: op.output };
+    return outputTaken((await this.startedWith(runId))?.takenOver, stepKey);
   }
 
   private async outsideWorkflowOnceLaunched(): Promise<void> {

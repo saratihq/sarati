@@ -258,6 +258,17 @@ describe('composer availability', () => {
         message: expect.stringContaining('Settings'),
       });
     });
+
+    it('still deletes a chat, which needs no key, for a signed-in caller only', async () => {
+      app = await boot({ SECRET_KEY: SECRET });
+      const post = (path: string): request.Test =>
+        request(app!.getHttpServer()).post(`/api/composer/${path}`);
+
+      await asCaller(post('clear')).send({ scratch: true, draft_id: randomUUID() }).expect(201);
+      await post('clear').send({ scratch: true }).expect(401);
+      const asked = await asCaller(post('stream')).send({ message: 'hi' }).expect(503);
+      expect(asked.body).toMatchObject({ reason: 'anthropic_api_key_missing' });
+    });
   });
 
   describe('fully configured', () => {

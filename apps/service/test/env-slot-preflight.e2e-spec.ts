@@ -240,7 +240,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wf}/promote`).send({ environment: 'staging', version_id: v1 }),
     ).expect(428);
     expect(inactive.body.detail).toBe(
-      'The Gmail account for staging no longer works, so "Email me the report" can\'t run there. Connect Gmail again and pick that account under Integrations → Environments.',
+      'Gmail refused the key of the account for staging, so "Email me the report" can\'t run there. Replace the Gmail key under Integrations.',
     );
     expect(inactive.body.code).toBe('environment_slots_inactive');
 

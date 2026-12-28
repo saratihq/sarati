@@ -7,7 +7,10 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import { releaseNote, warnOfTrigger } from "@/lib/triggerHealth";
+import { useReleaseCheck } from "@/lib/useReleaseCheck";
 import DiffView from "./DiffView";
+import ReleaseAccounts from "./ReleaseAccounts";
+import ReleaseBlockedNote from "./ReleaseBlockedNote";
 
 /** What releasing a version of a switched-off workflow leaves. */
 export const STAYS_OFF = "Nothing starts it until it is switched on.";
@@ -41,6 +44,10 @@ export default function PublishDialog({
   onPublished,
 }: PublishDialogProps) {
   const [publishing, setPublishing] = useState(false);
+  const { checking, held, findings, accounts, toSet, refusedBy } = useReleaseCheck(workflowId, {
+    environment: { name: "production" },
+    versionId: latestVersionId ?? undefined,
+  });
   const canDiff =
     liveVersion != null &&
     (liveVersionId != null && latestVersionId != null
@@ -50,7 +57,7 @@ export default function PublishDialog({
   const handlePublish = async () => {
     setPublishing(true);
     try {
-      const res = await api.publishWorkflow(workflowId, latestVersion);
+      const res = await api.publishWorkflow(workflowId, latestVersion, toSet);
       const done = res.switched_off ? `Published v${res.live_version}, still off` : `v${res.live_version} is live`;
       const warned = warnOfTrigger(done, res.triggers);
       if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
@@ -61,8 +68,9 @@ export default function PublishDialog({
       }
       onPublished(res.live_version);
     } catch (e) {
-      toast.error("Couldn't publish", e instanceof Error ? e.message : undefined);
       setPublishing(false);
+      if (refusedBy(e)) return;
+      toast.error("Couldn't publish", e instanceof Error ? e.message : undefined);
     }
   };
 
@@ -91,7 +99,14 @@ export default function PublishDialog({
           `This makes v${latestVersion} the live version. Runs and triggers will start using it immediately.`
         )
       }
-      confirmLabel={publishing ? "Publishing…" : `Publish v${latestVersion}`}
+      confirmLabel={publishing ? "Publishing…" : checking ? "Checking…" : `Publish v${latestVersion}`}
+      confirmDisabled={held}
+      refusal={
+        <>
+          <ReleaseAccounts accounts={accounts} busy={publishing} />
+          <ReleaseBlockedNote {...findings} />
+        </>
+      }
       confirmIcon={<Rocket size={13} />}
       busy={publishing}
       onConfirm={() => void handlePublish()}

@@ -28,6 +28,7 @@ import {
 import type { DagPlan } from '../runtime/dag-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import { answersWithRounds, extractChatReply } from '../runtime/terminal-output';
+import { beforeSending, havingSent } from '../runtime/what-was-sent';
 import { switchedOff } from '../runtime/workflow-switch';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { WorkflowToolContractService } from '../workflows/workflow-tool-contract.service';
@@ -42,6 +43,14 @@ interface CalledVersion {
   plan: DagPlan;
 }
 
+/** All a call takes to start its run. */
+interface PreparedCall extends CalledVersion {
+  wf: WorkflowEntity;
+  runId: string;
+  versionId: string;
+  depth: number;
+}
+
 /**
  * The ONE way a workflow runs inside another — an AI agent picking it as a
  * tool and an authored `orchestr:call_workflow` step arrive here alike. It sits ABOVE the
@@ -52,7 +61,7 @@ interface CalledVersion {
  * DECLARES itself so; RUN-AS-CALLER, so its steps resolve connections through the parent's env
  * slots and never the target owner's; executed nested inside the parent's durable run, while
  * recording as a run in its own right; bounded by the run-time depth guard alongside the compiler's
- * author-time self-reference check; and the result is the terminal-node output via
+ * author-time self-reference check; and the result is the called run's answer via
  * {@link extractChatReply}. Any failure is an honest {@link DomainError} the caller surfaces.
  */
 @Injectable()
@@ -82,6 +91,56 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
   }
 
   async run(call: SubWorkflowCall, ctx: SubWorkflowContext): Promise<unknown> {
+    const { wf, runId, versionId, depth, ir, plan } = await beforeSending(() => this.prepared(call, ctx));
+
+    // Audit trail for a side-effecting shared-slot feature: what ran, which version, and as whom.
+    this.logger.log(
+      `sub-workflow → "${wf.name}" (${wf.id}) v=${versionId} depth=${depth} ` +
+        `as user=${ctx.externalUserId} env=${ctx.environment ?? 'default'}` +
+        (ctx.budgetCharged ? '' : ` budget_left=${ctx.budget.remaining}`),
+    );
+    const started = this.runs.runSubWorkflowNested(plan, {
+      externalUserId: ctx.externalUserId,
+      runId,
+      workflowId: wf.id,
+      workflowVersionId: versionId,
+      parentRunId: ctx.parentRunId,
+      parentStepKey: ctx.callKey,
+      // The caller's structured input IS the sub-workflow's firing event (`{{trigger.<field>}}`).
+      initialScope: { trigger: call.input },
+      environment: ctx.environment,
+      environmentId: ctx.environmentId,
+      orgId: ctx.orgId,
+      dryRun: ctx.dryRun,
+      subWorkflowDepth: depth,
+      // The legacy engine's in-memory counter, shared by reference across the whole tree.
+      subWorkflowBudget: ctx.budget,
+      ownErrorLanePaths: ctx.ownErrorLanePaths,
+      skippedStepsFirst: ctx.skippedStepsFirst,
+      budgetCharged: ctx.budgetCharged,
+      subWorkflowRoot: ctx.rootRunId,
+      lineage: ctx.lineage,
+      limits: ctx.limits,
+      meter: ctx.meter,
+      calledRunsData: ctx.calledRunsData,
+      variables: { callers: ctx.variables, orgId: wf.orgId },
+    });
+    const { result, given } = await started.catch((err: unknown) => {
+      // Refused before the run began; what a failed step of a run that did sent says nothing of the steps before that one.
+      throw isValueMissing(err) ? havingSent(cannotRun(wf, err), 'nothing') : havingSent(err, undefined);
+    });
+
+    // The tool result is the run's answer, by the SAME rule the chat intake uses — never the whole
+    // scope. The call is one step of its caller's, so it has a Reply step's answer only as the run ends.
+    const answer = extractChatReply(ir, result, given);
+    if (answersWithRounds(ir, result) && typeof stepOutputSize(answer, ctx.stepOutputMaxBytes) !== 'number') {
+      throw calledLoopTooLarge();
+    }
+    return answer;
+  }
+
+  // What the call runs, or why it can't.
+  private async prepared(call: SubWorkflowCall, ctx: SubWorkflowContext): Promise<PreparedCall> {
     // DEPTH guard: every hop increments regardless of which workflow, bounding a deep chain
     // AND an indirect cycle A→B→A. Resets per branch.
     const depth = ctx.depth + 1;
@@ -110,49 +169,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     const { ir, plan } = await this.versions.forceFetch(versionId, { context: wf });
     // Asked of a kept one again, as the workflow's name may be a part of what it declares.
     assertCallable(wf, ir);
-
-    // Audit trail for a side-effecting shared-slot feature: what ran, which version, and as whom.
-    this.logger.log(
-      `sub-workflow → "${wf.name}" (${wf.id}) v=${versionId} depth=${depth} ` +
-        `as user=${ctx.externalUserId} env=${ctx.environment ?? 'default'}` +
-        (ctx.budgetCharged ? '' : ` budget_left=${ctx.budget.remaining}`),
-    );
-    const started = this.runs.runSubWorkflowNested(plan, {
-      externalUserId: ctx.externalUserId,
-      runId,
-      workflowId: wf.id,
-      workflowVersionId: versionId,
-      parentRunId: ctx.parentRunId,
-      parentStepKey: ctx.callKey,
-      // The caller's structured input IS the sub-workflow's firing event (`{{trigger.<field>}}`).
-      initialScope: { trigger: call.input },
-      environment: ctx.environment,
-      environmentId: ctx.environmentId,
-      orgId: ctx.orgId,
-      dryRun: ctx.dryRun,
-      subWorkflowDepth: depth,
-      // The legacy engine's in-memory counter, shared by reference across the whole tree.
-      subWorkflowBudget: ctx.budget,
-      ownErrorLanePaths: ctx.ownErrorLanePaths,
-      budgetCharged: ctx.budgetCharged,
-      subWorkflowRoot: ctx.rootRunId,
-      lineage: ctx.lineage,
-      limits: ctx.limits,
-      meter: ctx.meter,
-      calledRunsData: ctx.calledRunsData,
-      variables: { callers: ctx.variables, orgId: wf.orgId },
-    });
-    const result = await started.catch((err: unknown) => {
-      throw isValueMissing(err) ? cannotRun(wf, err) : err;
-    });
-
-    // The tool result is the terminal-node output, by the SAME rule the chat intake uses —
-    // never the whole scope.
-    const answer = extractChatReply(ir, result);
-    if (answersWithRounds(ir, result) && typeof stepOutputSize(answer, ctx.stepOutputMaxBytes) !== 'number') {
-      throw calledLoopTooLarge();
-    }
-    return answer;
+    return { wf, runId, versionId, depth, ir, plan };
   }
 
   private async loadVersion(versionId: string, wf: WorkflowEntity): Promise<CalledVersion> {

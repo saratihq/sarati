@@ -268,6 +268,7 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
         authType: 'managed',
         status: 'active',
         connectedAccountId: 'ca_1',
+        keyRevision: 0,
       });
       createSpy = jest
         .spyOn(app.get(ComposioTriggerProvider), 'createTriggerInstance')
@@ -452,6 +453,7 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
           authType: 'managed',
           status: 'active',
           connectedAccountId: 'ca_emptied',
+          keyRevision: 0,
         }),
         jest
           .spyOn(app.get<ComposioProvider, { request: typeof composio }>(ComposioProvider), 'request')

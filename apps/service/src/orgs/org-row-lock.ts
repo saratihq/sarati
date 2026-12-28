@@ -1,6 +1,7 @@
 import type { EntityManager, FindOptionsWhere } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import type { OrgRole } from '../database/entities/organization.entity';
 import { OrgInviteEntity } from '../database/entities/org-invite.entity';
 import { rawQuery } from '../database/raw-query';
 
@@ -19,6 +20,16 @@ async function lockOrg(
 /** The first lock of every write under an org: FOR KEY SHARE, so it waits for an org delete holding the org row and throws `gone` if the org went with it, never deadlocking with the delete's cascade or failing a foreign-key check on the org, and one that takes it first holds that delete off until it commits (constitution row 20). */
 export function lockOrgForWrite(em: EntityManager, orgId: string, gone = orgGone()): Promise<void> {
   return lockOrg(em, orgId, 'FOR KEY SHARE', gone);
+}
+
+/** The person's role in the org, null once they are out of it, their member row held FOR KEY SHARE until the caller commits: taken after the org row by a write that puts their account in an environment, so their removal or demotion waits and then finds it there (constitution row 20). */
+export async function holdMember(em: EntityManager, orgId: string, userId: string): Promise<OrgRole | null> {
+  const [member] = await rawQuery<{ role: OrgRole }>(
+    em,
+    `SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2 FOR KEY SHARE`,
+    [orgId, userId],
+  );
+  return member?.role ?? null;
 }
 
 /** An invite's accept and revoke lock its row FOR UPDATE after the org row, so they take turns on one invite and each judges the row as the other left it (constitution row 20). */

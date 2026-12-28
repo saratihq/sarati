@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { Client } from 'pg';
 
+import { namedUrl, openDatabase, schemaIsStill } from '../src/backup/database';
 import { ADMIN_URL, createE2eDatabase, e2eDatabaseName, withDatabase } from './support/test-db';
 
 /** The two scripts a container runs before the service, against a database that is not answering yet. */
@@ -55,6 +56,23 @@ describe('database scripts (e2e, isolated DB)', () => {
       ]);
     }
   }, 120_000);
+
+  it('a backup under way gives way to a start, its dump included', async () => {
+    const url = await createE2eDatabase(ADMIN_URL);
+    const backup = await openDatabase(url);
+    const dump = new Client({ connectionString: namedUrl(url) });
+    dump.on('error', () => undefined);
+    await dump.connect();
+    expect(await schemaIsStill(backup)).toBe(true);
+    await dump.query('BEGIN; LOCK TABLE users IN ACCESS SHARE MODE');
+
+    expect(await boot(url)).toEqual([clean, clean]);
+    await expect(backup.query('SELECT 1')).rejects.toThrow();
+    await expect(dump.query('SELECT 1')).rejects.toThrow();
+    const after = await openDatabase(url);
+    expect(await schemaIsStill(after)).toBe(true);
+    await after.end();
+  }, 30_000);
 
   it('two first boots on one empty database take turns, and both come up', async () => {
     const admin = new Client({ connectionString: ADMIN_URL });

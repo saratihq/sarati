@@ -40,8 +40,8 @@ function toolWiresOf({ nodes, edges }: Drawn, plan: DagPlan): IREdge[] {
   return wires.filter((edge) => agents.has(edge.source_node_id) && steps.has(edge.target_node_id));
 }
 
-/** Each tool that is no step of `plan`, with an agent that has it; `lost` is what {@link lostTools} answers. */
-export function onlyTools(ir: Drawn, plan: DagPlan, lost: LostTools[]): Map<string, string> {
+/** Each tool that is no step of `plan`, with the agents that have it; `lost` is what {@link lostTools} answers. */
+export function onlyTools(ir: Drawn, plan: DagPlan, lost: LostTools[]): Map<string, string[]> {
   const wires = toolWiresOf(ir, plan);
   if (wires.length === 0) return new Map();
   const steps = new Set(nodesIn(plan).map(({ id }) => id));
@@ -51,13 +51,14 @@ export function onlyTools(ir: Drawn, plan: DagPlan, lost: LostTools[]): Map<stri
       new Set([...led, ...inLoop, ...(astray?.others ?? [])]),
     ]),
   );
-  return new Map(
-    wires
-      .filter(
-        ({ source_node_id: agent, target_node_id: tool }) => !steps.has(tool) && !lacks.get(agent)?.has(tool),
-      )
-      .map(({ source_node_id: agent, target_node_id: tool }) => [tool, agent]),
-  );
+  const holders = new Map<string, string[]>();
+  for (const { source_node_id: agent, target_node_id: tool } of wires) {
+    if (steps.has(tool) || lacks.get(agent)?.has(tool)) continue;
+    const known = holders.get(tool);
+    if (!known) holders.set(tool, [agent]);
+    else if (!known.includes(agent)) known.push(agent);
+  }
+  return holders;
 }
 
 /** Each agent of `plan` that lacks a tool a wire of `ir` leads to. */

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import {
   BaseEdge,
@@ -166,3 +166,8 @@ function EmptyStateNodeComponent({ data }: NodeProps) {
 }
 
 export const EmptyStateNode = memo(EmptyStateNodeComponent);
+
+/** Whatever the page offers below the only step of an empty canvas. */
+export const BelowTriggerNode = memo(function BelowTriggerNodeComponent({ data }: NodeProps) {
+  return <div className="nodrag nopan cursor-default">{(data as { content: ReactNode }).content}</div>;
+});

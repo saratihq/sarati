@@ -146,6 +146,11 @@ export class HeldData {
     return this.runs.get(id) ?? this.opened(id, workspace, size(), called);
   }
 
+  /** The ids of the runs that are at work in this process, those a cancel ended and that still have a step under way among them. */
+  ids(): string[] {
+    return [...this.runs.keys()];
+  }
+
   /** The count of an unfinished run, by its id. */
   of(id: string | undefined): HeldRun | undefined {
     return id === undefined ? undefined : this.runs.get(id);

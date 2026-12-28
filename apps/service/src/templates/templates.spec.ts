@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import type { DataSource } from 'typeorm';
 
+import { separateOverlappingNodes } from '../compose/apply-ops';
 import { validateAuthoredIr } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { isRecord } from '../common/json-util';
@@ -28,7 +29,8 @@ const SOURCES: Array<[string, string | null]> = [
 
 // Credentials, account ids and private endpoints a live verification could leave behind.
 const LEAK_SHAPES: Array<[string, RegExp]> = [
-  ['an address', /[\w.+-]+@[\w-]+\.[a-z]{2,}/i],
+  // Nobody has an address at example.com, which is kept for examples.
+  ['an address', /[\w.+-]+@(?!example\.com\b)[\w-]+\.[a-z]{2,}/i],
   ['an id', /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i],
   ['a key', /\b(?:sk|rk|pk)_(?:live|test)_|\bsk-[A-Za-z0-9]|\bwhsec_|\bgithub_pat_|\bgh[pousr]_[A-Za-z0-9]/],
   [
@@ -129,7 +131,8 @@ describe.each(SOURCES)('%s templates — what every template must be before it i
     const leaks = templates.flatMap((template) => {
       const found: string[] = [];
       // The commit is a hex sha by design; everything else in the proof is served as written.
-      const proof = { checks: template.verification.checks, snapshot: template.verification.snapshot };
+      const { checks, snapshot } = template.verification ?? { checks: [], snapshot: {} };
+      const proof = { checks, snapshot };
       const keys = [...keysIn(template.workflow), ...keysIn(proof.snapshot)];
       if (keys.includes('connectionId') || keys.includes('credentials'))
         found.push('an account or credential');
@@ -198,10 +201,16 @@ describe.each(SOURCES)('%s templates — what every template must be before it i
     expect(wrong).toEqual([]);
   });
 
+  it('has run with real accounts, which its verification.json records', () => {
+    expect(templates.filter((template) => !template.verification).map((template) => template.slug)).toEqual(
+      [],
+    );
+  });
+
   it('differs from the document it was verified as by node positions at most', () => {
     const drift = templates.flatMap((template) =>
       computeDiff(
-        template.verification.snapshot as unknown as WorkflowIR,
+        (template.verification?.snapshot ?? template.workflow) as unknown as WorkflowIR,
         template.workflow as unknown as WorkflowIR,
       )
         .entries.filter((entry) => !(entry.operation === 'modify_node' && entry.path === 'position'))
@@ -216,4 +225,11 @@ describe.each(SOURCES)('%s templates — what every template must be before it i
     );
     expect(conflicts).toEqual([]);
   });
+});
+
+it('a shipped template leaves its steps so much room that saving it moves none of them', () => {
+  const moved = readTemplates(dataFile(__dirname, 'templates')).templates.filter(({ workflow }) =>
+    separateOverlappingNodes(structuredClone(workflow) as unknown as WorkflowIR),
+  );
+  expect(moved.map(({ slug }) => slug)).toEqual([]);
 });

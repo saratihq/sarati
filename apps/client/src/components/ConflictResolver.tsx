@@ -8,10 +8,10 @@ import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
 import { rememberOpener } from "@/lib/focusReturn";
-import { keysOfPath } from "@/lib/keysOfPath";
 import { stepNameProblem } from "@/lib/stepName";
-import { fieldInWords, typeInWords } from "@/lib/stepType";
+import { fieldInWords, pathsSharingAName, typeInWords } from "@/lib/stepType";
 import { useDialogKeys } from "@/lib/useDialogKeys";
+import FieldPath from "./FieldPath";
 import StepId from "./StepId";
 
 // The in-app three-way merge conflict resolver, one decision per card. Endpoint-agnostic: the caller's
@@ -39,14 +39,15 @@ interface Decision {
   error: string | null;
 }
 
-// "parameters.messages.0.text" → "messages › 0 › text"; the prefix is on every field, so it's noise.
 function fieldLabel({ field_path: path, ancestor_value, source_value, target_value }: ConflictInfo): string {
-  if (!path) return "value";
-  const named = fieldInWords(path, ancestor_value, source_value, target_value);
-  if (named !== path) return named;
-  const parts = keysOfPath(path) ?? [path];
-  if (parts[0] === "parameters") parts.shift();
-  return parts.length ? parts.join(" › ") : path;
+  return path ? fieldInWords(path, ancestor_value, source_value, target_value) : "value";
+}
+
+/** The conflicts whose field has the same name as another field in conflict on the same step. */
+function sharingTheirName(conflicts: ConflictInfo[]): Set<ConflictInfo> {
+  const onStep = (id: string) => conflicts.flatMap((c) => (c.node_id === id && c.field_path ? [{ path: c.field_path, name: fieldLabel(c) }] : []));
+  const shared = new Map([...new Set(conflicts.map((c) => c.node_id))].map((id) => [id, pathsSharingAName(onStep(id))]));
+  return new Set(conflicts.filter((c) => c.field_path && shared.get(c.node_id)!.has(c.field_path)));
 }
 
 // Round-tripping through JSON is what keeps the custom value's type.
@@ -200,6 +201,7 @@ function ConflictCard({
   targetBranch,
   decision,
   leftAlone,
+  nameShared,
   onChange,
 }: {
   conflict: ConflictInfo;
@@ -209,6 +211,8 @@ function ConflictCard({
   decision: Decision;
   /** The steps a deletion would leave with nothing before them. */
   leftAlone: string[];
+  /** Another conflict on this step is about a field of the same name. */
+  nameShared: boolean;
   onChange: (next: Decision) => void;
 }) {
   const set = (choice: MergeResolution["choice"]) => onChange({ ...decision, choice, error: null });
@@ -244,10 +248,8 @@ function ConflictCard({
         {conflict.kind === "field" ? (
           <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
             <span style={{ color: "var(--orchestr-ink)" }}>{fieldLabel(conflict)}</span>
-            {conflict.field_path?.includes(".") && conflict.field_path !== fieldLabel(conflict) && (
-              <span className="ml-1.5 font-mono text-[10px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {conflict.field_path}
-              </span>
+            {conflict.field_path && (nameShared || conflict.field_path.includes(".")) && conflict.field_path !== fieldLabel(conflict) && (
+              <FieldPath path={conflict.field_path} />
             )}
           </div>
         ) : (
@@ -312,7 +314,7 @@ function ConflictCard({
         Originally
         <ValueBlock val={typeInWords(conflict.field_path, conflict.ancestor_value)} tone="neutral" kind={kind} />
       </div>
-      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict)}`} className="space-y-1.5 mt-2.5">
+      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict)}${nameShared ? ` (${conflict.field_path})` : ""}`} className="space-y-1.5 mt-2.5">
         <OptionRow
           selected={decision.choice === "source"}
           onSelect={() => set("source")}
@@ -410,6 +412,7 @@ export default function ConflictResolver({
     [decisions, conflicts],
   );
   const allResolved = resolvedCount === conflicts.length;
+  const namesakes = useMemo(() => sharingTheirName(conflicts), [conflicts]);
   const leftAlone = useMemo(() => namesLeftAlone(stepsLeftAlone, conflicts, decisions), [stepsLeftAlone, conflicts, decisions]);
 
   const complete = async () => {
@@ -514,6 +517,7 @@ export default function ConflictResolver({
               targetBranch={targetBranch}
               decision={decisions[i]}
               leftAlone={leftAlone.get(c.node_id) ?? []}
+              nameShared={namesakes.has(c)}
               onChange={(next) => setDecision(i, next)}
             />
           ))}

@@ -9,5 +9,24 @@
     "Change the Shape step."
   ],
   "setup": [],
+  "line": {
+    "place": 2,
+    "icon": "text.concat"
+  },
+  "first_run": {
+    "start": {
+      "body": "a lead from sara@example.com"
+    },
+    "begins": {
+      "says": "Starts with an example delivery."
+    },
+    "does": [
+      {
+        "node_id": "shape",
+        "says": "Shapes what came in"
+      }
+    ],
+    "later": "Real deliveries come in once you publish."
+  },
   "revision": 1
 }

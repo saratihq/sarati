@@ -1,23 +1,40 @@
-import { nameSaid } from '../common/said';
+import { isRecord } from '../common/json-util';
 import { edgePortType, type IREdge, type IRNode } from '../ir/models';
 import { type VariableUse, VARS_ROOT } from '../runtime/variable-rules';
+import { mentionsVars } from './code-vars';
 import { isCodeNode, isIfNode, unusedTimeLimit } from './compile-ir';
-import { AGENT_TOOL_PORT_TYPE, isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
+import {
+  AGENT_TOOL_PORT_TYPE,
+  calledSaid,
+  type Doc,
+  type FilledIn,
+  isLoopNode,
+  isSwitchNode,
+  valuesFilledIn,
+} from './compile-ir-dag';
 import { variablesIn } from './vars-ref';
 
-/** A workflow document, whole or not. */
-interface Doc {
-  nodes?: unknown;
-  edges?: unknown;
-}
+/** A step of a workflow, by its id and its name as a message says it. */
+export type StepSaid = Omit<VariableUse, 'name'>;
 
 /** Every variable a workflow reads, once for each step that does, in the document's order: the one answer for the compiler's doors and for whoever moves, lists or deletes. A Code step's text is not read. */
-export function varsUsedBy(ir: Doc): VariableUse[] {
-  return valuesFilledIn(ir).flatMap(({ node, values }) =>
+export const varsUsedBy = (ir: Doc): VariableUse[] => varsUsedIn(valuesFilledIn(ir));
+
+/** {@link varsUsedBy} of a document that is compiled already. */
+export function varsUsedIn(filled: FilledIn[]): VariableUse[] {
+  return filled.flatMap(({ node, values }) =>
     [...new Set(variablesIn(values))]
       .filter(Boolean)
-      .map((name) => ({ name, node_id: node.id, node_name: nameSaid(node.name || node.id) })),
+      .map((name) => ({ name, node_id: node.id, node_name: calledSaid(node) })),
   );
+}
+
+/** The Code steps of a workflow that mention `$vars`. Which names one reads nobody can tell, so {@link varsUsedBy} leaves it out and whoever goes by that answer says so. */
+export function codeStepsWithVars(ir: Doc): StepSaid[] {
+  const nodes = Array.isArray(ir.nodes) ? (ir.nodes.filter(isRecord) as unknown as IRNode[]) : [];
+  return nodes
+    .filter((node) => isCodeNode(node) && mentionsVars(node.parameters?.code))
+    .map((node) => ({ node_id: node.id, node_name: calledSaid(node) }));
 }
 
 /** {@link varsUsedBy} for one AI step on its own: what it reads itself and what its tools read as tools, wherever else in the flow they stand. */
@@ -35,9 +52,9 @@ const withoutUnusedTimeLimit = (node: IRNode): unknown =>
   unusedTimeLimit(node) === undefined ? node.parameters : { ...node.parameters, timeout_ms: undefined };
 
 /** The steps, by id, that hold a `{{$vars…}}` where nothing is filled in, so that it stays text; each with the first. */
-export function varsLeftAsText(ir: Doc): Map<string, string> {
+export function varsLeftAsText(steps: FilledIn[]): Map<string, string> {
   const left = new Map<string, string>();
-  for (const { node, values } of valuesFilledIn(ir)) {
+  for (const { node, values } of steps) {
     if (isCodeNode(node) || hidesTheRest(node)) continue;
     const filled = new Map<string, number>();
     for (const name of variablesIn(values)) filled.set(name, (filled.get(name) ?? 0) + 1);

@@ -14,7 +14,10 @@ import {
   Patch,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsInt,
   IsObject,
@@ -25,6 +28,7 @@ import {
   Min,
   MinLength,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import type { Request } from 'express';
 
@@ -33,6 +37,7 @@ import { requirePrincipal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
+import type { SlotChange } from '../environments/environments.service';
 import type { PolicyAction } from '../policy/policy.service';
 import { EnvPointersService, type PromoteTarget } from './env-pointers.service';
 import { VersionsWriteService } from './versions-write.service';
@@ -107,12 +112,52 @@ class ProtectionDto {
   is_protected!: boolean;
 }
 
+/** The most accounts a release sets, one for each app its version uses. */
+const MOST_ACCOUNTS_SET = 200;
+
+/** An account the release sets in its environment, with it or not at all. */
+class AccountToSetDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  app!: string;
+
+  /** One of the caller's own connections. */
+  @IsUUID()
+  connection_id!: string;
+
+  /** What the environment had set for the app when the caller chose, null for nothing; another by now refuses the release (409). */
+  @ValidateIf((body: AccountToSetDto) => body.replaces !== null)
+  @IsUUID()
+  replaces!: string | null;
+}
+
+function slotChanges(accounts: AccountToSetDto[] | null | undefined): SlotChange[] {
+  const seen = new Set<string>();
+  for (const { app } of accounts ?? []) {
+    if (seen.has(app)) throw new DomainError(`accounts names ${app} twice`, 400);
+    seen.add(app);
+  }
+  return (accounts ?? []).map(({ app, connection_id: connectionId, replaces }) => ({
+    app,
+    connectionId: connectionId.toLowerCase(),
+    replaces: replaces?.toLowerCase() ?? null,
+  }));
+}
+
 class PublishDto {
   /** Absent → publish the default branch's head (the newest saved version). */
   @IsOptional()
   @IsInt()
   @Min(1)
   version_number?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MOST_ACCOUNTS_SET)
+  @ValidateNested({ each: true })
+  @Type(() => AccountToSetDto)
+  accounts?: AccountToSetDto[] | null;
 }
 
 class RestoreDto {
@@ -141,6 +186,13 @@ class PromoteDto {
 
   @IsString()
   version_id!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MOST_ACCOUNTS_SET)
+  @ValidateNested({ each: true })
+  @Type(() => AccountToSetDto)
+  accounts?: AccountToSetDto[] | null;
 }
 
 function promoteTarget({ environment_id: environmentId, environment }: PromoteDto): PromoteTarget {
@@ -254,7 +306,12 @@ export class WorkflowsWriteController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'deploy');
-    return this.versionsWrite.publish(workflowId, body.version_number ?? null, principal);
+    return this.versionsWrite.publish(
+      workflowId,
+      body.version_number ?? null,
+      principal,
+      slotChanges(body.accounts),
+    );
   }
 
   /** Promote: point an ENVIRONMENT at a version (publish ≡ promote-to-prod). Org workflows also need an owner/admin, enforced in the service. */
@@ -269,7 +326,13 @@ export class WorkflowsWriteController {
     const principal = requirePrincipal(req);
     const target = promoteTarget(body);
     await this.authorize(req, workflowId, 'deploy');
-    return this.envPointers.promote(workflowId, target, body.version_id, principal);
+    return this.envPointers.promote(
+      workflowId,
+      target,
+      body.version_id,
+      principal,
+      slotChanges(body.accounts),
+    );
   }
 
   /** Layout patch: node moves are presentation, not history — the branch head is updated in place, no new version. */

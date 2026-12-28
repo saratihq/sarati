@@ -45,6 +45,8 @@ interface ChangeSet {
   edge_changes: EdgeChange[];
   settings_changes: unknown[];
   renames: { old_id: string; old_name: string; new_id: string; new_name: string }[];
+  variables_added: { name: string; node_id: string; node_name: string }[];
+  code_steps_with_variables: { node_id: string; node_name: string }[];
   renames_are_presentational: boolean;
 }
 
@@ -388,6 +390,80 @@ describe('orchestr_diff (e2e, real MCP client, isolated DB)', () => {
       ['remove_edge', 'Start → Send Email', true],
       ['rename_node', 'Note', false],
     ]);
+  });
+
+  it('names the variables only the newer side reads, once for each step that does, and never a value', async () => {
+    const [before, after] = [randomUUID(), randomUUID()];
+    const holding = (...subjects: string[]): string =>
+      JSON.stringify({
+        ...ir(''),
+        nodes: subjects.map((subject, i) => ({
+          id: `send_${i}`,
+          name: `Send ${i}`,
+          node_type: 'email.send',
+          parameters: { subject },
+        })),
+        edges: [],
+      });
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, commit_message, branch_id, created_at)
+       SELECT v.id::uuid, $3, v.n, v.doc::json, 'variables', b.id, now()
+         FROM workflow_branches b, (VALUES ($1, 6, $4), ($2, 7, $5)) AS v(id, n, doc)
+        WHERE b.workflow_id = $3`,
+      [
+        before,
+        after,
+        otherWfId,
+        holding('{{$vars.desk}}', '{{$vars.gone}}'),
+        holding('{{$vars.channel}} {{$vars.channel}}', '{{$vars.desk}} {{$vars.channel}} {{$vars.limit}}'),
+      ],
+    );
+
+    const added = [
+      { name: 'channel', node_id: 'send_0', node_name: 'Send 0' },
+      { name: 'channel', node_id: 'send_1', node_name: 'Send 1' },
+      { name: 'limit', node_id: 'send_1', node_name: 'Send 1' },
+    ];
+    expect((await diff(before, after, otherWfId)).variables_added).toStrictEqual(added);
+    expect((await diff(after, after, otherWfId)).variables_added).toStrictEqual([]);
+    const page = await request(app.getHttpServer())
+      .get(`/api/workflows/${otherWfId}/diff?from_version_id=${before}&to_version_id=${after}`)
+      .set('Authorization', `Bearer ${readKey}`)
+      .expect(200);
+    expect(page.body.variables_added).toStrictEqual(added);
+    expect(page.body.code_steps_with_variables).toStrictEqual([]);
+  });
+
+  it("holds a branch against where it left the base: a variable the base has dropped since isn't one it starts to use", async () => {
+    const [common, dropped, branched] = [randomUUID(), randomUUID(), randomUUID()];
+    const holding = (subject: string, code = 'return 1;'): string => {
+      const doc = ir(subject) as { nodes: unknown[] };
+      const sum = { id: 'sum', name: 'Sum', node_type: 'orchestr:code', parameters: { code } };
+      return JSON.stringify({ ...doc, nodes: [...doc.nodes, sum] });
+    };
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, commit_message, branch_id, parent_id, created_at)
+       SELECT v.id::uuid, $4, v.n, v.doc::json, 'parted', b.id, v.parent::uuid, now()
+         FROM workflow_branches b,
+              (VALUES ($1, 8, $5, NULL), ($2, 9, $6, $1), ($3, 10, $7, $1)) AS v(id, n, doc, parent)
+        WHERE b.workflow_id = $4`,
+      [
+        common,
+        dropped,
+        branched,
+        otherWfId,
+        holding('{{$vars.channel}}', 'return $vars.a;'),
+        holding('written out', 'return $vars.a;'),
+        holding('{{$vars.channel}} {{$vars.limit}}', 'return $vars.b;'),
+      ],
+    );
+    const changes = await diff(dropped, branched, otherWfId);
+    expect(changes.variables_added).toStrictEqual([
+      { name: 'limit', node_id: 'send', node_name: 'Send Email' },
+    ]);
+    expect(changes.code_steps_with_variables).toStrictEqual([{ node_id: 'sum', node_name: 'Sum' }]);
+    expect((await diff(common, branched, otherWfId)).variables_added).toHaveLength(1);
+    expect((await diff(branched, dropped, otherWfId)).variables_added).toStrictEqual([]);
   });
 
   it('the bare-number path REFUSES the same pair instead of guessing a branch', async () => {

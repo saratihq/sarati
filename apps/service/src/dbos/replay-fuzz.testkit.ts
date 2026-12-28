@@ -20,13 +20,26 @@ import type {
 import type { AgentModelPort, ModelCallRequest, ModelTurn } from '../runtime/agent';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagNode, DagPlan } from '../runtime/dag-plan';
-import { fuzzValue, seeded, type FuzzActionProps, type FuzzPlan } from '../runtime/random-dag-plan.testkit';
+import { childPlans } from '../runtime/event-wait';
+import { goOnWith } from '../run-again/going-on';
+import {
+  changedPlan,
+  fuzzValue,
+  seeded,
+  type FuzzActionProps,
+  type FuzzPlan,
+} from '../runtime/random-dag-plan.testkit';
 import { MODEL_TURN, type RecordedOp, type RecordedStep } from '../runtime/recovery-exposure';
 import type { AfterFailedTry, FailedTries, RunRecorder } from '../runtime/run-recorder.service';
 import type { SubWorkflowContext, SubWorkflowRunner } from '../runtime/sub-workflow-runner';
+import type { TakenOver } from '../runtime/taken-over';
+import { havingSent, type Sent } from '../runtime/what-was-sent';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { isTimerWait } from '../runtime/timer-wait';
 import { RowGatedDurableStep } from './dbos-durable-step';
 import type { SequencedOps } from './run-sequencer';
+import type { RecordedRun } from './recorded-run';
+import { isOfAgent, nodeIdIn, type WalkedRun, walkRun } from './run-walk';
 import { SequencedDurableStep } from './sequenced-durable-step';
 import {
   RECV,
@@ -45,9 +58,11 @@ import {
 /**
  * What runs the plan: the interpreter as `orchestr.runPlan` runs it; as `orchestr.runPlan.v2` runs it, over the
  * sequencer; the same over today's shared sub-workflow budget, which shows what the recorded budget adds; or the v2
- * options over plain lanes with no turn, which shows what the sequencer adds.
+ * options over plain lanes with no turn, which shows what the sequencer adds. `sequenced-by-turn` is `sequenced` for a
+ * run from before skipped steps settled first.
  */
-export type Engine = 'legacy' | 'sequenced' | 'sequenced-shared' | 'sequenced-limited' | 'unsequenced';
+export type Engine =
+  'legacy' | 'sequenced' | 'sequenced-shared' | 'sequenced-limited' | 'sequenced-by-turn' | 'unsequenced';
 
 /** The errors a lane engine treats as fatal: raised outside step bodies, tested on the live throw. */
 export function isFuzzFatal(error: unknown): boolean {
@@ -65,6 +80,8 @@ export function isFuzzFatal(error: unknown): boolean {
 
 /** Everything one crash-and-replay of a plan got wrong, by kind. */
 export interface ReplayVerdict {
+  /** The ops of the uninterrupted run, each by the place it took. */
+  ops: string[];
   /** The uninterrupted run reached its end, completed or failed; one left hanging is a harness fault. */
   firstSettled: boolean;
   /** Op-log audit violations of the uninterrupted run. */
@@ -161,6 +178,7 @@ export async function crashAndReplay(
   await world.clock.drive();
   const replayAudit = replay?.settled ? audit(fuzz.plan, world.wf.rows, replay.execution, engine) : [];
   return {
+    ops: [...probe.wf.rows.values()].map(({ id, name }) => `${id} ${name}`).sort(),
     firstSettled: first.settled,
     firstAudit,
     replayAudit,
@@ -274,6 +292,223 @@ export async function faultDuring(
   return { injected, absorbed: injected && !(run.error instanceof SimDbFault) && !unwinding };
 }
 
+/** What went wrong as a run that failed was gone on from until it ended well; empty where nothing did. */
+export async function goOnUntilDone(
+  fuzz: FuzzPlan,
+  seed: number,
+  /** Whether the first run is cancelled at a seeded moment, each later one killed at one and replayed, and the plan changed from run to run, or once, to the one given; and whether the first is from before skipped steps settled first. */
+  {
+    cancels = false,
+    crashes = false,
+    changes = false,
+    byTurn = false,
+  }: { cancels?: boolean; crashes?: boolean; changes?: boolean | DagPlan; byTurn?: boolean } = {},
+): Promise<{ wrong: string[]; runs: number; takenOver: number; plans: number; completed: boolean }> {
+  const wrong: string[] = [];
+  const succeeded = new Set<string>();
+  const outputs = new Map<string, unknown>();
+  const failures = new Map<string, unknown>();
+  const unanswered = new UnansweredRequests();
+  const change = seeded(seed * 7 + 5);
+  let { plan } = fuzz;
+  let plans = 1;
+  let takenOver: TakenOver | undefined;
+  let taken = 0;
+  // Each run fails less often than the one before it, and the last not at all.
+  const failing = [1, 0.5, 0];
+  for (let runs = 1; ; runs++) {
+    const last = runs === failing.length;
+    const fatal = last ? new Set<string>() : fuzz.fatal;
+    const engine = byTurn && runs === 1 ? 'sequenced-by-turn' : 'sequenced';
+    const world = new World({ ...fuzz, plan, fatal }, seed, engine, {
+      ...{ run: runs, takenOver, failing: failing[runs - 1] },
+    });
+    let run = world.start(seeded(seed * 7 + runs), 'first');
+    const moment = Math.floor(seeded(seed * 7 + 6 * runs)() * 3_000);
+    if (cancels && runs === 1) {
+      world.clock.at(moment, () => {
+        if (!run.settled) world.wf.cancelled = true;
+      });
+    } else if (crashes && runs > 1) {
+      world.clock.at(moment, () => {
+        if (run.settled) return;
+        run.execution.crash();
+        run = world.start(seeded(seed * 7 + 4), 'replay');
+      });
+    }
+    await world.clock.drive();
+    if (!run.settled) wrong.push(`run ${runs} hangs`);
+    const done = world.provider.succeeded.map(stepKeyOf);
+    const again = done.filter((key) => succeeded.has(key));
+    wrong.push(...again.map((key) => `${key} succeeded twice`));
+    done.forEach((key) => succeeded.add(key));
+    // What was under way as the service went down may have worked, whatever came of it.
+    wrong.push(...unanswered.sentAnew(world.provider.asked, crashes && runs > 1));
+    for (const [key, output] of finishedIn(world)) {
+      if (outputs.has(key) && !isDeepStrictEqual(outputs.get(key), output)) wrong.push(`${key} changed`);
+      outputs.set(key, output);
+    }
+    for (const [key, failure] of world.recorder.continued.at(-1)!) {
+      if (failures.has(key) && !isDeepStrictEqual(failures.get(key), failure))
+        wrong.push(`${key} failed otherwise`);
+      failures.set(key, failure);
+    }
+    if (takenOver) wrong.push(...redone(takenOver, world));
+    // An error lane ends its run as it is over, which a run that takes it over does sooner.
+    const hasLane = fuzz.features.has('error-lane') || fuzz.features.has('lane-then-fatal');
+    // Nor does one get to what is done behind a step that was put before it since, and fails.
+    const strays = [...world.recorder.continued.at(-1)!.keys()].some((key) => !takenOver?.steps[key]?.failed);
+    const isWhole = takenOver && run.completed && !hasLane && !(changes && strays);
+    const missing = isWhole ? lost(outputs, world) : [];
+    wrong.push(...missing.map((key) => `${key} is lost`));
+    if (run.completed || !run.settled || last) {
+      // Nothing fails by itself any more; a step may still read one whose failure an earlier run went on from.
+      if (last && /^failure in/.test(errorMessage(run.error ?? ''))) wrong.push('the last run failed');
+      return { wrong, runs, takenOver: taken, plans, completed: run.completed };
+    }
+    const cancelled = run.error instanceof DbosErrors.DBOSWorkflowCancelledError;
+    const walked = await walkRun(world.recorded(cancelled), DEFAULT_STEP_OUTPUT_MAX_BYTES);
+    if (!walked) {
+      wrong.push(`the walk after run ${runs} proves nothing`);
+      return { wrong, runs, takenOver: taken, plans, completed: run.completed };
+    }
+    wrong.push(...misread(walked, world, isFuzzFatal(run.error)));
+    const stopped = { runId: world.wf.id, walked, newValues: new Set<string>(), nameOf: (id: string) => id };
+    // Every third time the plan is the first run's again, so that a step may be gone and come back.
+    const other = change() < 0.3 ? fuzz.plan : changedPlan(plan, change, `added${runs}`);
+    const next = typeof changes === 'object' ? changes : other;
+    const altered = settingsChanged(plan, next);
+    let going = changes ? goOnWith(plan, next, stopped, altered) : goOnWith(plan, plan, stopped);
+    if (!('why' in going) && changes) {
+      if (next !== plan) plans += 1;
+      unanswered.changed(altered.steps);
+      plan = next;
+    } else if ('why' in going) going = goOnWith(plan, plan, stopped);
+    if ('why' in going) {
+      wrong.push(`${going.step} is in the way of the plan the run had`);
+      return { wrong, runs, takenOver: taken, plans, completed: run.completed };
+    }
+    unanswered.unknown(going.takenOver.begun);
+    const { askedAgain } = going;
+    if (takenOver) wrong.push(...forgotten(takenOver, going.takenOver, new Set(askedAgain)));
+    for (const key of outputs.keys()) if (askedAgain.includes(nodeIdIn(key))) outputs.delete(key);
+    takenOver = going.takenOver;
+    taken = Object.keys(takenOver.steps).length;
+  }
+}
+
+/** A request's key without the run that sent it first. */
+const stepKeyOf = (key: string): string => key.slice(key.indexOf(':') + 1);
+
+// What a run did for a step that was over before it began, or made of it.
+function redone({ steps }: TakenOver, { wf, plan, recorder }: World): string[] {
+  const ops = [...wf.rows.values()].map(({ name }) => name);
+  const [finished, continued] = [recorder.finished.at(-1)!, recorder.continued.at(-1)!];
+  return Object.entries(steps).flatMap(([key, { failed }]) => {
+    const op = `step|${plan.id}:${key}`;
+    return [
+      ...ops.filter((name) => name === op || isOfAgent(name, op)).map((name) => `${name} once more`),
+      ...(failed && finished.has(key) ? [`${key} had failed, and is done now`] : []),
+      ...(!failed && continued.has(key) ? [`${key} was done, and has failed now`] : []),
+    ];
+  });
+}
+
+/** The steps whose own settings differ between two plans. */
+function settingsChanged(before: DagPlan, now: DagPlan): { steps: Set<string>; wires: [] } {
+  const settings = (plan: DagPlan, into = new Map<string, unknown>()): Map<string, unknown> => {
+    for (const node of plan.nodes) {
+      into.set(node.id, { ...node, guards: null, body: null, branches: null, onErrorBranch: null });
+      for (const child of childPlans(node)) settings(child, into);
+    }
+    return into;
+  };
+  const [then, since] = [settings(before), settings(now)];
+  const changed = [...since].filter(([id, now]) => then.has(id) && !isDeepStrictEqual(then.get(id), now));
+  return { steps: new Set(changed.map(([id]) => id)), wires: [] };
+}
+
+// What an earlier run handed on that the next one no longer does.
+function forgotten(before: TakenOver, after: TakenOver, askedAgain: ReadonlySet<string>): string[] {
+  const kept = <T>(steps: Record<string, T>): Array<[string, T]> =>
+    Object.entries(steps).filter(([key]) => !askedAgain.has(nodeIdIn(key)));
+  const lost = kept(before.steps).filter(([key, step]) => !isDeepStrictEqual(after.steps[key], step));
+  const unsure = kept(before.begun).filter(([key, { sent }]) => {
+    const [step, begun] = [after.steps[key], after.begun[key]];
+    if (!step && !begun) return true;
+    // What may have worked once may have worked for good, unless the step is done since.
+    return (
+      sent === null &&
+      (begun ? begun.sent !== null : step!.failed !== undefined && step!.failed.sent !== null)
+    );
+  });
+  return [
+    ...lost.map(([key]) => `${key} was over, and is no longer`),
+    ...unsure.map(([key]) => `${key} had begun, and that is forgotten`),
+  ];
+}
+
+/** Follows which steps had no answer in any run, as only they send the same request again. */
+class UnansweredRequests {
+  private readonly first = new Map<string, string>();
+  private readonly settled = new Set<string>();
+
+  /** Those of one run's requests that went out under another key than the first that got no answer. */
+  sentAnew(asked: ReadonlyArray<{ key: string; came?: Sent }>, cutShort: boolean): string[] {
+    const wrong: string[] = [];
+    for (const { key, came } of asked) {
+      const step = stepKeyOf(key);
+      if (this.settled.has(step)) continue;
+      const first = this.first.get(step);
+      if (first !== undefined && first !== key) wrong.push(`${step} got no answer, and went out as another`);
+      if (cutShort || (came !== 'unanswered' && came !== 'nothing')) this.settled.add(step);
+      else if (came === 'unanswered') this.first.set(step, first ?? key);
+    }
+    return wrong;
+  }
+
+  /** Those of steps whose settings are others now: they ask for something else. */
+  changed(steps: ReadonlySet<string>): void {
+    for (const key of this.first.keys()) if (steps.has(nodeIdIn(key))) this.settled.add(key);
+  }
+
+  /** Those of which nobody knows whether they worked, one a cancel cut off among them. */
+  unknown(begun: TakenOver['begun']): void {
+    for (const [key, { sent }] of Object.entries(begun)) if (sent === null) this.settled.add(key);
+  }
+}
+
+// A step that finished in an earlier run and in none after it.
+const lost = (outputs: ReadonlyMap<string, unknown>, world: World): string[] => {
+  const drawn = JSON.stringify(world.plan);
+  return [...outputs.keys()].filter(
+    (key) => !world.recorder.rows.has(key) && drawn.includes(`"id":"${nodeIdIn(key)}"`),
+  );
+};
+
+// Where the walk says something else of the run's steps than its history does.
+function misread(walked: WalkedRun, world: World, cutShort: boolean): string[] {
+  const finished = finishedIn(world);
+  const met = [...walked.steps].filter(([key]) => world.recorder.rows.has(key));
+  const done = met.filter(([, step]) => step.state === 'done').map(([key]) => key);
+  const unseen = [...finished.keys()].filter((key) => !done.includes(key));
+  // What cuts a run short may come between a step's op and its history.
+  const early = cutShort ? [] : done.filter((key) => !finished.has(key));
+  // What a step's own ops say of its failure, they say in full.
+  const twice = met.filter(([key, { said }]) => said !== undefined && Object.hasOwn(walked.ops, key));
+  return [
+    ...unseen.map((key) => `${key} is done, unseen`),
+    ...early.map((key) => `${key} isn't done`),
+    ...twice.map(([key]) => `${key} failed in words of its own, and in its op's`),
+  ];
+}
+
+// Every step of its last execution that finished, but for a router, which has a row only where its condition read nothing.
+function finishedIn({ recorder }: World): Map<string, unknown> {
+  const router = (key: string): boolean => ['if', 'switch'].includes(recorder.rows.get(key)?.kind ?? '');
+  return new Map([...recorder.finished.at(-1)!].filter(([key]) => !router(key)));
+}
+
 /** One durable workflow and the outside world its plan talks to, on one virtual clock. */
 class World {
   readonly clock = new VirtualClock();
@@ -288,10 +523,12 @@ class World {
     private readonly fuzz: FuzzPlan,
     private readonly seed: number,
     private readonly engine: Engine,
+    /** Which run after which this is, what it takes over, and how often an action that fails by its props fails in this world. */
+    private readonly onward: { run?: number; takenOver?: TakenOver; failing?: number } = {},
   ) {
-    this.wf = new SimWorkflow(`fuzz-${seed}`, this.clock);
+    this.wf = new SimWorkflow(['fuzz', seed, onward.run].filter(Boolean).join('-'), this.clock);
     const latency = seeded(seed * 7 + 2);
-    this.provider = new FuzzProvider(this.clock);
+    this.provider = new FuzzProvider(this.clock, onward.failing);
     this.model = new FuzzModel(this.clock, latency);
     this.recorder = new FuzzRecorder(
       this.clock,
@@ -303,6 +540,14 @@ class World {
     this.runner = new FuzzRunner(this.clock, latency, (root, key) =>
       this.recorder.chargeSubWorkflowCall(root, key, fuzz.budget),
     );
+  }
+
+  get plan(): DagPlan {
+    return this.fuzz.plan;
+  }
+
+  private get skippedStepsFirst(): boolean {
+    return this.engine !== 'legacy' && this.engine !== 'sequenced-by-turn';
   }
 
   start(
@@ -326,6 +571,23 @@ class World {
     return run;
   }
 
+  /** The run as DBOS keeps it once it has ended. */
+  recorded(cancelled: boolean): RecordedRun {
+    const ops = [...this.wf.rows.values()].map(({ id, name, output, error }) => ({
+      functionID: id,
+      name,
+      output,
+      error: error ? Object.assign(new Error(error.message), error) : null,
+    }));
+    const { plan, pins } = this.fuzz;
+    const args = {
+      ...{ plan, pins, externalUserId: 'fuzz', runId: this.wf.id, initialScope: { ...FUZZ_SCOPE } },
+      takenOver: this.onward.takenOver,
+      ...(this.skippedStepsFirst ? { skippedStepsFirst: true } : {}),
+    };
+    return { args, ops, cancelled };
+  }
+
   private execute(execution: SimExecution, label: string): Promise<unknown> {
     const raised = (): void => {
       this.fatalRaised += 1;
@@ -345,9 +607,11 @@ class World {
       initialScope: { ...FUZZ_SCOPE, [EXECUTION]: label },
       subWorkflowBudget: { remaining: this.fuzz.budget },
       everyWaitByStep: this.engine !== 'legacy',
-      budgetCharged: ['sequenced', 'sequenced-limited', 'unsequenced'].includes(this.engine),
+      budgetCharged: this.engine !== 'legacy' && this.engine !== 'sequenced-shared',
       ownErrorLanePaths: this.engine !== 'legacy',
+      skippedStepsFirst: this.skippedStepsFirst,
       limits: this.engine === 'sequenced-limited' ? fuzzLimits(this.seed) : null,
+      takenOver: this.onward.takenOver,
     });
   }
 }
@@ -411,9 +675,16 @@ class SimSequencedStep extends SequencedDurableStep {
 /** Actions answer after their own latency, carrying the step that asked; failures follow their props. */
 class FuzzProvider implements ManagedIntegrationProvider {
   readonly key = 'fuzz';
+  /** The keys of the calls that succeeded, once each time. */
+  readonly succeeded: string[] = [];
+  /** The key of every call but an agent's, and what is known of what it sent where it failed. */
+  readonly asked: Array<{ key: string; came?: Sent }> = [];
   private readonly attempts = new Map<string, number>();
 
-  constructor(private readonly clock: VirtualClock) {}
+  constructor(
+    private readonly clock: VirtualClock,
+    private readonly failing = 1,
+  ) {}
 
   async runAction(input: RunActionInput): Promise<RunActionResult> {
     const props = input.props as unknown as FuzzActionProps;
@@ -421,9 +692,17 @@ class FuzzProvider implements ManagedIntegrationProvider {
     const attempt = (this.attempts.get(key) ?? 0) + 1;
     this.attempts.set(key, attempt);
     await this.clock.sleep(props.latencyMs);
-    if (props.behaviour === 'fails' || (props.behaviour === 'fails-once' && attempt === 1)) {
-      throw new Error(`failure in ${key}`);
+    const fails = props.behaviour === 'fails' || (props.behaviour === 'fails-once' && attempt === 1);
+    const chance = seeded([...key].reduce((sum, c) => sum * 31 + c.charCodeAt(0), 7));
+    const asked: { key: string; came?: Sent } = { key };
+    if (!key.includes(':tool:')) this.asked.push(asked);
+    if (fails && chance() < this.failing) {
+      asked.came = ([undefined, 'nothing', 'refused', 'unanswered', 'unanswered'] as const)[
+        Math.floor(chance() * 5)
+      ];
+      throw havingSent(new Error(`failure in ${key}`), asked.came);
     }
+    this.succeeded.push(key);
     return { output: { from: key, ...(props.yields ? { v: fuzzValue(props.yields) } : {}) } };
   }
 
@@ -494,6 +773,8 @@ class FuzzRecorder implements RunRecorder {
   readonly wrongLane = new Set<string>();
   readonly answeredNull = new Set<string>();
   readonly finished: Array<Map<string, unknown>> = [];
+  /** What each step failed with that the run went on from, by execution. */
+  readonly continued: Array<Map<string, unknown>> = [];
   /** The step rows written so far, by step key. */
   readonly rows = new Map<string, RecordedStep>();
   private readonly startedAt = new Map<string, number>();
@@ -571,16 +852,19 @@ class FuzzRecorder implements RunRecorder {
     _nodeId: string,
     kind: RuntimeStepKind,
     pinned = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.kinds.set(stepKey, kind);
     await this.stepWrite();
+    const first = !this.rows.has(stepKey);
     this.rows.set(stepKey, { stepKey, kind, pinned });
     if (!this.startedAt.has(stepKey)) this.startedAt.set(stepKey, this.clock.now());
+    return first;
   }
 
   /** Starts a new execution's record of what each step finished with. */
   nextExecution(): void {
     this.finished.push(new Map());
+    this.continued.push(new Map());
     this.ended = false;
   }
 
@@ -624,8 +908,18 @@ class FuzzRecorder implements RunRecorder {
     return this.stepWrite();
   }
 
-  stepContinued(): Promise<void> {
-    return this.stepWrite();
+  async stepContinued(_runId: string, stepKey: string, captured: unknown): Promise<void> {
+    await this.stepWrite();
+    this.continued.at(-1)?.set(stepKey, structuredClone(captured));
+  }
+
+  /** The step the run's row says answered for it, which a crash keeps. */
+  answeredBy: string | null = null;
+
+  async runAnswered(_run: string, stepKey: string): Promise<string | null> {
+    await this.stepWrite();
+    this.answeredBy ??= stepKey;
+    return this.answeredBy;
   }
 
   stepAttempts(): Promise<void> {

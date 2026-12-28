@@ -11,7 +11,13 @@ import { PlatformKeysService } from '../platform/platform-keys.service';
 import { ComposioTriggerProvider } from '../providers/composio-trigger.provider';
 import type { UnreadListing } from '../triggers/trigger-catalog.service';
 import { webhookReach, type WebhookReach } from '../triggers/canvas/webhook-url';
-import { readTemplates, type LoadedTemplate, type SetupNote } from './template-files';
+import {
+  readTemplates,
+  type FirstRun,
+  type LoadedTemplate,
+  type SetupNote,
+  type TemplateManifest,
+} from './template-files';
 import {
   templateBlockers,
   templateNeeds,
@@ -30,9 +36,12 @@ export interface TemplateSummary extends TemplateNeeds {
   categories: string[];
   shows: string;
   revision: number;
-  verified_at: string;
+  /** The day it ran with real accounts; null for one that hasn't yet. */
+  verified_at: string | null;
   /** Each step and trigger type it holds, once, in document order. */
   node_types: string[];
+  /** Its line on an empty dashboard and canvas; null for a template without one. */
+  line: TemplateManifest['line'] | null;
   available: boolean;
   /** Each thing this workspace lacks to use the template; flagged, never hidden. */
   blocked_by: TemplateBlocker[];
@@ -44,9 +53,11 @@ export interface TemplateSummary extends TemplateNeeds {
 export interface TemplateDetail extends TemplateSummary {
   workflow: Record<string, unknown>;
   setup: SetupNote[];
+  /** What its first real Run says and starts with; null for one that runs as any workflow does. */
+  first_run: FirstRun | null;
   how_to_change: string[];
   checks: Array<{ check: string; observed: string }>;
-  verified_commit: string;
+  verified_commit: string | null;
 }
 
 interface Template extends LoadedTemplate {
@@ -93,9 +104,10 @@ export class TemplatesService {
       ...summaryOf(template, offer),
       workflow: template.workflow,
       setup: template.manifest.setup,
+      first_run: template.manifest.first_run ?? null,
       how_to_change: template.manifest.how_to_change,
-      checks: template.verification.checks,
-      verified_commit: template.verification.commit,
+      checks: template.verification?.checks ?? [],
+      verified_commit: template.verification?.commit ?? null,
     };
   }
 
@@ -131,8 +143,9 @@ function summaryOf(template: Template, offer: Offer): TemplateSummary {
     categories: manifest.categories,
     shows: manifest.shows,
     revision: manifest.revision,
-    verified_at: template.verification.verified_at,
+    verified_at: template.verification?.verified_at ?? null,
     node_types: nodeTypesOf(template.workflow),
+    line: manifest.line ?? null,
     ...needs,
     available: blockedBy.length === 0,
     blocked_by: blockedBy,

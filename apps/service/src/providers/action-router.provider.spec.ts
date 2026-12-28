@@ -133,6 +133,7 @@ const managed = (over: Partial<ManagedConnectionRef> = {}): ManagedConnectionRef
   authType: 'managed',
   status: 'active',
   connectedAccountId: 'ca__1',
+  keyRevision: 0,
   ...over,
 });
 

@@ -1,10 +1,13 @@
 import type { EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
-import { varsUsedBy } from '../compiler/vars-used';
-import { liveVersionsOf, type LiveVersion, versionsThatUse } from './live-versions';
+import { codeStepsWithVars, type StepSaid, varsUsedBy } from '../compiler/vars-used';
+import { VARS_ROOT } from '../runtime/variable-rules';
+import { documentsHolding, liveVersionsOf, type LiveVersion, versionsThatUse } from './live-versions';
 
 const MOST_NAMED = 3;
+
+type LiveDocument = Parameters<typeof varsUsedBy>[0];
 
 /**
  * Refuses (409) to take a variable away while a live version reads it: its value from the environments
@@ -18,7 +21,7 @@ export async function assertNotInUse(
   from?: ReadonlySet<string>,
 ): Promise<void> {
   const live = (await liveVersionsOf(em, orgId)).filter((row) => !from || from.has(row.environmentId));
-  const reading = await versionsThatUse(em, live, name, (document: Parameters<typeof varsUsedBy>[0]) =>
+  const reading = await versionsThatUse(em, live, name, (document: LiveDocument) =>
     varsUsedBy(document).some((use) => use.name === name),
   );
   const using = live.filter((row) => reading.has(row.versionId));
@@ -34,6 +37,30 @@ export async function assertNotInUse(
         environment: row.environment,
       })),
     },
+  );
+}
+
+/** A Code step that runs in an environment and mentions `$vars`. */
+export interface LiveCodeStep extends StepSaid {
+  workflow_id: string;
+  workflow_name: string;
+  environment_id: string;
+  environment: string;
+}
+
+/** The live Code steps {@link assertNotInUse} can't answer for: one that reads a variable taken away fails from then on. */
+export async function liveCodeStepsWithVars(em: EntityManager, orgId: string): Promise<LiveCodeStep[]> {
+  const live = await liveVersionsOf(em, orgId);
+  const documents = await documentsHolding<LiveDocument>(em, live, VARS_ROOT);
+  const stepsOf = new Map(documents.map(({ id, document }) => [id, codeStepsWithVars(document)]));
+  return live.flatMap((row) =>
+    (stepsOf.get(row.versionId ?? '') ?? []).map((step) => ({
+      workflow_id: row.workflowId,
+      workflow_name: row.workflowName,
+      environment_id: row.environmentId,
+      environment: row.environment,
+      ...step,
+    })),
   );
 }
 

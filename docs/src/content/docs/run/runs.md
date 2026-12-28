@@ -36,6 +36,16 @@ A character the history can't keep, such as half an emoji or a NUL, shows as `�
 what the app sent. In what a person, a connected agent or your own program with an API key sends to Sarati,
 such as the input it starts a run with, that character becomes `�` at once, so the first step gets `�` too.
 
+**From v0.2.46 on**, a **Loop** is one row with how many rounds it had and how many failed. Open it for its
+rounds, 50 at a time: those that failed come first, each with the step and its reason, then those that wait or have
+a warning. Beside its number a round says what it worked on: the item itself if that is a text or a number, else its
+name, title, email, subject, number or id. A loop of more than 50 rounds has a field that finds a round by its number
+or that word. When a failure in a round ended the run, the run says on top which step it was, in which round, and why.
+
+Sarati reads the count and the words back from what the run kept. Where it can't, the rounds have their numbers only,
+and the count is of those in which a step ran. That is so for a loop that repeats until something is true, and it can
+be for one over a very long list in a workflow that another workflow called.
+
 **From v0.2.41 on**, a run that an API key or a connected agent started says so under its source, for example
 *by your key Nightly* or *by Ada’s assistant Claude Code*. `GET /api/runs` gives it as `started_by`. A run from before
 the upgrade says only whose it is.
@@ -53,6 +63,15 @@ runs you started, and `run=<id or run_id>` only that one.
 `?step_outputs=false` to leave out everything the steps returned, and read one step's with
 `GET /api/runs/<run-id>/step-output?step_key=<step_key>`. A failed step's error stays, and it can
 quote what an app answered.
+
+**From v0.2.46 on**, `loop_names` in `GET /api/runs/<run-id>` names the loops its steps ran in, by id. A round is in
+a step's `step_key`, counted from 0: `each#811/send` ran in round 812 of the loop `each`. `POST
+/api/runs/<run-id>/loop-rounds` with `{"loop": "each"}` answers how many `rounds` that loop has, or `null` where that
+isn't known. Add `"rounds": [811]`, 100 at most, for the `words` of those rounds, and `"text": "ana@"` for all the
+rounds `found` whose word holds it. For a loop inside another, `loop` is the whole path: `each#811/line`. A round in
+which no step ran leaves no step behind, so `loops_ended` lists the loops known to have gone through all their rounds,
+by that same path. For one that isn't listed the steps don't show it: it may still go on, or was cut off, or its last
+rounds had nothing to run.
 
 ## Dry runs
 
@@ -160,7 +179,8 @@ run error  : http.send_request failed: HTTP 500
 step boom  : error — http.send_request failed: HTTP 500
 ```
 
-**There is no "retry this run" button.** Retries are decided before the fact, not after:
+**From v0.2.46 on**, [**Run again**](#running-a-failed-run-again) goes on from the step that failed. To need it less
+often, decide beforehand what a failure does:
 
 - **Per step** — set *Retry on failure* attempts above 1 in the step's inspector. An **AI Agent** asks
   the model again only when that can help: the vendor was too busy, had a fault of its own or didn't
@@ -172,6 +192,65 @@ step boom  : error — http.send_request failed: HTTP 500
   matter.
 
 [Not every step has the first two](/build/canvas/#when-a-step-fails).
+
+## Running a failed run again
+
+**From v0.2.46 on**, open a failed run and press **Run again**. A new run goes on from the step that failed: what the
+earlier one finished isn't done again, and the steps behind it get its results. The two runs link to each other. A
+cancelled run in which a step had failed can be run again too, once no step of it is still working.
+
+If an app refused your key, [replace it](/build/connections/#replace-a-key) first: **Replace key** is at the step that
+failed, and **Run again** stands under the steps. The new run goes on with the new key. Where that one may be another
+account's, the dialog says so: what is done was done with the old key, and only **From the beginning** does it again with
+the new one.
+
+The dialog names what is done and stays so, and warns of what may happen twice:
+
+- **A step that may have worked.** *Slack didn't answer, but it may have worked. Look there first.* A step whose app
+  clearly refused it isn't named: nothing was done. A request that got no answer goes out with the same
+  `Idempotency-Key` again, as long as nothing in it changed. An app that knows the header then does it once; an app
+  connected with one click doesn't get it. A run that failed before the upgrade says it of every step that failed.
+- **A step that returned [more than one step may](#limits).** It worked, and it runs again. Let it return less first:
+  pick the fields you need, or fetch a page at a time.
+- **A called workflow** starts over, with the steps of it that were done.
+
+A step that failed and led on, by its error output or by *Continue*, stays failed. The dialog says so, and says when it
+may have worked. A step that worked but returned [more than a run may hold](#limits) counts as done, but no run
+can go on after it: only **From the beginning** is left.
+
+**From the beginning** runs every step again, with the event the first run had. It asks once more, and names what
+happens twice.
+
+What is live now counts:
+
+- **The live version** goes on. A step that was changed since and is done keeps its old result; an added one runs.
+  An approval is asked again when a step behind it was changed, or uses a variable that has another value now. Where the
+  live version can't go on from there, for example because the loop or the AI Agent it stopped in was changed, or because
+  a step that failed would now lead another way, past steps that are done, the dialog says why and offers the version
+  the run had. Choosing that one, when it isn't live any more, takes the right to promote to the environment.
+- **Variables** have the value of today in the steps still to run, and the dialog names those that were changed. A loop
+  that had begun goes on over the same list. An **AI Agent** that had begun can't go on once a variable it uses was
+  changed. What a called workflow reads is compared once the first run had called it. Before that, it reads its
+  variables as it is called, like in any run, and nobody is asked again.
+- **The limits** count anew.
+- **An answer is given once.** A chat visitor or a caller who already had one gets no second.
+
+The new run is listed with what started the first one, and with who pressed the button, when a teammate did. A run can
+be run again once. If the new one fails or is cancelled, go on from there: it knows what all the runs before it did. Only
+a new run that stopped before it began a step itself gives the button back to the first, and links to it.
+
+Not every failed run has the button. In its place it says why: its data isn't stored (a finished run is kept
+[14 days](#how-long-runs-are-kept)), it isn't certain which steps are done, its environment was deleted, its
+workflow is [switched off](/version-control/save-version-publish/#switching-a-workflow-off), or it uses the accounts of
+the person who started it, and only they can. A run another workflow called is run again with the one that
+called it. Whoever may not edit the workflow sees no button, and neither has a dry run or a review's test.
+
+Over the API, `GET /api/runs/<id>/again` says what running it again would do, and `POST` to the same address starts it,
+with the `version_id` and the `variables` of one version in that answer, and `from`: `failure` or `beginning`. It answers
+`201` with the new `run_id`, or `409` with the code `run_again_already` and the `run_id` of the run there is, or with
+`run_again_variables_changed` when other variables than those have a new value by now: ask again what it would do. A
+`500` with the code `run_again_not_started` means that no run was started. After any other `500` one may have been: `POST`
+again, which never starts a second one. Keys and connected agents of a team workspace can't do either.
 
 ## Cancelling
 
@@ -309,8 +388,8 @@ when a run of it that a trigger started fails: a webhook, a schedule, an app's t
 email names the workflow, the environment, the time and the step, and links to the run. It never holds
 the error, which can contain what the run was given.
 
-- **Not for every run.** A run you start yourself or a program starts, a dry run, and a run another workflow called email
-  nobody. A failure the workflow handles, with an error output or *Continue*, is not a failed run. A run that failed
+- **Not for every run.** A run you start yourself, run again or a program starts, a dry run, and a run another workflow called
+  email nobody. A failure the workflow handles, with an error output or *Continue*, is not a failed run. A run that failed
   before its first step counts after ten minutes, since the same event delivered again starts it anew.
 - **At most one a day** for each workflow and environment, saying how often it has failed since the first time. After
   the third they come once a week. A workflow that hasn't failed for 7 days starts over.

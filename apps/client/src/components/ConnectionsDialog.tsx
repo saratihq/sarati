@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { motion } from "framer-motion";
-import { Pencil, Activity, RefreshCw, Search, X } from "lucide-react";
+import { Pencil, Activity, ChevronLeft, KeyRound, RefreshCw, Search, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
-import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
+import { appMatches, loadByoApps, unlistedApp, type ByoApp } from "@/lib/byoConnect";
 import { checkConnection } from "@/lib/checkConnection";
 import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
@@ -16,8 +16,9 @@ import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { environmentNames, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
-import ByoConnectForm from "./ByoConnectForm";
+import ByoConnectForm, { ByoAppGrid } from "./ByoConnectForm";
 import NodeIcon from "./NodeIcon";
+import ReplaceKeyForm from "./ReplaceKeyForm";
 import { SaratiLoader } from "./SaratiLogo";
 import { ConfirmDialog } from "./ui/confirm-dialog";
 import { RetryRegion } from "./ui/retry-region";
@@ -73,13 +74,15 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     null,
   );
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
-  /** The connection whose form is open for a new one in its place. */
-  const [replacing, setReplacing] = useState<{ id: string; asked: number }>();
+  /** The connection whose form is open for a new one in its place, or for a new key of it. */
+  const [replacing, setReplacing] = useState<{ connection: Connection; asked: number }>();
   // `managedAvailable` picks the lead surface; `mode` stays null until known so nothing flashes.
   const [managedAvailable, setManagedAvailable] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
   const [byoApps, setByoApps] = useState<ByoApp[] | null>(null);
   const [byoError, setByoError] = useState<string | null>(null);
+  /** The app found by the search whose own-credentials form is open. */
+  const [found, setFound] = useState<ByoApp>();
   // Null while unknown: a guess could sign someone in through the wrong app.
   const [envProviders, setEnvProviders] = useState<Set<string> | null>(null);
   /** Connections removed here, or found working: what was said of one before no longer holds. */
@@ -99,33 +102,45 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
    * a connection never asked yet is asked after the list lands, so a chip without one is honest.
    */
   const asked = useRef(new Set<string>());
+  /** How often each connection's key was replaced here: an answer about the key before is nobody's. */
+  const newKeys = useRef(new Map<string, number>());
+  const keyOf = (id: string) => newKeys.current.get(id) ?? 0;
+  const learn = useCallback((id: string, key: number, account: AccountIdentity) => {
+    if (keyOf(id) === key) setAccounts((prev) => ({ ...prev, [id]: account }));
+  }, []);
   const fillAccounts = useCallback((rows: Connection[]) => {
     for (const row of rows) {
+      const key = keyOf(row.id);
       const known = row.account;
       if (known) {
         setAccounts((prev) => ({ ...prev, [row.id]: known }));
         continue;
       }
       // Once per state it is in: every try of a key reads the list again, and requests are limited by the minute.
-      const question = `${row.id} ${row.status}`;
+      const question = `${row.id} ${row.status} ${key}`;
       if (asked.current.has(question)) continue;
       asked.current.add(question);
       void api
         .connectionAccount(row.id)
         .then(({ account }) => {
-          if (account) setAccounts((prev) => ({ ...prev, [row.id]: account }));
+          if (account) learn(row.id, key, account);
         })
         .catch(() => {
           /* identity is additive — a connection that cannot answer just stays unlabelled */
           asked.current.delete(question);
         });
     }
-  }, []);
+  }, [learn]);
 
+  const lists = useRef({ sent: 0, shown: 0 });
   const refreshConnections = useCallback(() => {
+    const sent = ++lists.current.sent;
     api
       .listConnections()
       .then(({ connections: c }) => {
+        // An earlier list that comes in later tells of what is over.
+        if (sent < lists.current.shown) return;
+        lists.current.shown = sent;
         setConnections(c);
         setConnectionsLoaded(true);
         fillAccounts(c);
@@ -166,6 +181,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
           .then((rows) => {
             setByoApps(rows);
             setByoError(null);
+            useNodeIcons.getState().fetchIcons(rows.map((a) => `${a.slug}.connection`));
           })
           .catch((e: unknown) => setByoError(e instanceof Error ? e.message : "Failed to load apps")),
         api
@@ -183,9 +199,12 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     void fetchByo();
   }, [refreshConnections, fetchApps, fetchByo]);
 
+  const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      const modal = document.activeElement?.closest('[aria-modal="true"]');
+      // A question opened over this one is answered first.
+      if (e.key === "Escape" && (!modal || modal === dialog.current)) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -223,6 +242,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const testConn = async (c: Connection) => {
     if (testingId) return;
     setTestingId(c.id);
+    const key = keyOf(c.id);
     const label = c.display_name || appLabel(c.provider);
     try {
       const { named, ...res } = await checkConnection(c.id, true);
@@ -230,7 +250,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         settle(c.id);
         toast.success(`${label} is working`, named?.detail ?? res.detail);
         const identity = named?.account;
-        if (identity) setAccounts((prev) => ({ ...prev, [c.id]: identity }));
+        if (identity) learn(c.id, key, identity);
       } else if (res.unchecked) {
         toast.about(c.id, "info", `${label} wasn't checked`, res.detail);
       } else if (res.status === "active") {
@@ -251,14 +271,23 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     c.auth_type === "managed" ||
     (c.auth_type === "oauth2" && !c.oauth_client && envProviders?.has(c.provider) === false && managedAvailable !== false);
 
-  // Reconnect goes the way the connection was made: the form for a pasted key or an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
+  const openFormFor = (connection: Connection) => {
+    toast.settled(connection.id);
+    setReplacing((before) => ({ connection, asked: (before?.asked ?? 0) + 1 }));
+    setMode("byo");
+  };
+
+  const keyReplaced = (id: string) => {
+    settle(id);
+    newKeys.current.set(id, keyOf(id) + 1);
+    setAccounts(({ [id]: _before, ...others }) => others);
+    refreshConnections();
+  };
+
+  // Reconnect goes the way the sign-in was made: the form for an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
+    if (!isOneClick(c)) return openFormFor(c);
     toast.settled(c.id);
-    if (!isOneClick(c)) {
-      setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
-      setMode("byo");
-      return;
-    }
     setReconnectingId(c.id);
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
@@ -290,18 +319,26 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     [connections, accounts],
   );
   // As it stands now: a Test may find it working while its form is open.
-  const replaced = named.find((c) => c.id === replacing?.id);
+  const replaced = named.find((c) => c.id === replacing?.connection.id);
+  // Kept once it is off the list, so its form can say that it was removed.
+  const target = replaced ?? replacing?.connection;
+  const newKeyOf = target && isPastedKey(target) ? target : undefined;
+  const leaveForm = () => {
+    setReplacing(undefined);
+    setFound(undefined);
+    if (managedAvailable) setMode("managed");
+  };
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
-    () =>
-      needle
-        ? searchable.filter(
-            (a) => a.slug.toLowerCase().includes(needle) || a.name.toLowerCase().includes(needle),
-          )
-        : [],
+    () => (needle ? searchable.filter((a) => appMatches(a, needle)) : []),
     [searchable, needle],
   );
+  // One that also signs in with one click is offered that way only.
+  const ownResults = useMemo(() => {
+    const oneClick = new Set(searchable.map((a) => a.slug));
+    return needle ? (byoApps ?? []).filter((a) => !oneClick.has(a.slug) && appMatches(a, needle)) : [];
+  }, [searchable, byoApps, needle]);
   const popular = useMemo(() => {
     const bySlug = new Map(available.map((a) => [a.slug, a]));
     return POPULAR_SLUGS.map((s) => bySlug.get(s)).filter((a): a is ManagedApp => a !== undefined);
@@ -318,6 +355,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const withAccount = (c: Connection) => ({ ...c, account: accounts[c.id] ?? c.account });
   const known = connections.map(withAccount);
   const called = (c: Connection) => connectionCalled(withAccount(c), appLabel(c.provider), known);
+  const title = newKeyOf ? `Replace ${appLabel(newKeyOf.provider)} key` : "Connect an app";
 
   return (
     <div
@@ -326,9 +364,10 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <motion.div
+        ref={dialog}
         role="dialog"
         aria-modal="true"
-        aria-label="Connect an app"
+        aria-label={title}
         initial={{ opacity: 0, scale: 0.97 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
@@ -342,15 +381,28 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
       >
         {/* Header */}
         <div className="flex items-center gap-3 px-5 pt-4 pb-3">
+          {newKeyOf && (
+            <button
+              type="button"
+              onClick={leaveForm}
+              aria-label="Back to your connections"
+              className="bg-transparent border-none cursor-pointer p-1 -ml-1 rounded-lg shrink-0"
+              style={{ color: "var(--orchestr-ink-subtle)" }}
+            >
+              <ChevronLeft size={16} />
+            </button>
+          )}
           <div className="flex-1 min-w-0">
             <h2 className="text-[15px] font-semibold m-0" style={{ color: "var(--orchestr-ink)" }}>
-              Connect an app
+              {title}
             </h2>
-            <p className="text-[12px] m-0 mt-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {mode === "byo"
-                ? "Connect an app with your own credentials."
-                : "Sign in once — Sarati manages the credentials, nothing to configure."}
-            </p>
+            {!newKeyOf && (
+              <p className="text-[12px] m-0 mt-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                {mode === "byo"
+                  ? "Connect an app with your own credentials."
+                  : "Sign in once — Sarati manages the credentials, nothing to configure."}
+              </p>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -363,7 +415,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         </div>
 
         {/* Connected band, height-capped so it can't crowd out the grid. */}
-        {connections.length > 0 ? (
+        {newKeyOf ? null : connections.length > 0 ? (
           <div className="px-5 pb-3">
             <div className="text-[11px] font-medium mb-2" style={{ color: "var(--orchestr-ink-muted)" }}>
               Connected
@@ -384,7 +436,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   reconnecting={reconnectingId === c.id}
                   testing={testingId === c.id}
                   onTest={() => void testConn(c)}
-                  onReconnect={() => void reconnect(c)}
+                  onReconnect={() => (isPastedKey(c) ? openFormFor(c) : void reconnect(c))}
                   onRemove={() => setConfirmRemove(c)}
                   onRename={async (name) => {
                     const trimmed = name.trim();
@@ -445,41 +497,50 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                 <div className="flex justify-center py-10">
                   <SaratiLoader size={28} />
                 </div>
+              ) : newKeyOf ? (
+                <ReplaceKeyForm
+                  key={replacing?.asked}
+                  app={byoApps.find(({ slug }) => slug === newKeyOf.provider) ?? unlistedApp(newKeyOf.provider)}
+                  connection={newKeyOf}
+                  onReplaced={() => keyReplaced(newKeyOf.id)}
+                  onChanged={refreshConnections}
+                  onDone={leaveForm}
+                />
               ) : (
                 <ByoConnectForm
                   key={replacing?.asked}
                   replaces={replaced}
+                  first={found}
                   connections={named}
                   settled={settled}
                   apps={byoApps}
                   envProviders={envProviders ?? NO_PROVIDERS}
                   onConnected={refreshConnections}
-                  onBack={
-                    managedAvailable
-                      ? () => {
-                          setReplacing(undefined);
-                          setMode("managed");
-                        }
-                      : undefined
-                  }
+                  onBack={managedAvailable ? leaveForm : undefined}
                 />
               )}
             </RetryRegion>
           ) : (
             <>
-              <RetryRegion error={appsError} onRetry={fetchApps}>
+              <RetryRegion
+                error={appsError}
+                onRetry={() => Promise.all([fetchApps(), byoError === null ? undefined : fetchByo()])}
+              >
                 {apps === null ? (
                   <div className="flex justify-center py-10">
                     <SaratiLoader size={28} />
                   </div>
                 ) : needle ? (
                   // Searching: one flat grid over the whole catalog, connected apps included and flagged.
-                  results.length === 0 ? (
-                    <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                      No apps match “{q.trim()}”.
-                    </p>
-                  ) : (
+                  results.length > 0 ? (
                     <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                  ) : (
+                    byoApps !== null &&
+                    ownResults.length === 0 && (
+                      <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                        No apps match “{q.trim()}”.
+                      </p>
+                    )
                   )
                 ) : (
                   <div className="flex flex-col gap-4">
@@ -507,16 +568,38 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
               </RetryRegion>
 
               {/* The BYO escape hatch; hidden when no app exposes a scheme. */}
-              {(byoApps?.length ?? 0) > 0 && (
-                <button
-                  onClick={() => setMode("byo")}
-                  data-testid="use-own-credentials"
-                  className="block mt-4 text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1"
-                  style={{ color: "var(--orchestr-accent)" }}
-                >
-                  Use your own credentials →
-                </button>
-              )}
+              <RetryRegion
+                error={byoError === null || appsError !== null ? null : `Apps for your own credentials didn't load: ${byoError}`}
+                onRetry={fetchByo}
+                className="mt-4"
+              >
+                {needle && byoApps === null && byoError === null && (
+                  <div className="flex justify-center py-6">
+                    <SaratiLoader size={28} />
+                  </div>
+                )}
+                {ownResults.length > 0 && (
+                  <Section label="With your own credentials">
+                    <ByoAppGrid
+                      apps={ownResults}
+                      onPick={(app) => {
+                        setFound(app);
+                        setMode("byo");
+                      }}
+                    />
+                  </Section>
+                )}
+                {(byoApps?.length ?? 0) > 0 && (
+                  <button
+                    onClick={() => setMode("byo")}
+                    data-testid="use-own-credentials"
+                    className={`block ${ownResults.length > 0 ? "mt-4" : ""} text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1`}
+                    style={{ color: "var(--orchestr-accent)" }}
+                  >
+                    Use your own credentials →
+                  </button>
+                )}
+              </RetryRegion>
             </>
           )}
         </div>
@@ -567,6 +650,9 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** One whose key was pasted, so a new key can take the old one's place. */
+const isPastedKey = (c: Connection) => c.auth_type === "token";
+
 // "prod (2 workflows), staging" — each referencing environment, with its workflow count when known.
 function referencesLabel(references: ConnectionReference[]): string {
   const names = environmentNames(references);
@@ -575,7 +661,7 @@ function referencesLabel(references: ConnectionReference[]): string {
     .join(", ");
 }
 
-/** One connected-app chip: Test + remove when active, plus a status word and Reconnect when broken. */
+/** One connected-app chip: Test + remove when active, plus a status word and Reconnect when broken; a pasted key can be replaced either way. */
 function ConnectionChip({
   connection,
   label,
@@ -611,6 +697,8 @@ function ConnectionChip({
   const checked = connection.checkable !== false && connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
+  const pasted = isPastedKey(connection);
+  const again = pasted ? "Replace key" : "Reconnect";
   return (
     <span
       className="group inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-h-7 max-w-full py-0.5 pl-2 pr-1.5 rounded-lg"
@@ -654,12 +742,12 @@ function ConnectionChip({
           <button
             onClick={onReconnect}
             disabled={reconnecting}
-            aria-label={`Reconnect ${called}`}
-            className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded disabled:cursor-default disabled:opacity-60"
+            aria-label={pasted ? `Replace key of ${called}` : `Reconnect ${called}`}
+            className="inline-flex items-center gap-1 min-h-6 max-sm:min-h-8 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded disabled:cursor-default disabled:opacity-60"
             style={{ color: "var(--orchestr-accent)" }}
           >
-            {reconnecting ? <SaratiLoader size={11} /> : <RefreshCw size={11} />}
-            Reconnect
+            {reconnecting ? <SaratiLoader size={11} /> : pasted ? <KeyRound size={11} /> : <RefreshCw size={11} />}
+            {again}
           </button>
         </span>
       )}
@@ -687,6 +775,17 @@ function ConnectionChip({
             style={{ color: "var(--orchestr-ink-muted)" }}
           >
             <Pencil size={11} />
+          </button>
+        )}
+        {pasted && !meta && (
+          <button
+            onClick={onReconnect}
+            aria-label={`Replace key of ${called}`}
+            title="Replace its key with a new one"
+            className="inline-flex items-center justify-center size-6 max-sm:size-8 bg-transparent border-none cursor-pointer p-0 rounded opacity-50 hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
+            <KeyRound size={11} />
           </button>
         )}
         {testable && (

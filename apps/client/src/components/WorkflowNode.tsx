@@ -2,10 +2,12 @@
 
 import { memo } from "react";
 import { motion } from "framer-motion";
-import { Pin, Zap } from "lucide-react";
+import { CornerUpLeft, Pin, Zap } from "lucide-react";
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react";
 import type { NodeProps } from "@xyflow/react";
 import { DIFF_COLORS, getNodeTypeLabel, hasTwoOutputPorts, opDropsRight, opLabel, outputPortCount } from "@/lib/constants";
+import type { AnswerSaid } from "@/lib/answering";
+import { own } from "@/lib/own";
 import { scheduleInWords, scheduleOf, scheduleOnCard } from "@/lib/schedule";
 import { triggerKindLabel } from "@/lib/triggerKind";
 import { pendingQuestionFor, useComposer } from "@/store/useComposer";
@@ -13,6 +15,7 @@ import { useComposerConnectShows } from "@/store/useStepAccounts";
 import { useStepSamples } from "@/store/useStepSamples";
 import { ComposerConnectChip, QuestionChip } from "./ComposerBar";
 import NodeIcon, { nodeIconKind } from "./NodeIcon";
+import { WarningLabel } from "./StepWarnings";
 
 type DiffStatus = "unchanged" | "added" | "removed" | "modified-old" | "modified-new";
 
@@ -31,6 +34,7 @@ interface WorkflowNodeData {
   nodeType: string;
   parameters?: Record<string, unknown>;
   errorOutput?: ErrorOutput;
+  answerSaid?: AnswerSaid;
   diffStatus?: DiffStatus;
   /** True on the diff page (set by FlowCanvas whenever a status map is passed). */
   inDiffMode?: boolean;
@@ -111,12 +115,14 @@ function CardBody({
   label,
   nodeType,
   category,
+  subtitle,
   parameters,
   dimmed = false,
 }: {
   label: string;
   nodeType: string;
   category: string;
+  subtitle?: string;
   parameters?: Record<string, unknown>;
   dimmed?: boolean;
 }) {
@@ -160,11 +166,30 @@ function CardBody({
         >
           {isTrigger && <Zap size={9} strokeWidth={2.5} className="shrink-0" />}
           <span className="truncate" title={isTrigger ? triggerInFull : undefined}>
-            {isTrigger ? triggerSubtitle : getNodeTypeLabel(nodeType)}
+            {subtitle ?? (isTrigger ? triggerSubtitle : getNodeTypeLabel(nodeType))}
           </span>
         </div>
       </div>
     </div>
+  );
+}
+
+function AnswerTag({ text, title, warns }: NonNullable<AnswerSaid["tag"]>) {
+  const color = warns ? "var(--orchestr-warning)" : "var(--orchestr-ink-subtle)";
+  return (
+    <span
+      className="self-start inline-flex items-center gap-1 text-[10.5px] rounded-full px-2 py-0.5"
+      style={{
+        border: `1px solid ${warns ? color : "var(--orchestr-line-strong)"}`,
+        color,
+        background: "var(--orchestr-surface-card)",
+      }}
+      title={title}
+      data-testid="node-answer-tag"
+    >
+      <CornerUpLeft size={10} className="shrink-0" />
+      {text}
+    </span>
   );
 }
 
@@ -178,6 +203,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
     nodeType,
     parameters,
     errorOutput,
+    answerSaid,
     diffStatus,
     inDiffMode,
     isGhost,
@@ -190,13 +216,13 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
   // Composer mirrors: the question chip and assumption badges render the same
   // state as the thread.
   const pinnedQuestion = useComposer((s) => pendingQuestionFor(s.questions, stepId));
-  const nodeAssumptions = useComposer((s) => s.assumptions[stepId]);
-  const stepResult = useComposer((s) => s.stepResults[stepId]);
+  const nodeAssumptions = useComposer((s) => own(s.assumptions, stepId));
+  const stepResult = useComposer((s) => own(s.stepResults, stepId));
   // Pinned for runs: a Run replays this step's captured output
   // instead of executing it.
-  const pinned = useStepSamples((s) => Boolean(s.pinned[stepId]));
+  const pinned = useStepSamples((s) => Object.hasOwn(s.pinned, stepId));
   // The composer's Connect ask shows on a step only once its answer says it has no account to run as.
-  const composerNeed = useComposer((s) => s.connectionNeeds[stepId]);
+  const composerNeed = useComposer((s) => own(s.connectionNeeds, stepId));
   const connectionNeed = useComposerConnectShows(stepId) === true ? composerNeed : undefined;
   const requestPrefill = useComposer((s) => s.requestPrefill);
 
@@ -297,7 +323,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
         {!isTrigger && (
           <Handle type="target" position={Position.Left} className="wf-port" isConnectable={connectable ?? false} />
         )}
-        <CardBody label={label} nodeType={nodeType} category={category} parameters={parameters} />
+        <CardBody label={label} nodeType={nodeType} category={category} subtitle={answerSaid?.subtitle} parameters={parameters} />
         {twoPorts ? (
           <>
             <Handle
@@ -362,41 +388,44 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
           />
         )}
       </div>
-      {(pinnedQuestion || connectionNeed || (nodeAssumptions && nodeAssumptions.length > 0)) && (
-        <div
-          className="nodrag nopan absolute top-full left-0 mt-1.5 flex flex-col gap-1 z-20"
-          style={{ width: NODE_WIDTH }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {pinnedQuestion && <QuestionChip questionId={pinnedQuestion.questionId} compact />}
-          {connectionNeed && (
-            <div className="self-start">
-              <ComposerConnectChip
-                provider={connectionNeed.provider}
-                providerLabel={connectionNeed.providerLabel}
-                compact
-              />
-            </div>
-          )}
-          {nodeAssumptions?.map((text) => (
-            <button
-              key={text}
-              type="button"
-              onClick={() => requestPrefill(`Change ${text.replace(/^assumed:\s*/i, "")} to `)}
-              className="self-start text-[10.5px] rounded-full px-2 py-0.5 cursor-pointer"
-              style={{
-                border: "1px solid var(--orchestr-warning)",
-                color: "var(--orchestr-warning)",
-                background: "var(--orchestr-surface-card)",
-              }}
-              title="Tap to change this assumption"
-              data-testid="node-assumption"
-            >
-              {text}
-            </button>
-          ))}
-        </div>
-      )}
+      <div
+        className="nodrag nopan absolute top-full left-0 mt-1.5 flex flex-col gap-1 z-20 empty:hidden"
+        style={{ width: NODE_WIDTH }}
+      >
+        <WarningLabel nodeId={stepId} />
+        {(answerSaid?.tag || pinnedQuestion || connectionNeed || (nodeAssumptions && nodeAssumptions.length > 0)) && (
+          <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
+            {answerSaid?.tag && <AnswerTag {...answerSaid.tag} />}
+            {pinnedQuestion && <QuestionChip questionId={pinnedQuestion.questionId} compact />}
+            {connectionNeed && (
+              <div className="self-start">
+                <ComposerConnectChip
+                  provider={connectionNeed.provider}
+                  providerLabel={connectionNeed.providerLabel}
+                  compact
+                />
+              </div>
+            )}
+            {nodeAssumptions?.map((text) => (
+              <button
+                key={text}
+                type="button"
+                onClick={() => requestPrefill(`Change ${text.replace(/^assumed:\s*/i, "")} to `)}
+                className="self-start text-[10.5px] rounded-full px-2 py-0.5 cursor-pointer"
+                style={{
+                  border: "1px solid var(--orchestr-warning)",
+                  color: "var(--orchestr-warning)",
+                  background: "var(--orchestr-surface-card)",
+                }}
+                title="Tap to change this assumption"
+                data-testid="node-assumption"
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </motion.div>
   );
 }
