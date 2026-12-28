@@ -1,5 +1,6 @@
 import request from 'supertest';
 
+import { DbosRuntime } from '../src/dbos/dbos-runtime';
 import { ir, irNode } from './support/golden-docs';
 import { bootLimitsApp, chain, edgeOn, type LimitsApp } from './support/limits-fixture';
 
@@ -359,8 +360,13 @@ describe("a loop's rounds (e2e, DBOS on)", () => {
     it('is not claimed to be through while something beside it waits, or where the run was ended there', async () => {
       const waiting = await parked('beside', [...ten, approval], [...inside, edgeOn('get', 'ask')]);
       expect([begun(waiting.steps), waiting.loops_ended]).toEqual([7, []]);
+      const { rows } = await limits.db.query<{ run_id: string; delivery_topic: string }>(
+        `SELECT run_id, delivery_topic FROM runtime_run_steps WHERE run_id LIKE '%:beside' AND step_key = 'ask'`,
+      );
       await http().post('/api/runs/beside/cancel').expect(200);
       expect(await read('beside')).toMatchObject({ status: 'cancelled', loops_ended: [] });
+      // Woken, as a wait sees a cancel only when it next looks, and outlives the run where the loop saw it first.
+      await limits.app.get(DbosRuntime).sendEvent(rows[0]!.run_id, rows[0]!.delivery_topic, null);
     }, 60_000);
 
     it('is through in a run that completed, and not in one a round of it ended', async () => {
