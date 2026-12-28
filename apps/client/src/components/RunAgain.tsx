@@ -192,6 +192,7 @@ export function RunAgainButton({
   runId,
   offer,
   underSteps = false,
+  quiet = false,
   onStarted,
   onStale,
 }: {
@@ -199,6 +200,8 @@ export function RunAgainButton({
   offer: AgainOffer;
   /** Stands under the run's steps, not in the row's corner. */
   underSteps?: boolean;
+  /** Whether something else comes first, without which it would only fail again. */
+  quiet?: boolean;
   onStarted: (newRunId: string) => void;
   /** Asks what is offered now, which `offer` is once this settles. */
   onStale: () => Promise<void>;
@@ -212,7 +215,7 @@ export function RunAgainButton({
   };
   return (
     <div className={underSteps ? "mt-3" : "max-md:px-3.5 max-md:pb-3 md:absolute md:right-10 md:top-2"}>
-      <Button ref={opener} variant="secondary" size="sm" className="md:h-7" pending={asking === "soon"} onClick={() => void ask()}>
+      <Button ref={opener} variant={quiet ? "ghost" : "secondary"} size="sm" className="md:h-7" pending={asking === "soon"} onClick={() => void ask()}>
         Run again
       </Button>
       {asking === "now" && (

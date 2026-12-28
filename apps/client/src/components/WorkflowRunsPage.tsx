@@ -14,12 +14,13 @@ import * as api from "@/api/client";
 import type { AgainOffer, ListedRun, RunDetail } from "@/api/client";
 import { DRY_RUN_EXPLAINED } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
-import { endedByKey } from "@/lib/refusedKey";
+import { endedByKey, refusedKeyOf } from "@/lib/refusedKey";
 import { endedInARound } from "@/lib/runRounds";
 import { isActive } from "@/lib/runSoFar";
 import { statusMeta } from "@/lib/runStatus";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
+import { useRefusalNow } from "@/store/useNewKeys";
 import { mayEditWorkflows, useOrgs, useWorkspace } from "@/store/useOrgs";
 import CancelRunDialog from "./CancelRunDialog";
 import { AgainUnknown, RunAgainButton, RunAgainLinks, WhyNotAgain } from "./RunAgain";
@@ -251,9 +252,20 @@ function RunRow({
   const offer = isOpen && known?.refusal === null ? known : null;
   // With the refused key it would fail again, so the way to a new one comes first.
   const keyFirst = detail !== null && endedByKey(detail.steps);
-  const runAgain = offer && <RunAgainButton runId={run.id} offer={offer} underSteps={keyFirst} onStarted={onAgain} onStale={onStale} />;
-  // Open, a run that a round of a loop ended says so in full under its row.
-  const shownError = isOpen && detail && endedInARound(detail.steps, detail.error) ? null : run.error;
+  const refused = useRefusalNow(detail && refusedKeyOf(detail.steps));
+  const runAgain = offer && (
+    <RunAgainButton
+      runId={run.id}
+      offer={offer}
+      underSteps={keyFirst}
+      quiet={refused !== null && !refused.replaced}
+      onStarted={onAgain}
+      onStale={onStale}
+    />
+  );
+  // Open, a run that a round of a loop or a refused key ended says so in full under its row.
+  const saidBelow = isOpen && detail !== null && (keyFirst || endedInARound(detail.steps, detail.error) !== null);
+  const shownError = saidBelow ? null : run.error;
   return (
     <li id={`run-${run.id}`} className="relative" style={{ borderColor: "var(--orchestr-line)" }}>
       <button

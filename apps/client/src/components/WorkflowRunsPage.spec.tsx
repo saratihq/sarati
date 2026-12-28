@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowRunsPage from "@/components/WorkflowRunsPage";
 import { useAuth } from "@/store/useAuth";
+import { announceNewKey, useNewKeys } from "@/store/useNewKeys";
 import { useToasts } from "@/lib/toast";
 import { useApprovals } from "@/store/useApprovals";
 import { useOrgs } from "@/store/useOrgs";
@@ -655,9 +656,11 @@ describe("WorkflowRunsPage", () => {
       getRun.mockResolvedValue({ ...run({ status: "error", error }), environment, steps: [{ ...step, refused_key: told, fix: "key" }] });
       const { unmount } = render(<WorkflowRunsPage />);
       await userEvent.setup().click(await screen.findByRole("button", { expanded: false }));
-      if (told) expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of me@example.com. Replace key");
+      if (told) expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of me@example.com.Replace key");
+      if (told) expect(screen.queryByText(error)).not.toBeInTheDocument();
       else {
-        await waitFor(() => expect(screen.getAllByText(error).length).toBeGreaterThan(1));
+        await screen.findByText(/^Run ID:/);
+        expect(screen.getByText(error)).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
       }
       const link = screen.queryByRole("link", { name: "Open Environments" });
@@ -1152,7 +1155,7 @@ describe("WorkflowRunsPage", () => {
       const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
       getRunAgainOffer.mockResolvedValue({ ...refused(null), versions: [{ ...version, goes_on: { changed: [], added: [], gone: [], asked_again: [] } }] });
       const { asked, click } = await open();
-      const key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
+      const key: api.RefusedKey = { connection_id: "c1", key_revision: 0, app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
       const endedBy = (step: Partial<api.RunStepInfo>) => {
         const run = answerOf("a", "error");
         return { ...run, steps: [{ ...run.steps[0]!, status: "error", error: "It stopped here", ...step }] };
@@ -1161,7 +1164,13 @@ describe("WorkflowRunsPage", () => {
       await click("a");
       await act(async () => asked[0]!.answer(endedBy({ fix: "key", refused_key: key })));
       const button = await screen.findByRole("button", { name: "Run again" });
-      expect(isBefore(screen.getByRole("button", { name: "Replace key" }), button)).toBe(true);
+      const newKey = screen.getByRole("button", { name: "Replace key" });
+      expect(isBefore(newKey, button)).toBe(true);
+      expect([newKey.dataset.variant, button.dataset.variant]).toEqual(["secondary", "ghost"]);
+      act(() => announceNewKey("c1", 1));
+      expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
+      expect(button.dataset.variant).toBe("secondary");
+      act(() => useNewKeys.setState({}, true));
 
       await click("a");
       await click("a");

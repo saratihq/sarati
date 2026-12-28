@@ -84,8 +84,14 @@ function markOfRound(round: Round, live: boolean): MarkKind {
   return round.before ? "before" : "done";
 }
 
-/** In place of how long it took, on what the run took over. */
-const EARLIER = "from the earlier run";
+/** In place of how long it took, on what the run took over; on a phone on a line of its own, so it cuts no name. */
+function FromEarlier() {
+  return (
+    <span className="text-[11px] shrink-0 max-sm:order-1 max-sm:basis-full" style={{ color: "var(--orchestr-ink-subtle)" }}>
+      from the earlier run
+    </span>
+  );
+}
 
 // Only what ended the run is red.
 const failureColor = (endedIt: boolean): string => (endedIt ? "var(--orchestr-danger)" : "var(--orchestr-ink-muted)");
@@ -96,9 +102,9 @@ function stepDuration(step: RunStepInfo): string | null {
   return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
 }
 
-/** Why a step failed, with what puts it right: its owner's new key, or whoever sets the environment's accounts. */
-function Reason({ step, inEnvironment }: { step: RunStepInfo; inEnvironment: boolean }) {
-  if (step.refused_key) return <RefusedKeyNotice refused={step.refused_key} />;
+/** Why a step failed, with what puts it right: its owner's new key, a button where this `stoppedRun`, or whoever sets the environment's accounts. */
+function Reason({ step, inEnvironment, stoppedRun }: { step: RunStepInfo; inEnvironment: boolean; stoppedRun: boolean }) {
+  if (step.refused_key) return <RefusedKeyNotice refused={step.refused_key} asButton={stoppedRun} />;
   return (
     <>
       {step.error}
@@ -120,17 +126,18 @@ function StepRow({ step, runId, inEnvironment }: { step: RunStepInfo; runId: str
     <li className="flex items-start gap-2.5 py-2">
       <Mark as={mark} />
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
+        <div className={`flex items-baseline gap-x-2 ${step.taken_over ? "max-sm:flex-wrap" : ""}`}>
           <span
-            className="text-[13px] truncate"
+            className={`text-[13px] truncate ${step.taken_over ? "max-sm:flex-1" : ""}`}
             title={name}
             style={{ color: mark === "past" || mark === "cancelled" || mark === "failed" ? failure : "var(--orchestr-ink)" }}
           >
             {name}
           </span>
-          {(duration || step.taken_over) && (
+          {step.taken_over && <FromEarlier />}
+          {duration && !step.taken_over && (
             <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {step.taken_over ? EARLIER : duration}
+              {duration}
             </span>
           )}
           {step.has_output && !withheld && (
@@ -170,7 +177,11 @@ function StepRow({ step, runId, inEnvironment }: { step: RunStepInfo; runId: str
         )}
         {step.error && (
           <div className="text-[12px] mt-1 break-words" style={{ color: failure }}>
-            {step.cancelled ? "Cancelled" : <Reason step={step} inEnvironment={inEnvironment} />}
+            {step.cancelled ? (
+              "Cancelled"
+            ) : (
+              <Reason step={step} inEnvironment={inEnvironment} stoppedRun={mark === "failed" && roundsAround(step).length === 0} />
+            )}
           </div>
         )}
         {withheld && (
@@ -306,7 +317,7 @@ function LoopRow({ loop, run }: { loop: RunLoop; run: OpenedRun }) {
             {`${formatCount(failed)} failed`}
           </span>
         )}
-        {took !== null && <Aside small>{loop.before ? EARLIER : formatDuration(took)}</Aside>}
+        {took !== null && (loop.before ? <FromEarlier /> : <Aside small>{formatDuration(took)}</Aside>)}
       </FoldedRow>
       {open && <Rounds loop={loop} run={run} total={total} listed={roundsListed(loop, total, standing)} />}
     </li>
@@ -408,9 +419,10 @@ function RoundRow({ round, word, loop, run }: { round: number; word: string | nu
     <li className="py-1.5">
       <FoldedRow mark={markOfRound(one, run.live)} name={name} open={open} onToggle={() => setOpen(!open)}>
         {word && <Aside>{word}</Aside>}
-        {took !== null && (
+        {one.before && <FromEarlier />}
+        {took !== null && !one.before && (
           <span className="hidden sm:inline">
-            <Aside small>{one.before ? EARLIER : formatDuration(took)}</Aside>
+            <Aside small>{formatDuration(took)}</Aside>
           </span>
         )}
       </FoldedRow>
@@ -461,7 +473,7 @@ export function StoppedByARound({ step, runId, inEnvironment }: { step: RunStepI
         ))}
         .
       </strong>{" "}
-      <Reason step={step} inEnvironment={inEnvironment} />
+      <Reason step={step} inEnvironment={inEnvironment} stoppedRun />
     </div>
   );
 }

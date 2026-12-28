@@ -23,8 +23,10 @@ export function useNewKey(reload: () => unknown): void {
 }
 
 /** A refusal as it stands now: over, once the key it is about was replaced here, however long ago it was read. */
-export function useRefusalNow(refused: RefusedKey): RefusedKey {
-  const newest = useNewKeys((keys) => keys[refused.connection_id]);
-  const over = newest !== undefined && refused.key_revision !== undefined && refused.key_revision < newest;
+export function useRefusalNow(refused: RefusedKey): RefusedKey;
+export function useRefusalNow(refused: RefusedKey | null): RefusedKey | null;
+export function useRefusalNow(refused: RefusedKey | null): RefusedKey | null {
+  const newest = useNewKeys((keys) => (refused ? keys[refused.connection_id] : undefined));
+  const over = newest !== undefined && refused?.key_revision !== undefined && refused.key_revision < newest;
   return over ? { ...refused, account: null, replaced: true } : refused;
 }

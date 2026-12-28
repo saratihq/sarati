@@ -49,12 +49,15 @@ export function KeyGone({ app, onDone }: { app: string; onDone: () => void }) {
 export default function ReplaceKeyForm({
   app,
   connection,
+  called = pointAt(connection),
   onReplaced,
   onChanged,
   onDone,
 }: {
   app: ByoApp;
   connection: Connection;
+  /** What the reader was just told its account is called, where that isn't the connection's own name. */
+  called?: string;
   /** At once, for what stands behind the form and stays there. */
   onReplaced?: () => void;
   /** It isn't as it was last listed. */
@@ -108,7 +111,7 @@ export default function ReplaceKeyForm({
       if (!shown.current) tell();
       onReplaced?.();
       setEnded(true);
-      say(keyReplacedText(replaced));
+      say(keyReplacedText(replaced, called));
     } catch (e) {
       const asked = questionIn(e);
       if (asked && shown.current) return setQuestion(asked);
@@ -120,7 +123,7 @@ export default function ReplaceKeyForm({
       const why = e instanceof Error ? e.message.replace(/([^.!?])$/, "$1.") : "";
       say({
         kind: "error",
-        title: `The key of ${pointAt(connection)} wasn’t replaced`,
+        title: `The key of ${called} wasn’t replaced`,
         text: asked ? `${why} Replace it again to go on.` : why,
       });
       if (e instanceof api.ApiError && e.code === "KEY_CHANGED") onChanged?.();
@@ -146,8 +149,8 @@ export default function ReplaceKeyForm({
   return (
     <div className="flex flex-col gap-3">
       <Hint>
-        Paste a new key of the same account, and everything that uses {pointAt(connection)} goes on with it. For another
-        account, connect it as a new one.
+        Paste a new key for {called}. Everything that uses this account goes on with it. For another account, connect it as
+        a new one.
       </Hint>
       {usedIn}
       {use === "unknown" && <Hint>Couldn’t load which environments use it.</Hint>}

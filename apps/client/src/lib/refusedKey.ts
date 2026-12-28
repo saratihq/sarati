@@ -1,12 +1,15 @@
 import { ApiError, type RefusedKey, type RunStepInfo } from "@/api/client";
 
-/** What the owner of a refused key reads: whose it is, or that it was replaced since. */
+/** What follows on a refusal once its key was replaced. */
+export const REPLACED_SINCE = "It has been replaced since.";
+
+/** What the owner of a refused key reads: whose it is, or once it was replaced, that it was the one used here. */
 export function refusedKeyText({ app, account, trouble, replaced }: RefusedKey): string {
   if (trouble === "unreadable") {
-    if (replaced) return `The ${app} key used here could no longer be read. It has been replaced since.`;
+    if (replaced) return `The ${app} key used here could no longer be read.`;
     return account ? `The ${app} key of ${account} can no longer be read.` : `Your ${app} key can no longer be read.`;
   }
-  if (replaced) return `${app} refused the key used here. It has been replaced since.`;
+  if (replaced) return `${app} refused the key used here.`;
   return account ? `${app} refused the key of ${account}.` : `${app} refused your key.`;
 }
 

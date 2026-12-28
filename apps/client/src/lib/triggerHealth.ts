@@ -1,6 +1,6 @@
 import type { RefusedKey, TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import { timeAgo } from "@/lib/format";
-import { refusedKeyText } from "@/lib/refusedKey";
+import { refusedKeyText, REPLACED_SINCE } from "@/lib/refusedKey";
 import { nextRunInWords, scheduleInWords } from "@/lib/schedule";
 import { toast } from "@/lib/toast";
 
@@ -185,7 +185,8 @@ export function warnOfTrigger(done: string, triggers: TriggerActivationHealth[] 
   const words = worst && RELEASE_WORDS[worst];
   if (!view || !words) return false;
   const [mine] = view.refusedKeys;
-  const why = mine ? `${refusedKeyText(mine.refused)} Replace it under Integrations.` : view.heldBack[0]?.reason || view.errors[0]?.reason;
+  const next = mine?.refused.replaced ? REPLACED_SINCE : "Replace it under Integrations.";
+  const why = mine ? `${refusedKeyText(mine.refused)} ${next}` : view.heldBack[0]?.reason || view.errors[0]?.reason;
   toast.warning(`${done}, ${words}`, why);
   return true;
 }

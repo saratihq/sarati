@@ -298,6 +298,8 @@ describe("a run that a round ended", () => {
     expect(screen.getAllByText("from the earlier run")).toHaveLength(1);
     await user.click(loopRow());
     await waitFor(() => expect(roundRows().slice(0, 2)).toEqual([expect.stringMatching(/^Round 1.*from the earlier run$/), expect.stringMatching(/^Round 2.*1\.0s$/)]));
+    // A phone leaves out only how long a round took.
+    for (const said of screen.getAllByText("from the earlier run")) expect(said.closest(".hidden")).toBeNull();
 
     again(detail([...orders(3).map((one) => ({ ...one, ...before })), step("post", "Post the total")]));
     await waitFor(() => expect(loopRow().textContent).toBe("Each order3 roundsfrom the earlier run"));
@@ -308,7 +310,8 @@ describe("a run that a round ended", () => {
     const stopped = failed("each#1/open", "Open an issue", "GitHub refused the key.", { continued: false, fix: "key", refused_key });
     const { rerender } = render(<StoppedByARound runId="r-1" step={stopped} inEnvironment />);
     const above = screen.getByTestId("run-stopped-by");
-    expect(above).toHaveTextContent("GitHub refused the key of you@e2e.local. Replace key");
+    expect(above).toHaveTextContent("GitHub refused the key of you@e2e.local.Replace key");
+    expect(screen.getByRole("button", { name: "Replace key" })).toHaveAttribute("data-slot", "button");
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
 
     const theirs = { ...stopped, refused_key: null };
@@ -321,6 +324,6 @@ describe("a run that a round ended", () => {
     const { user } = show(detail([...orders(1), stopped], { status: "error", loops_ended: [], environment: "production" }));
     await user.click(loopRow());
     await user.click(await screen.findByRole("button", { name: /^Round 2/ }));
-    expect(screen.getByRole("button", { name: "Replace key" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Replace key" })).not.toHaveAttribute("data-slot", "button");
   });
 });
