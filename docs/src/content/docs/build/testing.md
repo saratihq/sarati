@@ -56,6 +56,7 @@ which may be a customer's: only **Test this step** uses that one, until you pres
 asks for what is still missing, one thing after another: an app to connect, the sheet, the channel. What you pick
 is written into the step, and stays there when you close the window. Nothing runs until you press **Run now**. If
 a field is empty that the window doesn't ask for, **Run** stays grey, and the line beside **Save** names it.
+**Run** and **Dry run** start with the template's example, unless you gave the trigger a sample event.
 
 Some templates can make the sheet they need: **Make a sheet for me** puts one in your own Google Drive, with its
 headings, and chooses it. That happens when you press it, before the run. With a one-click Google connection it uses

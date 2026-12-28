@@ -182,6 +182,17 @@ describe('run samples + catch inbox (e2e, isolated DB, mock auth)', () => {
     await request(app.getHttpServer()).post('/api/hooks/catch/not-a-uuid').send({}).expect(404);
   });
 
+  it('the page of a form on any website can read that its test event was caught, not that an address is none', async () => {
+    const minted = await request(app.getHttpServer()).post('/api/catch').expect(201);
+    const readableBy = async (catchId: string, status: number): Promise<unknown> => {
+      const sent = request(app.getHttpServer()).post(`/api/hooks/catch/${catchId}`).type('form');
+      const answer = await sent.set('Origin', 'https://bakery.example').send({ name: 'Sara' }).expect(status);
+      return answer.headers['access-control-allow-origin'];
+    };
+    expect(await readableBy(minted.body.catch_id as string, 201)).toBe('*');
+    expect(await readableBy('00000000-0000-4000-8000-000000000000', 404)).toBeUndefined();
+  });
+
   it('a poll counts the deliveries, so a poller can tell a new event from the one it already applied', async () => {
     const minted = await request(app.getHttpServer()).post('/api/catch').expect(201);
     const catchId = minted.body.catch_id as string;

@@ -1,0 +1,114 @@
+{
+  "title": "See which leads fit",
+  "outcome": "Reads each lead in your Google Sheet and writes how well it fits, and why, beside it.",
+  "categories": [
+    "sales",
+    "data"
+  ],
+  "shows": "You press Run. Claude reads what your sheet says about each new lead, answers high, medium, low or unclear, and gives the reason in one sentence. Only rows without an answer are asked about. If the headings Fit and Why aren't there yet, they are added beside your list; no other cell is changed. Until you describe your own customer, it tries the first three leads and says so in Why. If Claude can't be asked at all, the run stops and writes nothing.",
+  "how_to_change": [
+    "New leads came in, or some were left? Press Run once more, after the last run has ended: two at the same time ask about the same leads, and you pay for both. Rows with an answer aren't asked about again. To judge one again, clear its Fit and Why.",
+    "It takes fifty new leads a run, so that a first run stays small: change the number in the first line of “Find the new leads”, to 200 at most. It takes fewer where they stand in more than five places of your list, because each place is written on its own: the number below it.",
+    "Another tab than the first: put its name before the columns in “Read the list”, such as Leads!A:ZZ.",
+    "Claude is sent the first 26 columns of a new lead's row. To keep some to yourself, read fewer columns in “Read the list”, and leave room in them for Fit and Why.",
+    "Not leads but support requests or survey answers? Say in “Ask Claude” what to judge and what the two answers mean, and put the words it may answer in the first line of “Line up the answers”."
+  ],
+  "setup": [
+    {
+      "node_id": "customer",
+      "field": "text",
+      "note": "Who you sell to, in one or two sentences. Write it over the example, then press Run.",
+      "blocks_save": false
+    },
+    {
+      "node_id": "read_list",
+      "field": "spreadsheetId",
+      "note": "Your lead list, with headings in its first row. If Fit and Why aren't among them, they are added. Leave the sheet alone until the run has ended.",
+      "blocks_save": true,
+      "make": {
+        "title": "Lead list",
+        "columns": [
+          "Company",
+          "Team",
+          "What they do",
+          "Fit",
+          "Why"
+        ],
+        "rows": [
+          [
+            "Vale Bakery",
+            "12",
+            "Bakes for cafes, takes orders by phone"
+          ],
+          [
+            "Northwind Freight",
+            "180",
+            "Plans lorry routes in three spreadsheets"
+          ],
+          [
+            "Harbour Dental",
+            "45",
+            "Books patients by email and copies them into a calendar"
+          ]
+        ]
+      }
+    }
+  ],
+  "line": {
+    "place": 2,
+    "icon": "sheets.update_row"
+  },
+  "first_run": {
+    "begins": {
+      "says": "Until you describe your own customer, it tries three leads with an example. After that, up to fifty a run."
+    },
+    "does": [
+      {
+        "node_id": "read_list",
+        "says": "Reads your lead list",
+        "did": {
+          "says": "Read your lead list"
+        }
+      },
+      {
+        "node_id": "ask",
+        "says": "Sends each row to Claude, on your key. It reads the row, not the lead's website.",
+        "did": {
+          "says": "Asked Claude about your leads"
+        }
+      },
+      {
+        "node_id": "write",
+        "says": "Writes Fit and Why beside them in {where}",
+        "where": {
+          "node_id": "read_list",
+          "field": "range",
+          "unnamed": "the first tab"
+        },
+        "did": {
+          "says": "Wrote Fit and Why beside them in {where}",
+          "where": {
+            "node_id": "read_list",
+            "field": "spreadsheetId",
+            "unnamed": "your list"
+          }
+        }
+      }
+    ],
+    "result": {
+      "says": "Your list has its answers.",
+      "from": {
+        "node_id": "tally",
+        "field": "result"
+      }
+    },
+    "next": {
+      "opens": {
+        "node_id": "customer",
+        "field": "text",
+        "label": "Describe your customer"
+      }
+    }
+  },
+  "revision": 1
+}

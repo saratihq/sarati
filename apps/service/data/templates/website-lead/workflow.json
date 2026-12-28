@@ -1,0 +1,105 @@
+{
+  "version": "1.0",
+  "name": "Never miss a website lead",
+  "description": "",
+  "nodes": [
+    {
+      "id": "form",
+      "name": "Website form",
+      "node_type": "orchestr:webhook",
+      "type_version": 1,
+      "parameters": {},
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "metadata": {
+        "trigger": true
+      }
+    },
+    {
+      "id": "add_row",
+      "name": "Add to the lead sheet",
+      "node_type": "sheets.insert_row",
+      "type_version": 1,
+      "parameters": {
+        "spreadsheetId": "",
+        "range": "A:D",
+        "values": [
+          "'{{trigger.name}}",
+          "'{{trigger.email}}",
+          "'{{trigger.message}}",
+          "'{{trigger.page}}"
+        ]
+      },
+      "position": {
+        "x": 300,
+        "y": 0
+      },
+      "metadata": {}
+    },
+    {
+      "id": "message",
+      "name": "Make the message safe",
+      "node_type": "text.replace",
+      "type_version": 1,
+      "parameters": {
+        "text": "New lead from your website: {{trigger.name}}, {{trigger.email}}\n{{trigger.message}}\nSent from: {{trigger.page}}",
+        "find": "<",
+        "replacement": "&lt;"
+      },
+      "position": {
+        "x": 600,
+        "y": 0
+      },
+      "metadata": {}
+    },
+    {
+      "id": "tell_team",
+      "name": "Tell the team",
+      "node_type": "slack.send_channel_message",
+      "type_version": 1,
+      "parameters": {
+        "channel": "",
+        "text": "{{message.result}}",
+        "unfurlLinks": false
+      },
+      "position": {
+        "x": 900,
+        "y": 0
+      },
+      "metadata": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source_node_id": "form",
+      "source_port": 0,
+      "target_node_id": "add_row",
+      "target_port": 0,
+      "port_type": "main"
+    },
+    {
+      "id": "e2",
+      "source_node_id": "add_row",
+      "source_port": 0,
+      "target_node_id": "message",
+      "target_port": 0,
+      "port_type": "main"
+    },
+    {
+      "id": "e3",
+      "source_node_id": "message",
+      "source_port": 0,
+      "target_node_id": "tell_team",
+      "target_port": 0,
+      "port_type": "main"
+    }
+  ],
+  "settings": {
+    "execution_order": "v1",
+    "extra": {}
+  },
+  "metadata": {}
+}

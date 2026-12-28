@@ -32,11 +32,16 @@ describe('Composio output alignment', () => {
         { majorDimension: 'ROWS', range: 'Sheet1!A1:B2', values: [['logged_at'], ['2026-08-18']] },
       ],
     };
-    expect(alignComposioOutput('sheets.read_range', live, { range: 'Sheet1!A1:B2' })).toEqual({
+    const read = {
+      spreadsheetId: SPREADSHEET,
       range: 'Sheet1!A1:B2',
       majorDimension: 'ROWS',
       values: [['logged_at'], ['2026-08-18']],
-    });
+    };
+    expect(alignComposioOutput('sheets.read_range', live, { range: 'Sheet1!A1:B2' })).toEqual(read);
+    const { valueRanges } = live;
+    const props = { spreadsheetId: SPREADSHEET, range: 'Sheet1!A1:B2' };
+    expect(alignComposioOutput('sheets.read_range', { valueRanges }, props)).toEqual(read);
   });
 
   it('insert_row: the written-cells block comes out from under `updates`', () => {
