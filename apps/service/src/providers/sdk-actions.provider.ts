@@ -11,9 +11,11 @@ import {
 import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { isRecord } from '../common/json-util';
 import { refusalDetails } from '../common/refusal-details';
 import { ComposioProvider } from '../connections/composio.provider';
 import { ConnectionsService } from '../connections/connections.service';
+import { oneClickRefusal } from '../connections/one-click-refusals';
 import { actionStep, noAccountMessage } from '../connections/run-as-account';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { sdkAction, isSdkActionType } from './sdk-actions.registry';
@@ -40,6 +42,7 @@ const HTTP_REQUEST = 'http.send_request';
 @Injectable()
 export class SdkActionsProvider {
   private readonly logger = new Logger(SdkActionsProvider.name);
+  private readonly oneClick = new WeakSet<AuthHandle>();
 
   constructor(
     // Optional so the provider stays `new`-able in unit tests without DI.
@@ -94,7 +97,10 @@ export class SdkActionsProvider {
       return dryRun && dryRun.skipped.length > 0 ? skippedResult(dryRun) : { output };
     } catch (err) {
       if (dryRun && dryRun.skipped.length > 0) return skippedResult(dryRun);
-      throw havingSent(await this.toStepError(input.actionId, err, signedIn), writes.sentBefore(err));
+      throw havingSent(
+        await this.toStepError(input.actionId, err, { ...signedIn, oneClick: this.oneClick.has(auth) }),
+        writes.sentBefore(err),
+      );
     }
   }
 
@@ -145,13 +151,15 @@ export class SdkActionsProvider {
     }: { decided?: DecidedStep; writes?: WriteLog; signsInWith?: (key: UsedKey) => void } = {},
   ): Promise<AuthHandle> {
     const fetchImpl = writes ? writes.fetch(this.fetchImpl) : this.fetchImpl;
-    return resolveSdkAuthHandle(
+    let managed = false;
+    const handle = await resolveSdkAuthHandle(
       scheme,
       {
         externalUserId: owner.externalUserId,
         auth,
         ...(this.connections ? { connections: this.connections } : {}),
         managedTransport: async (accountId, personId) => {
+          managed = true;
           const transport = await this.managedTransport(owner, accountId, personId);
           return transport && writes ? writes.transport(transport) : transport;
         },
@@ -161,21 +169,28 @@ export class SdkActionsProvider {
       },
       noAccountMessage(decided?.step ?? actionStep({ actionId })),
     );
+    if (managed) this.oneClick.add(handle);
+    return handle;
   }
 
   /** Map an SDK failure to a structured 422 step failure carrying the normalized, secret-free message. */
   private async toStepError(
     actionId: string,
     err: unknown,
-    { key, decided }: { key: UsedKey | null; decided: DecidedStep | undefined },
+    { key, decided, oneClick }: { key: UsedKey | null; decided: DecidedStep | undefined; oneClick: boolean },
   ): Promise<DomainError> {
-    const message = errorMessage(err);
+    const plain = oneClick ? oneClickRefusal(actionId, appCodeOf(err)) : null;
+    const message = plain?.message ?? errorMessage(err);
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
     const refused =
       decided && this.connections ? await refusedKeyError(err, key, decided, this.connections) : null;
     if (refused) return causedBy(refused, err);
     const limit = monthlyLimitOf(err);
-    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? answeredWith(err);
+    const answered = answeredWith(err);
+    const details =
+      limit?.details ??
+      refusalDetails(err, ANSWER_TOO_LARGE) ??
+      (plain ? { ...answered, ...plain.details } : answered);
     const failure = new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details);
     failure.cause = err;
     return causedBy(failure, err);
@@ -185,6 +200,11 @@ export class SdkActionsProvider {
 // The HTTP status the app failed it with, which tells its refusal from no answer.
 function answeredWith(err: unknown): Record<string, unknown> | undefined {
   return err instanceof ActionError && err.status >= 400 ? { app_status: err.status } : undefined;
+}
+
+/** The app's own code for a refusal, where its action passes it on. */
+function appCodeOf(err: unknown): unknown {
+  return err instanceof ActionError && isRecord(err.detail) ? err.detail.error : undefined;
 }
 
 function placeholderAfter(err: unknown): string {

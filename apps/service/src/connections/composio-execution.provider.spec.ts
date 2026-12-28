@@ -191,6 +191,27 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
     });
   });
 
+  it('says in plain words that a one-click post was refused for the channel, with the code in the details', async () => {
+    executeResponse = {
+      status: 200,
+      body: { successful: true, data: { ok: false, error: 'not_in_channel' }, error: null },
+    };
+    const post = provider.execute({
+      scope: SCOPE,
+      appSlug: 'slack',
+      actionName: 'send_channel_message',
+      props: { channel: 'C123', text: 'x' },
+      connectedAccountId: 'ca__stub',
+      userId: 'user-1',
+    });
+    await expect(post).rejects.toMatchObject({
+      status: 422,
+      message:
+        "slack.send_channel_message failed: The Slack account this step uses isn't in that channel, so nothing was posted. Join the channel with that account, then run this again.",
+      details: { code: 'refused_by_app', app_code: 'not_in_channel' },
+    });
+  });
+
   it('rejects an action with no equivalent managed tool as a 400 DomainError', async () => {
     await expect(
       provider.execute({

@@ -20,6 +20,7 @@ import { ComposioProxyTransport } from '../providers/composio-proxy-transport';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { sizeText } from '../runtime/size-text';
 import { answerTooLarge, composioAnswerLimit, composioFetch } from './composio-http';
+import { managedAppFor } from './composio-slack-app';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const API_ANSWER_MAX_BYTES = composioAnswerLimit(DEFAULT_STEP_OUTPUT_MAX_BYTES);
@@ -33,6 +34,8 @@ const TOOL_PAGE_LIMIT = 100;
 const TRIGGER_TYPE_PAGE_LIMIT = 100;
 /** Composio allows at most 50 active trigger instances a page. */
 const TRIGGER_INSTANCE_PAGE_LIMIT = 50;
+/** A no to what was asked for, not to the key (401, 403) or for now (408, 429). */
+const REFUSED: ReadonlySet<number> = new Set([400, 404, 410, 422]);
 
 /**
  * The `ti_…` id of a `GET /trigger_instances/active` item, read from whichever key exposes it.
@@ -204,6 +207,10 @@ export class ComposioProvider {
   private readonly toolkitCache = new Map<string, { at: number; items: ComposioToolkit[] }>();
   private readonly metadataCache = new Map<string, { at: number; data: Record<string, unknown> }>();
   private readonly toolsCache = new Map<string, { at: number; items: ComposioToolDef[] }>();
+  // By auth config, whose app never changes.
+  private readonly managedApps = new Map<string, string>();
+  // By connected account, which never moves to another auth config.
+  private readonly setupsOfAccounts = new Map<string, string>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -219,6 +226,12 @@ export class ComposioProvider {
   /** Whether THIS scope has a Composio key — the managed rail's on/off signal, asked per call. */
   async isConfigured(scope: PlatformKeyScope): Promise<boolean> {
     return (await this.apiKey(scope)) !== '';
+  }
+
+  /** Names the Composio project `scope`'s key opens, another one once the key is another; null without a key. */
+  async projectOf(scope: PlatformKeyScope): Promise<string | null> {
+    const apiKey = await this.apiKey(scope);
+    return apiKey ? projectKeyOf(apiKey) : null;
   }
 
   /** The cache partition of the Composio project `scope`'s calls reach. */
@@ -293,6 +306,40 @@ export class ComposioProvider {
       where: { projectKey, toolkitSlug },
     });
     return winner?.authConfigId ?? authConfigId;
+  }
+
+  /** The id of the Composio-managed app a new account of `toolkitSlug` would be connected through, asked of Composio while this key has set up none; null where Composio names none. */
+  async managedAppInUse(scope: PlatformKeyScope, toolkitSlug: string): Promise<string | null> {
+    const projectKey = projectKeyOf(await this.requireApiKey(scope));
+    const remembered = await this.dataSource.manager.findOne(ComposioAuthConfigEntity, {
+      where: { projectKey, toolkitSlug },
+    });
+    const setup = remembered?.authConfigId ?? (await this.findManagedAuthConfig(scope, toolkitSlug));
+    return setup ? this.managedAppOfSetup(scope, setup) : (managedAppFor(toolkitSlug) ?? null);
+  }
+
+  /** The id of the Composio-managed app `connectedAccountId` was connected through, whichever setup of the project made it; null where Composio names none. */
+  async managedAppOfAccount(scope: PlatformKeyScope, connectedAccountId: string): Promise<string | null> {
+    const known = this.setupsOfAccounts.get(connectedAccountId);
+    if (known) return this.managedAppOfSetup(scope, known);
+    const body = await this.request(
+      scope,
+      'GET',
+      `/api/v3/connected_accounts/${encodeURIComponent(connectedAccountId)}`,
+    );
+    const setup = isRecord(body) && isRecord(body.auth_config) ? body.auth_config.id : null;
+    if (typeof setup !== 'string') return null;
+    this.setupsOfAccounts.set(connectedAccountId, setup);
+    return this.managedAppOfSetup(scope, setup);
+  }
+
+  private async managedAppOfSetup(scope: PlatformKeyScope, authConfigId: string): Promise<string | null> {
+    const known = this.managedApps.get(authConfigId);
+    if (known) return known;
+    const body = await this.request(scope, 'GET', `/api/v3/auth_configs/${encodeURIComponent(authConfigId)}`);
+    const app = isRecord(body) && typeof body.managed_app_id === 'string' ? body.managed_app_id : null;
+    if (app) this.managedApps.set(authConfigId, app);
+    return app;
   }
 
   /** Mint a hosted Connect Link for the user (managed configs REQUIRE this flow). */
@@ -570,18 +617,29 @@ export class ComposioProvider {
       `/api/v3/auth_configs?toolkit_slug=${encodeURIComponent(toolkitSlug)}&limit=100`,
     );
     if (!isRecord(body) || !Array.isArray(body.items)) return null;
+    const wanted = managedAppFor(toolkitSlug);
+    let first: string | null = null;
     for (const raw of body.items) {
-      if (isRecord(raw) && raw.is_composio_managed === true && typeof raw.id === 'string') {
-        return raw.id;
-      }
+      if (!isRecord(raw) || raw.is_composio_managed !== true || typeof raw.id !== 'string') continue;
+      if (!wanted || raw.managed_app_id === wanted) return raw.id;
+      first ??= raw.id;
     }
-    return null;
+    return first;
   }
 
   private async createManagedAuthConfig(scope: PlatformKeyScope, toolkitSlug: string): Promise<string> {
-    const body = await this.request(scope, 'POST', '/api/v3/auth_configs', {
-      toolkit: { slug: toolkitSlug },
-      auth_config: { type: 'use_composio_managed_auth' },
+    const create = (app?: string): Promise<unknown> =>
+      this.request(scope, 'POST', '/api/v3/auth_configs', {
+        toolkit: { slug: toolkitSlug },
+        auth_config: { type: 'use_composio_managed_auth', ...(app ? { managed_app_id: app } : {}) },
+      });
+    const wanted = managedAppFor(toolkitSlug);
+    const body = await create(wanted).catch((err: unknown) => {
+      if (!wanted || !(err instanceof ComposioRequestError) || !REFUSED.has(err.upstreamStatus)) throw err;
+      this.logger.warn(
+        `Composio refused its app ${wanted} for "${toolkitSlug}", so the project's default is taken: ${err.message}`,
+      );
+      return create();
     });
     const authConfig = isRecord(body) ? body.auth_config : null;
     if (!isRecord(authConfig) || typeof authConfig.id !== 'string') {

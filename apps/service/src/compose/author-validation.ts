@@ -27,6 +27,7 @@ import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { cut, nameSaid } from '../common/said';
 import { failsOnManaged } from '../connections/composio-direct-overrides';
+import { firesOnSlackMessages, NO_SLACK_MESSAGES } from '../connections/composio-slack-app';
 import { edgePortType, type IRNode, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { appSlugOf, isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
@@ -336,15 +337,23 @@ function checkNodes(
 
 /** Why the trigger list offers no `type`, worded once for this gate and the composer's retype. */
 export function unknownTriggerTypeHint(type: string): string {
+  return (
+    whyNotOffered(type) ??
+    `"${type}" is not a known trigger type — pick one from the trigger picker, or search the catalog for kind "trigger" and copy its exact "type"; the built-in ones are ${NATIVE_TRIGGER_TYPES.join(', ')}`
+  );
+}
+
+/** Why the list leaves out `type`, a trigger that exists; null for any other. */
+function whyNotOffered(type: string): string | null {
   // Hand-polled types are left out of the list only where the instance provides its own Composio account.
   const handPolled = composioTriggerSpec(type);
   if (handPolled) return pollNotServedMessage(handPolled);
-  return `"${type}" is not a known trigger type — pick one from the trigger picker, or search the catalog for kind "trigger" and copy its exact "type"; the built-in ones are ${NATIVE_TRIGGER_TYPES.join(', ')}`;
+  return firesOnSlackMessages(type) ? NO_SLACK_MESSAGES : null;
 }
 
 function unknownTriggerMessage(node: DocNode): string {
   const hint = unknownTriggerTypeHint(node.node_type);
-  return composioTriggerSpec(node.node_type)
+  return whyNotOffered(node.node_type)
     ? `Node "${node.id}" is this workflow's trigger. ${hint}.`
     : `Node "${node.id}" is this workflow's trigger, but ${hint}. As it is, the trigger never fires.`;
 }

@@ -123,6 +123,38 @@ describe('SdkActionsProvider', () => {
     expect(calls[0]!.body).toMatchObject({ connected_account_id: 'ca__test' });
   });
 
+  it('tells a one-click account to join the channel, and leaves an own app to the action’s own words', async () => {
+    const refused = { ok: false, error: 'not_in_channel' };
+    const { impl } = fakeFetch((url) => ({
+      status: 200,
+      body: url.includes('/tools/execute/proxy') ? { data: refused, status: 200, headers: {} } : refused,
+    }));
+    const failure = async (ref: ManagedConnectionRef, credential?: unknown) => {
+      const provider = new SdkActionsProvider(connections({ ref, credential }), impl, ...managed());
+      return provider
+        .runAction({
+          externalUserId: 'user-1',
+          actionId: 'slack.send_channel_message',
+          props: { channel: 'C1', text: 'hi' },
+          auth: { connectionId: 'conn-1' },
+        })
+        .catch((e: unknown) => e as DomainError);
+    };
+
+    expect(await failure(managedRef)).toMatchObject({
+      status: 422,
+      message:
+        "slack.send_channel_message failed: The Slack account this step uses isn't in that channel, so nothing was posted. Join the channel with that account, then run this again.",
+      details: { code: 'refused_by_app', app_code: 'not_in_channel' },
+    });
+    const own = await failure(
+      { ...managedRef, authType: 'oauth2', connectedAccountId: null },
+      { access_token: 'tok_own' },
+    );
+    expect(own).toMatchObject({ status: 422 });
+    expect((own as DomainError).message).not.toContain('Join it in Slack');
+  });
+
   it('runs a DIRECT/BYO connection straight to the provider with a bearer token', async () => {
     const { impl, calls } = fakeFetch((url) => {
       expect(url).toContain('gmail.googleapis.com');

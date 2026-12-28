@@ -18,7 +18,8 @@ events in an app. One that signs in listens as the account each environment assi
 ([how](/run/environments/#triggers-listen-as-the-environments-account)); an RSS or HTTP feed signs
 in to nothing. The count depends on your
 instance: the built-in actions bring a few dozen, and configuring
-[managed connections](/build/connections/) takes it into the hundreds.
+[managed connections](/build/connections/) takes it into the hundreds. Slack's triggers for messages need
+[the older of Composio's two Slack apps](/build/connections/#which-slack-app-you-connect).
 
 <img class="shot shot-dark" src="/shots/trigger-picker-dark.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
 <img class="shot shot-light" src="/shots/trigger-picker-light.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />

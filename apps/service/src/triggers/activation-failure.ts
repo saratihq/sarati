@@ -18,7 +18,7 @@ const PASSING_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
 /** A 403 can be one too, as GitHub's is. */
 const RATE_LIMITED = /rate.?limit/i;
 
-/** A live version that doesn't compile, so no run of it can start. */
+/** A live version of which no run can start: it doesn't compile, or its trigger never fires here. */
 export class VersionCannotRun extends Error {
   constructor(cause: unknown) {
     super(errorMessage(cause), { cause });

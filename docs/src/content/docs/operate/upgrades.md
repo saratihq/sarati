@@ -451,6 +451,8 @@ Right after it:
 
 - **A step or a run of yours failed with *points at unknown step*.**
   [It now goes on](#an-if-that-uses-a-skipped-step-finds-it-empty). Look at whether it goes the way you want.
+- **A workflow of yours starts on a Slack message,** through one-click Slack on your own Composio project.
+  [See whether it says that it starts no runs](#slack-triggers-that-cant-start-arent-offered).
 
 Before you go back to v0.2.45 or earlier:
 
@@ -562,6 +564,23 @@ version will run as, and set those the environment lacks when you press. Until n
 **Integrations** first. An account that is set already and works stays as it is.
 
 There is nothing to do. The API takes them too, as `accounts`; a call without it does what it did.
+
+#### Slack triggers that can't start aren't offered
+
+This is about you if your Composio project has Slack set up on the app that Slack has approved. That app isn't sent
+messages, so the four triggers for Slack messages never started a run there, while their workflow read *Live*. They are
+no longer in the trigger picker, and a workflow that has one says why it starts no runs. Pick another trigger there: until
+you do, saving that workflow is refused with the same reason. Reactions and Slack's other triggers work as before.
+Sarati looks at the app each trigger's own account was connected through, so accounts on either app can stand side by side.
+
+When Slack is connected for the first time, Sarati now asks Composio for the older app by name, which is sent messages.
+[Which Slack app you connect](/build/connections/#which-slack-app-you-connect).
+
+#### A refused Slack post says what to do
+
+This is about you if a workflow posts to Slack through a one-click account. When Slack refuses a post because the person
+who connected isn't in the channel, the run now says so, and to join it with that account. Until now it showed Slack's code,
+`not_in_channel`. A script that starts a run and waits for it finds the code in the answer's `app_code`.
 
 #### Variables have a screen
 

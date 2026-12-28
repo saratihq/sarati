@@ -45,7 +45,7 @@ import {
   WebhookCredentialError,
 } from '../../providers/sdk-webhook.provider';
 import { storedReason } from '../activation-error';
-import { failureOf, refusedKeyFailure } from '../activation-failure';
+import { failureOf, refusedKeyFailure, VersionCannotRun } from '../activation-failure';
 import {
   failedAt,
   type Failure,
@@ -977,6 +977,11 @@ export class TriggerReconcilerService {
     }
     const slug = this.composioTriggers.slugForPublicType(desired.triggerType);
     if (!slug) throw new DomainError(`Malformed Composio trigger type "${desired.triggerType}"`);
+    const never = await this.composioTriggers.neverFires(scope, slug, connectedAccountId);
+    if (never) {
+      const refusal = new DomainError(never.reason);
+      throw never.fix === 'version' ? new VersionCannotRun(refusal) : refusal;
+    }
 
     const { instanceId, affected } = await whileNoneIsDeleted(connection, connectedAccountId, async () => {
       const instanceId = await this.composioTriggers.createTriggerInstance(scope, {

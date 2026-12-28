@@ -284,6 +284,19 @@ describe('the one author-time gate', () => {
     expect(unknownTriggerTypeHint(type)).toBe(notServed);
   });
 
+  it('refuses a trigger for Slack messages where it is not offered, saying that it starts no runs', () => {
+    const type = 'slack.slack_receive_message';
+    expect(FACTS.offersTrigger(type)).toBe(false);
+    const trigger = node({ id: 'start', node_type: type, metadata: { trigger: true } });
+    expect(validateAuthoredIr(doc({ nodes: [trigger, node()] }), FACTS).errors).toMatchObject([
+      {
+        code: 'unknown_trigger_type',
+        message:
+          'Node "start" is this workflow\'s trigger. The one-click Slack app in use here isn\'t sent messages, so this trigger starts no runs. Pick another trigger.',
+      },
+    ]);
+  });
+
   it('accepts every trigger the listing offers, flagging none', () => {
     for (const facts of [FACTS, UNLISTED, KEYLESS]) {
       for (const type of [...OFFERED].filter((t) => facts.offersTrigger(t) === true)) {
