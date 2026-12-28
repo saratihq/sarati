@@ -44,8 +44,8 @@ const AFTER = {
 
 const triggers = (count: number) => `${count} trigger${count === 1 ? "" : "s"}`;
 
-/** What to say once a key is replaced: what its check left open, what becomes of events, and which triggers it can't start. */
-export function keyReplacedText({ connection, detail, events, webhooks }: KeyReplaced): {
+/** What to say once the key of what the reader knows as `called` is replaced: what its check left open, what becomes of events, and which triggers it can't start. */
+export function keyReplacedText({ connection, detail, events, webhooks }: KeyReplaced, called = pointAt(connection)): {
   kind: "success" | "info" | "warning";
   title: string;
   text?: string;
@@ -62,7 +62,7 @@ export function keyReplacedText({ connection, detail, events, webhooks }: KeyRep
   if (webhooks.failed_unlisted > 0) each.push(`${webhooks.failed_unlisted} in workflows you can’t open`);
   return {
     kind: failed > 0 ? "warning" : detail ? "info" : "success",
-    title: `Key of ${pointAt(connection)} replaced${failed > 0 ? `, but ${triggers(failed)} can’t start runs with it` : ""}`,
+    title: `Key of ${called} replaced${failed > 0 ? `, but ${triggers(failed)} can’t start runs with it` : ""}`,
     text: text.filter(Boolean).join(" ") || undefined,
     each,
   };

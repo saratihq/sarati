@@ -2,6 +2,8 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RefusedKey, TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import TriggerActivationCard from "@/components/TriggerActivationCard";
+import { useToasts } from "@/lib/toast";
+import { warnOfTrigger } from "@/lib/triggerHealth";
 
 let query = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query) }));
@@ -98,6 +100,14 @@ describe("TriggerActivationCard", () => {
     expect(screen.queryByText(reason)).toBeNull();
     expect(screen.queryByRole("link", { name: "Open Environments" })).toBeNull();
     mine.unmount();
+
+    const told = (replaced: boolean) => {
+      useToasts.setState({ toasts: [] });
+      warnOfTrigger("Published", [activation({ ...held, refused_key: { ...refused_key, account: replaced ? null : "ana@example.com", replaced } })]);
+      return useToasts.getState().toasts.map(({ description }) => description);
+    };
+    expect(told(false)).toEqual(["GitHub refused the key of ana@example.com. Replace it under Integrations."]);
+    expect(told(true)).toEqual(["GitHub refused the key used here. It has been replaced since."]);
 
     card([activation({ ...held, refused_key: null })]);
     expect(screen.getByText(reason)).toBeTruthy();

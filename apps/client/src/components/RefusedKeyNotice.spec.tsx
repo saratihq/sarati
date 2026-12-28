@@ -32,7 +32,7 @@ const REFUSED: api.RefusedKey = {
 const KEY = {
   id: "c1",
   provider: "github",
-  display_name: null,
+  display_name: "Work",
   auth_type: "token",
   status: "active",
   account: { subject: "user", id: "1", email: "ana@example.com", name: null, handle: null },
@@ -57,10 +57,10 @@ describe("refusedKeyText", () => {
   it.each<[Partial<api.RefusedKey>, string]>([
     [{}, "GitHub refused the key of ana@example.com."],
     [{ account: null }, "GitHub refused your key."],
-    [{ account: null, replaced: true }, "GitHub refused the key used here. It has been replaced since."],
+    [{ account: null, replaced: true }, "GitHub refused the key used here."],
     [{ trouble: "unreadable" }, "The GitHub key of ana@example.com can no longer be read."],
     [{ trouble: "unreadable", account: null }, "Your GitHub key can no longer be read."],
-    [{ trouble: "unreadable", account: null, replaced: true }, "The GitHub key used here could no longer be read. It has been replaced since."],
+    [{ trouble: "unreadable", account: null, replaced: true }, "The GitHub key used here could no longer be read."],
   ])("%o reads: %s", (over, text) => {
     expect(refusedKeyText({ ...REFUSED, ...over })).toBe(text);
   });
@@ -80,9 +80,12 @@ describe("RefusedKeyNotice", () => {
     const stop = onNewKey(told);
     const user = await open();
     expect(screen.getByTestId("refused-key")).toHaveTextContent("staging: GitHub refused the key of ana@example.com. Replace keyHTTP 401: Bad credentials");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Paste a new key for ana@example.com. Everything that uses this account goes on with it. For another account, connect it as a new one.",
+    );
     await user.type(await screen.findByTestId("byo-token"), "made-up-key{Enter}");
     expect(api.replaceKey).toHaveBeenCalledExactlyOnceWith("c1", { credential: { value: "made-up-key" }, confirmed: undefined });
-    expect(await screen.findByTestId("byo-outcome")).toHaveTextContent("Key of “ana@example.com” replaced");
+    expect(await screen.findByTestId("byo-outcome")).toHaveTextContent("Key of ana@example.com replaced");
     expect(told).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Done" }));
@@ -102,6 +105,16 @@ describe("RefusedKeyNotice", () => {
       rerender(<RefusedKeyNotice refused={{ ...REFUSED, ...other }} />);
       expect(screen.getByTestId("refused-key")).toHaveTextContent("GitHub refused the key of ana@example.com. Replace key");
     }
+  });
+
+  it("has a button for it where a new key is what to do next", () => {
+    const { rerender } = render(<RefusedKeyNotice refused={REFUSED} />);
+    const link = screen.getByRole("button", { name: "Replace key" });
+    expect(link).not.toHaveAttribute("data-slot", "button");
+    rerender(<RefusedKeyNotice refused={REFUSED} asButton />);
+    expect(screen.getByRole("button", { name: "Replace key" })).toHaveAttribute("data-slot", "button");
+    rerender(<RefusedKeyNotice refused={{ ...REFUSED, replaced: true }} asButton />);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("tells the page of a key replaced after the form was left", async () => {
