@@ -40,9 +40,9 @@ beforeEach(() => {
 });
 
 describe("DiffView", () => {
-  it("renders a field-level change as its path with the old and new values", async () => {
+  it("renders a field-level change as the field's name, its path on hover, with the old and new values", async () => {
     renderDiff();
-    expect(await screen.findByText("parameters.code")).toBeInTheDocument();
+    expect(await screen.findByText("Code", { selector: "[title]" })).toHaveAttribute("title", "parameters.code");
     expect(screen.getByText("before")).toBeInTheDocument();
     expect(screen.getByText("after")).toBeInTheDocument();
     expect(screen.getByText("changed")).toBeInTheDocument();
@@ -85,17 +85,17 @@ describe("DiffView", () => {
     });
 
     it.each([
-      ["reads the same in words", [change("cron", "0 9 * * *", "0 9 * * 0-6")], "parameters.cron"],
-      ["is its timezone alone", [change("timezone", "Asia/Dubai", "Europe/London")], "parameters.timezone"],
-      ["isn't one words can say", [change("interval_minutes", 5, "{{$json.every}}")], "parameters.interval_minutes"],
-    ])("leaves one as it is written that %s", async (_, entries, path) => {
-      expect(await shown(...entries)).toHaveTextContent(path);
+      ["reads the same in words", [change("cron", "0 9 * * *", "0 9 * * 0-6")], "Cron0 9 * * * 0 9 * * 0-6"],
+      ["is its timezone alone", [change("timezone", "Asia/Dubai", "Europe/London")], "TimezoneAsia/Dubai Europe/London"],
+      ["isn't one words can say", [change("interval_minutes", 5, "{{$json.every}}")], "Interval Minutes5 {{$json.every}}"],
+    ])("names the field and leaves its values as they are written where it %s", async (_, entries, row) => {
+      expect(await shown(...entries)).toHaveTextContent(`changed${row}`);
     });
 
     it("leaves the step's other changes beside it", async () => {
       const container = await shown(change("cron", "0 9 * * *", "0 7 * * *"), change("note", "a", "b"));
       expect(container).toHaveTextContent("2 changes —");
-      expect(container).toHaveTextContent("parameters.note");
+      expect(container).toHaveTextContent("Notea b");
     });
   });
 
@@ -203,10 +203,27 @@ describe("DiffView", () => {
     );
     renderDiff();
     const row = async (path: string) => (await screen.findByText(path)).parentElement;
-    expect(await row("parameters.data['user.name']")).toHaveTextContent(/ana removed$/);
-    expect(await row("parameters.data.owner")).toHaveTextContent(/ben null$/);
-    expect(await row("parameters.data.team")).toHaveTextContent(/null removed$/);
-    expect(await row("parameters.subject")).toHaveTextContent(/hi$/);
+    expect(await row("Data › user.name")).toHaveTextContent(/ana removed$/);
+    expect(await row("Data › owner")).toHaveTextContent(/ben null$/);
+    expect(await row("Data › team")).toHaveTextContent(/null removed$/);
+    expect(await row("Subject")).toHaveTextContent(/hi$/);
+  });
+
+  it("prints the path beside two fields of one step that share a name, and beside no other", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ path: "parameters.team_Id" }),
+          entry({ path: "parameters.team_id" }),
+          entry({ path: "parameters.limit" }),
+          entry({ path: "parameters.team_id", target_id: "other", target_name: "Other" }),
+        ],
+      }),
+    );
+    renderDiff();
+    const names = (await screen.findAllByText("Team ID")).map((name) => name.textContent);
+    expect(names).toEqual(["Team ID parameters.team_Id", "Team ID parameters.team_id", "Team ID"]);
+    expect(screen.getByText("Limit")).toHaveTextContent(/^Limit$/);
   });
 
   it("names what changed once per step, however many fields did", async () => {
@@ -214,7 +231,7 @@ describe("DiffView", () => {
       response({ entries: [entry(), entry({ path: "parameters.language", old_value: "js", new_value: "py" })] }),
     );
     renderDiff();
-    expect(await screen.findByText("parameters.language")).toBeInTheDocument();
+    expect(await screen.findByText("Language")).toBeInTheDocument();
     expect(screen.getAllByText("changed")).toHaveLength(1);
   });
 
@@ -247,7 +264,7 @@ describe("DiffView", () => {
       response({ entries: [entry(), entry({ path: "position.x", old_value: 0, new_value: 90 })] }),
     );
     renderDiff();
-    expect(await screen.findByText("parameters.code")).toBeInTheDocument();
+    expect(await screen.findByTitle("parameters.code")).toBeInTheDocument();
     expect(screen.getByText("moved")).toBeInTheDocument();
     // The move rides along, so it does not inflate the count.
     expect(screen.getByText("1 change — v1 → v2")).toBeInTheDocument();
