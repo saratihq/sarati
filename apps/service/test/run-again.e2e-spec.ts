@@ -1499,6 +1499,29 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     expect(told.count('/just/charge')).toBe(1);
   }, 60_000);
 
+  it('is offered from the moment the run says that it failed, though its record is still being closed', async () => {
+    const at = '/ending/mail';
+    const workflow = await deploy(doc([hook, send('ending', 'mail')], chain(['trigger', 'mail'])));
+    let answers!: () => void;
+    told.says.set(at, 422);
+    told.holds.set(at, new Promise((resolve) => (answers = resolve)));
+    await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
+    await until(() => Promise.resolve(told.count(at) > 0), 'the step at work');
+    let asked: Promise<AgainOffer>;
+    await dbos.query('BEGIN; LOCK TABLE dbos.workflow_status IN SHARE MODE');
+    try {
+      answers();
+      const run = await reaches(workflow, 'error');
+      await waitingIn(dbos, /UPDATE "dbos"\.workflow_status/);
+      asked = offered(run);
+      await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, 300))]);
+    } finally {
+      answers();
+      await dbos.query('COMMIT');
+    }
+    expect(await asked).toMatchObject({ refusal: null, versions: [{ live: true }] });
+  }, 60_000);
+
   it('says why a run can not be run again', async () => {
     const workflow = await deploy(doc([hook, send('why', 'mail')], chain(['trigger', 'mail'])));
     told.says.set('/why/mail', 422);

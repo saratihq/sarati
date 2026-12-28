@@ -175,6 +175,20 @@ function resumable(status: WorkflowStatus): boolean {
   );
 }
 
+const ENDING_MS = 2_000;
+const ENDING_POLL_MS = 25;
+
+// The workflow of a run whose row says that it has ended, which DBOS says a moment later; null for one that hasn't by then.
+async function onceEnded(runId: string): Promise<WorkflowStatus | null> {
+  const until = Date.now() + ENDING_MS;
+  for (;;) {
+    const [held] = await DBOS.listWorkflows({ workflowIDs: [runId], loadInput: true, loadOutput: false });
+    if (held && ENDED.has(held.status)) return held;
+    if (!held || !resumable(held) || Date.now() >= until) return null;
+    await new Promise((resolve) => setTimeout(resolve, ENDING_POLL_MS));
+  }
+}
+
 // The runtime's calls start, steer and read workflows; one made from inside a workflow would be recorded as its op.
 function outsideWorkflow(): void {
   if (DBOS.isWithinWorkflow()) throw new Error('DbosRuntime is called only from outside a durable workflow');
@@ -291,8 +305,8 @@ export class DbosRuntime {
   /** What a run that has ended started with and what each of its ops came to; null where its record is gone, or isn't one the sequenced engine kept. */
   async recordOf(runId: string): Promise<RecordedRun | null> {
     await this.outsideWorkflowOnceLaunched();
-    const [held] = await DBOS.listWorkflows({ workflowIDs: [runId], loadInput: true, loadOutput: false });
-    if (!held || !ENDED.has(held.status) || !SEQUENCED_WORKFLOWS.has(held.workflowName)) return null;
+    const held = await onceEnded(runId);
+    if (!held || !SEQUENCED_WORKFLOWS.has(held.workflowName)) return null;
     const [args] = (held.input ?? []) as [PlanWorkflowArgs?];
     const ops = await DBOS.listWorkflowSteps(runId);
     if (!args?.plan || !ops) return null;
