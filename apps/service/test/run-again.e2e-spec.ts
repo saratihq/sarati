@@ -99,6 +99,8 @@ class Model implements AgentModelPort {
 /** Airtable at its own address, which knows only the keys in `good`; every other address is asked itself. */
 class Airtable {
   readonly good = new Set<string>();
+  /** The account of each key that isn't of the usual one. */
+  readonly others = new Map<string, string>();
   /** The key each record was sent with, and what it was answered. */
   readonly records: Array<[key: string, status: number]> = [];
 
@@ -109,7 +111,8 @@ class Airtable {
     const status = this.good.has(key) ? 200 : 401;
     if (pathname.endsWith('/Orders')) this.records.push([key, status]);
     if (status === 401) return Response.json({ error: { type: 'AUTHENTICATION_REQUIRED' } }, { status });
-    return Response.json({ id: 'usr1', email: 'nina@e2e.local', createdTime: '', fields: {} });
+    const id = this.others.get(key) ?? 'usr1';
+    return Response.json({ id, email: `${id}@e2e.local`, createdTime: '', fields: {} });
   };
 }
 
@@ -208,6 +211,28 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     as(owner.session, http().put(`/api/workflows/${workflow}/switch`))
       .send({ on })
       .expect(200);
+  /** A run that did its first step, and then failed as Airtable refused `key`, which production uses. */
+  const refusedKey = async (at: string, key: string) => {
+    airtable.good.add(key);
+    const { body: connection } = await post('/api/connections', {
+      provider: 'airtable',
+      credential: { value: key },
+      display_name: 'Work',
+    }).expect(201);
+    await post(`/api/connections/${connection.id}/test`, {}).expect(200);
+    const slot = `/api/environments/${await productionOf()}/slots/airtable`;
+    await as(owner.session, http().put(slot)).send({ connection_id: connection.id }).expect(200);
+    const record = { baseId: 'app1', tableId: 'Orders', fields: { Order: '{{trigger.body.order}}' } };
+    const nodes = [
+      hook,
+      send(at, 'first'),
+      irNode('file', 'airtable.create_record', record),
+      send(at, 'last'),
+    ];
+    const workflow = await deploy(doc(nodes, chain(['trigger', 'first', 'file', 'last'])));
+    airtable.good.delete(key);
+    return { connection: connection.id as string, workflow, run: await failed(workflow, { order: 3 }) };
+  };
   const PLAIN = { changed: [], added: [], gone: [], asked_again: [] };
 
   beforeAll(async () => {
@@ -292,7 +317,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
         { name: 'charge', rounds: null },
       ],
       from: { name: 'mail', round: null },
-      ...{ failed: [], unsure: [], called: [], agents: [] },
+      ...{ failed: [], unsure: [], called: [], agents: [], other_account: [] },
     });
 
     told.says.delete('/plain/mail');
@@ -536,25 +561,7 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
   }, 60_000);
 
   it('goes on with the new key where the app refused the one it had, and leaves alone what was done', async () => {
-    airtable.good.add('old-key');
-    const { body: connection } = await post('/api/connections', {
-      provider: 'airtable',
-      credential: { value: 'old-key' },
-      display_name: 'Work',
-    }).expect(201);
-    await post(`/api/connections/${connection.id}/test`, {}).expect(200);
-    const slot = `/api/environments/${await productionOf()}/slots/airtable`;
-    await as(owner.session, http().put(slot)).send({ connection_id: connection.id }).expect(200);
-    const record = { baseId: 'app1', tableId: 'Orders', fields: { Order: '{{trigger.body.order}}' } };
-    const nodes = [
-      hook,
-      send('key', 'first'),
-      irNode('file', 'airtable.create_record', record),
-      send('key', 'last'),
-    ];
-    const workflow = await deploy(doc(nodes, chain(['trigger', 'first', 'file', 'last'])));
-    airtable.good.delete('old-key');
-    const run = await failed(workflow, { order: 3 });
+    const { connection, workflow, run } = await refusedKey('key', 'old-key');
     const refusedIn = async ({ run_id }: Run) => {
       const { steps } = (await get(`/api/runs/${run_id}`).expect(200)).body as {
         steps: Array<{ step_key: string; refused_key: { replaced: boolean } | null }>;
@@ -572,8 +579,9 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
     });
 
     airtable.good.add('new-key');
-    await post(`/api/connections/${connection.id}/key`, { credential: { value: 'new-key' } }).expect(200);
+    await post(`/api/connections/${connection}/key`, { credential: { value: 'new-key' } }).expect(200);
     expect((await refusedIn(run)).at(-1)).toEqual(['file', true]);
+    expect((await offered(run)).other_account).toEqual([]);
     const again = await goesOn(workflow, run);
     expect(airtable.records).toEqual([
       ['old-key', 401],
@@ -586,6 +594,22 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
       last: { status: 'completed', taken_over: false },
     });
     expect((await refusedIn(again)).map(([, refused]) => refused)).toEqual([null, null, null]);
+  }, 60_000);
+
+  it("says that the key may be another account's now, to whoever asks, and goes on all the same", async () => {
+    const { connection, workflow, run } = await refusedKey('other', 'test-key');
+    expect((await offered(run)).other_account).toEqual([]);
+    airtable.good.add('live-key');
+    airtable.others.set('live-key', 'usr2');
+    const key = { credential: { value: 'live-key' }, confirmed: 'CONFIRM_ACCOUNT:usr2' };
+    await post(`/api/connections/${connection}/key`, key).expect(200);
+    expect((await offered(run, editor.session)).other_account).toEqual(['Airtable']);
+    await goesOn(workflow, run);
+    expect(airtable.records.slice(-2)).toEqual([
+      ['test-key', 401],
+      ['live-key', 200],
+    ]);
+    expect(told.count('/other/first')).toBe(1);
   }, 60_000);
 
   it('tells of the rounds of a loop whose list the run before it had made, however long that is', async () => {
@@ -1027,6 +1051,26 @@ describe('running a failed run again (e2e, isolated DB, DBOS on)', () => {
         words: { 0: '#then', 1: 'z' },
       });
       expect(await roundsOf(again, 'each#1/to', [0, 1])).toEqual({ rounds: 2, words: { 0: '#now', 1: 'z' } });
+
+      // As for a run cancelled before it did a step itself, once the first one is run again by another.
+      await db.query(`UPDATE runtime_runs SET again_of = NULL WHERE id = $1`, [again.id]);
+      expect(await roundsOf(again, 'each#0/to', [0])).toEqual({ rounds: 2, words: { 0: '#then' } });
+      await dbos.query(`DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, [again.id]);
+      // As many as its list has written out, and no word of today's.
+      expect(await roundsOf(again, 'each#0/to', [0])).toEqual({ rounds: 2, words: {} });
+    }, 60_000);
+
+    it('is told of in the rounds of a called workflow, which has no record of its own', async () => {
+      await set('#called').expect(200);
+      const loop = irNode('to', 'orchestr:loop', { items: '["{{$vars.channel}}", "z"]' });
+      const inputs = { tool_name: 'tell', description: 'Tells', inputs: [] };
+      const nodes = [irNode('trigger', 'orchestr:tool_trigger', inputs), loop, send('rounds', 'each')];
+      const called = await deploy(doc(nodes, chain(['trigger', 'to', 'each']), 'Tell'));
+      const call = irNode('call', 'orchestr:call_workflow', { workflow_id: called, arguments: {} });
+      const workflow = await deploy(doc([hook, call], chain(['trigger', 'call'])));
+      await http().post(`/api/hooks/${workflow}/production`).send({}).expect(202);
+      const run = await reaches(called, 'completed');
+      expect(await roundsOf(run, 'to', [0, 1])).toEqual({ rounds: 2, words: { 0: '#called', 1: 'z' } });
     }, 60_000);
 
     it('without a value refuses the run, which can be run again with its event once it has one', async () => {

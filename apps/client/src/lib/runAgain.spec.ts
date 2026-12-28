@@ -24,6 +24,7 @@ const offer = (over: Partial<AgainOffer> = {}): AgainOffer => ({
   unsure: [],
   called: [],
   agents: [],
+  other_account: [],
   ...over,
 });
 const goingOn = (over: Partial<AgainOffer> = {}) => {
@@ -140,6 +141,14 @@ describe("what running a run again says", () => {
       'Variable "channel" was changed since: the remaining steps use the new value.',
     ]);
     expect(lines(startingOver({ versions }).notes)).toEqual(['Variable "channel" was changed since: the new run uses the new value.']);
+  });
+
+  it("says of a replaced key that may be another account's whose key did what is done, once anything is", () => {
+    const said = ["The key for Stripe was replaced and may be another account's now. What is done there was done with the old key."];
+    const other_account = ["Stripe"];
+    expect(lines(goingOn({ other_account }).notes)).toEqual(said);
+    expect(lines(startingOver({ other_account }).notes)).toEqual(said);
+    expect(goingOn({ other_account, done: [] }).notes).toEqual([]);
   });
 
   it("the step it stopped at is gone: it goes on after the last one done", () => {

@@ -86,7 +86,12 @@ export interface AgainOffer {
   unsure: UnsureStep[];
   called: PartDone[];
   agents: PartDone[];
+  /** The apps it failed for the key of, where another account's has taken that key's place since, or one nobody can tell the account of. */
+  other_account: string[];
 }
+
+/** What is known of the run itself, whichever version it is run again with. */
+export type WhatHappened = Omit<AgainOffer, 'refusal' | 'at_work' | 'versions' | 'other_account'>;
 
 const NOTHING: Omit<AgainOffer, 'refusal' | 'at_work'> = {
   versions: [],
@@ -96,6 +101,7 @@ const NOTHING: Omit<AgainOffer, 'refusal' | 'at_work'> = {
   unsure: [],
   called: [],
   agents: [],
+  other_account: [],
 };
 
 export const refused = (refusal: AgainRefusal, atWork: string[] = []): AgainOffer => ({
@@ -180,7 +186,7 @@ export function whatHappened(
   plan: DagPlan,
   nameOf: (id: string) => string,
   partsOf: ReadonlyMap<string, string[]>,
-): Omit<AgainOffer, 'refusal' | 'at_work' | 'versions'> {
+): WhatHappened {
   const nodes = nodesOf(plan);
   const open = [...walked.steps].filter(([, { state }]) => state === 'open');
   const [first] = open;

@@ -14,7 +14,7 @@ const version = (number: number, over: Partial<api.AgainVersion> = {}): api.Agai
 });
 const offer = (over: Partial<api.AgainOffer> = {}): api.AgainOffer => ({
   ...{ refusal: null, at_work: [], versions: [version(3)], done: [{ name: "Charge", rounds: null }], failed: [] },
-  ...{ from: { name: "Post to Slack", round: null }, unsure: [], called: [], agents: [] },
+  ...{ from: { name: "Post to Slack", round: null }, unsure: [], called: [], agents: [], other_account: [] },
   ...over,
 });
 

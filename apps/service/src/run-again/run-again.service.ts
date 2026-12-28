@@ -10,6 +10,7 @@ import type { Principal } from '../auth/principal';
 import { shapeKnownError } from '../common/all-exceptions.filter';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { appName } from '../connections/app-name';
 import { deepEqual, type WorkflowIR } from '../ir/models';
 import type { EnvConfig } from '../config/env.config';
 import type { EnvironmentEntity } from '../database/entities/environment.entity';
@@ -45,7 +46,14 @@ import { isSwitchedOff } from '../runtime/workflow-switch';
 import { EnvPointersService } from '../workflows/env-pointers.service';
 import { WorkflowAccessService } from '../workflows/workflow-access.service';
 import { goOn, goOnWith, type GoingOn, type InTheWay, startAlike } from './going-on';
-import { type AgainOffer, type AgainRefusal, type AgainVersion, refused, whatHappened } from './offer';
+import {
+  type AgainOffer,
+  type AgainRefusal,
+  type AgainVersion,
+  refused,
+  type WhatHappened,
+  whatHappened,
+} from './offer';
 
 /** What a person chose: the version as the offer named it, and where the run starts. */
 export interface AgainChoice {
@@ -174,6 +182,7 @@ export class RunAgainService {
           refusal: null,
           at_work: [],
           ...(await this.told(read)),
+          other_account: await this.otherAccountsSince(read.row.id),
           versions: read.candidates.map((c) => versionOf(c, read)),
         };
       } catch (err) {
@@ -544,12 +553,18 @@ export class RunAgainService {
     });
   }
 
-  private async told({
-    row,
-    walked,
-    plan,
-    nameOf,
-  }: ReadRun): Promise<Omit<AgainOffer, 'refusal' | 'at_work' | 'versions'>> {
+  private async otherAccountsSince(scoped: string): Promise<string[]> {
+    const rows = await rawQuery<{ provider: string }>(
+      this.dataSource.manager,
+      `SELECT DISTINCT c.provider FROM runtime_run_steps s JOIN connections c ON c.id::text = s.refused_key ->> 'connection_id'
+        WHERE s.run_id = $1 AND (s.refused_key ->> 'key_revision')::int < c.account_revision
+        ORDER BY c.provider`,
+      [scoped],
+    );
+    return rows.map(({ provider }) => appName(provider));
+  }
+
+  private async told({ row, walked, plan, nameOf }: ReadRun): Promise<WhatHappened> {
     if (!walked || !plan) {
       const { done, failed, from, unsure, called, agents } = refused('no_data');
       return { done, failed, from, unsure, called, agents };

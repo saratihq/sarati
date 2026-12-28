@@ -2513,6 +2513,8 @@ export interface AgainOffer {
   called: AgainPart[];
   /** The AI Agents that go on half-way, with their calls that are done. */
   agents: AgainPart[];
+  /** The apps it failed for the key of, where that key's place was taken since by one that is, or may be, another account's. */
+  other_account: string[];
 }
 
 /** Someone who decided a wait; `name` and `email` are null once their account is gone. */

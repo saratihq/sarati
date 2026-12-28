@@ -120,6 +120,14 @@ function newValues(names: string[], who: string): AgainNote[] {
   return [{ text: `Variable${one ? "" : "s"} ${listed(names.map(quoted))} ${one ? "was" : "were"} changed since: ${who} the new value${one ? "" : "s"}.`, names: [] }];
 }
 
+const otherAccount = (offer: AgainOffer): AgainNote[] =>
+  !isAnythingOver(offer)
+    ? []
+    : offer.other_account.map((app) => ({
+        text: `The key for ${app} was replaced and may be another account's now. What is done there was done with the old key.`,
+        names: [],
+      }));
+
 const cannotStart = ({ cannot_start }: AgainVersion): AgainNote[] => (cannot_start ? [{ text: cannot_start, names: [] }] : []);
 
 /** What going on from where the run stopped does, with `version`. */
@@ -133,6 +141,7 @@ export function goingOnWords(offer: AgainOffer, version: AgainVersion): AgainWor
     intro: inTheWay ? intro : null,
     done: doneNames(offer),
     notes: [
+      ...otherAccount(offer),
       ...stayFailed(offer),
       ...changedSince(changed),
       ...(added.length > 0 ? [{ text: "Added since, will run too:", names: added }] : []),
@@ -163,7 +172,7 @@ export function startingOverWords(offer: AgainOffer, version: AgainVersion): Aga
     message: inTheWay ?? all,
     intro: inTheWay ? all : null,
     done: [],
-    notes: [...newValues(version.variables, "the new run uses"), ...cannotStart(version)],
+    notes: [...otherAccount(offer), ...newValues(version.variables, "the new run uses"), ...cannotStart(version)],
     twice: [...happensTwice(offer), ...mayHaveWorked([...offer.failed.filter(({ may_have_worked }) => may_have_worked).map((step) => ({ ...step, too_large: false })), ...offer.unsure])],
   };
 }

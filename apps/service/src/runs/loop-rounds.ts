@@ -33,7 +33,7 @@ export interface RoundsAsked {
 
 /** The run read: its row, and what its durable workflow holds whole of what the row and its steps' rows keep the start of. */
 export interface RunOfLoops {
-  row: Pick<RuntimeRunEntity, 'id' | 'plan' | 'status' | 'vars' | 'againOf'>;
+  row: Pick<RuntimeRunEntity, 'id' | 'plan' | 'status' | 'vars' | 'dryRun' | 'parentRunId'>;
   startedWith: () => Promise<{ plan: DagPlan; scope: Scope; takenOver?: TakenOver } | null>;
   stepReturned: (stepKey: string) => Promise<{ value: unknown } | null>;
 }
@@ -244,8 +244,13 @@ async function itemsOf(
     loop,
   );
   if (!kept) return null;
-  // One that began in the run this one goes on from made its list with the variables of then.
-  const taken = run.row.againOf && read.has(VARS_NAME) ? (await run.startedWith())?.takenOver : undefined;
+  let taken: TakenOver | undefined;
+  // One that began in an earlier run made its list with the variables of then; a dry run or a called one goes on from none, and has no record.
+  if (read.has(VARS_NAME) && !run.row.dryRun && run.row.parentRunId === null) {
+    const started = await run.startedWith();
+    if (!started) return null;
+    taken = started.takenOver;
+  }
   const scope: Scope = { ...kept.get('') };
   const madeWith = (key: string): Scope => listScope(taken, key, scope);
   for (const { path, loop: outer, round } of within) {

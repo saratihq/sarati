@@ -200,7 +200,9 @@ earlier one finished isn't done again, and the steps behind it get its results. 
 cancelled run in which a step had failed can be run again too, once no step of it is still working.
 
 If an app refused your key, [replace it](/build/connections/#replace-a-key) first: **Replace key** is at the step that
-failed, and **Run again** stands under the steps. The new run goes on with the new key.
+failed, and **Run again** stands under the steps. The new run goes on with the new key. Where that one may be another
+account's, the dialog says so: what is done was done with the old key, and only **From the beginning** does it again with
+the new one.
 
 The dialog names what is done and stays so, and warns of what may happen twice:
 

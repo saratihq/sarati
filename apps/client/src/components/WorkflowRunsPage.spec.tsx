@@ -283,7 +283,7 @@ describe("WorkflowRunsPage", () => {
     it("makes way for Run again once the opened run has ended, though the list still says it runs", async () => {
       const version = { version_id: "v1", version_number: 1, live: true, in_the_way: null, variables: [], cannot_start: null };
       const goes_on = { changed: [], added: [], gone: [], asked_again: [] };
-      const nothing = { at_work: [], done: [], failed: [], unsure: [], called: [], agents: [] };
+      const nothing = { at_work: [], done: [], failed: [], unsure: [], called: [], agents: [], other_account: [] };
       getRunAgainOffer.mockResolvedValue({ ...nothing, refusal: null, from: null, versions: [{ ...version, goes_on }] });
       listRuns.mockResolvedValue({ runs: [run({ run_id: "a", status: "running" })] });
       getRun.mockResolvedValue({ ...run({ run_id: "a", status: "error" }), steps: [] });
@@ -1104,7 +1104,7 @@ describe("WorkflowRunsPage", () => {
 
     const refused = (refusal: api.AgainOffer["refusal"]): api.AgainOffer => ({
       ...{ refusal, at_work: refusal === "at_work" ? ["Ask the warehouse"] : [], versions: [], done: [], failed: [], from: null },
-      ...{ unsure: [], called: [], agents: [] },
+      ...{ unsure: [], called: [], agents: [], other_account: [] },
     });
 
     it("says so where it can't be read whether it can be run again, until it can", async () => {
