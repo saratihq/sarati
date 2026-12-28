@@ -1,9 +1,10 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { personalTokenOf, type ByoApp } from "@/lib/byoConnect";
+import { keyHintOf, personalTokenOf, type ByoApp } from "@/lib/byoConnect";
 import type { ToastKind } from "@/lib/toast";
 import { Input } from "@/components/ui/input";
+import LinkedText from "./LinkedText";
 
 /** What was typed into {@link CredentialFields}. */
 export interface CredentialEntered {
@@ -76,6 +77,7 @@ export function CredentialFields({
     );
   }
   const personalToken = personalTokenOf(app);
+  const keyHint = keyHintOf(app);
   return (
     <>
       <Field label={personalToken?.label ?? (scheme.type === "apiKey" ? "API key" : "Secret")}>
@@ -85,7 +87,7 @@ export function CredentialFields({
           value={entered.token}
           onChange={(e) => onChange({ ...entered, token: e.target.value })}
           placeholder={personalToken ? "Paste your token" : "Paste your key"}
-          aria-describedby={personalToken ? "byo-token-hint" : undefined}
+          aria-describedby={personalToken || keyHint ? "byo-token-hint" : undefined}
           autoComplete="off"
           data-testid="byo-token"
         />
@@ -96,7 +98,12 @@ export function CredentialFields({
           account say so.
         </Hint>
       )}
-      {scheme.type === "apiKey" && (
+      {keyHint && (
+        <Hint id="byo-token-hint">
+          <LinkedText text={keyHint} />
+        </Hint>
+      )}
+      {scheme.type === "apiKey" && !keyHint && (
         <Hint>
           Sent as the <code>{scheme.name}</code> {scheme.in === "query" ? "query parameter" : "header"}
           {scheme.prefix ? ` with the “${scheme.prefix}” prefix` : ""}.

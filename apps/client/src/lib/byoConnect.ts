@@ -35,6 +35,38 @@ const PERSONAL_TOKENS: Record<string, PersonalToken> = {
   },
 };
 
+/** Where the key of an app is made, for one that asks what the key may do or is paid for apart from the app itself. */
+const KEY_HINTS: Record<string, string> = {
+  buffer:
+    "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures. Pick the longest time; after it the key stops working.",
+  claude:
+    "Make a key at https://platform.claude.com/keys/api-keys. You need credit there first: buy some, or claim what comes with Claude Max, Ultra or Team.",
+  gemini:
+    "Make a key at https://aistudio.google.com/apikey. Some models are free up to a limit; for the others, set up billing there.",
+  mistral: "Make a key at https://console.mistral.ai/api-keys. It answers only with a paid Mistral plan, or with credit and pay-as-you-go switched on there.",
+  openai:
+    "Make a key at https://platform.openai.com/api-keys. You need credit there first: buy some, or claim what comes with ChatGPT Pro or Business.",
+};
+
+export function keyHintOf({ slug }: ByoApp): string | undefined {
+  return KEY_HINTS[slug];
+}
+
+/** What people look for when an app reaches it for them. */
+const FOUND_BY: Record<string, string> = {
+  buffer: "linkedin company page facebook page instagram threads bluesky mastodon twitter social media",
+};
+
+/** Whether an app is what `search` looks for: every word is in its name, or starts a word of what it reaches. */
+export function appMatches({ slug, name }: { slug: string; name: string }, search: string): boolean {
+  const named = `${slug} ${name}`.toLowerCase();
+  const reaches = ` ${FOUND_BY[slug] ?? ""}`;
+  return search
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => named.includes(word) || (word !== "" && reaches.includes(` ${word}`)));
+}
+
 /** The token an OAuth app takes in place of a sign-in, if it has one. */
 export function personalTokenOf({ slug, scheme }: ByoApp): PersonalToken | null {
   return scheme.type === "oauth2" ? (PERSONAL_TOKENS[slug] ?? null) : null;

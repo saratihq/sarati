@@ -154,6 +154,26 @@ a token you make in the app; the form says where. An account like this runs trig
 steps. The steps that run only through one-click sign-in need [a one-click account](#one-click-sign-in)
 besides.
 
+### Buffer, for a LinkedIn page and other social accounts
+
+LinkedIn's one-click account can't post as a company page. [Buffer](https://buffer.com) can: connect the page
+there, make a key under **Settings → API** in Buffer, and paste it in Sarati. Searching the apps for *LinkedIn
+page* finds it too. The same step posts to the other networks you connected in Buffer, except Pinterest and
+YouTube. Instagram and TikTok need a picture.
+
+The key needs the permissions `account:read` and `posts:write`, and for posts with a picture `assets:read` and
+`assets:write` as well. Buffer ends a key when the time you pick for it is over, and from then on the step fails.
+So pick the longest, and connect a new key before that day.
+
+**Create post** puts the text in the next free slot of the channel's queue, unless you choose another time under
+**When**. Two kinds of channel can't be posted to by an app: a personal Instagram profile and a Facebook group.
+Buffer then reminds you to post it yourself, and the channel list says *reminder only*.
+
+Buffer can't tell a repeated post from a new one. So Sarati sends each post once: if no clear answer comes back,
+the step fails and says that Buffer may have taken the post. Look in Buffer before you run it again, and leave
+*Retry on failure* at 1 on this step: a higher number can post twice. A post can also go out twice if the service
+stops while it is being sent, because the step runs again after the restart.
+
 Over the API, create the connection directly:
 
 ```bash
@@ -177,7 +197,7 @@ the OAuth token appears nowhere in the API surface.
 
 ## Is the key right?
 
-When you paste a key for **Airtable, Asana, Calendly, GitHub, HubSpot, Intercom, Linear, Notion or Stripe**, Sarati
+When you paste a key for **Airtable, Asana, Buffer, Calendly, GitHub, HubSpot, Intercom, Linear, Notion or Stripe**, Sarati
 asks the app at once whether it takes the key, with one request that only reads. **Test** under
 **Integrations** asks again. A key for a new connection is saved whatever the app answers:
 

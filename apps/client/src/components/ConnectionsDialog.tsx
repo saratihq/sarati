@@ -8,7 +8,7 @@ import * as api from "@/api/client";
 import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
-import { loadByoApps, unlistedApp, type ByoApp } from "@/lib/byoConnect";
+import { appMatches, loadByoApps, unlistedApp, type ByoApp } from "@/lib/byoConnect";
 import { checkConnection } from "@/lib/checkConnection";
 import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
@@ -16,7 +16,7 @@ import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { environmentNames, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
-import ByoConnectForm from "./ByoConnectForm";
+import ByoConnectForm, { ByoAppGrid } from "./ByoConnectForm";
 import NodeIcon from "./NodeIcon";
 import ReplaceKeyForm from "./ReplaceKeyForm";
 import { SaratiLoader } from "./SaratiLogo";
@@ -81,6 +81,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
   const [byoApps, setByoApps] = useState<ByoApp[] | null>(null);
   const [byoError, setByoError] = useState<string | null>(null);
+  /** The app found by the search whose own-credentials form is open. */
+  const [found, setFound] = useState<ByoApp>();
   // Null while unknown: a guess could sign someone in through the wrong app.
   const [envProviders, setEnvProviders] = useState<Set<string> | null>(null);
   /** Connections removed here, or found working: what was said of one before no longer holds. */
@@ -179,6 +181,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
           .then((rows) => {
             setByoApps(rows);
             setByoError(null);
+            useNodeIcons.getState().fetchIcons(rows.map((a) => `${a.slug}.connection`));
           })
           .catch((e: unknown) => setByoError(e instanceof Error ? e.message : "Failed to load apps")),
         api
@@ -322,19 +325,20 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const newKeyOf = target && isPastedKey(target) ? target : undefined;
   const leaveForm = () => {
     setReplacing(undefined);
+    setFound(undefined);
     if (managedAvailable) setMode("managed");
   };
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
-    () =>
-      needle
-        ? searchable.filter(
-            (a) => a.slug.toLowerCase().includes(needle) || a.name.toLowerCase().includes(needle),
-          )
-        : [],
+    () => (needle ? searchable.filter((a) => appMatches(a, needle)) : []),
     [searchable, needle],
   );
+  // One that also signs in with one click is offered that way only.
+  const ownResults = useMemo(() => {
+    const oneClick = new Set(searchable.map((a) => a.slug));
+    return needle ? (byoApps ?? []).filter((a) => !oneClick.has(a.slug) && appMatches(a, needle)) : [];
+  }, [searchable, byoApps, needle]);
   const popular = useMemo(() => {
     const bySlug = new Map(available.map((a) => [a.slug, a]));
     return POPULAR_SLUGS.map((s) => bySlug.get(s)).filter((a): a is ManagedApp => a !== undefined);
@@ -506,6 +510,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                 <ByoConnectForm
                   key={replacing?.asked}
                   replaces={replaced}
+                  first={found}
                   connections={named}
                   settled={settled}
                   apps={byoApps}
@@ -517,19 +522,25 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
             </RetryRegion>
           ) : (
             <>
-              <RetryRegion error={appsError} onRetry={fetchApps}>
+              <RetryRegion
+                error={appsError}
+                onRetry={() => Promise.all([fetchApps(), byoError === null ? undefined : fetchByo()])}
+              >
                 {apps === null ? (
                   <div className="flex justify-center py-10">
                     <SaratiLoader size={28} />
                   </div>
                 ) : needle ? (
                   // Searching: one flat grid over the whole catalog, connected apps included and flagged.
-                  results.length === 0 ? (
-                    <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                      No apps match “{q.trim()}”.
-                    </p>
-                  ) : (
+                  results.length > 0 ? (
                     <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                  ) : (
+                    byoApps !== null &&
+                    ownResults.length === 0 && (
+                      <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                        No apps match “{q.trim()}”.
+                      </p>
+                    )
                   )
                 ) : (
                   <div className="flex flex-col gap-4">
@@ -557,16 +568,38 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
               </RetryRegion>
 
               {/* The BYO escape hatch; hidden when no app exposes a scheme. */}
-              {(byoApps?.length ?? 0) > 0 && (
-                <button
-                  onClick={() => setMode("byo")}
-                  data-testid="use-own-credentials"
-                  className="block mt-4 text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1"
-                  style={{ color: "var(--orchestr-accent)" }}
-                >
-                  Use your own credentials →
-                </button>
-              )}
+              <RetryRegion
+                error={byoError === null || appsError !== null ? null : `Apps for your own credentials didn't load: ${byoError}`}
+                onRetry={fetchByo}
+                className="mt-4"
+              >
+                {needle && byoApps === null && byoError === null && (
+                  <div className="flex justify-center py-6">
+                    <SaratiLoader size={28} />
+                  </div>
+                )}
+                {ownResults.length > 0 && (
+                  <Section label="With your own credentials">
+                    <ByoAppGrid
+                      apps={ownResults}
+                      onPick={(app) => {
+                        setFound(app);
+                        setMode("byo");
+                      }}
+                    />
+                  </Section>
+                )}
+                {(byoApps?.length ?? 0) > 0 && (
+                  <button
+                    onClick={() => setMode("byo")}
+                    data-testid="use-own-credentials"
+                    className={`block ${ownResults.length > 0 ? "mt-4" : ""} text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1`}
+                    style={{ color: "var(--orchestr-accent)" }}
+                  >
+                    Use your own credentials →
+                  </button>
+                )}
+              </RetryRegion>
             </>
           )}
         </div>

@@ -8,6 +8,7 @@ import { alertsAdded } from "@/lib/alertsAdded.testing";
 import * as byo from "@/lib/byoConnect";
 import * as managed from "@/lib/managedConnect";
 import { useToasts } from "@/lib/toast";
+import { useNodeIcons } from "@/store/useNodeIcons";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -63,6 +64,116 @@ async function retryByKeyboard(failAgain: () => void) {
   await user.keyboard("{Enter}");
   return user;
 }
+
+describe("ConnectionsDialog: the search", () => {
+  const BUFFER: byo.ByoApp = {
+    slug: "buffer",
+    name: "Buffer",
+    scheme: { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer " },
+  };
+  const LINKEDIN = { slug: "linkedin", name: "LinkedIn" };
+
+  async function search(
+    text: string,
+    apps: api.ManagedApp[] = [{ slug: "slack", name: "Slack" }, LINKEDIN],
+    own: Promise<byo.ByoApp[]> = Promise.resolve([BUFFER, GITHUB]),
+  ) {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    loadByoApps.mockReturnValue(own);
+    listManagedApps.mockResolvedValue({ apps });
+    const user = userEvent.setup();
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+    await screen.findByRole("button", { name: /Slack/ });
+    await user.type(screen.getByLabelText("Search apps"), text);
+    return user;
+  }
+
+  it("finds an app that has no one-click sign-in, and opens the form for its key", async () => {
+    const user = await search("buffer");
+    expect(screen.getByText("With your own credentials")).toBeInTheDocument();
+    expect(screen.queryByText(/No apps match/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Buffer" }));
+    expect(screen.getByText("Connect Buffer")).toBeInTheDocument();
+    expect(screen.getByLabelText("API key")).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "All apps" }));
+    await user.click(screen.getByRole("button", { name: "Back to one-click connect" }));
+    await user.click(screen.getByTestId("use-own-credentials"));
+    expect(screen.queryByText("Connect Buffer")).not.toBeInTheDocument();
+    expect(screen.getByTestId("byo-app-github")).toBeInTheDocument();
+  });
+
+  it.each(["linkedin page", "LinkedIn company", "social"])("finds Buffer by what it posts to: %s", async (text) => {
+    await search(text);
+    expect(screen.getByTestId("byo-app-buffer")).toBeInTheDocument();
+    expect(screen.queryByTestId("byo-app-github")).not.toBeInTheDocument();
+  });
+
+  it("finds an app only when every word fits", async () => {
+    await search("linkedin invoices");
+    expect(screen.getByText(/No apps match/)).toBeInTheDocument();
+  });
+
+  it("shows the logo of an app that has no one-click sign-in", async () => {
+    useNodeIcons.setState({ icons: {}, pending: new Set() });
+    vi.mocked(api.getNodeIconsBatch).mockImplementation(async (types) =>
+      Object.fromEntries(types.map((type) => [type, type === "buffer.connection" ? "data:image/svg+xml,<svg/>" : null])),
+    );
+    await search("buffer");
+    expect(screen.getByTestId("byo-app-buffer").querySelector("img")).toHaveAttribute("src", "data:image/svg+xml,<svg/>");
+  });
+
+  it("puts one-click apps first", async () => {
+    await search("linkedin");
+    const linkedin = screen.getByRole("button", { name: /LinkedIn/ });
+    expect(linkedin.compareDocumentPosition(screen.getByTestId("byo-app-buffer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("offers an app that also signs in with one click only once", async () => {
+    await search("buffer", [{ slug: "slack", name: "Slack" }, { slug: "buffer", name: "Buffer" }]);
+    expect(screen.getAllByRole("button", { name: /Buffer/ })).toHaveLength(1);
+    expect(screen.queryByTestId("byo-app-buffer")).not.toBeInTheDocument();
+  });
+
+  it("says so when nothing fits", async () => {
+    await search("zzz");
+    expect(screen.getByText("No apps match “zzz”.")).toBeInTheDocument();
+  });
+
+  it("says nothing about a match while the apps for own credentials still load", async () => {
+    const own = Promise.withResolvers<byo.ByoApp[]>();
+    await search("buffer", undefined, own.promise);
+    expect(screen.getByRole("status", { name: /loading/i })).toBeInTheDocument();
+    expect(screen.queryByText(/No apps match/)).not.toBeInTheDocument();
+
+    await act(async () => own.resolve([BUFFER]));
+    expect(screen.getByTestId("byo-app-buffer")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: /loading/i })).not.toBeInTheDocument();
+  });
+
+  it("offers a Retry when the apps for own credentials didn't load, and finds the app after it", async () => {
+    const user = await search("buffer", undefined, Promise.reject(new Error(DOWN)));
+    expect(screen.getByRole("alert")).toHaveTextContent(`Apps for your own credentials didn't load: ${DOWN}`);
+    expect(screen.queryByText(/No apps match/)).not.toBeInTheDocument();
+
+    loadByoApps.mockResolvedValue([BUFFER]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("byo-app-buffer")).toBeInTheDocument();
+    expect(screen.getByTestId("use-own-credentials")).toBeInTheDocument();
+  });
+
+  it("asks for both again with one Retry when nothing loaded", async () => {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    loadByoApps.mockRejectedValueOnce(new Error(DOWN)).mockResolvedValue([BUFFER]);
+    listManagedApps.mockRejectedValueOnce(new Error(DOWN)).mockResolvedValue({ apps: [{ slug: "slack", name: "Slack" }] });
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: /Slack/ })).toBeInTheDocument();
+    expect(await screen.findByTestId("use-own-credentials")).toBeInTheDocument();
+  });
+});
 
 describe("ConnectionsDialog: apps that failed to load", () => {
   it("holds the managed apps' Retry, reading Retrying…, says so afresh when that fails, and hands focus to the apps once they load", async () => {

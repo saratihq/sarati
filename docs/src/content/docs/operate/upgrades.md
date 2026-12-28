@@ -440,20 +440,6 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
-### v0.2.47
-
-#### A website can read that its form was taken
-
-This is about you if a page on a website sends to a webhook. From v0.2.47 on, a script on any page can read that Sarati
-took the call, and the ids of the runs it started, so your form can say thank you only when that is true. Until now the
-browser kept every answer from it. It still keeps refusals from it, and a page could always send. There is nothing to
-do. [A whole form to copy](/build/triggers/#a-form-on-your-website).
-
-#### *Read rows* says which sheet it read
-
-This is about you if a workflow reads a Google Sheet. The step's result now holds the sheet's id as well, as
-`spreadsheetId`, so that a later step can write to the same sheet. There is nothing to do.
-
 ### v0.2.46
 
 Before you upgrade:
@@ -611,6 +597,24 @@ It is off until you set it up. Without the settings, nothing is copied and nothi
 
 `sarati-set-password`, typed into a terminal, saved a password with a letter like *ü* or *é* wrongly, so signing in with
 it failed. **If you set such a password with it, set it once more.** Passwords people chose in the browser are fine.
+
+#### Posts through Buffer, to a LinkedIn page too
+
+This is about you if you want a workflow to post to a LinkedIn company page, which LinkedIn's one-click account
+can't do. Connect [Buffer](/build/connections/#buffer-for-a-linkedin-page-and-other-social-accounts) with a key of
+your own. Nothing you have changes.
+
+#### A website can read that its form was taken
+
+This is about you if a page on a website sends to a webhook. From v0.2.46 on, a script on any page can read that Sarati
+took the call, and the ids of the runs it started, so your form can say thank you only when that is true. Until now the
+browser kept every answer from it. It still keeps refusals from it, and a page could always send. There is nothing to
+do. [A whole form to copy](/build/triggers/#a-form-on-your-website).
+
+#### *Read rows* says which sheet it read
+
+This is about you if a workflow reads a Google Sheet. The step's result now holds the sheet's id as well, as
+`spreadsheetId`, so that a later step can write to the same sheet. There is nothing to do.
 
 #### Variables have a screen
 
