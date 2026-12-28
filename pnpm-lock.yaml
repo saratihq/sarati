@@ -286,8 +286,8 @@ importers:
         specifier: 3.2.0
         version: 3.2.0(@opentelemetry/api@1.10.0)
       '@sarati/actions-sdk':
-        specifier: ^0.5.1
-        version: 0.5.1
+        specifier: ^0.6.0
+        version: 0.6.0
       class-transformer:
         specifier: ^0.5.1
         version: 0.5.1(patch_hash=35df0b27db59d429401fe0f62d6a8149c35fddaf238c4fa88ce37df2a5b94dec)
@@ -2661,8 +2661,8 @@ packages:
   '@rtsao/scc@1.1.0':
     resolution: {integrity: sha512-zt6OdqaDoOnJ1ZYsCYGt9YmWzDXl4vQdKTyJev62gFhRGKdx7mcT54V9KIjg+d2wi9EXsPvAPKe7i7WjfVWB8g==}
 
-  '@sarati/actions-sdk@0.5.1':
-    resolution: {integrity: sha512-uDgYEHr6n0S/6Ad5EmNzBncgenegF134iTxMihOXMY2GZY3PfCahCCsTUFeV4vEWxMVCIOTKqAkwlLMJUz4bew==}
+  '@sarati/actions-sdk@0.6.0':
+    resolution: {integrity: sha512-tVMbS7n0G6xBNSSIzPWV3x95xoXFG2WDvA5lTBBXnLmtSXaDL5u23KGVWrhA7Gkt6c1grla4/K4/7zYEDyzH9g==}
     engines: {node: '>=22'}
 
   '@sinclair/typebox@0.27.12':
@@ -9759,7 +9759,7 @@ snapshots:
 
   '@rtsao/scc@1.1.0': {}
 
-  '@sarati/actions-sdk@0.5.1':
+  '@sarati/actions-sdk@0.6.0':
     dependencies:
       exceljs: 4.4.0
       fast-xml-parser: 4.5.7
