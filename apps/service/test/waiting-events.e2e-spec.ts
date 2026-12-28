@@ -86,6 +86,8 @@ interface Kind {
   runId: (live: Live, event: string) => Promise<string>;
   /** Makes the next set-up at the app fail. */
   refuseOnce: () => void;
+  /** What its trigger says of an account that expired, and what mends it: a pasted key is replaced, a sign-in is not. */
+  expired: { says: string; fix: 'key' | 'account' };
 }
 
 /** What an app sends while its workspace has no room for the run is stored and started once there is (constitution row 23). */
@@ -155,6 +157,7 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
       runId: async ({ activation }, event) =>
         nameBasedId(activation, (await stored(activation, ADMISSION_EPOCH_KEY))!, event),
       refuseOnce: () => void setUpAnswers.push(400),
+      expired: { says: 'Typeform refused the key of the account for production', fix: 'key' },
     },
     'a Composio trigger': {
       app: 'acmecrm',
@@ -184,6 +187,7 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
       refuseOnce: () => {
         composio.refusesSetUp = true;
       },
+      expired: { says: 'The Acmecrm account for production no longer works', fix: 'account' },
     },
   };
 
@@ -720,9 +724,9 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
             expect.objectContaining({
               listening: false,
               held_back_by_slot: true,
-              trouble: expect.objectContaining({ kind: 'not_listening', fix: 'account' }) as unknown,
+              trouble: expect.objectContaining({ kind: 'not_listening', fix: kind.expired.fix }) as unknown,
               last_error: expect.stringContaining(
-                'no longer works, so this trigger starts no runs',
+                `${kind.expired.says}, so this trigger starts no runs`,
               ) as string,
             }),
           ]);

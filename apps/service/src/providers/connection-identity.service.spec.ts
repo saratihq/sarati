@@ -20,8 +20,10 @@ const TARGET: AccountTarget = { connectionId: 'c1', ownerUserId: 'u1', provider:
 function build(stored: StoredAccount | null, refresh: () => Promise<AccountIdentity | null>) {
   const refreshAccount = jest.fn(refresh);
   let listener: ((connection: ActivatedConnection) => Promise<void>) | undefined;
+  const revision = { key: 0, account: 0 };
   const connections = {
     accountOf: jest.fn(() => Promise.resolve(stored)),
+    keyRevisionsOf: ([id]: string[]) => Promise.resolve(new Map([[id, { ...revision }]])),
     onActivated: (fn: (connection: ActivatedConnection) => Promise<void>) => {
       listener = fn;
     },
@@ -31,7 +33,7 @@ function build(stored: StoredAccount | null, refresh: () => Promise<AccountIdent
     connections,
   );
   identity.onModuleInit();
-  return { identity, refreshAccount, activate: (c: ActivatedConnection) => listener!(c) };
+  return { identity, refreshAccount, revision, activate: (c: ActivatedConnection) => listener!(c) };
 }
 
 describe('ConnectionIdentityService', () => {
@@ -77,9 +79,28 @@ describe('ConnectionIdentityService', () => {
     );
     const first = identity.account(TARGET, true);
     const second = identity.account(TARGET, true);
+    await new Promise(setImmediate);
     answer(MAILBOX);
     await expect(Promise.all([first, second])).resolves.toEqual([MAILBOX, MAILBOX]);
     expect(refreshAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks afresh about a key that took the place of the one being asked about', async () => {
+    const answers: Array<(identity: AccountIdentity) => void> = [];
+    const { identity, refreshAccount, revision } = build(
+      null,
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const before = identity.account(TARGET, true);
+    await new Promise(setImmediate);
+    revision.key += 1;
+    const after = identity.account(TARGET, true);
+    await new Promise(setImmediate);
+    expect(refreshAccount).toHaveBeenCalledTimes(2);
+    answers[0]!(MAILBOX);
+    answers[1]!({ ...MAILBOX, id: 'new@e2e.local' });
+    await expect(before).resolves.toEqual(MAILBOX);
+    await expect(after).resolves.toMatchObject({ id: 'new@e2e.local' });
   });
 
   it('never fails a caller when the provider refuses', async () => {

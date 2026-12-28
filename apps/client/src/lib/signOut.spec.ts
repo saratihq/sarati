@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { draftKeyOf, loadDrafts, saveDraft, signedOutKey } from "@/lib/drafts";
 import { keepAttempt } from "@/lib/keptAttempts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { signOut } from "@/lib/signOut";
 
+vi.mock("@/api/agent", async (importOriginal) => ({ ...(await importOriginal<typeof agent>()), composerClear: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   createApiKey: vi.fn(),
@@ -20,6 +22,10 @@ beforeEach(() => {
   vi.mocked(api.createApiKey).mockResolvedValue({ id: "made", name: "Assistant", key: "ork_x", prefix: "ork_x", created_at: null });
   vi.mocked(api.revokeApiKey).mockImplementation(async (id) => void order.push(`revoked ${id}`));
   vi.mocked(api.signOut).mockImplementation(async () => void order.push("signed out"));
+  vi.mocked(agent.composerClear).mockReset().mockImplementation(async ({ draftId }) => {
+    order.push(`chat of ${draftId ?? "earlier releases"}`);
+    return { cleared: true };
+  });
 });
 
 afterEach(() => {
@@ -61,6 +67,37 @@ describe("signOut", () => {
     keepDraft();
     await signOut("u1");
     expect(drafts()).toBe(0);
+  });
+
+  describe("with workflows never saved", () => {
+    const NEW = "0f0f0f0f-0000-4000-8000-000000000001";
+    const keepNew = (editor: string, id?: string) =>
+      saveDraft("u1", draftKeyOf("u1", null, editor), { ir: { nodes: [] }, name: "", savedAt: "2026-12-22T09:00:00.000Z", id });
+
+    it("deletes the chat of each, once, while the session still can", async () => {
+      keepNew("a", NEW);
+      keepNew("b", NEW);
+      keepNew("c");
+      keepDraft();
+      await signOut("u1");
+      expect(order.toSorted()).toEqual([`chat of ${NEW}`, "chat of earlier releases", "signed out"]);
+      expect(order.at(-1)).toBe("signed out");
+    });
+
+    it("signs out all the same when a chat can't be deleted, or takes too long", async () => {
+      vi.useFakeTimers();
+      try {
+        keepNew("a", NEW);
+        keepNew("b");
+        vi.mocked(agent.composerClear).mockRejectedValueOnce(new Error("down")).mockReturnValueOnce(new Promise(() => undefined));
+        const out = signOut("u1");
+        await vi.advanceTimersByTimeAsync(2000);
+        await out;
+        expect(order).toEqual(["signed out"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("tells the person's other tabs only once their session has ended", async () => {

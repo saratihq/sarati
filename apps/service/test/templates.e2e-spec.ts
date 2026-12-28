@@ -102,6 +102,7 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
         { app: 'slack', account: 'either' },
       ],
       ai_providers: ['claude'],
+      line: { place: 1, icon: 'slack.send_channel_message' },
     });
     expect(listed['webhook-relay']).toMatchObject({
       available: false,
@@ -112,6 +113,7 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
       available: false,
       blocked_by: ['needs_one_click', 'needs_public_url', 'needs_webhook_secret'],
       trigger_unverified: 'no_composio_key',
+      line: null,
       apps: [{ app: 'github', account: 'one_click' }],
     });
   });
@@ -122,6 +124,12 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
       slug: 'slack-digest',
       setup: [{ node_id: 'post', field: 'channel', blocks_save: true }],
       verified_commit: '0000000',
+      first_run: {
+        does: [
+          { node_id: 'summarize', says: 'Asks Claude once, on your key' },
+          { node_id: 'post', where: { field: 'channel' } },
+        ],
+      },
     });
     expect((page.body.workflow as WorkflowIR).nodes.map((n) => n.id)).toEqual([
       'every_morning',
@@ -142,8 +150,10 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
       const page = await as(http().get(`/api/templates/${slug}`)).expect(200);
       const template = page.body.workflow as WorkflowIR;
       const saved = await as(
-        http().post('/api/deploy').send({ workflow_json: template, live: false }),
+        http().post('/api/deploy').send({ workflow_json: template, live: false, template_slug: slug }),
       ).expect(201);
+      const read = await as(http().get(`/api/workflows/${saved.body.workflow_id as string}`)).expect(200);
+      expect(read.body.template_slug).toBe(slug);
       expect({ slug, is_live: saved.body.is_live, refs: saved.body.ref_warnings }).toEqual({
         slug,
         is_live: false,
@@ -157,6 +167,22 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
       );
       expect({ slug, drift }).toEqual({ slug, drift: [] });
     }
+  });
+
+  it('a workflow saved from no template says so, and one that names none we could ship is refused', async () => {
+    const document = (await as(http().get('/api/templates/webhook-relay')).expect(200)).body
+      .workflow as WorkflowIR;
+    const save = (more: object) =>
+      as(
+        http()
+          .post('/api/deploy')
+          .send({ workflow_json: document, live: false, ...more }),
+      );
+    const { body } = await save({}).expect(201);
+    const read = await as(http().get(`/api/workflows/${body.workflow_id as string}`)).expect(200);
+    expect(read.body.template_slug).toBeNull();
+    for (const slug of ['Not a slug', '../other', 'a'.repeat(81)])
+      await save({ template_slug: slug }).expect(400);
   });
 
   it("answers for the caller's own workspace: a team's Composio key and secret serve it there, and not in the caller's personal one", async () => {

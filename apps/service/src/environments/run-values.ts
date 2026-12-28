@@ -14,6 +14,11 @@ export interface ValuePlace {
 /** Every variable of a workspace with its value in one place, null where it is not set there. */
 export type PlacedValues = ReadonlyMap<string, VariableValue | null>;
 
+/** A variable a step reads where it has no value; `exists` is whether the workspace has one of that name at all. */
+export interface MissingVariable extends VariableUse {
+  exists: boolean;
+}
+
 /** The code of a refusal, or of a warning, for a variable not set where a workflow runs. */
 export const VARIABLES_NOT_SET = 'variables_not_set';
 const MOST_NAMED = 3;
@@ -38,9 +43,31 @@ export function valuesFor(
   place: ValuePlace,
   held: PlacedValues,
 ): Record<string, VariableValue> {
-  const missing = uses.filter(({ name }) => (held.get(name) ?? null) === null);
-  if (missing.length > 0) throw valuesMissing(missing, place, held);
+  const refusal = missingRefusal(missingOf(uses, held), place);
+  if (refusal) throw refusal;
   return Object.fromEntries(uses.map(({ name }) => [name, held.get(name)!]));
+}
+
+/** The variables `uses` names that `held` has no value for, each once. */
+export function missingOf(uses: readonly VariableUse[], held: PlacedValues): MissingVariable[] {
+  const missing = uses.filter(({ name }) => (held.get(name) ?? null) === null);
+  const byName = new Map(missing.map((use) => [use.name, { ...use, exists: held.has(use.name) }]));
+  return [...byName.values()];
+}
+
+/** The refusal of what reads `missing` in `place`; null when nothing is missing. */
+export function missingRefusal(missing: readonly MissingVariable[], place: ValuePlace): DomainError | null {
+  if (missing.length === 0) return null;
+  const unknown = missing.filter(({ exists }) => !exists);
+  const unset = missing.filter(({ exists }) => exists);
+  const why = [
+    ...(unknown.length > 0 ? [`this workspace has no ${named(unknown)}`] : []),
+    ...(unset.length > 0 ? [`${place.environment ?? 'Default'} has no value for the ${named(unset)}`] : []),
+  ];
+  return new DomainError(why.join('; '), 409, {
+    code: VARIABLES_NOT_SET,
+    variables: missing.map(({ name }) => name),
+  });
 }
 
 /** What a run of a plan is given out of what a workspace has in `place`: every value set, for one whose Code step mentions them, and those `vars` names; refused when one of these is not set there. */
@@ -90,20 +117,6 @@ export async function variableNames(
       : ['org_id = $1', at.orgId];
   const rows = await rawQuery<{ name: string }>(em, `SELECT name FROM workspace_vars WHERE ${where}`, [id]);
   return new Set(rows.map(({ name }) => name));
-}
-
-function valuesMissing(missing: VariableUse[], place: ValuePlace, held: PlacedValues): DomainError {
-  const byName = [...new Map(missing.map((use) => [use.name, use])).values()];
-  const unknown = byName.filter(({ name }) => !held.has(name));
-  const unset = byName.filter(({ name }) => held.has(name));
-  const why = [
-    ...(unknown.length > 0 ? [`this workspace has no ${named(unknown)}`] : []),
-    ...(unset.length > 0 ? [`${place.environment ?? 'Default'} has no value for the ${named(unset)}`] : []),
-  ];
-  return new DomainError(why.join('; '), 409, {
-    code: VARIABLES_NOT_SET,
-    variables: byName.map(({ name }) => name),
-  });
 }
 
 function named(uses: VariableUse[]): string {

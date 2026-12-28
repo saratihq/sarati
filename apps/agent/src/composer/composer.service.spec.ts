@@ -11,6 +11,7 @@ import {
   runApplyOps,
   runAskUser,
   runConnectionsStatus,
+  runListVariables,
   runGetActionSchema,
   runListRuns,
   runNoteAssumption,
@@ -115,6 +116,7 @@ async function makeService(
 
 /** A scripted ThreadStore double — enabled, with every DB call observable. */
 function fakeThreads(thread: Partial<ThreadRecord> = {}): ThreadStore & {
+  find: jest.Mock;
   resolve: jest.Mock;
   append: jest.Mock;
   recordSdkSession: jest.Mock;
@@ -130,15 +132,22 @@ function fakeThreads(thread: Partial<ThreadRecord> = {}): ThreadStore & {
     lastSeq: 0,
     ...thread,
   };
+  // As the database has it: a row is there once somebody wrote.
+  let made = record.lastSeq > 0 || record.sdkSessionId !== null;
   return {
     enabled: true,
-    resolve: jest.fn().mockResolvedValue(record),
+    find: jest.fn(() => Promise.resolve(made ? record : null)),
+    resolve: jest.fn(() => {
+      made = true;
+      return Promise.resolve(record);
+    }),
     append: jest.fn(),
     recordSdkSession: jest.fn(),
     rekey: jest.fn().mockResolvedValue(true),
     loadEvents: jest.fn().mockResolvedValue([]),
     transcriptExists: jest.fn().mockReturnValue(false),
   } as unknown as ThreadStore & {
+    find: jest.Mock;
     resolve: jest.Mock;
     append: jest.Mock;
     recordSdkSession: jest.Mock;
@@ -148,6 +157,7 @@ function fakeThreads(thread: Partial<ThreadRecord> = {}): ThreadStore & {
   };
 }
 
+const sessionIdOf = (events: AttachEvent[]): string => (events[0]!.data as { session_id: string }).session_id;
 const never = new AbortController().signal;
 const NO_CALLER = { token: null };
 /** The caller `makeCtx`'s session runs its tool calls as. */
@@ -167,6 +177,7 @@ function makeCtx(
     id: crypto.randomUUID(),
     sdkSessionId: null,
     workflowId: null,
+    draftId: null,
     threadId: null,
     userKey: null,
     callerOrgId: null,
@@ -306,6 +317,7 @@ describe('ComposerService.stream', () => {
       'mcp__composer__read_run',
       'mcp__composer__list_runs',
       'mcp__composer__connections_status',
+      'mcp__composer__list_variables',
       'mcp__composer__offer_save',
       'mcp__composer__find_trigger',
       'mcp__composer__need_connection',
@@ -476,8 +488,6 @@ describe('ComposerService on any canvas', () => {
 
 describe('the canvas note: steps of the last draft that are not on the canvas now', () => {
   const promptOf = (query: jest.Mock): string => (query.mock.calls.at(-1)![0] as { prompt: string }).prompt;
-  const sessionIdOf = (events: AttachEvent[]): string =>
-    (events[0]!.data as { session_id: string }).session_id;
   const node = (id: string, name: string, nodeType: string): Record<string, unknown> => ({
     id,
     name,
@@ -1459,6 +1469,29 @@ describe('A3 accept + evolve tools and bounds', () => {
     );
     expect(text).toContain('{{$account.email}}');
   });
+
+  it("list_variables gives each variable's reference and type, and says where it is not set", async () => {
+    const { context } = makeCtx({
+      listVariables: () =>
+        Promise.resolve([
+          { name: 'channel', type: 'text', set_in: ['Default', 'production'], not_set_in: ['staging'] },
+          { name: 'limit', type: 'number', set_in: ['Default', 'production', 'staging'], not_set_in: [] },
+          { name: 'team', type: 'text', set_in: [], not_set_in: ['Default', 'production', 'staging'] },
+        ]),
+    });
+    const text = (await runListVariables(context)).content[0]!.text;
+    expect(text.split('\n').slice(1, 4)).toEqual([
+      '- {{$vars.channel}} (text): set in Default, production, not set in staging',
+      '- {{$vars.limit}} (number): set in Default, production, staging',
+      '- {{$vars.team}} (text): not set anywhere',
+    ]);
+  });
+
+  it('list_variables says so when there is none, and who can add one', async () => {
+    const { context } = makeCtx({ listVariables: () => Promise.resolve([]) });
+    const text = (await runListVariables(context)).content[0]!.text;
+    expect(text).toMatch(/^This workspace has no variables yet\. Only an owner or admin .* can add/);
+  });
 });
 
 describe('A4 tools: find_trigger / need_connection / fill_params', () => {
@@ -2206,6 +2239,37 @@ describe('WorkflowServiceClient credentials', () => {
     }
   });
 
+  it("hands on a variable's name, type and where it is set, never a value, an empty one being set", async () => {
+    const realFetch = global.fetch;
+    const answers: Record<string, unknown> = {
+      '/api/environments': {
+        environments: [
+          { id: 'e1', name: 'production' },
+          { id: 'e2', name: 'staging' },
+        ],
+      },
+      '/api/variables': {
+        variables: [
+          { name: 'channel', type: 'text', default_value: '', values: { e1: '#sales' } },
+          { name: 'limit', type: 'number', default_value: null, values: { e1: 0, e2: 5 } },
+        ],
+      },
+    };
+    global.fetch = (url) =>
+      Promise.resolve(
+        new Response(JSON.stringify(answers[new URL(url as string).pathname]), { status: 200 }),
+      );
+    try {
+      const listed = await clientWith({ ...ENV, mockAuth: true }).listVariables(NO_CALLER);
+      expect(listed).toEqual([
+        { name: 'channel', type: 'text', set_in: ['Default', 'production'], not_set_in: ['staging'] },
+        { name: 'limit', type: 'number', set_in: ['production', 'staging'], not_set_in: ['Default'] },
+      ]);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
   it("runs every call in the caller's workspace, and in their personal one when they name none", async () => {
     const seen = await headerOnEachCall('x-org-id', async (client) => {
       await client.searchCatalog('slack', 5, { token: 'jwt', orgId: 'org_team' });
@@ -2302,7 +2366,7 @@ describe('durable threads (write-through + rehydrate)', () => {
     const { service } = await makeService(scriptedQuery(turn), {}, threads);
     await collect(service.stream({ message: 'build it', workflow_id: 'wf-1' }, never, NO_CALLER, 'user_1'));
 
-    expect(threads.resolve).toHaveBeenCalledWith('user_1', 'wf-1');
+    expect(threads.resolve).toHaveBeenCalledWith('user_1', { workflowId: 'wf-1', draftId: null });
     const appended = threads.append.mock.calls.map((c) => c[1] as SequencedComposerEvent);
     expect(appended.map((e) => e.event)).toEqual(['user_message', 'assistant_text', 'done']);
     expect(appended[0]).toMatchObject({ data: { text: 'build it' }, seq: 1 });
@@ -2319,6 +2383,44 @@ describe('durable threads (write-through + rehydrate)', () => {
     expect(appended[0]).toMatchObject({ event: 'user_message', seq: 8 });
   });
 
+  it('opening an unsaved workflow stores no chat until its first message, and two tabs on it share one', async () => {
+    const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
+    const { service, sessions } = await makeService(scriptedQuery(turn), {}, threads);
+    const open = async (draftId: string, user = 'user_1'): Promise<string> =>
+      sessionIdOf(await collect(service.attach({ scratch: true, draftId, lastSeq: 0 }, never, user)));
+
+    const id = await open('draft-1');
+    expect(await open('draft-1')).toBe(id);
+    expect(await open('draft-2')).not.toBe(id);
+    expect(await open('draft-1', 'user_2')).not.toBe(id);
+    await collect(
+      service.attach({ sessionId: id, scratch: true, draftId: 'draft-1', lastSeq: 0 }, never, 'user_1'),
+    );
+    expect(threads.resolve).not.toHaveBeenCalled();
+
+    await collect(service.stream({ message: 'build it', session_id: id }, never, NO_CALLER, 'user_1'));
+    expect(threads.resolve.mock.calls).toEqual([['user_1', { workflowId: null, draftId: 'draft-1' }]]);
+    expect(sessions.findByThread('thread-scratch')?.id).toBe(id);
+    expect(await open('draft-1')).toBe(id);
+  });
+
+  it('an editor rejoining the chat of the draft it saved takes the thread along, with no message sent', async () => {
+    const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
+    const { service } = await makeService(
+      scriptedQuery([{ type: 'result', subtype: 'success' }]),
+      {},
+      threads,
+    );
+    const [first] = await collect(
+      service.stream({ message: 'draft it', draft_id: 'draft-1' }, never, NO_CALLER, 'user_1'),
+    );
+    const sessionId = (first!.data as { session_id: string }).session_id;
+    for (let i = 0; i < 2; i += 1) {
+      await collect(service.attach({ sessionId, workflowId: 'wf-new', lastSeq: 0 }, never, 'user_1'));
+    }
+    expect(threads.rekey.mock.calls).toEqual([['thread-scratch', 'wf-new']]);
+  });
+
   it('the accept path re-keys the scratch thread to the created workflow', async () => {
     const threads = fakeThreads({ id: 'thread-scratch', workflowId: null });
     const { service } = await makeService(
@@ -2326,9 +2428,11 @@ describe('durable threads (write-through + rehydrate)', () => {
       {},
       threads,
     );
-    const first = await collect(service.stream({ message: 'draft it' }, never, NO_CALLER, 'user_1'));
+    const first = await collect(
+      service.stream({ message: 'draft it', draft_id: 'draft-1' }, never, NO_CALLER, 'user_1'),
+    );
     const sessionId = (first[0]!.data as { session_id: string }).session_id;
-    expect(threads.resolve).toHaveBeenCalledWith('user_1', null);
+    expect(threads.resolve.mock.calls).toEqual([['user_1', { workflowId: null, draftId: 'draft-1' }]]);
 
     await collect(
       service.stream(
@@ -2444,6 +2548,7 @@ describe('durable threads (write-through + rehydrate)', () => {
 
   it('a failing thread database is fail-soft: the stream still runs, memory-only', async () => {
     const threads = fakeThreads();
+    threads.find.mockRejectedValue(new Error('connection refused'));
     threads.resolve.mockRejectedValue(new Error('connection refused'));
     const { service, sessions } = await makeService(scriptedQuery(turn), {}, threads);
     const events = await collect(service.stream({ message: 'x' }, never, NO_CALLER, 'user_1'));

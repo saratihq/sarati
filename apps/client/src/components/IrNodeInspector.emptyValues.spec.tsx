@@ -5,7 +5,7 @@ import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { LOCAL_SESSION_COOKIE } from "@/lib/localSession";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -42,7 +42,7 @@ const question = () => screen.queryByTestId("empty-values-question");
 const asks = () => within(question()!).getByRole("alert").textContent;
 const choices = () => within(question()!).getAllByRole("button").map((b) => b.textContent);
 const answer = (name: string | RegExp) => userEvent.click(within(question()!).getByRole("button", { name }));
-const got = (id: string, output: unknown) => act(() => useStepSamples.getState().setSample("doc", id, output));
+const got = (id: string, output: unknown) => act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), id, output));
 
 const START = { id: "start", name: "Start", node_type: "orchestr:webhook" };
 const FETCH = { id: "fetch", name: "Fetch orders" };

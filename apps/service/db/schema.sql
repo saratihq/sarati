@@ -142,7 +142,8 @@ CREATE TABLE public.composer_threads (
     sdk_session_id text,
     last_seq integer DEFAULT 0 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    draft_id uuid
 );
 
 
@@ -179,7 +180,9 @@ CREATE TABLE public.connections (
     last_checked_at timestamp with time zone,
     oauth_client text,
     account jsonb,
-    account_checked_at timestamp with time zone
+    account_checked_at timestamp with time zone,
+    key_revision integer DEFAULT 0 NOT NULL,
+    account_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -428,6 +431,7 @@ CREATE TABLE public.runtime_run_steps (
     failed_tries integer DEFAULT 0 NOT NULL,
     next_try_at timestamp with time zone,
     handed_on json,
+    refused_key jsonb,
     taken_over boolean DEFAULT false NOT NULL
 );
 
@@ -505,7 +509,8 @@ CREATE TABLE public.runtime_trigger_activations (
     materialized jsonb,
     webhook_url text,
     held boolean DEFAULT false NOT NULL,
-    fault jsonb
+    fault jsonb,
+    key_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -707,7 +712,8 @@ CREATE TABLE public.workflows (
     default_branch_id uuid,
     source character varying(20) DEFAULT 'generated'::character varying NOT NULL,
     org_id uuid,
-    switched_off_at timestamp with time zone
+    switched_off_at timestamp with time zone,
+    template_slug character varying(80)
 );
 
 
@@ -1450,7 +1456,7 @@ CREATE UNIQUE INDEX uq_api_keys_user_idempotency_key ON public.api_keys USING bt
 -- Name: uq_composer_threads_user_scratch; Type: INDEX; Schema: public; Owner: orchestr
 --
 
-CREATE UNIQUE INDEX uq_composer_threads_user_scratch ON public.composer_threads USING btree (user_key) WHERE (workflow_id IS NULL);
+CREATE UNIQUE INDEX uq_composer_threads_user_scratch ON public.composer_threads USING btree (user_key, COALESCE((draft_id)::text, ''::text)) WHERE (workflow_id IS NULL);
 
 
 --
@@ -2016,6 +2022,7 @@ CREATE TABLE public.trigger_retired_webhooks (
     last_error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    refused_key_revision integer,
     CONSTRAINT trigger_retired_webhooks_pkey PRIMARY KEY (id)
 );
 

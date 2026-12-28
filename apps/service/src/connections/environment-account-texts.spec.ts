@@ -1,6 +1,8 @@
 import {
   type AccountProblem,
   accountProblemText,
+  endedAccount,
+  heldTriggerEffect,
   heldTriggerText,
   type WhileHeld,
 } from './environment-account-texts';
@@ -87,11 +89,59 @@ describe('what an environment’s accounts can’t serve, in words', () => {
       'The Stripe account for production no longer works, so a change to this trigger waits, and the trigger starts no runs meanwhile.',
     ],
   ])('says what a held trigger does meanwhile (%s)', (meanwhile, says) => {
-    expect(heldTriggerText(team, 'Stripe', meanwhile)).toBe(
+    expect(heldTriggerText(team, endedAccount('Stripe'), meanwhile)).toBe(
       `${says} An owner or admin of the workspace connects Stripe again and picks that account under Integrations → Environments.`,
     );
-    expect(heldTriggerText(personal, 'Stripe', meanwhile)).toBe(
+    expect(heldTriggerText(personal, endedAccount('Stripe'), meanwhile)).toBe(
       `${says} Connect Stripe again and pick that account under Integrations → Environments.`,
     );
+  });
+
+  it.each<[string, AccountProblem[], string, string, string]>([
+    [
+      'a refused key, with what the app said',
+      [{ kind: 'key_refused', apps: ['GitHub'], answer: 'HTTP 401: Bad credentials' }],
+      'GitHub refused the key of the account for production (HTTP 401: Bad credentials), so this trigger starts no runs.',
+      'The owner of the GitHub key replaces it under Integrations.',
+      'Replace the GitHub key under Integrations.',
+    ],
+    [
+      'a key that can no longer be read',
+      [{ kind: 'key_unreadable', apps: ['GitHub'] }],
+      'The key of the GitHub account for production can no longer be read, so this trigger starts no runs.',
+      'The owner of the GitHub key replaces it under Integrations.',
+      'Replace the GitHub key under Integrations.',
+    ],
+    [
+      'two refused keys',
+      [{ kind: 'key_refused', apps: ['Airtable', 'GitHub'] }],
+      'Airtable and GitHub refused the keys of the accounts for production, so this trigger starts no runs.',
+      'The owners of the Airtable and GitHub keys replace them under Integrations.',
+      'Replace the Airtable and GitHub keys under Integrations.',
+    ],
+    [
+      'a refused key beside a sign-in that ended',
+      [
+        { kind: 'ended', apps: ['Gmail'] },
+        { kind: 'key_refused', apps: ['GitHub'] },
+      ],
+      'The Gmail account for production no longer works; GitHub refused the key of the account for production, so this trigger starts no runs.',
+      'An owner or admin of the workspace picks an account of their own for Gmail under Integrations → Environments. The owner of the GitHub key replaces it under Integrations.',
+      'Pick an account of yours for Gmail under Integrations → Environments. Replace the GitHub key under Integrations.',
+    ],
+  ])(
+    'sends the owner of %s to that key, never to a second account',
+    (_name, problems, fact, theirs, yours) => {
+      expect(accountProblemText(team, problems, stops)).toBe(`${fact} ${theirs}`);
+      expect(accountProblemText(personal, problems, stops)).toBe(`${fact} ${yours}`);
+    },
+  );
+
+  it('says what a trigger held for its key does meanwhile, by itself too', () => {
+    const refused = endedAccount('GitHub', { revision: 0, trouble: 'refused' });
+    expect(heldTriggerText(personal, refused, 'fires')).toBe(
+      "GitHub refused the key of the account for production. New events still start runs, but Sarati can't change this trigger until that is fixed. Replace the GitHub key under Integrations.",
+    );
+    expect(heldTriggerEffect(refused, 'polls')).toBe('This trigger starts no runs.');
   });
 });

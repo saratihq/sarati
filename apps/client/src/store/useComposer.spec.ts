@@ -3,7 +3,8 @@ import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { useComposer } from "@/store/useComposer";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
-import { UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
+import { useWorkflow } from "@/store/useWorkflow";
+import { UNTITLED_WORKFLOW } from "@/lib/workflowNames";
 
 vi.mock("@/api/agent", async (importOriginal) => ({
   ...(await importOriginal<typeof agent>()),
@@ -457,5 +458,41 @@ describe("a connection that breaks", () => {
     await useComposer.getState().send("Count", "wf-1");
     expect(composerAttach).not.toHaveBeenCalled();
     expect(useComposer.getState().failure).toBe("Something went wrong on our side.");
+  });
+});
+
+describe("each unsaved workflow's own chat", () => {
+  const A = "0f0f0f0f-0000-4000-8000-000000000001";
+  const B = "0f0f0f0f-0000-4000-8000-000000000002";
+  const answered = (id: string): agent.SequencedComposerEvent[] => [
+    { event: "session", data: { session_id: id }, seq: 0 },
+    { event: "done", data: { session_id: id, duration_ms: 1 }, seq: 1 },
+  ];
+  beforeEach(() => sessionStorage.clear());
+
+  it("is opened and written to by the draft's name, and stays its own", async () => {
+    composerAttach.mockImplementation(scripted([]));
+    await useComposer.getState().attach(undefined, A);
+    composerStream.mockImplementation(scripted(answered("s-a")));
+    await useComposer.getState().send("A digest");
+    expect(composerAttach.mock.calls[0]![0]).toMatchObject({ scratch: true, draftId: A });
+    expect(composerStream.mock.calls[0]![0]).toMatchObject({ draftId: A, sessionId: undefined });
+
+    useComposer.getState().reset();
+    await useComposer.getState().attach(undefined, B);
+    await useComposer.getState().send("Another");
+    expect(composerStream.mock.calls[1]![0]).toMatchObject({ draftId: B, sessionId: undefined });
+
+    useComposer.getState().reset();
+    composerAttach.mockClear();
+    await useComposer.getState().attach(undefined, A);
+    expect(composerAttach.mock.calls[0]![0]).toMatchObject({ draftId: A, sessionId: "s-a" });
+  });
+
+  it("names no draft once the workflow is saved", async () => {
+    composerAttach.mockImplementation(scripted([]));
+    await useComposer.getState().attach("wf-1", undefined);
+    await useComposer.getState().send("Go on", "wf-1");
+    expect(composerStream.mock.calls[0]![0].draftId).toBeUndefined();
   });
 });

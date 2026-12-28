@@ -91,6 +91,14 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`; `admin` is
   kept for team workspaces), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
   did — in `domain_events`. The trim and the daily count find the first four by name.
+- The event `connection.key_replaced` (`app`, `environments`, `same_account`) and its subject type `connection` — in
+  `domain_events` of every workspace whose environments used the connection.
+- The mark of a refused key (`connection_id`, `key_revision`, `trouble` `refused` or `unreadable`, `note`) and its name
+  `refused_key` — in `runtime_run_steps`, in an activation's `fault` and in the recorded refusal of a step of every
+  in-flight run: who is told whose key it was is decided from it at each reading.
+- The columns `connections.key_revision` and `account_revision`, `runtime_trigger_activations.key_revision` and
+  `trigger_retired_webhooks.refused_key_revision` — counts compared with one another: setting one back leaves a
+  webhook on a key that is gone, or starts a trigger's events anew.
 - The scope names of a team workspace's keys and agents (`workflow:view`, `workflow:propose`,
   `workflow:call`, `run:preview`, `connection:list`, `connection:use`) — in `api_keys.scopes` and
   `agent_grants.scopes` of each. A release before them must know none of the names, so that such a key can do
@@ -166,6 +174,10 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.
+- The slug of every template shipped (its directory's name under `apps/service/data/templates`) — in
+  `workflows.template_slug` of each workflow saved from it since migration 093; renaming or reusing one changes what
+  the first real Run of those workflows says and starts with, and so does a changed start event or step id under the
+  same slug: either needs a new one.
 - The `workflows.source` value `example` and the `example: true` mark in `domain_events.payload` — the
   first is how a person's example is found again, so renaming it makes everyone a second one; the
   second keeps examples out of our counts.

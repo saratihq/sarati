@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api/client";
 import type { Connection } from "@/api/client";
 import { activeConnections } from "@/lib/connections";
+import { onNewKey } from "@/store/useNewKeys";
 
 export interface ActiveConnections {
   /** null = not loaded yet (or the load failed); [] = loaded and genuinely empty. */
@@ -40,8 +41,10 @@ export function useActiveConnections(enabled = true): ActiveConnections {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reload() sets state only once it answers
-    if (enabled) void reload();
+    void reload();
+    return onNewKey(() => void reload());
   }, [enabled, reload]);
 
   return { connections, error, reload };

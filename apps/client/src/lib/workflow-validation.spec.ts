@@ -46,6 +46,17 @@ beforeEach(() => {
 });
 
 describe("the flat required-field walk", () => {
+  it("marks the fields picked from a list their app gives", async () => {
+    publish("slack.send", {
+      channel: { type: "DROPDOWN", required: true },
+      text: { type: "LONG_TEXT", required: true },
+      mode: { type: "STATIC_DROPDOWN", required: true },
+      people: { type: "MULTI_SELECT_DROPDOWN", required: true },
+    });
+    const listed = (await collectMissingRequired(ir(node({ node_type: "slack.send" })))).map((m) => [m.field, m.listed]);
+    expect(listed).toEqual([["channel", true], ["text", undefined], ["mode", undefined], ["people", undefined]]);
+  });
+
   it("flags every empty required input", async () => {
     expect(await fieldsOf(ir(node({ node_type: "gmail.send_message" })))).toEqual(["to", "subject"]);
   });

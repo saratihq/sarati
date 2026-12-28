@@ -1,5 +1,7 @@
+import { isRecord } from '../common/json-util';
 import { edgePortType, type IREdge, type IRNode } from '../ir/models';
 import { type VariableUse, VARS_ROOT } from '../runtime/variable-rules';
+import { mentionsVars } from './code-vars';
 import { isCodeNode, isIfNode, unusedTimeLimit } from './compile-ir';
 import {
   AGENT_TOOL_PORT_TYPE,
@@ -12,6 +14,9 @@ import {
 } from './compile-ir-dag';
 import { variablesIn } from './vars-ref';
 
+/** A step of a workflow, by its id and its name as a message says it. */
+export type StepSaid = Omit<VariableUse, 'name'>;
+
 /** Every variable a workflow reads, once for each step that does, in the document's order: the one answer for the compiler's doors and for whoever moves, lists or deletes. A Code step's text is not read. */
 export const varsUsedBy = (ir: Doc): VariableUse[] => varsUsedIn(valuesFilledIn(ir));
 
@@ -22,6 +27,14 @@ export function varsUsedIn(filled: FilledIn[]): VariableUse[] {
       .filter(Boolean)
       .map((name) => ({ name, node_id: node.id, node_name: calledSaid(node) })),
   );
+}
+
+/** The Code steps of a workflow that mention `$vars`. Which names one reads nobody can tell, so {@link varsUsedBy} leaves it out and whoever goes by that answer says so. */
+export function codeStepsWithVars(ir: Doc): StepSaid[] {
+  const nodes = Array.isArray(ir.nodes) ? (ir.nodes.filter(isRecord) as unknown as IRNode[]) : [];
+  return nodes
+    .filter((node) => isCodeNode(node) && mentionsVars(node.parameters?.code))
+    .map((node) => ({ node_id: node.id, node_name: calledSaid(node) }));
 }
 
 /** {@link varsUsedBy} for one AI step on its own: what it reads itself and what its tools read as tools, wherever else in the flow they stand. */

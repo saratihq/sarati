@@ -43,6 +43,9 @@ export function valueRefusal(type: VariableType, value: unknown): string | null 
   if (typeof value !== jsType || (typeof value === 'number' && !Number.isFinite(value))) {
     return `must be ${HOLDS[type]}`;
   }
+  if (typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+    return 'is too long to be kept exactly. Use a text for it';
+  }
   if (typeof value !== 'string') return null;
   // Counted as people count, where an emoji is one character.
   const length = [...value].length;

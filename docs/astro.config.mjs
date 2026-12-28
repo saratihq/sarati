@@ -56,6 +56,7 @@ export default defineConfig({
             { label: 'Steps', slug: 'build/steps' },
             { label: 'Connections', slug: 'build/connections' },
             { label: 'Data between steps', slug: 'build/data' },
+            { label: 'Variables', slug: 'build/variables' },
             { label: 'Test as you build', slug: 'build/testing' },
           ],
         },

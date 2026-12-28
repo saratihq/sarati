@@ -16,5 +16,25 @@
       "blocks_save": true
     }
   ],
+  "line": {
+    "place": 1,
+    "icon": "slack.send_channel_message"
+  },
+  "first_run": {
+    "does": [
+      {
+        "node_id": "summarize",
+        "says": "Asks Claude once, on your key"
+      },
+      {
+        "node_id": "post",
+        "says": "Sends a message to {where}",
+        "where": {
+          "field": "channel",
+          "unnamed": "the channel you picked"
+        }
+      }
+    ]
+  },
   "revision": 1
 }

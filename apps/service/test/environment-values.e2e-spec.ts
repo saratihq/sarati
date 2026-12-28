@@ -1269,6 +1269,37 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       const used = refused.body.used_by as Array<{ workflow_name: string }>;
       expect(used.map((by) => by.workflow_name)).toEqual(['Alerts', 'Billing', ...names.slice(1)]);
     });
+
+    it('may also be a live Code step that mentions $vars: each is named with where it runs, to every member', async () => {
+      const t = await team();
+      const other = await team();
+      await channel(t, { production: '#sales', staging: '#test' });
+      const reads = (name: string) => ({
+        ...ir(
+          [
+            { ...irNode('trigger', 'orchestr:webhook', {}), metadata: { trigger: true } },
+            { ...irNode('sum', 'orchestr:code', { code: 'return $vars.channel;' }), name: 'Sum' },
+            irNode('plain', 'orchestr:code', { code: 'return "vars";' }),
+          ],
+          [irEdge('trigger', 'sum'), irEdge('sum', 'plain')],
+        ),
+        name,
+      });
+      const wf = await deploy(t, reads('Order intake'));
+      await promote(t, wf, 'staging');
+      await deploy(t, says('orchestr:webhook'));
+      await post(t, '/api/deploy', { workflow_json: reads('a draft'), live: false }).expect(201);
+      await deploy(other, reads('elsewhere'));
+
+      const step = { workflow_id: wf, workflow_name: 'Order intake', node_id: 'sum', node_name: 'Sum' };
+      const { body } = await get(t, '/api/variables/code-steps', member.session).expect(200);
+      expect(body).toEqual({
+        code_steps: [
+          { ...step, environment_id: t.env.production, environment: 'production' },
+          { ...step, environment_id: t.env.staging, environment: 'staging' },
+        ],
+      });
+    });
   });
 
   it('shows the values a run was given to members of its workspace, and to nobody removed from it', async () => {

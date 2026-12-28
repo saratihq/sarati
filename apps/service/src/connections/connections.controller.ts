@@ -18,12 +18,14 @@ import { Allow, IsObject, IsOptional, IsString } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
-import { requirePrincipal } from '../auth/principal';
+import { requirePrincipal, signedIn } from '../auth/principal';
 import { isIdShape } from '../database/ids';
-import { EnvironmentsService, type ConnectionReferences } from '../environments/environments.service';
+import { type ConnectionUse, EnvironmentsService } from '../environments/environments.service';
 import { ConnectionsService, type ConnectionSummary, type ConnectionTestResult } from './connections.service';
+import { type KeyReplaced, KeyReplacementService } from './key-replacement.service';
+import type { RefusedKey } from './refused-key';
 import { planForRunner, type RunAsRefusalReason } from './run-as-account';
-import { Scope } from '../auth/scope.decorator';
+import { Scope, SessionOnly } from '../auth/scope.decorator';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 
 class RenameConnectionDto {
@@ -44,6 +46,17 @@ class CreateConnectionDto {
   @IsOptional()
   @IsString()
   display_name?: string;
+}
+
+class ReplaceKeyDto {
+  /** The new key, in the shape a new connection takes it. */
+  @Allow()
+  credential!: unknown;
+
+  /** The `confirm` of the 409 that asked whether to go on. */
+  @IsOptional()
+  @IsString()
+  confirmed?: string;
 }
 
 class RunAsDto {
@@ -68,6 +81,8 @@ export interface StepAccountView {
   managed_only: boolean;
   /** What a run would fail with; null when it runs. */
   message: string | null;
+  /** Your pasted key whose replacement puts it right; null for a key or an agent. */
+  refused_key: RefusedKey | null;
 }
 
 /** Managed-integration connections. Secrets are never returned. */
@@ -78,6 +93,7 @@ export class ConnectionsController {
     private readonly connections: ConnectionsService,
     private readonly environments: EnvironmentsService,
     private readonly platformKeys: PlatformKeysService,
+    private readonly keys: KeyReplacementService,
   ) {}
 
   private userId(req: Request): string {
@@ -123,8 +139,12 @@ export class ConnectionsController {
   @HttpCode(200)
   async runAs(@Req() req: Request, @Body() body: RunAsDto): Promise<{ steps: StepAccountView[] }> {
     const plan = await planForRunner(body.workflow_json, this.userId(req), this.connections);
+    const refused = await this.connections.refusedKeysTold(
+      signedIn(requirePrincipal(req)),
+      plan.map(({ decision }) => (decision.kind === 'refused' && decision.refusedKey) || null),
+    );
     const steps = plan.map(
-      ({ node_id, node_name, app, managed_only, decision, offered }): StepAccountView => ({
+      ({ node_id, node_name, app, managed_only, decision, offered }, i): StepAccountView => ({
         node_id,
         node_name,
         app,
@@ -133,6 +153,7 @@ export class ConnectionsController {
         accounts: offered,
         managed_only,
         message: decision.kind === 'refused' ? decision.message : null,
+        refused_key: refused[i] ?? null,
       }),
     );
     return { steps };
@@ -141,11 +162,11 @@ export class ConnectionsController {
   /** The environments whose slots reference this connection; ownership-scoped, so a foreign one is a 404, and a key is told the names in its own workspace only. */
   @Scope('connection:read')
   @Get(':id/references')
-  async references(@Req() req: Request, @Param('id') id: string): Promise<ConnectionReferences> {
+  async references(@Req() req: Request, @Param('id') id: string): Promise<ConnectionUse> {
     this.validId(id);
     const ref = await this.connections.managedRef(this.userId(req), id);
     if (!ref) throw new HttpException({ detail: 'Connection not found' }, 404);
-    return this.environments.referencesOf(id, requirePrincipal(req));
+    return this.environments.useOf(id, requirePrincipal(req));
   }
 
   @Scope('connection:write')
@@ -160,6 +181,22 @@ export class ConnectionsController {
     const renamed = await this.connections.rename(id, this.userId(req), trimmed === '' ? null : trimmed);
     if (!renamed) throw new NotFoundException('Connection not found');
     return renamed;
+  }
+
+  /** Puts a new pasted key in the place of the old one, which stays where this refuses; only a person may, since what runs goes on as whoever it belongs to; throttled because each asks the app. */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @SessionOnly()
+  @Post(':id/key')
+  @HttpCode(200)
+  replaceKey(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: ReplaceKeyDto,
+  ): Promise<KeyReplaced> {
+    return this.keys.replace(requirePrincipal(req), this.validId(id), {
+      credential: body.credential,
+      confirmed: body.confirmed,
+    });
   }
 
   /** Refuses with 409 + the references payload while env slots reference it; `?force=true` cascades the slots away. */

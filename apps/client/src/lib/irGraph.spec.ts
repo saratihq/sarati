@@ -9,6 +9,7 @@ import {
   isIrDocument,
   removeIrEdge,
   remapOutgoingMainPorts,
+  loopsAround,
   stepsBefore,
   updateIrNode,
 } from "@/lib/irGraph";
@@ -23,6 +24,35 @@ describe("stepsBefore", () => {
     const d = doc([], [edge("a", "b"), edge("a", "c"), edge("b", "d"), edge("c", "d"), edge("d", "b"), edge("d", "e"), edge("x", "y")]);
     expect([...stepsBefore(d, "d")].sort()).toEqual(["a", "b", "c"]);
     expect([...stepsBefore(d, "a")]).toEqual([]);
+  });
+});
+
+describe("loopsAround", () => {
+  const edge = (source_node_id: string, target_node_id: string, source_port = 0, port_type = "main") => ({ source_node_id, target_node_id, source_port, port_type });
+  const loop = (id: string) => ({ id, node_type: "orchestr:loop" });
+  const d = doc(
+    [loop("inner"), loop("outer"), { id: "ask" }, { id: "log" }, { id: "after" }, { id: "failed" }, { id: "end" }],
+    [
+      edge("start", "outer"),
+      edge("outer", "inner"),
+      edge("inner", "ask"),
+      edge("ask", "log", 0, "error"),
+      edge("inner", "after", 1),
+      edge("outer", "end", 1),
+      edge("outer", "failed", 0, "error"),
+    ],
+  );
+
+  it.each([
+    ["ask", ["outer", "inner"]],
+    ["log", ["outer", "inner"]],
+    ["after", ["outer"]],
+    ["inner", ["outer"]],
+    ["outer", []],
+    ["end", []],
+    ["failed", []],
+  ])("of %s are %j", (id, around) => {
+    expect(loopsAround(d, id).map((l) => l.id)).toEqual(around);
   });
 });
 

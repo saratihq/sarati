@@ -9,6 +9,7 @@ import { ComposioProvider } from './composio.provider';
 import { ComposioExecutionProvider } from './composio-execution.provider';
 import { ConnectionsController } from './connections.controller';
 import { ConnectionsService, KEY_CHECK_FETCH } from './connections.service';
+import { KeyReplacementService } from './key-replacement.service';
 import { ManagedConnectionsController } from './managed-connections.controller';
 import { ManagedConnectionsService } from './managed-connections.service';
 import { OAuthController } from './oauth.controller';
@@ -24,6 +25,7 @@ import { OAuthService } from './oauth.service';
   imports: [AuthModule, EnvironmentsModule, TriggerSignalsModule],
   providers: [
     ConnectionsService,
+    KeyReplacementService,
     { provide: KEY_CHECK_FETCH, useValue: undefined },
     OAuthService,
     ComposioProvider,

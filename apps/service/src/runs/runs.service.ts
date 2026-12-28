@@ -14,6 +14,7 @@ import { varsUsedByAgent } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
 import type { EnvConfig } from '../config/env.config';
+import { refusedKeyIn, refusedKeysToldTo, storedRefusedKey } from '../connections/refused-key';
 import { isIdShape } from '../database/ids';
 import {
   ENDED_RUN_STATUSES,
@@ -108,6 +109,14 @@ import {
   visibleRunParams,
   type RunAccess,
 } from './run-access';
+import {
+  loopNames,
+  type LoopRounds,
+  loopRounds,
+  loopsEnded,
+  planInRow,
+  type RoundsAsked,
+} from './loop-rounds';
 import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
@@ -186,6 +195,14 @@ export type IrRunOptions = RunDispatchOptions & { activeOrgId?: string | null };
 
 /** What an entry point asks to run: a raw client-supplied plan, or a workflow document. */
 export type PlanSource = { plan: RunPlan } | { ir: WorkflowIR };
+
+/** Who tests a step, and in which workspace. */
+interface TestedBy {
+  externalUserId: string;
+  activeOrgId?: string | null;
+  /** The person signed in, who is told which of their own keys it failed for; none for a key or an agent. */
+  signedIn?: string | null;
+}
 
 /** Read options for {@link RunsService.getRun}. */
 export interface GetRunOptions {
@@ -385,6 +402,10 @@ export type RunDetail = RunStatus & {
   unattributed_decision: { decided_by: Decider | null; decided_at: string | null } | null;
   /** Set while the run is `waiting`: what it waits for, and until when. */
   waiting: RunWaiting | null;
+  /** The names of the loops its steps ran in, by id; absent where the caller is not shown its steps. */
+  loop_names?: Record<string, string>;
+  /** Those of them known to have gone through all their rounds, by key (`each`, `each#811/line`); one that isn't named may still go on, or was cut off. */
+  loops_ended?: string[];
   /** Set for a key or agent of a team workspace that is not shown the run whole: what it is told instead. */
   told?: TeamRunTold;
 };
@@ -948,7 +969,14 @@ export class RunsService implements OnApplicationShutdown {
   private async failureOf(err: unknown, scoped: string, runId: string): Promise<DomainError> {
     const details = await this.failureDetails(scoped, runId);
     if (err instanceof DomainError) {
-      return new DomainError(err.message, err.status, { ...details, ...(err.details ?? {}) });
+      const told: Record<string, unknown> = {
+        ...(refusedKeyIn(err) ? { code: 'run_failed' } : {}),
+        ...details,
+        ...(err.details ?? {}),
+      };
+      // Its owner alone is told which key it was, and reads the run itself for it.
+      delete told.refused_key;
+      return new DomainError(err.message, err.status, told);
     }
     // By its recorded code: DBOS hands the run's caller its end as a plain error.
     if (isRunLimitReached(err)) {
@@ -1398,7 +1426,7 @@ export class RunsService implements OnApplicationShutdown {
   async testStep(
     node: { id: string; node_type: string; name?: string; parameters?: Record<string, unknown> },
     sampleScope: Record<string, unknown>,
-    opts: { externalUserId: string; activeOrgId?: string | null },
+    opts: TestedBy,
   ): Promise<RunResult> {
     const ir = {
       version: '1',
@@ -1450,9 +1478,7 @@ export class RunsService implements OnApplicationShutdown {
   async testAgent(
     ir: WorkflowIR,
     nodeId: string,
-    opts: {
-      externalUserId: string;
-      activeOrgId?: string | null;
+    opts: TestedBy & {
       /** The workflow the document is of, which a document over the maximum size must be saved in. */
       workflowId?: string | null;
       input?: string;
@@ -1502,20 +1528,35 @@ export class RunsService implements OnApplicationShutdown {
   // No recorder: a test is transient and never written to run history. Its place is held until it ends, its caller gone or not.
   private async runTest(
     plan: DagPlan,
-    opts: { externalUserId: string; activeOrgId?: string | null },
+    opts: TestedBy,
     test: { initialScope: Record<string, unknown>; chatChannelKey?: string | null },
   ): Promise<RunResult> {
     const limits = await this.decideLimits(opts.activeOrgId ?? null);
-    return this.tests.run(opts.activeOrgId ?? opts.externalUserId, maxRunningTests(limits?.workspace), () =>
-      this.interpreter.run(plan, {
-        externalUserId: opts.externalUserId,
-        runId: this.scopedRunId(opts.externalUserId, randomUUID()),
-        durable: new PassThroughDurableStep(),
-        orgId: opts.activeOrgId ?? null,
-        limits: limits?.run,
-        ...test,
-      }),
+    const tested = this.tests.run(
+      opts.activeOrgId ?? opts.externalUserId,
+      maxRunningTests(limits?.workspace),
+      () =>
+        this.interpreter.run(plan, {
+          externalUserId: opts.externalUserId,
+          runId: this.scopedRunId(opts.externalUserId, randomUUID()),
+          durable: new PassThroughDurableStep(),
+          orgId: opts.activeOrgId ?? null,
+          limits: limits?.run,
+          ...test,
+        }),
     );
+    return tested.catch(async (err: unknown) => {
+      throw await this.withKeyTold(err, opts.signedIn ?? null);
+    });
+  }
+
+  // A test is recorded nowhere, so its refusal itself tells the key's owner which one it was.
+  private async withKeyTold(err: unknown, viewer: string | null): Promise<unknown> {
+    const mark = refusedKeyIn(err);
+    if (!(err instanceof DomainError) || mark === null) return err;
+    const em = this.dataSource?.manager;
+    const [told = null] = em ? await refusedKeysToldTo(em, viewer, [mark]) : [];
+    return new DomainError(err.message, err.status, { ...err.details, refused_key: told });
   }
 
   /** End a test-agent step stream so its subscribers' SSE close with the run (never leaks). */
@@ -1613,6 +1654,8 @@ export class RunsService implements OnApplicationShutdown {
     const shown = !access.teamKey || seesSteps(access.teamKey, row);
     const steps = em ? await stepRows(em, scoped, shown && (withOutputs || row.dryRun)) : [];
     const deciders = em ? await decidersOf(em, steps, row.decidedBy) : new Map<string, Decider>();
+    const marks = steps.map((s) => storedRefusedKey(s.refusedKey));
+    const refused = em ? await refusedKeysToldTo(em, access.signedIn ?? null, marks) : [];
     const unattributed = unattributedDecisionOf(row, steps);
     const facts = {
       started_at: row.startedAt?.toISOString() ?? null,
@@ -1652,10 +1695,21 @@ export class RunsService implements OnApplicationShutdown {
       ...decisionView(runDecisionOf(steps, unattributed), deciders),
       unattributed_decision: unattributed ? decisionView(unattributed, deciders) : null,
       waiting,
-      steps: steps.map((s) => ({
+      steps: steps.map((s, i) => ({
         ...stepLog(s, stepNameIn(stepNames, s.nodeId), withOutputs, deciders),
         withheld: row.dryRun ? recordedMarkerOf(s.output) : null,
+        refused_key: refused[i] ?? null,
+        fix: marks[i] ? 'key' : null,
       })),
+      loop_names: loopNames(
+        steps.map((s) => s.stepKey),
+        stepNames,
+      ),
+      loops_ended: loopsEnded(
+        steps.map((s) => s.stepKey),
+        planInRow(row),
+        status.status === 'completed',
+      ),
       ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
       ...(em ? await this.againLinks(em, row, access) : { again_of: null, run_again: null }),
       ...facts,
@@ -1667,13 +1721,43 @@ export class RunsService implements OnApplicationShutdown {
   async stepOutput(runId: string, stepKey: string, access: RunAccess): Promise<StepOutput | null> {
     const em = this.dataSource?.manager;
     if (!em) return null;
-    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    const row = await this.runShowingSteps(em, runId, access);
     if (!row) return null;
-    if (access.teamKey && !seesSteps(access.teamKey, row)) {
-      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
-    }
     const step = await em.findOne(RuntimeRunStepEntity, { where: { runId: row.id, stepKey } });
     return step ? { step_key: step.stepKey, ...outputOf(step.output) } : null;
+  }
+
+  /** The rounds of a loop of a run; null when the caller can't read the run, or it holds no such loop. */
+  async loopRounds(
+    runId: string,
+    loopKey: string,
+    asked: RoundsAsked,
+    access: RunAccess,
+  ): Promise<LoopRounds | null> {
+    const em = this.dataSource?.manager;
+    if (!em) return null;
+    const row = await this.runShowingSteps(em, runId, access);
+    if (!row) return null;
+    const run = {
+      row,
+      startedWith: async () => (this.dbosEnabled ? this.dbos.startedWith(row.id) : null),
+      stepReturned: async (key: string) =>
+        this.dbosEnabled ? this.dbos.stepReturned(row.id, row.planId, key) : null,
+    };
+    return loopRounds(em, run, loopKey, asked);
+  }
+
+  /** The run, without what it ended with, for a caller who may see what its steps returned; null when they can't read it. */
+  private async runShowingSteps(
+    em: EntityManager,
+    runId: string,
+    access: RunAccess,
+  ): Promise<RuntimeRunEntity | null> {
+    const { row } = await this.resolveActionableRun(em, runId, access, { without: 'outputs' });
+    if (row && access.teamKey && !seesSteps(access.teamKey, row)) {
+      throw new DomainError(whyLess(access.teamKey, row), 403, { code: 'steps_not_shown' });
+    }
+    return row;
   }
 
   /**

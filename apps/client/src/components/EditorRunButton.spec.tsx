@@ -138,6 +138,22 @@ describe("EditorRunButton watching a run whose call is still open", () => {
     expect(screen.getByRole("link", { name: "View in runs history →" })).toHaveAttribute("href", href);
   });
 
+  it("names your own refused key with the way to a new one, whichever answer comes first", async () => {
+    const said = "GitHub refused the key";
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    const steps = [{ step_key: "post", node_id: "post", status: "error", error: said, refused_key }] as api.RunStepInfo[];
+    getRun.mockResolvedValue(watched({ status: "error", error: said, steps }));
+    runWorkflowIr.mockRejectedValueOnce(new api.ApiError(said, 422, undefined, { detail: said, run_id: "r-1", node_id: "post" }));
+    const { unmount } = render(<EditorRunButton />);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of you@e2e.local. Replace key");
+    unmount();
+
+    await startAndWatchOnce();
+    expect(screen.getByTestId("refused-key")).toHaveTextContent("GitHub refused the key of you@e2e.local. Replace key");
+  });
+
   it("a cancelled run reads Cancelled, not Failed", async () => {
     getRun.mockResolvedValue(watched({ status: "cancelled" }));
     await startAndWatchOnce();

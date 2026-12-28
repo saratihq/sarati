@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import JoinPage from "@/app/join/[token]/page";
 import { termsLine, visibleText } from "@/components/SignInTerms.testing";
-import { draftKeyOf, saveDraft, unsavedWorkflows } from "@/lib/drafts";
+import { draftKeyOf, saveDraft, editedWorkflows } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import * as flow from "@/lib/providerFlow";
 import { useTitle } from "@/lib/useDocumentTitle";
@@ -298,13 +298,13 @@ describe("JoinPage: a signed-in account", () => {
       expect(screen.getByRole("dialog", { name: "Sign out?" })).toHaveTextContent("“Invoice sync” will be deleted");
       await user.click(screen.getByRole("button", { name: "Cancel" }));
       expect(api.signOut).not.toHaveBeenCalled();
-      expect(unsavedWorkflows("u1")).toEqual(["Invoice sync"]);
+      expect(editedWorkflows("u1")).toEqual(["Invoice sync"]);
       expect(leave).toHaveFocus();
 
       await user.click(leave);
       await user.click(screen.getByRole("button", { name: "Sign out and delete" }));
       expect(vi.mocked(api.signOut).mock.calls).toEqual([["/join/inv-1"]]);
-      expect(unsavedWorkflows("u1")).toEqual([]);
+      expect(editedWorkflows("u1")).toEqual([]);
     });
 
     it("is busy, the way to the dashboard closed, until the service has ended the session", async () => {

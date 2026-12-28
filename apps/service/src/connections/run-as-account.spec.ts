@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import type { PastedKey } from './refused-key';
 import {
   decideBySlot,
   decideRunAs,
@@ -17,8 +18,18 @@ const OWNER = 'slot-owner';
 // An in-memory connection store: the runner's personal accounts by provider, and slots by `env:app`.
 function store(
   opts: {
-    accounts?: Array<{ id: string; provider: string; owner?: string; status?: string; managed?: boolean }>;
-    slots?: Record<string, string | { id: string; status?: string; provider?: string; managed?: boolean }>;
+    accounts?: Array<{
+      id: string;
+      provider: string;
+      owner?: string;
+      status?: string;
+      managed?: boolean;
+      key?: PastedKey;
+    }>;
+    slots?: Record<
+      string,
+      string | { id: string; status?: string; provider?: string; managed?: boolean; key?: PastedKey }
+    >;
     envNames?: Record<string, string>;
     personal?: boolean;
   } = {},
@@ -36,8 +47,9 @@ function store(
         status = 'active',
         provider = app,
         managed = false,
+        key,
       } = typeof slot === 'string' ? { id: slot } : slot;
-      return Promise.resolve({ id, ownerUserId: OWNER, status, provider, managed });
+      return Promise.resolve({ id, ownerUserId: OWNER, status, provider, managed, key });
     },
     resolveClusterConnection: () => Promise.resolve(null),
     environmentPlaceOf: (environmentId) => {
@@ -51,7 +63,7 @@ function store(
         new Map(
           own.map((a) => [
             a.id,
-            { provider: a.provider, status: a.status ?? 'active', managed: a.managed ?? false },
+            { provider: a.provider, status: a.status ?? 'active', managed: a.managed ?? false, key: a.key },
           ]),
         ),
       );
@@ -65,9 +77,9 @@ function store(
             (a) =>
               (a.owner ?? RUNNER) === userId &&
               providers.includes(a.provider) &&
-              (a.status ?? 'active') === 'active',
+              ((a.status ?? 'active') === 'active' || a.key !== undefined),
           )
-          .map((a) => ({ id: a.id, provider: a.provider, managed: a.managed ?? false })),
+          .map((a) => ({ id: a.id, provider: a.provider, managed: a.managed ?? false, key: a.key })),
       );
     },
   };
@@ -308,6 +320,62 @@ describe('which account a step runs as', () => {
       });
     },
   );
+
+  describe('one whose pasted key is in trouble', () => {
+    const refused: PastedKey = { revision: 2, trouble: 'refused' };
+    const mark = { connection_id: 'g1', key_revision: 2, trouble: 'refused', note: null };
+
+    it('for an environment is marked for its owner, and the message sends nobody to a second account', async () => {
+      const slots = { 'env-1:gmail': { id: 'g1', status: 'failed', key: refused } };
+      const decision = await decideRunAs(
+        gmailStep(),
+        { externalUserId: RUNNER, environmentId: 'env-1' },
+        store({ slots, envNames: { 'env-1': 'production' }, personal: true }),
+      );
+      expect(decision).toEqual({
+        kind: 'refused',
+        reason: 'inactive_slot',
+        status: 428,
+        message:
+          'Gmail refused the key of the account for production, so "Email me the report" can\'t run there. Replace the Gmail key under Integrations.',
+        refusedKey: mark,
+      });
+    });
+
+    it.each([
+      [
+        'chosen',
+        gmailStep('g1'),
+        'inactive',
+        'Step "Email me the report" runs as a Gmail account whose key Gmail refused — replace the key under Integrations, or pick another of your Gmail accounts on the step',
+      ],
+      [
+        'your only one',
+        gmailStep(),
+        'none',
+        'Step "Email me the report" has no Gmail account to run as, because Gmail refused the key of yours — replace it under Integrations',
+      ],
+    ])('of yours, %s, is marked the same way', async (_name, step, reason, message) => {
+      const accounts = [{ id: 'g1', provider: 'gmail', status: 'failed', key: refused }];
+      const decision = await decideRunAs(step, { externalUserId: RUNNER }, store({ accounts }));
+      expect(decision).toEqual({ kind: 'refused', reason, status: 422, message, refusedKey: mark });
+    });
+
+    it('is passed over for one of yours that works, and offered nowhere', async () => {
+      const accounts = [
+        { id: 'g1', provider: 'gmail', status: 'failed', key: refused },
+        { id: 'g2', provider: 'gmail', key: { revision: 0, trouble: null } },
+      ];
+      const decision = await decideRunAs(gmailStep(), { externalUserId: RUNNER }, store({ accounts }));
+      expect(decision).toMatchObject({ kind: 'account', connectionId: 'g2', via: 'only' });
+      const [plan] = await planForRunner(
+        { nodes: [{ id: 'mail', name: 'Mail', node_type: 'gmail.send_email', parameters: {} }] },
+        RUNNER,
+        store({ accounts }),
+      );
+      expect(plan!.offered).toEqual(['g2']);
+    });
+  });
 
   it('a refusal names the environment as it is called now, not as the run recorded it', async () => {
     const decision = await decideRunAs(

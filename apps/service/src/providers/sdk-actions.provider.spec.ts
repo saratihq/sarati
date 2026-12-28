@@ -71,6 +71,7 @@ const managedRef: ManagedConnectionRef = {
   authType: 'managed',
   status: 'active',
   connectedAccountId: 'ca__test',
+  keyRevision: 0,
 };
 
 const GMAIL_PROFILE = {
@@ -129,7 +130,7 @@ describe('SdkActionsProvider', () => {
     });
     const provider = new SdkActionsProvider(
       connections({
-        ref: { id: 'conn-2', authType: 'oauth2', status: 'active', connectedAccountId: null },
+        ref: { id: 'conn-2', authType: 'oauth2', status: 'active', connectedAccountId: null, keyRevision: 0 },
         credential: { access_token: 'tok_direct' },
       }),
       impl,
@@ -166,6 +167,22 @@ describe('SdkActionsProvider', () => {
 
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).status).toBe(422);
+    expect((err as DomainError).details).toEqual({ app_status: 401 });
+  });
+
+  it('names no status of the app where none answered', async () => {
+    const lost = () => Promise.reject(new TypeError('fetch failed', { cause: new Error('socket hang up') }));
+    const provider = new SdkActionsProvider(connections({ ref: managedRef }), lost, ...managed());
+    const err = await provider
+      .runAction({
+        externalUserId: 'user-1',
+        actionId: 'gmail.get_profile',
+        props: {},
+        auth: { connectionId: 'conn-1' },
+      })
+      .catch((e: unknown) => e);
+    expect((err as DomainError).status).toBe(422);
+    expect((err as DomainError).details).toBeUndefined();
   });
 
   it('errors 404 when the referenced connection does not exist', async () => {
@@ -217,7 +234,7 @@ describe('SdkActionsProvider', () => {
     const { impl, calls } = fakeFetch(() => ({ status: 200, body: {} }));
     const provider = new SdkActionsProvider(
       connections({
-        ref: { id: 'conn-x', authType: 'token', status: 'active', connectedAccountId: null },
+        ref: { id: 'conn-x', authType: 'token', status: 'active', connectedAccountId: null, keyRevision: 0 },
         credential,
       }),
       impl,
@@ -261,7 +278,13 @@ describe('SdkActionsProvider', () => {
       }));
       const provider = new SdkActionsProvider(
         connections({
-          ref: { id: 'conn-b', authType: 'token', status: 'active', connectedAccountId: null },
+          ref: {
+            id: 'conn-b',
+            authType: 'token',
+            status: 'active',
+            connectedAccountId: null,
+            keyRevision: 0,
+          },
           credential: { username, password: 'tok' },
         }),
         impl,

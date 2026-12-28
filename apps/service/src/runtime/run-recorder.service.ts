@@ -5,6 +5,7 @@ import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 import { errorMessage } from '../common/error-message';
 import { nameSaid } from '../common/said';
 import { cutText, whole, wholeJson } from '../common/whole-json';
+import type { RefusedKeyMark } from '../connections/refused-key';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -229,7 +230,14 @@ export interface RunRecorder {
     pinned?: boolean,
     takenOver?: boolean,
   ): Promise<boolean>;
-  stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
+  /** `refusedKey` marks the pasted key a failed step had, for the key's owner. */
+  stepFinished(
+    scopedRunId: string,
+    stepKey: string,
+    output: unknown,
+    error: string | null,
+    refusedKey?: RefusedKeyMark | null,
+  ): Promise<void>;
   /** The run's end interrupted the step, which reads whether a cancel or a limit did. */
   stepInterrupted(scopedRunId: string, stepKey: string): Promise<void>;
   /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
@@ -576,16 +584,25 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     stepKey: string,
     output: unknown,
     error: string | null,
+    refusedKey: RefusedKeyMark | null = null,
   ): Promise<void> {
     // A replay finishes each step again: its first end stays.
     const finished = await this.write<
       [Array<{ kind: string; waiting_topic: string | null; claimed: boolean }>, number]
     >('stepFinished', scopedRunId, [
       `UPDATE runtime_run_steps
-          SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now())
+          SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now()),
+              refused_key = CAST($6 AS jsonb)
         WHERE run_id = $1 AND step_key = $2
         RETURNING kind, waiting_topic, claimed_at IS NOT NULL AS claimed`,
-      [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), whole(error)],
+      [
+        scopedRunId,
+        stepKey,
+        error === null ? 'completed' : 'error',
+        cappedJson(output),
+        whole(error),
+        refusedKey && JSON.stringify(refusedKey),
+      ],
     ]);
     // A wait or claim still set here lost its resume write; recording it now credits a decision the step took.
     const step = finished?.[0][0];

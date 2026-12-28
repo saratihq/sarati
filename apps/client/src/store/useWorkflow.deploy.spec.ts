@@ -2,12 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { useToasts } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
-import { useWorkflow } from "@/store/useWorkflow";
+import { NO_WARNINGS, useStepWarnings } from "@/store/useStepWarnings";
+import { useStepSamples } from "@/store/useStepSamples";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
+import { irContentKey } from "@/lib/irCompare";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   deployWorkflow: vi.fn(),
   commitVersion: vi.fn(),
+  getWorkflow: vi.fn(),
   listVersions: vi.fn(),
   composeMerge: vi.fn(),
 }));
@@ -31,6 +35,76 @@ const warnings = () => useToasts.getState().toasts.filter((t) => t.kind === "war
 beforeEach(() => {
   useToasts.setState({ toasts: [] });
   useWorkflow.setState({ workflowJson: { nodes: [], edges: [] }, workflowId: null });
+});
+
+describe("whether a workflow ran for real", () => {
+  const ran = () => useWorkflow.getState().ranForReal;
+  const scope = () => sampleScopeOf(useWorkflow.getState());
+  const saveAs = (workflow_id: string) => {
+    deployWorkflow.mockResolvedValueOnce(result({ workflow_id }));
+    return useWorkflow.getState().deploy();
+  };
+
+  it("is kept through its first save, whether the run completes before or after that", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Leads" } as api.WorkflowDetailResponse);
+    listVersions.mockResolvedValueOnce({ workflow_id: "wf-before", versions: [{ id: "v-1", version_number: 1, workflow_json: { nodes: [], edges: [] } }] });
+    useWorkflow.getState().startScratch();
+    useWorkflow.getState().noteRealRun(scope());
+    expect(ran()).toBe(true);
+    await saveAs("wf-before");
+    expect(ran()).toBe(true);
+    // As its editor does.
+    await useWorkflow.getState().loadForEdit("wf-before");
+    expect(ran()).toBe(true);
+
+    useWorkflow.getState().startScratch();
+    const started = scope();
+    await saveAs("wf-after");
+    expect(ran()).toBe(false);
+    useWorkflow.getState().noteRealRun(started);
+    expect(ran()).toBe(true);
+  });
+
+  it("is each draft's own, and still known when you come back to it", () => {
+    const openDraft = (nth: number) =>
+      useWorkflow.getState().startFromTemplate({ name: "Leads", nodes: [], edges: [] }, "website-lead", `0f0f0f0f-0000-4000-8000-00000000000${nth}`);
+    openDraft(1);
+    useWorkflow.getState().noteRealRun(scope());
+    openDraft(2);
+    expect(ran()).toBe(false);
+    openDraft(1);
+    expect(ran()).toBe(true);
+  });
+});
+
+describe("the samples seen in a workflow never saved", () => {
+  const scope = () => sampleScopeOf(useWorkflow.getState());
+
+  it("are its own after its first save too, with what is pinned and the event given to its trigger", async () => {
+    useWorkflow.getState().startScratch();
+    useStepSamples.getState().setSample(scope(), "trigger", { email: "ana@example.com" });
+    useStepSamples.getState().setSample(scope(), "fetch", { total: 5 });
+    useStepSamples.getState().pinStep("fetch");
+    deployWorkflow.mockResolvedValue(result());
+
+    await useWorkflow.getState().deploy();
+    expect(scope()).toBe("wf-1");
+    expect(useStepSamples.getState()).toMatchObject({
+      scopeKey: "wf-1",
+      samples: { trigger: { email: "ana@example.com" }, fetch: { total: 5 } },
+      pinned: { fetch: true },
+      triggerGiven: true,
+    });
+  });
+
+  it("stay with it when it is renamed, and are no other new workflow's, which has the same name", () => {
+    useWorkflow.getState().startScratch();
+    const first = scope();
+    useWorkflow.getState().setWorkflowDocName("Orders");
+    expect(scope()).toBe(first);
+    useWorkflow.getState().startScratch();
+    expect(scope()).not.toBe(first);
+  });
 });
 
 describe("deploy: the activation the service reports", () => {
@@ -132,11 +206,68 @@ describe("deploy: what the service flagged about the document it saved", () => {
     commitVersion.mockResolvedValue({
       id: "v2",
       version_number: 2,
-      warnings: [unchecked],
+      warnings: [{ code: "variables_not_set", message: "production lacks channel" }],
     } as Awaited<ReturnType<typeof api.commitVersion>>);
 
     expect(await useWorkflow.getState().saveDeployedEdits()).toMatchObject({ kind: "committed" });
-    expect(warnings()).toMatchObject([{ title: "Saved, with a warning", description: unchecked.message }]);
+    expect(warnings()).toMatchObject([{ title: "Saved, with a warning", description: "production lacks channel" }]);
+  });
+});
+
+describe("a save of what the editor shows at its steps", () => {
+  const doc = { nodes: [{ id: "start" }], edges: [] };
+  const atStep: api.SaveWarning = { code: "reads_failed_step", message: "fails too", node_id: "start" };
+  const nowhere: api.SaveWarning = { code: "variables_not_set", message: "production lacks channel" };
+  const flagged = { warnings: [atStep, nowhere], ref_warnings: ["{{gone.x}}"] };
+  const said = () => warnings().map(({ description }) => description);
+  const save = () => {
+    useWorkflow.setState({ workflowId: "wf-1", workflowJson: doc, lastGeneratedJson: { nodes: [], edges: [] }, editBranch: "main", baseVersionId: "v1" });
+    commitVersion.mockResolvedValue({ id: "v2", version_number: 2, ...flagged } as api.WorkflowVersionSummary);
+    return useWorkflow.getState().saveDeployedEdits();
+  };
+  const first = () => {
+    useWorkflow.setState({ workflowJson: doc });
+    deployWorkflow.mockResolvedValue(result(flagged));
+    return useWorkflow.getState().deploy();
+  };
+  afterEach(() => useStepWarnings.setState(NO_WARNINGS));
+
+  describe.each([["a later save", save], ["the first one", first]])("%s", (_, act) => {
+    it("repeats none of what it shows, only what has no step", async () => {
+      useStepWarnings.setState({ of: irContentKey(doc) });
+      await act();
+      expect(said()).toEqual(["production lacks channel"]);
+    });
+
+    it("says it all once the editor was left, where nothing shows it", async () => {
+      useStepWarnings.setState({ of: irContentKey(doc) });
+      const saving = act();
+      useWorkflow.getState().reset();
+      await saving;
+      expect(said()).toEqual(["{{gone.x}}", "fails too (+1 more)"]);
+    });
+  });
+
+  const shown = () => useStepWarnings.getState().byStep.get("start");
+  const ofAnother = () => useStepWarnings.setState({ of: irContentKey({ nodes: [], edges: [] }) });
+
+  it("puts what a later save found at the steps at once where the editor's own check hasn't answered, and says the rest", async () => {
+    ofAnother();
+    await save();
+    expect(shown()).toEqual([atStep]);
+    expect(said()).toEqual(["{{gone.x}}", "production lacks channel"]);
+  });
+
+  it("says it all then where the document was changed since, or its page is about to go", async () => {
+    ofAnother();
+    const saving = save();
+    useWorkflow.setState({ workflowJson: { nodes: [{ id: "start" }, { id: "since" }], edges: [] } });
+    await saving;
+    expect([shown(), said()]).toEqual([undefined, ["{{gone.x}}", "fails too (+1 more)"]]);
+
+    useToasts.setState({ toasts: [] });
+    await first();
+    expect([shown(), said()]).toEqual([undefined, ["{{gone.x}}", "fails too (+1 more)"]]);
   });
 });
 
@@ -263,12 +394,12 @@ describe("deploy: a draft is asked for only from a template", () => {
     expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, {});
   });
 
-  it("a create from a template asks for a draft, and says it saved one", async () => {
+  it("a create from a template asks to stay off, names the template, and says it isn't live yet", async () => {
     useWorkflow.setState({ templateSlug: "daily-digest" });
     deployWorkflow.mockResolvedValue(result({ is_live: false }));
     await useWorkflow.getState().deploy();
-    expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, { live: false });
-    expect(useToasts.getState().toasts.at(-1)?.title).toBe("Saved as a draft");
+    expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, { live: false, template: "daily-digest" });
+    expect(useToasts.getState().toasts.at(-1)?.title).toBe("Saved, not live yet");
     useWorkflow.setState({ templateSlug: null });
   });
 });

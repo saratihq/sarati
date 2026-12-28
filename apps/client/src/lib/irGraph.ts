@@ -64,6 +64,19 @@ export function stepsBefore(doc: IrDocument, nodeId: string): Set<string> {
   return before;
 }
 
+/** The loops in whose rounds a step runs, the innermost last. */
+export function loopsAround(doc: IrDocument, nodeId: string): IrNode[] {
+  const before = stepsBefore(doc, nodeId);
+  const isInBodyOf = (loop: IrNode) =>
+    getIrEdges(doc).some(
+      ({ source_node_id: from, source_port: port, port_type: lane, target_node_id: to }) =>
+        from === loop.id && port === 0 && (lane ?? "main") === "main" && (to === nodeId || before.has(to)),
+    );
+  return getIrNodes(doc)
+    .filter((node) => node.node_type === "orchestr:loop" && isInBodyOf(node))
+    .toSorted((a, b) => stepsBefore(doc, a.id).size - stepsBefore(doc, b.id).size);
+}
+
 export function countIrEdges(doc: IrDocument): number {
   return getIrEdges(doc).length;
 }

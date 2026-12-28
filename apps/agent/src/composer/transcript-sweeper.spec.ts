@@ -33,6 +33,7 @@ describe('TranscriptSweeper', () => {
     const binding = sessions.create(null, null);
     const threads = {
       enabled: true,
+      deleteUnsavedUnused: (): Promise<number> => Promise.resolve(0),
       existingThreads: (): Promise<Set<string>> => {
         binding.threadId = randomUUID();
         return Promise.resolve(new Set<string>());

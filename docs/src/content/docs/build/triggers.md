@@ -132,7 +132,9 @@ the trigger as a run would see it: the body at `body`, and an object's fields be
 handy? Paste a sample event instead: it is read as a delivery's body and shaped the same way.
 **Clear**, or a paste, stays until another event arrives.
 
-Catching a sample does not run the workflow.
+Catching a sample does not run the workflow. **From v0.2.46 on**, [**Run** and **Dry run**](/build/testing/#the-whole-workflow)
+in the editor start with it, and every other trigger but a schedule and a start by hand takes a pasted one too.
+It is kept in this browser tab only, and goes when you reload the page or open another workflow.
 
 ## Chat
 
@@ -291,14 +293,13 @@ such as GitHub, gets that delete first when a trigger is registered again at the
 the old webhook's account isn't active, that delete is made with the account registering the new
 one, if it can reach the webhook, and counts only once the app answers that it deleted it.
 A webhook that a live trigger has registered again is never deleted: Typeform keeps one webhook per
-form for each workflow environment, and a new trigger on that form takes it over. A webhook that no
-live trigger holds is given up when the account that created it has been removed, or when the app
-rejects its credential (a rate limit is not a rejection): the service log then names the webhook
-and the repository or form it is on (at warn level), and you delete it in the app yourself.
+form for each workflow environment, and a new trigger on that form takes it over.
 
-Linear is the exception: the Linear trigger does not report a failed delete, so a webhook it could
-not delete stays in Linear and nothing retries it. The service log names every Linear webhook it
-deletes, with its address (at warn level), so one still in Linear can be found and deleted there.
+If the app refuses the delete, because the key may not delete webhooks or no longer works, Sarati keeps it and
+sends it again after you [replace the key](/build/connections/#replace-a-key). Until then the service log names the
+webhook and the repository or form it is on (at warn level), so you can also delete it in the app yourself. Your
+trigger runs either way. Only once the account that created the webhook is removed is its delete given up, which the
+log says too.
 
 A registration that failed to start shows its error on the workflow overview, which reads **Not
 listening**, and is retried every fifteen minutes, when you publish or promote again, and when the

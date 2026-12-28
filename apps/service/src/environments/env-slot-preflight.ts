@@ -1,11 +1,20 @@
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import { appName } from '../connections/app-name';
-import { type AccountProblem, accountProblemText, whoStops } from '../connections/environment-account-texts';
-import type { EnvironmentPlace } from '../connections/environment-place';
 import {
+  type AccountProblem,
+  accountProblemFact,
+  accountProblemText,
+  whoStops,
+} from '../connections/environment-account-texts';
+import type { EnvironmentPlace } from '../connections/environment-place';
+import type { KeyTrouble } from '../connections/refused-key';
+import {
+  connectionIdOf,
   planRunAs,
   type RunAsAccounts,
+  type RunAsDecision,
+  type SlotAccount,
   type SlotRefusalReason,
   type StepRunAs,
   stepsRunningAsAccounts,
@@ -87,7 +96,7 @@ export function slotRefusalError(
 ): DomainError {
   const refused = [...triggers, ...steps];
   const present = REASONS.filter((reason) => withReason(refused, reason).length > 0);
-  const problems = present.map((reason) => problemOf(reason, withReason(refused, reason)));
+  const problems = present.flatMap((reason) => problemsOf(reason, withReason(refused, reason)));
   const who = whoStops(problems, refused.map(quotedName));
   const message = accountProblemText(place, problems, `${who} can't run there`);
   return new DomainError(instead ? `${message} ${instead}` : message, 428, {
@@ -99,7 +108,27 @@ export function slotRefusalError(
   });
 }
 
-function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem {
+const problemsOf = (reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem[] =>
+  reason === 'inactive_slot' ? endedProblems(steps) : [problemOf(reason, steps)];
+
+// Accounts that stopped working by themselves, then those whose pasted key is why.
+function endedProblems(steps: StepRunAs[]): AccountProblem[] {
+  return ENDED.flatMap(([kind, trouble]) => {
+    const apps = appsOf(steps.filter(({ decision }) => keyTroubleOf(decision) === trouble)).map(appName);
+    return apps.length > 0 ? [{ kind, apps }] : [];
+  });
+}
+
+const ENDED = [
+  ['ended', undefined],
+  ['key_refused', 'refused'],
+  ['key_unreadable', 'unreadable'],
+] as const;
+
+const keyTroubleOf = (decision: RunAsDecision): KeyTrouble | undefined =>
+  decision.kind === 'refused' ? decision.refusedKey?.trouble : undefined;
+
+function problemOf(reason: Exclude<SlotRefusalReason, 'inactive_slot'>, steps: StepRunAs[]): AccountProblem {
   const apps = appsOf(steps).map(appName);
   const runsOnly = steps.map(quotedName);
   switch (reason) {
@@ -111,8 +140,6 @@ function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProble
       return { kind: 'needs_one_click', apps, runsOnly };
     case 'needs_own_credentials_slot':
       return { kind: 'needs_own_credentials', apps, runsOnly };
-    case 'inactive_slot':
-      return { kind: 'ended', apps };
   }
 }
 
@@ -173,6 +200,88 @@ export async function envSlotGaps(
 /** The refusal a promote gives for these gaps, or null when there are none. */
 export function slotGapsRefusal({ place, steps, triggers }: EnvSlotGaps): DomainError | null {
   return place && slotRefusalError(place, steps, triggers);
+}
+
+/** One app an environment's account can't serve, for one reason; `why` says it in a sentence that names the steps. */
+export interface AccountGap {
+  app: string;
+  reason: SlotRefusalReason;
+  why: string;
+}
+
+/** These gaps one app and reason at a time, in the words and the order of {@link slotGapsRefusal}. */
+export function accountGapsOf({ place, steps, triggers }: EnvSlotGaps): AccountGap[] {
+  if (!place) return [];
+  return REASONS.flatMap((reason) => {
+    const refused = withReason([...triggers, ...steps], reason);
+    return appsOf(refused).map((app) => {
+      const its = refused.filter((step) => step.app === app);
+      const problems = problemsOf(reason, its);
+      const who = whoStops(problems, its.map(quotedName));
+      return { app, reason, why: accountProblemFact(place, problems, `${who} can't run there`) };
+    });
+  });
+}
+
+/** An app a document needs an environment's account for. */
+export interface AppNeed {
+  app: string;
+  /** The accounts its steps and triggers name, which an environment passes over (#18). */
+  named: string[];
+  /** One of its triggers runs only on an account that uses its own credentials. */
+  ownCredentials: boolean;
+}
+
+/** Each app `document` needs an environment's account for, its triggers' first, by the predicates {@link envSlotGaps} judges by. */
+export async function appNeedsOf(document: unknown): Promise<AppNeed[]> {
+  const nobody = () => Promise.resolve({ name: '', personal: false });
+  const triggers = await decideTriggerSlots(triggerNodesOf(document), nobody, () => Promise.resolve(null));
+  const wants = [
+    ...triggers.map(({ nodeId, slot }) => ({
+      app: slot.app,
+      connectionId: connectionIdOf(parametersOf(document, nodeId)),
+      ownCredentials: slot.ownCredentialsOnly,
+    })),
+    ...stepsRunningAsAccounts(document).map((step) => ({ ...step, ownCredentials: false })),
+  ];
+  return [...new Set(wants.map((want) => want.app))].map((app) => {
+    const its = wants.filter((want) => want.app === app);
+    return {
+      app,
+      named: [...new Set(its.flatMap(({ connectionId }) => connectionId?.toLowerCase() ?? []))],
+      ownCredentials: its.some((want) => want.ownCredentials),
+    };
+  });
+}
+
+function parametersOf(document: unknown, nodeId: string): unknown {
+  const nodes: unknown[] = isRecord(document) && Array.isArray(document.nodes) ? document.nodes : [];
+  return nodes.filter(isRecord).find((node) => node.id === nodeId)?.parameters;
+}
+
+/** The apps these gaps are in. */
+export function appsRefused({
+  triggers,
+  steps,
+}: Pick<EnvSlotGaps, 'triggers' | 'steps'>): ReadonlySet<string> {
+  return new Set(appsOf([...triggers, ...steps]));
+}
+
+/** The apps of `document` a promote would refuse if `account` were set for each of them under `environment`. */
+export async function appsRefusedWith(
+  account: SlotAccount,
+  document: unknown,
+  environment: NamedEnvironment,
+  accounts: RunAsAccounts,
+): Promise<ReadonlySet<string>> {
+  const place = { name: environment.name, personal: false };
+  return appsRefused(
+    await envSlotGaps(document, environment, {
+      ...accounts,
+      resolveSlotConnection: () => Promise.resolve(account),
+      environmentPlaceOf: () => Promise.resolve(place),
+    }),
+  );
 }
 
 /** The apps of `document`'s steps whose slot under `environment` holds a one-click (managed) account. */

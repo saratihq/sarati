@@ -160,3 +160,12 @@ export const DIFF_COLORS = {
 } as const;
 
 export type DiffColorKey = keyof typeof DIFF_COLORS;
+
+/** The kinds of a step's field that is picked from a list. */
+export const LIST_FIELD_KINDS = new Set([
+  "DROPDOWN",
+  "STATIC_DROPDOWN",
+  "MULTI_SELECT_DROPDOWN",
+  "STATIC_MULTI_SELECT_DROPDOWN",
+  "DYNAMIC",
+]);

@@ -15,6 +15,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
   getStepOutput: vi.fn(),
   getRunAgainOffer: vi.fn(),
+  getLoopRounds: vi.fn(() => Promise.resolve({ rounds: null, words: {} })),
   cancelRun: vi.fn(),
   listWaitingRuns: vi.fn(async () => ({ runs: [] })),
 }));
@@ -645,6 +646,27 @@ describe("WorkflowRunsPage", () => {
   });
 
   // The markers are a dry run's own, as a live instance recorded them.
+  it("a step your own refused key ended leads to a new one, and to anyone else reads as it was recorded", async () => {
+    const error = "GitHub refused the key of the account for production, so \"Post\" can't run there. The owner of the GitHub key replaces it under Integrations.";
+    const refused_key: api.RefusedKey = { connection_id: "c1", app: "GitHub", account: "me@example.com", trouble: "refused", replaced: false, note: null };
+    listRuns.mockResolvedValue({ runs: [run({ status: "error", error })] });
+    const step = { step_key: "post", node_id: "post", status: "error", error } as api.RunStepInfo;
+    for (const [told, environment] of [[refused_key, "production"], [null, "production"], [null, null]] as const) {
+      getRun.mockResolvedValue({ ...run({ status: "error", error }), environment, steps: [{ ...step, refused_key: told, fix: "key" }] });
+      const { unmount } = render(<WorkflowRunsPage />);
+      await userEvent.setup().click(await screen.findByRole("button", { expanded: false }));
+      if (told) expect(await screen.findByTestId("refused-key")).toHaveTextContent("GitHub refused the key of me@example.com. Replace key");
+      else {
+        await waitFor(() => expect(screen.getAllByText(error).length).toBeGreaterThan(1));
+        expect(screen.queryByRole("button", { name: "Replace key" })).not.toBeInTheDocument();
+      }
+      const link = screen.queryByRole("link", { name: "Open Environments" });
+      if (told || !environment) expect(link).not.toBeInTheDocument();
+      else expect(link).toHaveAttribute("href", "/integrations?picker=0#environments");
+      unmount();
+    }
+  });
+
   it("an opened dry run says what it did with each step it did not carry out", async () => {
     listRuns.mockResolvedValue({ runs: [run({ run_id: "r-dry", dry_run: true })] });
     getRun.mockResolvedValue({
@@ -858,7 +880,7 @@ describe("WorkflowRunsPage", () => {
   describe("what a step returned", () => {
     const steps: api.RunStepInfo[] = [
       { step_key: "list", node_id: "list", name: "List the orders", status: "completed", has_output: true },
-      { step_key: "loop#1/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
+      { step_key: "late#error/ship", node_id: "ship", name: "Ship it", status: "completed", has_output: true },
       { step_key: "hold", node_id: "hold", name: null, status: "completed", has_output: false },
     ];
     const returned = (output: unknown, over: Partial<api.StepOutput> = {}): api.StepOutput => ({
@@ -890,7 +912,7 @@ describe("WorkflowRunsPage", () => {
 
       await user.click(outputButton("Ship it"));
       expect((await screen.findByRole("region", { name: "Output of Ship it" })).textContent).toBe('{\n  "order": 2\n}');
-      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "loop#1/ship"]]);
+      expect(getStepOutput.mock.calls).toEqual([[`${ME}:r-1`, "late#error/ship"]]);
       expect(outputButton("Ship it")).toHaveAttribute("aria-expanded", "true");
       expect(outputButton("List the orders")).toHaveAttribute("aria-expanded", "false");
 
@@ -952,6 +974,38 @@ describe("WorkflowRunsPage", () => {
         '"node_5" ran Refunds· Failed',
       ]);
       expect(within(links).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["up", "down", "old"].map((id) => `/workflows/wf-2/runs?run=${id}`));
+    });
+  });
+
+  describe("a failed run, opened", () => {
+    const why = "Google refused the message: 2,000 emails is the most a day.";
+    const openFailed = async (step_key: string) => {
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "r-1", status: "error", error: why })] });
+      getRun.mockResolvedValue({
+        ...run({ run_id: "r-1", status: "error", error: why }),
+        loop_names: { each: "Each order" },
+        steps: [{ step_key, node_id: "send", name: "Send the email", status: "error", error: why }],
+      });
+      render(<WorkflowRunsPage />);
+      const row = (await screen.findAllByRole("button", { expanded: false }))[0]!;
+      expect(within(row).getByText(why)).toBeInTheDocument();
+      await userEvent.click(row);
+      await screen.findByText(/^Run ID/);
+      return row;
+    };
+
+    it("that a round of a loop ended says once, on top, which step it was, in which round, and why", async () => {
+      const row = await openFailed("each#2000/send");
+      expect(screen.getByTestId("run-stopped-by").textContent).toBe(`Send the email failed in round 2,001. ${why}`);
+      expect(within(row).queryByText(why)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Each order, failed/ })).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("that a step outside a loop ended keeps the reason in its row and on the step", async () => {
+      const row = await openFailed("send");
+      expect(within(row).getByText(why)).toBeInTheDocument();
+      expect(screen.getAllByText(why)).toHaveLength(2);
+      expect(screen.queryByTestId("run-stopped-by")).not.toBeInTheDocument();
     });
   });
 
@@ -1143,7 +1197,7 @@ describe("WorkflowRunsPage", () => {
       await later();
       expect(asked).toHaveLength(2);
       await act(async () => asked[1]!.answer(cancelled("a", { status: "error", cancelled: true, error: "Cancelled before it finished" })));
-      expect(screen.getByText("Cancelled", { selector: "p" })).toBeInTheDocument();
+      expect(screen.getByText("Cancelled", { selector: "div" })).toBeInTheDocument();
       await later();
       expect(asked).toHaveLength(2);
 

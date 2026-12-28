@@ -137,6 +137,46 @@ describe('ThreadStore (e2e, throwaway Postgres database)', () => {
     expect((await deadlocks()) - before).toBe(0);
   });
 
+  describe('two unsaved workflows of one person', () => {
+    const [first, second] = [randomUUID(), randomUUID()];
+    const about = (draftId: string | null) => ({ workflowId: null, draftId });
+    const store = (): ThreadStore => new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
+
+    it('have a chat each, beside the one from before drafts had an id', async () => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO composer_threads (user_key) VALUES ('drafter') RETURNING id`,
+      );
+      const ids = [];
+      for (const draft of [null, first, second, first, null])
+        ids.push((await store().resolve('drafter', about(draft))).id);
+      expect(ids[0]).toBe(rows[0]!.id);
+      expect(new Set(ids).size).toBe(3);
+      expect(ids.slice(3)).toEqual([ids[1], ids[0]]);
+    });
+
+    it('lose only their own when one is deleted', async () => {
+      const kept = [
+        await store().resolve('dropper', about(null)),
+        await store().resolve('dropper', about(second)),
+      ];
+      const gone = await store().resolve('dropper', about(first));
+      expect(await store().deleteThread('dropper', about(first))).toEqual({ threadId: gone.id });
+      const left = await db.query<{ id: string }>(
+        `SELECT id FROM composer_threads WHERE user_key = 'dropper'`,
+      );
+      expect(left.rows.map((r) => r.id).sort()).toEqual(kept.map((t) => t.id).sort());
+    });
+
+    it('take their chat along when saved, and the draft’s id names none after', async () => {
+      const workflowId = randomUUID();
+      await db.query(`INSERT INTO workflows (id, name) VALUES ($1, 'saved')`, [workflowId]);
+      const chat = await store().resolve('saver', about(first));
+      expect(await store().rekey(chat.id, workflowId)).toBe(true);
+      expect((await store().resolve('saver', { workflowId, draftId: null })).id).toBe(chat.id);
+      expect((await store().resolve('saver', about(first))).id).not.toBe(chat.id);
+    });
+  });
+
   it('keeps a step’s failure whose text Postgres can’t read, and what comes after it', async () => {
     const thread = await db.query<{ id: string }>(
       `INSERT INTO composer_threads (user_key, workflow_id) VALUES ('user_3', NULL) RETURNING id`,

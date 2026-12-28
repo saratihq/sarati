@@ -442,6 +442,66 @@ Right after it:
 
 ### v0.2.46
 
+Before you upgrade:
+
+- **You want to keep something said in an old conversation about a workflow that was never saved.**
+  [Copy it](#the-dashboard-is-quieter-and-shows-what-you-havent-saved). The first start deletes some of them.
+
+Right after it:
+
+- **A step or a run of yours failed with *points at unknown step*.**
+  [It now goes on](#an-if-that-uses-a-skipped-step-finds-it-empty). Look at whether it goes the way you want.
+
+Before you go back to v0.2.45 or earlier:
+
+- **A live workflow has a Reply step.** [Take it out](#a-reply-step-answers-while-the-run-goes-on).
+- **Somebody pressed Run again.** [Let those runs finish, or cancel them](#a-failed-run-can-be-run-again).
+
+For everything else there is nothing to do.
+
+#### An If that uses a skipped step finds it empty
+
+This is about you if a step or a run of yours failed with *points at unknown step*. **It now goes on: an empty value is
+not equal to 100, and neither more nor less than 100. Look at which way the If or Switch takes then, and whether you
+want that.**
+
+- **On an empty value,** *is not equal to* and *is false* hold, and the other conditions don't. A Switch then takes its
+  default output.
+- **Until now it depended on the order** in which you had added the steps: a step that used one on a way the run did
+  not take found it empty, or failed. Now it always finds it empty, as long as it comes after the If or Switch that
+  chose the way. [`??`](/build/data/#when-there-is-no-value) says what to use instead.
+- **The editor warns you about such a step:** it *can't use* the other one, since *each run does only one of the two*.
+- **A run that was already under way at such an If when you upgrade still fails there.**
+  [Run it again](/run/runs/#running-a-failed-run-again), and it goes on.
+- **A loop over the items of a skipped step still fails**, and says that its Items gave nothing.
+- **On going back to v0.2.45 or earlier**, a run started here ends in an error if it has passed such an If, or comes to
+  one. Nothing it did is done twice. One that had passed it can't be run again after the next upgrade either: start it
+  anew. That does every step again, so check its apps first.
+
+#### The dashboard is quieter, and shows what you haven't saved
+
+- Workflows you never saved stand on the dashboard, one line each, with a bin.
+  [**New workflow**](/build/canvas/#edits-you-have-not-saved) opens an empty canvas at once and no longer asks about
+  them. Drafts you have today show there too.
+- Each unsaved workflow has its own conversation with the composer. Until now they all shared one, so a new workflow
+  opened with the talk about the last. Saving the workflow keeps it, and deleting such a workflow deletes it too. So does
+  signing out, which names the drafts it deletes.
+- **A conversation about a workflow you never saved is deleted 30 days after its last message**, by the server and for
+  good, also where a browser still has the draft. One about a saved workflow stays.
+- A second new workflow with the same name gets a number: *Untitled workflow 2*.
+- Click anywhere on a workflow's card to open it; there is no **Open** button any more. The search and the filters appear
+  from seven workflows on, and find your drafts too.
+- The three number boxes at the top are gone, and so is what the empty dashboard said beside **New workflow**.
+  **Open the example** is under **Help**.
+
+There is nothing to do, unless you want to keep something said in an old conversation about a workflow that was never
+saved: copy it **before** you upgrade. The first start deletes those nobody wrote in for 30 days, and where this browser
+has no draft of it, a younger one no longer shows either.
+
+If you go back to v0.2.45, **New workflow** asks about your drafts again. That release knows one conversation about
+unsaved workflows for all of them, and takes any one of those you have by then: **Start fresh** deletes that one, and
+**Save** moves it to the workflow you save. The others are back with their drafts once you upgrade again.
+
 #### A Reply step answers while the run goes on
 
 The new [Reply step](/build/steps/#with-a-reply-step) answers the visitor of a chat, or an agent or script that called
@@ -471,31 +531,79 @@ there: an approval can still be given, but the run takes it only once you come b
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, r.plan_id) AS workflow, coalesce(r.environment, 'Default') AS environment, r.status, r.started_at FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id WHERE r.again_of IS NOT NULL AND r.status IN ('running', 'waiting') ORDER BY 1, 2"
 ```
 
-#### Saving warns you about three more mistakes
+#### A pasted key is replaced in place
 
-This is about you if you edit workflows. From v0.2.46 on, saving also warns you about a wire from the trigger that does
-nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that
-[uses another one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow
-runs as before.
+This is about connections with a pasted key. From v0.2.46 on, **Replace key** under **Integrations** puts a new key in
+the same connection, so every step, trigger and environment that uses it goes on.
+[What happens to its triggers](/build/connections/#replace-a-key).
 
-#### An If that uses a skipped step finds it empty
+- **A run, trigger or editor that stops for your refused key** has **Replace key** beside the message. It used to ask
+  for a second account.
+- **Under Environments, Replace is now called Use another account,** because that is what it does.
+- **Reconnect is only for connections made by signing in.** On a pasted key, **Replace key** stands in its place.
+- **A key you paste for GitHub is checked too,** and the connection says whose it is.
+- **A webhook the app won't let Sarati delete is no longer given up.** Its delete waits for the next key of that
+  connection. Until now it was dropped after the first refusal.
 
-This is about you if a step or a run of yours failed with *points at unknown step*. **It now goes on: an empty value is
-not equal to 100, and neither more nor less than 100. Look at which way the If or Switch takes then, and whether you
-want that.**
+There is nothing to do. If you go back to an earlier version, the new keys stay in place there.
 
-- **On an empty value,** *is not equal to* and *is false* hold, and the other conditions don't. A Switch then takes its
-  default output.
-- **Until now it depended on the order** in which you had added the steps: a step that used one on a way the run did
-  not take found it empty, or failed. Now it always finds it empty, as long as it comes after the If or Switch that
-  chose the way. [`??`](/build/data/#when-there-is-no-value) says what to use instead.
-- **Saving warns you about such a step:** it *can't use* the other one, since *each run does only one of the two*.
-- **A run that was already under way at such an If when you upgrade still fails there.**
-  [Run it again](/run/runs/#running-a-failed-run-again), and it goes on.
-- **A loop over the items of a skipped step still fails**, and says that its Items gave nothing.
-- **On going back to v0.2.45 or earlier**, a run started here ends in an error if it has passed such an If, or comes to
-  one. Nothing it did is done twice. One that had passed it can't be run again after the next upgrade either: start it
-  anew. That does every step again, so check its apps first.
+#### A loop is one row of a run
+
+An opened run now shows a [**Loop**](/run/runs/#one-run) as one row that opens onto its rounds, the failed ones first,
+each with what it worked on. Until now every step of every round stood in one long list that didn't say the round.
+Runs from before the upgrade show this way too. The API lists the steps as it did.
+
+There is nothing to do.
+
+#### Set the accounts where you publish
+
+**Publish** and **Promote** now [list the accounts](/run/environments/#connections-belong-to-the-environment) the
+version will run as, and set those the environment lacks when you press. Until now you set each one under
+**Integrations** first. An account that is set already and works stays as it is.
+
+There is nothing to do. The API takes them too, as `accounts`; a call without it does what it did.
+
+#### Variables have a screen
+
+Under **Integrations**, below the environments, owners and admins now add, change and delete the workspace's
+[variables](/build/variables/), and everybody in the workspace reads them. Until now that took the API. The AI
+composer can use them in the steps it builds.
+
+**Promote** and **Publish** now say before you press which accounts and variables an environment still lacks, and
+a review lists the variables its branch starts to use. Which variables a **Code** step reads still isn't checked,
+so all three name the Code steps that use any.
+
+In a step's settings, the `{}` button lists the variables after the data of earlier steps, and the line under a
+field that uses one shows its value in Default. A **Code** step lists them above the code.
+
+The API now refuses a whole number too long to be kept exactly, over 9,007,199,254,740,991. It used to round it.
+Use a text for one.
+
+There is nothing to do. A number saved before stays as it is.
+
+#### Warnings stand at the step they are about
+
+The editor now shows [what a run would trip over](/build/canvas/#warnings) while you edit: a few words under the
+step's card, the whole sentence on top of its settings, and how many there are beside the save button. Until now a
+message told you after each save, and only the first. A new workflow has them before its first save too.
+
+Merging, publishing and promoting still tell you in a message. There is nothing to do.
+
+#### You are warned about three more mistakes
+
+This is about you if you edit workflows. From v0.2.46 on, the editor and every save also warn you about a wire from
+the trigger that does nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that [uses another
+one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow runs as
+before.
+
+#### Run starts with the event you gave the trigger
+
+**Run** and **Dry run** in the editor used to start every workflow with an empty event. One started by a webhook, a
+chat, another workflow or an app now starts with the [sample event](/build/triggers/#sample-event) you pasted or
+caught in its trigger, and the result says so. An event that came with your last run, which may be a customer's, is
+used only after you press **Use for Run**. A sample now also stays when you save a new workflow for the first time.
+
+There is nothing to do. Clear the sample if a run should start with an empty event.
 
 #### Three PagerDuty actions can be used
 
@@ -506,6 +614,19 @@ workflow trigger* couldn't be saved, since each counted as a second start. From 
 - **A script that writes workflows uses their new types:** `pagerduty.get_a_trigger_action`,
   `pagerduty.update_a_trigger_action` and `pagerduty.add_service_to_incident_workflow_trigger_action`.
 - **In v0.2.45 and earlier such a step fails**, since its type isn't known there.
+
+#### Smaller things in the editor
+
+- A workflow's newest version has an **Open in the editor** button. Clicking the version still opens it too.
+- Beside the save button, *Fill in to save* leads the fields that are still empty.
+- Searching for a step finds every word you type, in any order, and shows steps with the words in their name first. It
+  no longer finds words inside web addresses.
+- What an app says of a step and its fields shows as plain words, without the code of links, bold or line breaks.
+- A run that completed although a round of a loop failed says so beside the canvas.
+- A warning that comes while you type in a step's field waits until you leave the field.
+- With the last step deleted, **Undo** and **+ Add step** stay.
+- **Connect** for an app that takes a key, such as Claude, opens a small form for the key right there. Until now it said
+  that the app can't be connected, and you had to find **Integrations** yourself.
 
 ### v0.2.45
 
@@ -875,9 +996,10 @@ before you reconnect it.
 
 #### Variables
 
-A workspace can now have variables: one name, with a different value in each environment, which a step
-reads as `{{$vars.name}}`. There is no screen for them yet: an owner or admin sets them through the
-API, at `/api/variables`. Nothing changes until somebody adds one.
+A workspace can now have [variables](/build/variables/): one name, with a different value in each
+environment, which a step reads as `{{$vars.name}}`. They get [a screen in v0.2.46](#variables-have-a-screen):
+until then an owner or admin sets them through the API, at `/api/variables`. Nothing changes until somebody
+adds one.
 
 **Before you go back, take the variables out of every live workflow.** Write the value into the step
 itself and publish. Another environment has its own value: save a version with that one and promote it

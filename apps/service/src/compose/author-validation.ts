@@ -11,7 +11,14 @@ import {
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs, NO_OUTPUT_TYPES, rootsReadFirst, rootsReadIn, writtenIn } from '../compiler/ref-lint';
+import {
+  lintDataRefs,
+  NO_OUTPUT_TYPES,
+  type RefWarning,
+  rootsReadFirst,
+  rootsReadIn,
+  writtenIn,
+} from '../compiler/ref-lint';
 import { RunOrder } from '../compiler/run-order';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedIn } from '../compiler/vars-used';
@@ -267,12 +274,14 @@ function strayIn(ir: Record<string, unknown>): ValidationError | null {
   );
 }
 
+const NO_POSITION = 'invalid_node_position';
+
 /** Layout is presentation, not history: a run does fine without, so this never blocks, and is said after all else. */
 function withoutPosition(nodes: DocNode[]): ValidationError[] {
   return nodes
     .filter((node) => !hasUsablePosition(node.position))
     .map((node) => ({
-      code: 'invalid_node_position',
+      code: NO_POSITION,
       node_id: node.id,
       node_name: node.name,
       message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
@@ -1368,25 +1377,30 @@ export function unconfiguredConnections(
 /** Every save-time warning about a document's data refs: {@link lintDataRefs}, one for `{{$account…}}` on a step whose action signs in to nothing, and one for a variable the workspace doesn't have. */
 export function refWarningsOf(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
   const said = withNamesSaid(ir);
-  return firstOf(everyRefWarning(said, valuesFilledIn(said), facts), String);
+  return firstOf(everyRefWarning(said, valuesFilledIn(said), facts).map(sentenceOf), String);
 }
 
-function everyRefWarning(ir: Record<string, unknown>, filled: FilledIn[], facts: AuthoringFacts): string[] {
+const sentenceOf = ({ message }: RefWarning): string => message;
+
+function everyRefWarning(
+  ir: Record<string, unknown>,
+  filled: FilledIn[],
+  facts: AuthoringFacts,
+): RefWarning[] {
   const signsInToNothing = (node: Pick<DocNode, 'node_type' | 'metadata'>): boolean =>
     !isTriggerNode(node) && isRoutableActionType(node.node_type) && facts.authOf(node.node_type) === 'none';
   const accountless = nodesOf(ir).flatMap((node) => {
     const [field] = accountRefFields(node.parameters);
     if (field === undefined || !signsInToNothing(node)) return [];
-    return [
-      `"${node.name}" uses ${accountRefText(field)}, but its action signs in to nothing, so nothing can fill it`,
-    ];
+    const message = `"${node.name}" uses ${accountRefText(field)}, but its action signs in to nothing, so nothing can fill it`;
+    return [{ node_id: node.id, message }];
   });
   const unknown = varsUsedIn(filled)
     .filter(({ name }) => !facts.variables.has(name))
-    .map(
-      ({ name, node_name }) =>
-        `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — write the value itself`,
-    );
+    .map(({ name, node_id, node_name }) => ({
+      node_id,
+      message: `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — add it, or write the value itself`,
+    }));
   return [...lintDataRefs(ir, signsInToNothing, filled), ...accountless, ...unknown];
 }
 
@@ -1493,6 +1507,17 @@ export function validateForSave(
   return answered(judgedForSave(ir, facts, workflowId).report);
 }
 
+/** What a save of `ir` would warn of, a broken data reference included, each with the step it is about; nothing of layout, which the canvas shows itself. */
+export function warningsAtSteps(
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+  workflowId?: string,
+): ValidationError[] {
+  const { report, refs } = judgedForSave(ir, facts, workflowId);
+  const warnings = report.warnings.filter(({ code }) => code !== NO_POSITION);
+  return firstProblems([...warnings, ...refs.map((ref) => ({ code: 'broken_reference', ...ref }))]);
+}
+
 function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
   const tooLarge = sizeProblem(ir);
   // Nothing past the count reads the document.
@@ -1500,6 +1525,7 @@ function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workf
     const unread = { warnings: [], ref_warnings: [], unconfigured_connections: [] };
     return {
       report: { valid: false, errors: [tooLarge], ...unread },
+      refs: [],
       plan: null,
       tooLarge,
       toolOfNone: null,
@@ -1525,6 +1551,8 @@ export function validateAuthoredIr(
 
 interface Judged {
   report: ValidationReport;
+  /** The report's `ref_warnings`, each with its step. */
+  refs: RefWarning[];
   plan: DagPlan | null;
   /** Why it has no plan, when it is only that it came to more than a run may start on: no fault of the document itself. */
   tooLarge: ValidationError | null;
@@ -1547,14 +1575,15 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   if (wrongIdIn(ir)) {
     warnings.push(...withoutPosition(nodes));
     const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
-    return { report, plan: null, tooLarge: null, toolOfNone: null, told: new Map(), filled: [] };
+    return { report, refs: [], plan: null, tooLarge: null, toolOfNone: null, told: new Map(), filled: [] };
   }
   const outcome = compiled(document, workflowId, readForRun);
   const { plan, problem, filled } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
   const keptOut = plan && whyNotAsPaths(plan) !== undefined ? toolNoAgentMayHave(plan, lost) : null;
-  const ref_warnings = everyRefWarning(ir, filledUnder(ir, document, filled), facts);
+  const refs = everyRefWarning(ir, filledUnder(ir, document, filled), facts);
+  const ref_warnings = refs.map(sentenceOf);
   const [intoTools, notGiven] = plan
     ? [wiresIntoTools(ir, plan, lost, nodes), toolsNotGiven(plan, lost, nodes)]
     : [[], []];
@@ -1599,7 +1628,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     'invalid_workflow_structure',
     (name) => new ToolInTheFlow(keptOut!, name).message,
   );
-  return { report, plan, tooLarge, toolOfNone, told, filled };
+  return { report, refs, plan, tooLarge, toolOfNone, told, filled };
 }
 
 /** What each warning a save of a document gives is about, however it is worded: what later edits of the document are judged against. */
@@ -1654,7 +1683,7 @@ function aboutEach(
   if (report.ref_warnings.length === 0) return about;
   const byId = withNames(ir, ({ id }) => id);
   const refs = everyRefWarning(byId, filledUnder(byId, ir, filled), facts);
-  return [...about, ...refs.map((text) => JSON.stringify([text]))];
+  return [...about, ...refs.map((ref) => JSON.stringify([sentenceOf(ref)]))];
 }
 
 /** Where in `now` stands more than `before` had: one there twice before and three times now is there once. */

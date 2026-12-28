@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 
 import { errorMessage } from '../common/error-message';
 import { cutText } from '../common/whole-json';
+import { refusedKeyIn } from '../connections/refused-key';
 import {
   callersRefusal,
   forEachLimitReached,
@@ -1029,7 +1030,7 @@ export abstract class BasePlanInterpreter {
       // A workflow the step called can end with the run before this run's own substrate has heard of it.
       const interrupted = ctx.durable.isCancellation(err) || err instanceof RunCancelledError;
       if (interrupted) await recorder.stepInterrupted(runId, stepKey);
-      else await recorder.stepFinished(runId, stepKey, null, errorMessage(err));
+      else await recorder.stepFinished(runId, stepKey, null, errorMessage(err), refusedKeyIn(err));
       throw err;
     }
   }

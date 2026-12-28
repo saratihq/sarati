@@ -17,6 +17,7 @@ import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { runBegins, traceLink } from '../tracing/load';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
+import { RecordedOps } from './recorded-ops';
 import type { PlanWorkflowArgs, RecordedRun } from './recorded-run';
 import { RecoveryGuard } from './recovery-guard';
 import {
@@ -212,6 +213,7 @@ export class DbosRuntime {
     @Optional() config?: ConfigService<{ env: EnvConfig }, true>,
     @Optional() held?: HeldData,
     @Optional() deadline?: ShutdownDeadline,
+    @Optional() private readonly ops?: RecordedOps,
   ) {
     this.maxBytes = config?.get('env', { infer: true }).maxRequestBodyBytes ?? 0;
     activeInterpreter = interpreter;
@@ -358,6 +360,24 @@ export class DbosRuntime {
       return { runId, status: 'error', error: status.status };
     }
     return { runId, status: 'running' };
+  }
+
+  /** The whole plan a run was started with, and its trigger's data and variables by name; null when no workflow holds the run. */
+  async startedWith(runId: string): Promise<{ plan: DagPlan; scope: Record<string, unknown> } | null> {
+    await this.outsideWorkflowOnceLaunched();
+    const status = await DBOS.retrieveWorkflow(runId).getStatus();
+    const [args] = (status?.input ?? []) as [PlanWorkflowArgs?];
+    return args ? { plan: args.plan, scope: args.initialScope ?? {} } : null;
+  }
+
+  /** What a step made of one op returned in a run, whole, as a replay reads it; null when that isn't recorded. */
+  async stepReturned(runId: string, planId: string, stepKey: string): Promise<{ value: unknown } | null> {
+    await this.outsideWorkflowOnceLaunched();
+    const name = `step|${planId}:${stepKey}`;
+    // Bare, outside the app, every op is read.
+    const ops = await DBOS.listWorkflowSteps(runId, await this.ops?.placeOf(runId, name));
+    const op = ops?.find((one) => one.name === name);
+    return op && !op.error ? { value: op.output } : null;
   }
 
   private async outsideWorkflowOnceLaunched(): Promise<void> {

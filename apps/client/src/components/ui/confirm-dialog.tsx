@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, ty
 import { motion } from "framer-motion";
 import { rememberOpener, RING } from "@/lib/focusReturn";
 import { useDialogKeys } from "@/lib/useDialogKeys";
+import { usePlaceHeld } from "@/lib/usePlaceHeld";
 import { DialogActions, type DialogAlt } from "./dialog-actions";
 
 const LEAD_TONE = {
@@ -28,6 +29,8 @@ interface ConfirmDialogProps {
   busy?: boolean;
   /** Extra consequence line, rendered in danger color (e.g. "This cannot be undone."). */
   consequence?: string;
+  /** Why what it confirms can't be done now, kept in view above its buttons. */
+  refusal?: ReactNode;
   /** What the message refers to, when it is a list (rendered under it). */
   children?: ReactNode;
   /** Names what it shows at length, like a diff: the dialog widens, and `children` scroll between its heading and buttons as a region of that name the keyboard reaches. */
@@ -94,6 +97,7 @@ function ConfirmDialogBody({
   dismissible = true,
   busy = false,
   consequence,
+  refusal,
   children,
   wide,
   growsUp = false,
@@ -125,6 +129,7 @@ function ConfirmDialogBody({
     if (dismissible && !busy) onCancel();
   };
   useDialogKeys(dialogRef, dismiss);
+  usePlaceHeld(dialogRef);
 
   // Read as it first renders, before a field inside autofocuses itself.
   const [focusOpener] = useState(rememberOpener);
@@ -243,7 +248,7 @@ function ConfirmDialogBody({
             {lead.icon}
           </span>
         )}
-        <h2 className="text-[15px] font-semibold m-0 mb-2" style={{ color: "var(--orchestr-ink)" }}>
+        <h2 className="text-[15px] font-semibold m-0 mb-2 break-words" style={{ color: "var(--orchestr-ink)" }}>
           {title}
         </h2>
         {wide ? (
@@ -272,6 +277,7 @@ function ConfirmDialogBody({
             {asks}
           </div>
         )}
+        {refusal}
         <DialogActions
           className={wide ? "mt-4 -mx-6 px-6 pt-4 border-t border-[var(--orchestr-line)]" : "mt-5"}
           confirmRef={confirmRef}

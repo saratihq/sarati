@@ -1,3 +1,4 @@
+import { cut } from '../common/said';
 import { ACCOUNT_REF_ROOT } from './account-ref';
 import { TRIGGER_NAME, VARS_NAME, whileRound } from './run-names';
 import { VARIABLE_NAME_SHAPE, VARS_ROOT } from './variable-rules';
@@ -167,8 +168,9 @@ function namesStep(text: string): boolean {
   );
 }
 
-/** What begins each sentence about how a `{{…}}` of `step` is written. */
-export const usesText = (step: string, content: string): string => `"${step}" uses {{${content.trim()}}}`;
+/** What begins each sentence about how a `{{…}}` of `step` is written; never the whole of a long one. */
+export const usesText = (step: string, content: string): string =>
+  `"${step}" uses {{${cut(content.trim())}}}`;
 
 /** What saving, and compiling where it is refused, says of a `{{…}}` of `step` that can't be read. */
 export const unreadableText = (step: string, content: string, why: string): string =>

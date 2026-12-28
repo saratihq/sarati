@@ -367,7 +367,14 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     await gmail(me, 'tok-second');
     const expected = `Step "${STEP}" has no Gmail account chosen and you have 2 active Gmail accounts — pick one on the step`;
     expect((await readiness()).blocked).toEqual([
-      { node_id: 'send_report', node_name: STEP, app: 'gmail', reason: 'several', message: expected },
+      {
+        node_id: 'send_report',
+        node_name: STEP,
+        app: 'gmail',
+        reason: 'several',
+        message: expected,
+        refused_key: null,
+      },
     ]);
 
     const res = await testBranch().expect(201);
@@ -450,7 +457,14 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     const expected = `Step "${STEP}" runs as a Gmail account that isn't active — pick another of your Gmail accounts on the step`;
 
     expect((await readiness()).blocked).toEqual([
-      { node_id: 'send_report', node_name: STEP, app: 'gmail', reason: 'inactive', message: expected },
+      {
+        node_id: 'send_report',
+        node_name: STEP,
+        app: 'gmail',
+        reason: 'inactive',
+        message: expected,
+        refused_key: null,
+      },
     ]);
     const canvas = await http()
       .post('/api/connections/run-as')
@@ -485,6 +499,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
         accounts: [owner.id],
         managed_only: false,
         message: null,
+        refused_key: null,
       },
     ]);
 

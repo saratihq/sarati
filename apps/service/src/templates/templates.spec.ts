@@ -28,7 +28,8 @@ const SOURCES: Array<[string, string | null]> = [
 
 // Credentials, account ids and private endpoints a live verification could leave behind.
 const LEAK_SHAPES: Array<[string, RegExp]> = [
-  ['an address', /[\w.+-]+@[\w-]+\.[a-z]{2,}/i],
+  // Nobody has an address at example.com, which is kept for examples.
+  ['an address', /[\w.+-]+@(?!example\.com\b)[\w-]+\.[a-z]{2,}/i],
   ['an id', /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i],
   ['a key', /\b(?:sk|rk|pk)_(?:live|test)_|\bsk-[A-Za-z0-9]|\bwhsec_|\bgithub_pat_|\bgh[pousr]_[A-Za-z0-9]/],
   [

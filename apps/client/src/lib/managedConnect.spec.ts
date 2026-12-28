@@ -37,6 +37,22 @@ describe("connectAppWithFeedback", () => {
     expect(useToasts.getState().toasts).toEqual([]);
   });
 
+  it("says which account it was, by the name its app gives it", async () => {
+    vi.spyOn(window, "open").mockReturnValue({ closed: false, focus: vi.fn(), close: vi.fn(), location: { href: "" } } as never);
+    vi.mocked(api.createManagedLink).mockResolvedValue({ connection_id: "linked", redirect_url: "https://slack.example.com/" } as never);
+    vi.mocked(api.getConnectionStatus).mockResolvedValue({ status: "active" } as never);
+    vi.mocked(api.connectionAccount).mockResolvedValueOnce({
+      account: { subject: "user", email: "nina@example.com", handle: null, name: "Nina", id: "190477365" },
+      detail: "",
+    });
+    vi.useFakeTimers();
+    const outcome = connectAppWithFeedback("sheets", "Sheets");
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(outcome).resolves.toBe("linked");
+    vi.useRealTimers();
+    expect(useToasts.getState().toasts).toEqual([expect.objectContaining({ title: "Connected Sheets", description: "Connected as nina@example.com." })]);
+  });
+
   describe("ends", () => {
     const popup = { closed: false, focus: vi.fn(), close: vi.fn(), location: { href: "" } };
     const MINUTES = 3 * 60_000;

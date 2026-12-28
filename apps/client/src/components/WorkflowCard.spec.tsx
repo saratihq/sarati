@@ -1,9 +1,7 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { TriggerActivationHealth, TriggerTrouble, WorkflowSummary } from "@/api/client";
 import WorkflowCard from "@/components/WorkflowCard";
-
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHealth => ({
   environment: "production",
@@ -34,6 +32,12 @@ const list = (over: Partial<WorkflowSummary>) =>
   );
 
 describe("WorkflowCard", () => {
+  it("is one link, by the workflow's name, and has no button", () => {
+    list({});
+    expect(screen.getByRole("link", { name: "New posts" })).toHaveAttribute("href", "/workflows/wf-1/overview");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it.each([
     ["Not listening", { listening: false, status: "error", last_error: "HTTP 404", trouble: trouble("not_listening") }],
     ["Live, but its trigger is failing", { status: "error", last_error: "HTTP 500", trouble: trouble("failing") }],

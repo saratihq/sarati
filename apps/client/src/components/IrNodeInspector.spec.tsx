@@ -465,6 +465,68 @@ describe("IrNodeInspector: a trigger's field that is emptied", () => {
   });
 });
 
+describe("IrNodeInspector: a trigger the list doesn't have", () => {
+  const UNLISTED =
+    "This trigger isn't in the list here, so its fields can't be shown. Once its version is live, the workflow's page says whether it works.";
+  const opened = () => {
+    seedNode({});
+    act(() => useWorkflow.getState().updateIrNode("alert", { node_type: "slack.gone", metadata: { trigger: true } }));
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+  };
+
+  it("says so once the list is there, and not that it starts runs", async () => {
+    vi.mocked(listTriggerCatalog).mockResolvedValue({ triggers: [] });
+    opened();
+    expect(screen.queryByText(UNLISTED)).toBeNull();
+    expect(await screen.findByText(UNLISTED)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("It starts runs");
+  });
+
+  it("isn't said of a list that couldn't be loaded, which can be asked for again", async () => {
+    vi.mocked(listTriggerCatalog).mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ triggers: [] });
+    opened();
+    const retry = await screen.findByRole("button", { name: /retry/i });
+    expect(screen.queryByText(UNLISTED)).toBeNull();
+    await userEvent.click(retry);
+    expect(await screen.findByText(UNLISTED)).toBeInTheDocument();
+  });
+});
+
+describe("IrNodeInspector: what an app says of a step, a trigger and their fields", () => {
+  const LINKED = "Lists [slack mappings](https://support.box.com/1) by https://api.box.com/2.";
+  const FIELDS = {
+    language: { type: "SHORT_TEXT", label: "Language", required: true, description: "An [ISO code](https://iso.example/639), as in https://box.example/en." },
+    hint: { type: "MARKDOWN", description: "**Read** [the guide](https://box.example/guide) first." },
+  };
+  const helpIsPlain = async () => {
+    expect(await screen.findByText("An ISO code, as in https://box.example/en.")).toBeInTheDocument();
+    expect(screen.getByText("Read the guide first.")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("](");
+  };
+
+  it("is shown without links, and a field keeps the address that shows what to type", async () => {
+    catalogEntry.mockResolvedValue({ ...entry(FIELDS), description: LINKED });
+    seedNode({ language: "en" });
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    expect(await screen.findByText("Lists slack mappings by ….")).toBeInTheDocument();
+    await helpIsPlain();
+  });
+
+  it("is shown the same way for a trigger, and in the list a trigger is picked from", async () => {
+    const trigger = { type: "box.new_file", name: "New file", category: "Box", description: LINKED, parameters: FIELDS };
+    vi.mocked(listTriggerCatalog).mockResolvedValue({ triggers: [trigger as unknown as TriggerCatalogEntry] });
+    seedNode({ language: "en" });
+    act(() => useWorkflow.getState().updateIrNode("alert", { node_type: "box.new_file", metadata: { trigger: true } }));
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    expect(await screen.findByText("Lists slack mappings by ….")).toBeInTheDocument();
+    await helpIsPlain();
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.type(screen.getByPlaceholderText(/^Search/), "new file");
+    expect(await screen.findAllByText("Lists slack mappings by ….")).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("](");
+  });
+});
+
 describe("IrNodeInspector: JSON that isn't finished", () => {
   const open = async (value: unknown) => {
     catalogEntry.mockResolvedValue(entry({ headers: { type: "JSON", label: "Headers" }, note: { type: "SHORT_TEXT", label: "Note" } }));
