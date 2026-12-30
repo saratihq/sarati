@@ -7,8 +7,8 @@ Twelve minutes, no accounts to connect. You will build a workflow, fire it, chan
 review the change, and merge it.
 
 Follow it on [your own install](/start/install/) or on [app.sarati.io](https://app.sarati.io), our
-free demo. The demo supplies no AI model (AI steps need your own provider key), allows 50 app actions
-a month on one-click connections, and keeps no backups. This guide needs none of the three.
+free demo. The demo supplies no AI model (AI steps need your own provider key) and allows 50 app
+actions a month on one-click connections. This guide needs neither.
 
 You can see where this leads first: **Help → Open the example** opens a small workflow on the canvas, unsaved.
 Press **Save** to keep it, and it comes with a change waiting in review: run it, click **Review the change**,
