@@ -62,14 +62,12 @@ const LOOP_PARAM_KEYS = new Set(["mode", "items", "item_var", "condition", "max_
 // buildAgentNode) — snake_case with `model` an object, and `memory` deliberately not a v1 param.
 const AGENT_PARAM_KEYS = new Set(["system_prompt", "model", "max_steps", "input", "connectionId"]);
 
-// Must stay in step with the `<provider>.generate_text` LLM nodes' models; `providerId` is the
-// service compiler's provider enum value carried on the committed `model` object.
-const AGENT_MODEL_GROUPS: ReadonlyArray<{ provider: string; providerId: string; models: string[] }> = [
-  { provider: "Claude", providerId: "claude", models: ["claude-opus-4-8", "claude-sonnet-5", "claude-haiku-4-5-20251001"] },
-  { provider: "OpenAI", providerId: "openai", models: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini"] },
-  { provider: "Gemini", providerId: "gemini", models: ["gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"] },
-  { provider: "Mistral", providerId: "mistral", models: ["mistral-large-latest", "mistral-small-latest", "open-mistral-nemo"] },
-];
+/** One model the service's catalog offers an AI Agent; `value` is what the step stores. */
+interface AgentModelOption {
+  label: string;
+  group: string;
+  value: { provider: string; model: string };
+}
 const DEFAULT_AGENT_MODEL = "claude-opus-4-8";
 const DEFAULT_AGENT_PROVIDER = "claude";
 const DEFAULT_AGENT_MAX_STEPS = 25;
@@ -156,6 +154,16 @@ function numericBounds(
   }
   return {};
 }
+
+const isAgentModel = (raw: unknown): raw is AgentModelOption["value"] =>
+  raw !== null &&
+  typeof raw === "object" &&
+  typeof (raw as { provider?: unknown }).provider === "string" &&
+  typeof (raw as { model?: unknown }).model === "string";
+
+/** The AI Agent's models as the catalog serves them; one of another shape is left out. */
+const agentModelOptions = (spec: NodeParamSchema | undefined): AgentModelOption[] =>
+  ((spec?.options ?? []) as AgentModelOption[]).filter((o) => isAgentModel(o.value));
 
 /** Normalise catalog options (`[{label,value}]` or bare scalars) to `{label,value}`. */
 function toOptions(raw: readonly unknown[]): DropdownOption[] {
@@ -3922,6 +3930,8 @@ function ConnectionSelectField({
 function AgentEditor({
   systemPrompt,
   model,
+  modelSpec,
+  modelsLoaded,
   maxSteps,
   input,
   connectionId,
@@ -3942,6 +3952,9 @@ function AgentEditor({
 }: {
   systemPrompt: string;
   model: { provider?: string; model?: string } | undefined;
+  /** The served schema of `model`, with the models offered. */
+  modelSpec: NodeParamSchema | undefined;
+  modelsLoaded: boolean;
   maxSteps: unknown;
   input: string;
   connectionId: string;
@@ -3961,12 +3974,13 @@ function AgentEditor({
   onTriggerSample: (payload: unknown) => void;
 }) {
   const selectedModel = model?.model || DEFAULT_AGENT_MODEL;
+  const offered = agentModelOptions(modelSpec);
   // An unlisted current model stays selectable rather than snapping to a known option.
-  const modelKnown = AGENT_MODEL_GROUPS.some((g) => g.models.includes(selectedModel));
+  const known = offered.find((o) => o.value.model === selectedModel);
   const stepsValue = typeof maxSteps === "number" ? maxSteps : "";
-  // The model's optgroup doubles as the account picker's app slug, so one account matches both.
-  const group = AGENT_MODEL_GROUPS.find((g) => g.models.includes(selectedModel));
-  const provider = group?.providerId ?? model?.provider ?? DEFAULT_AGENT_PROVIDER;
+  // The model's vendor doubles as the account picker's app slug, so one account matches both.
+  const provider = known?.value.provider ?? model?.provider ?? DEFAULT_AGENT_PROVIDER;
+  const vendor = offered.find((o) => o.value.provider === provider)?.group ?? appDisplayName(provider);
 
   return (
     <div className="space-y-2" data-testid="agent-editor">
@@ -4003,28 +4017,34 @@ function AgentEditor({
         <FieldSelect
           value={selectedModel}
           onChange={(e) => {
-            const modelId = e.target.value;
-            // The provider enum comes from the picked model's optgroup; an unlisted id keeps its own.
-            const group = AGENT_MODEL_GROUPS.find((g) => g.models.includes(modelId));
-            onModelChange({ provider: group?.providerId ?? model?.provider ?? DEFAULT_AGENT_PROVIDER, model: modelId });
+            const picked = offered.find((o) => o.value.model === e.target.value);
+            if (picked) onModelChange(picked.value);
           }}
+          disabled={offered.length === 0}
           className={FIELD_CLASS}
           style={FIELD_STYLE}
           data-testid="agent-model-select"
         >
-          {!modelKnown && <option value={selectedModel}>{selectedModel}</option>}
-          {AGENT_MODEL_GROUPS.map((g) => (
-            <optgroup key={g.provider} label={g.provider}>
-              {g.models.map((m) => (
-                <option key={m} value={m} style={OPTION_STYLE}>
-                  {m}
-                </option>
-              ))}
+          {!known && <option value={selectedModel}>{selectedModel}</option>}
+          {[...new Set(offered.map((o) => o.group))].map((group) => (
+            <optgroup key={group} label={group}>
+              {offered
+                .filter((o) => o.group === group)
+                .map(({ label, value }) => (
+                  <option key={value.model} value={value.model} style={OPTION_STYLE}>
+                    {label}
+                  </option>
+                ))}
             </optgroup>
           ))}
         </FieldSelect>
+        {modelsLoaded && offered.length === 0 && (
+          <FieldNote className="text-[10px] m-0 mt-1" style={{ color: "var(--orchestr-warning)" }}>
+            Couldn&apos;t load the models — close this step and open it again to retry.
+          </FieldNote>
+        )}
         <FieldNote className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Runs on the {group?.provider ?? provider}{" "}
+          Runs on the {vendor}{" "}
           account — the environment&apos;s on a promoted run, or the one you pick below.
         </FieldNote>
       </StepField>
@@ -4036,14 +4056,14 @@ function AgentEditor({
         error={accountsError}
         onRetry={onAccountsRetry}
         appSlug={provider}
-        appName={group?.provider ?? appDisplayName(provider)}
+        appName={vendor}
         value={connectionId}
         onChange={onConnectionChange}
         onConnected={onConnected}
         helpText={
           <>
-            Optional — with none chosen the model runs on your only active {group?.provider ?? provider}{" "}
-            account, and a promoted run always on its environment&apos;s {group?.provider ?? provider}{" "}
+            Optional — with none chosen the model runs on your only active {vendor}{" "}
+            account, and a promoted run always on its environment&apos;s {vendor}{" "}
             account (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
@@ -5217,6 +5237,8 @@ export default function IrNodeInspector({
           <AgentEditor
             systemPrompt={typeof params.system_prompt === "string" ? params.system_prompt : ""}
             model={agentModelParam(params.model)}
+            modelSpec={schema?.parameters?.model}
+            modelsLoaded={schemaResolved}
             maxSteps={params.max_steps}
             input={typeof params.input === "string" ? params.input : ""}
             connectionId={typeof params.connectionId === "string" ? params.connectionId : ""}

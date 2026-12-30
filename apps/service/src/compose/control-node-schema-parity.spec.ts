@@ -116,7 +116,7 @@ describe('control-node schema parity — palette (node-types controller) vs comp
 
   it('offers for a wait exactly the units a wait is saved with', () => {
     const unit = CONTROL_NODE_SCHEMAS.find((s) => s.type === 'orchestr:wait_for_duration')?.parameters.unit;
-    const wait = (value: string): RunNode =>
+    const wait = (value: unknown): RunNode =>
       mapNode(
         {
           id: 'wait',

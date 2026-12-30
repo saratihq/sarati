@@ -1,0 +1,91 @@
+{
+  "title": "Never miss a website lead",
+  "outcome": "Every form sent on your website lands in your Google Sheet, and your team hears in Slack.",
+  "categories": [
+    "sales",
+    "marketing"
+  ],
+  "shows": "A form on your website starts it. Each lead becomes a row in your sheet, and then your team reads it in Slack. If the row can't be added, Slack isn't told and the run shows as failed. No AI step, so a lead costs no tokens.",
+  "how_to_change": [
+    "Put it on your website: publish, open “Website form”, press Copy URL and use that address in your form. There is a form to copy at docs.sarati.io/build/triggers/#a-form-on-your-website.",
+    "An empty lead in Slack? Your form's fields have other names: change name, email, message and page in “Add to the lead sheet” and “Make the message safe”.",
+    "One more field: add it to Values in the order of your sheet's columns, with the ' in front, which keeps it as the visitor wrote it.",
+    "Another tab than the first: put its name before the columns in Range, such as Leads!A:D.",
+    "“Make the message safe” writes what Slack shows: say it your way in its Text. Leave Find and Replace with as they are. They stop a stranger from alerting your whole channel or hiding a link through the form."
+  ],
+  "setup": [
+    {
+      "node_id": "add_row",
+      "field": "spreadsheetId",
+      "note": "The sheet your leads go to. Name its first four columns Name, Email, Message and Page.",
+      "blocks_save": true,
+      "make": {
+        "title": "Website leads",
+        "columns": [
+          "Name",
+          "Email",
+          "Message",
+          "Page"
+        ]
+      }
+    },
+    {
+      "node_id": "tell_team",
+      "field": "channel",
+      "note": "The channel where your team should hear of a new lead.",
+      "blocks_save": true
+    }
+  ],
+  "line": {
+    "place": 1,
+    "icon": "slack.send_channel_message"
+  },
+  "first_run": {
+    "start": {
+      "name": "Sara Khan",
+      "email": "sara@example.com",
+      "message": "Hello, could you send me a quote for 40 lunches on Friday?",
+      "page": "Contact"
+    },
+    "begins": {
+      "says": "Starts with an example lead: Sara Khan, sara@example.com."
+    },
+    "does": [
+      {
+        "node_id": "add_row",
+        "says": "Adds a row to {where} in your Google Sheet",
+        "where": {
+          "field": "range",
+          "unnamed": "the first tab"
+        },
+        "did": {
+          "says": "Added a row to {where}",
+          "where": {
+            "field": "spreadsheetId",
+            "unnamed": "your sheet"
+          }
+        }
+      },
+      {
+        "node_id": "tell_team",
+        "says": "Sends a message to {where}",
+        "where": {
+          "field": "channel",
+          "unnamed": "the channel you picked"
+        },
+        "did": {
+          "says": "Sent a message to {where}",
+          "where": {
+            "field": "channel",
+            "unnamed": "your channel"
+          }
+        }
+      }
+    ],
+    "next": {
+      "says": "To get real leads: save, publish, then put the address from “Website form” on your website.",
+      "live": "Put the address from “Website form” on your website."
+    }
+  },
+  "revision": 1
+}
