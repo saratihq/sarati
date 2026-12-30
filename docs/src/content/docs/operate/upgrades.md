@@ -461,6 +461,12 @@ This lists the live workflows that name one of the four:
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text ~ 'gpt-4(o|[.]1)' ORDER BY 1, 2"
 ```
 
+#### An empty dashboard offers a first template
+
+**Never miss a website lead** stands under **New workflow** as long as you have no workflow: a form on your website
+adds a row to your Google Sheet and tells your team in Slack. It opens unsaved, and
+[**Run** says first what it will do](/build/testing/). There is nothing to do.
+
 ### v0.2.46
 
 Before you upgrade:
