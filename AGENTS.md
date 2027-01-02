@@ -88,9 +88,13 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `user.confirm_paused` (the same two, `signed_in_at` and `issuer`), with the `count` and `last_at` of a row a
   day shares; and `agent.connected`, `agent.disconnected`, `api_key.created` and
   `api_key.revoked`, their `name`, `user_id`, `scopes` and `client_id`, their `reason` (`holder`,
-  `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`; `admin` is
-  kept for team workspaces), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
+  `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`, and `admin`, an owner or
+  admin of a team workspace ending somebody's agent there), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
   did — in `domain_events`. The trim and the daily count find the first four by name.
+- The form a team workspace's API key, agent code and agent tokens are stored in, the first 64 hex characters of
+  their SHA-512, and a personal workspace's, their SHA-256 — in `api_keys.key_hash`, `agent_grants.code_hash` and
+  `agent_tokens.token_hash`. Changing either voids every one, and a team workspace's stored as a SHA-256 would work
+  on a release that can't turn its agents off.
 - The event `connection.key_replaced` (`app`, `environments`, `same_account`) and its subject type `connection` — in
   `domain_events` of every workspace whose environments used the connection.
 - The mark of a refused key (`connection_id`, `key_revision`, `trouble` `refused` or `unreadable`, `note`) and its name
