@@ -19,6 +19,7 @@ import { agentKeyName, CHOICE_SCOPES, clientSetup, isAgentChoice, mcpAddress, si
 import { resumeHref } from "@/lib/resumeFlag";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
+import { useWorkspace, type Workspace } from "@/store/useOrgs";
 import { useKeyAttempt, type KeyProblem } from "@/lib/useKeyAttempt";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
@@ -426,6 +427,12 @@ interface ConnectAgentDialogProps {
   signInResource?: string | null;
 }
 
+/** What to choose on the page an agent signs in on: a team is named, since Personal is chosen there at first. */
+function whatToChoose(workspace: Workspace, client: AgentClient): string {
+  if (workspace.kind === "team") return `Under “Where may it work?” choose ${workspace.name ?? "this workspace"}`;
+  return `Choose what ${client === "claude-code" ? "your assistant" : "it"} may do`;
+}
+
 /** Connect your AI assistant: the lines that let an agent sign in, or this Sarati's MCP address and a key made for what the agent may do, shown once inside each client's ready setup. */
 export function ConnectAgentDialog(props: ConnectAgentDialogProps) {
   if (!props.open) return null;
@@ -434,6 +441,7 @@ export function ConnectAgentDialog(props: ConnectAgentDialogProps) {
 
 function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocusTo, signInResource }: ConnectAgentDialogProps) {
   const router = useRouter();
+  const workspace = useWorkspace();
   const [baseUrl] = useState(() => api.apiOrigin());
   const [how, setHow] = useState<How>(() => (signInResource && !resumed && initialChoice === undefined ? "sign-in" : "key"));
   const toKeyButton = useRef<HTMLButtonElement>(null);
@@ -559,7 +567,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
           <section>
             <StepHeading n={2}>Approve it in your browser</StepHeading>
             <p className="text-[11px] leading-4 m-0" style={MUTED}>
-              {client === "claude-code" ? "Choose what your assistant may do, then approve." : "Your assistant opens Sarati there. Choose what it may do, then approve."}
+              {`${client === "claude-code" ? "" : "Your assistant opens Sarati there. "}${whatToChoose(workspace, client)}, then approve.`}
             </p>
             {client === "claude-code" && (
               <p className="text-[11px] leading-4 m-0" style={MUTED}>

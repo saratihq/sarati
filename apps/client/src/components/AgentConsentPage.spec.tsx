@@ -207,8 +207,10 @@ describe("AgentConsentPage: in a shared workspace", () => {
     expect(tick("Use my accounts in dry runs")).not.toBeChecked();
     expect(tick("Use my accounts in dry runs")).toBeDisabled();
     expect(approve()).toBeDisabled();
+    expect(screen.getByText("Tick at least one.")).toBeInTheDocument();
 
     await user.click(tick("Propose changes"));
+    expect(screen.queryByText("Tick at least one.")).not.toBeInTheDocument();
     expect(tick("Use my accounts in dry runs")).not.toBeChecked();
     await user.click(tick("Use my accounts in dry runs"));
     await user.click(tick("Run published workflows"));

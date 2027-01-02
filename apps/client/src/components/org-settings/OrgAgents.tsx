@@ -26,9 +26,9 @@ function AgentRow({ agent, onRevoke }: { agent: WorkspaceAgent; onRevoke: () => 
         label={nameOf(agent)}
         detail={
           <>
-            <span className="block text-[11px]">{[`${whose} assistant`, ...teamAgentDoes(agent.scopes, whose)].join(" · ")}</span>
+            <span className="block text-[11px]">{[`${whose} assistant`, ...teamAgentDoes(agent.scopes, "their own")].join(" · ")}</span>
             <span className="block text-[11px] mt-0.5">
-              connected {formatDate(agent.connected_at)} · {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : "never used"}
+              {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : `connected ${formatDate(agent.connected_at)}, never used`}
             </span>
           </>
         }
@@ -74,7 +74,9 @@ function AgentsSwitch({
         <SettingsRowLine failed={failed !== null} className="text-xs mt-0.5 m-0">
           {failed !== null
             ? `Couldn't save that. ${failed}`
-            : "Off: every assistant here stops until you turn it on again. Runs already started carry on."}
+            : on
+                ? "Turn this off to stop every assistant here. Runs already started carry on."
+                : "Every assistant here is stopped until you turn this on again. Runs already started carry on."}
         </SettingsRowLine>
       </div>
       <Switch id={id} checked={on} pending={saving} onCheckedChange={onTurn} />
@@ -82,10 +84,9 @@ function AgentsSwitch({
   );
 }
 
-function revokeMessage(agent: WorkspaceAgent, myUserId: string | null): string {
-  const mine = agent.user_id === myUserId;
-  const again = mine ? "You can let it in again" : `${agent.user_name} can let it in again`;
-  return `${mine ? "Your" : `${agent.user_name}’s`} assistant will stop working immediately. Runs it started carry on, and its branches and reviews stay. ${again} while the switch is on.`;
+function revokeMessage(agent: WorkspaceAgent, myUserId: string | null, on: boolean): string {
+  const who = agent.user_id === myUserId ? "You" : agent.user_name;
+  return `"${nameOf(agent)}" will stop working immediately. Runs it started carry on, and its branches and reviews stay. ${who} can let it in again${on ? "" : " once assistants are turned on again"}.`;
 }
 
 /** Organization → Assistants: those members let work here, seen by every member, with the switch that stops them all and Revoke for whoever may; nothing at all while the workspace is closed to agents and has none. */
@@ -132,7 +133,7 @@ export function OrgAgents({ org, myUserId }: { org: OrgSummary; myUserId: string
       <ConfirmDialog
         open={confirmRevoke !== null}
         title="Revoke assistant?"
-        message={confirmRevoke ? revokeMessage(confirmRevoke, myUserId) : ""}
+        message={confirmRevoke ? revokeMessage(confirmRevoke, myUserId, on) : ""}
         confirmLabel="Revoke"
         destructive
         onConfirm={() => {

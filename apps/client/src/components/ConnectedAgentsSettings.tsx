@@ -22,7 +22,7 @@ const mayDo = ({ scopes, workspace }: ConnectedAgent): string => {
     return [where, ...teamAgentDoes(scopes, "your")].join(" · ");
   }
   const choice = choiceOf(scopes);
-  return choice ? CHOICE_TITLE[choice] : scopes.map(scopeLabel).join(" · ");
+  return ["Works in Personal", ...(choice ? [CHOICE_TITLE[choice]] : scopes.map(scopeLabel))].join(" · ");
 };
 
 function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (agent: ConnectedAgent) => void }) {
@@ -46,8 +46,7 @@ function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (
               <>
                 <span className="block text-[11px]">{mayDo(agent)}</span>
                 <span className="block text-[11px] mt-0.5">
-                  connected {formatDate(agent.created_at)} ·{" "}
-                  {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : "never used"}
+                  {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : `connected ${formatDate(agent.created_at)}, never used`}
                 </span>
               </>
             }
@@ -96,7 +95,7 @@ export default function ConnectedAgentsSettings() {
     <SettingsSection
       id="connected-agents"
       title="Connected assistants"
-      description="Assistants you approved when they signed in. Each acts as you until you revoke it."
+      description="Assistants you approved when they signed in. Each works in your name until you revoke it."
     >
       <RetryRegion error={error} onRetry={load}>
         {agents === null ? <SettingsSkeleton label="Loading your connected assistants" /> : <AgentList agents={agents} onRevoke={setConfirmRevoke} />}

@@ -17,7 +17,7 @@ describe("what an agent may do in a shared workspace", () => {
 
   it("names every one of the service's names once, and says what an agent does by three of them", () => {
     expect([...teamScopes(TICKS)].sort()).toEqual(["connection:list", "connection:use", "run:preview", "workflow:call", "workflow:propose", "workflow:view"]);
-    expect(teamAgentDoes(teamScopes(TICKS), "Priya Shah’s")).toEqual(["Proposes changes", "Uses Priya Shah’s accounts in dry runs", "Runs published workflows"]);
+    expect(teamAgentDoes(teamScopes(TICKS), "their own")).toEqual(["Proposes changes", "Uses their own accounts in dry runs", "Runs published workflows"]);
     expect(teamAgentDoes(["workflow:view", "run:preview", "connection:list"], "your")).toEqual([]);
   });
 });

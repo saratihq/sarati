@@ -19,12 +19,12 @@ export type ApprovalStop = 'own_agents_work' | 'self_approval_blocked';
 
 const STOPPED: Record<ApprovalStop, string> = {
   own_agents_work:
-    'Your assistant or API key made part of this change, so someone else needs to approve it. You can still request changes',
-  self_approval_blocked: 'Your own review needs someone else to approve it',
+    'Your assistant or API key made part of this change, so you can’t approve it. A teammate can',
+  self_approval_blocked: 'You opened this review, so you can’t approve it. A teammate can',
 };
 
 const CHANGED_IT_LAST =
-  'Everybody’s work is in this change and you changed it last, so someone else needs to approve it. You can still request changes';
+  'Everybody’s work is in this change and you changed it last, so you can’t approve it. A teammate can';
 
 /** What stops `personId` from approving: a version their own agent or key made, or having opened it, unless it holds an agent's or key's work and nothing of theirs (constitution #15). */
 export function approvalStop(personId: string, { authorId, makers }: Proposed): ApprovalStop | null {

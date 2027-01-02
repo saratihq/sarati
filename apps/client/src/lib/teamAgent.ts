@@ -12,7 +12,7 @@ interface TickWords {
 export const TEAM_TICKS: Record<TeamTick, TickWords> = {
   propose: {
     title: "Propose changes",
-    line: "Read workflows, change them on a branch and test them with dry runs. A person reviews and merges.",
+    line: "Read and create workflows, change them on a branch, and test them with dry runs. Only a person can merge or publish.",
     scopes: ["workflow:propose", "workflow:view", "run:preview"],
   },
   accounts: {
@@ -22,7 +22,7 @@ export const TEAM_TICKS: Record<TeamTick, TickWords> = {
   },
   run: {
     title: "Run published workflows",
-    line: "The version in production, for real and on production’s accounts. Only workflows that others can call.",
+    line: "Runs the live version for real, on production’s accounts. Only workflows that start with “Called by another workflow”.",
     scopes: ["workflow:call"],
   },
 };
@@ -56,7 +56,7 @@ export function ticksFrom(value: string | null): TeamTick[] | undefined {
 
 export const keptTicks = (ticked: readonly TeamTick[]): string => ticked.join(" ");
 
-/** What an agent holding `scopes` in a shared workspace does there, `whose` accounts it uses said as "your" or "Priya Shah’s". */
+/** What an agent holding `scopes` in a shared workspace does there, `whose` accounts it uses said as "your" or "their own". */
 export function teamAgentDoes(scopes: readonly string[], whose: string): string[] {
   const does: Record<TeamTick, string> = {
     propose: "Proposes changes",

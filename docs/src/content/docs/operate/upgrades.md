@@ -457,6 +457,9 @@ workspace.
 **Owners and admins:** this is on from the start. To keep assistants out of a workspace, turn off **Members may let
 assistants work here** in **Settings → your workspace → Assistants**. Every member sees there which ones work in it.
 
+A review you can't approve, because you opened it or your own assistant made part of it, now says so before you
+press **Approve**.
+
 ### v0.2.47
 
 #### Update before January 14 if a workflow uses an OpenAI model

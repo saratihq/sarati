@@ -47,8 +47,8 @@ describe("ConnectedAgentsSettings", () => {
 
     const rows = await within(section()).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Claude CodeBuild with your assistantconnected Dec 20, 2026 · never used"),
-      expect.stringContaining("CursorOnly call my workflow toolsconnected Dec 20, 2026 · last used Dec 21, 2026"),
+      expect.stringContaining("Claude CodeWorks in Personal · Build with your assistantconnected Dec 20, 2026, never used"),
+      expect.stringContaining("CursorWorks in Personal · Only call my workflow toolslast used Dec 21, 2026"),
       expect.stringContaining("agent.example"),
     ]);
   });
@@ -69,7 +69,7 @@ describe("ConnectedAgentsSettings", () => {
       expect.stringContaining("Works in Acme Studio · Proposes changes · Uses your accounts in dry runs · Runs published workflows"),
       expect.stringContaining("Works in Acme Studio, where assistants are turned off now · Runs published workflows"),
     ]);
-    expect(section()).toHaveTextContent("Each acts as you until you revoke it.");
+    expect(section()).toHaveTextContent("Each works in your name until you revoke it.");
   });
 
   it("says when there are none", async () => {

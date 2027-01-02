@@ -10,6 +10,7 @@ import { keepChoice } from "@/components/ConnectAgentDialog";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { mcpAddress } from "@/lib/mcpConnect";
 import { toast } from "@/lib/toast";
+import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -842,6 +843,20 @@ describe("Connect your AI assistant: letting the agent sign in", () => {
     expect(screen.queryByRole("dialog", { name: "Connect your AI assistant" })).not.toBeInTheDocument();
     expect(createApiKey).not.toHaveBeenCalled();
     expect(guard()).not.toBeInTheDocument();
+  });
+
+  it("names the team you are in as the place to choose, since Personal is chosen there at first", async () => {
+    const user = setup();
+    const { orgs } = useOrgs.getState();
+    useOrgs.setState({ orgs: [{ id: "org-a", name: "Acme Studio", is_personal: false, role: "member" } as api.OrgSummary], activeOrgId: "org-a" });
+    try {
+      const dialog = await openSigningIn(user);
+      expect(within(dialog).getByText("Under “Where may it work?” choose Acme Studio, then approve.")).toBeInTheDocument();
+      await user.click(within(dialog).getByRole("tab", { name: "Grok Build" }));
+      expect(within(dialog).getByText("Your assistant opens Sarati there. Under “Where may it work?” choose Acme Studio, then approve.")).toBeInTheDocument();
+    } finally {
+      act(() => useOrgs.setState({ orgs, activeOrgId: null }));
+    }
   });
 
   it("selects both commands where copying is refused, and says so", async () => {

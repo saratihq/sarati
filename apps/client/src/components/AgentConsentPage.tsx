@@ -274,7 +274,14 @@ function Consent({
           </p>
         )}
         {shared && !shared.agents_paused && (
-          <TeamTicks ticked={ticked} onToggle={(tick) => setTicked((now) => toggled(now, tick))} held={busy !== null} />
+          <>
+            <TeamTicks ticked={ticked} onToggle={(tick) => setTicked((now) => toggled(now, tick))} held={busy !== null} />
+            {ticked.length === 0 && (
+              <p role="status" className="text-xs m-0 mt-2" style={MUTED}>
+                Tick at least one.
+              </p>
+            )}
+          </>
         )}
       </fieldset>
       {note && (

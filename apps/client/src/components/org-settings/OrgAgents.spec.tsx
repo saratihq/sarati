@@ -46,12 +46,12 @@ beforeEach(() => {
 });
 
 describe("an organization's agents", () => {
-  it("lists each with whose it is, what it does, since when and last used", async () => {
+  it("lists each with whose it is, what it does and when it was last used", async () => {
     show(OWNER);
     const rows = within(await section()).getAllByRole("listitem");
     expect(rows.slice(1).map((row) => row.textContent)).toEqual([
-      "CursorPriya Shah’s assistant · Proposes changes · Uses Priya Shah’s accounts in dry runsconnected Dec 20, 2026 · last used Dec 23, 2026Revoke",
-      "Unnamed assistantBen Okafor’s assistant · Proposes changes · Runs published workflowsconnected Dec 20, 2026 · never usedRevoke",
+      "CursorPriya Shah’s assistant · Proposes changes · Uses their own accounts in dry runslast used Dec 23, 2026Revoke",
+      "Unnamed assistantBen Okafor’s assistant · Proposes changes · Runs published workflowsconnected Dec 20, 2026, never usedRevoke",
     ]);
     expect(await section()).toHaveTextContent("AI assistants that members let work here. None of them can merge or publish.");
     expect(list).toHaveBeenCalledWith("org-a");
@@ -76,11 +76,13 @@ describe("an organization's agents", () => {
     const user = userEvent.setup();
     show({ ...ACME, role: "admin" });
     expect(await theSwitch()).toBeChecked();
+    expect(screen.getByText("Turn this off to stop every assistant here. Runs already started carry on.")).toBeInTheDocument();
 
     await user.click(await theSwitch());
     expect(setPaused).toHaveBeenLastCalledWith("org-a", true);
     await waitFor(async () => expect(await theSwitch()).not.toHaveAttribute("aria-busy"));
     expect(await theSwitch()).not.toBeChecked();
+    expect(screen.getByText("Every assistant here is stopped until you turn this on again. Runs already started carry on.")).toBeInTheDocument();
     expect(screen.getByText("Cursor")).toBeInTheDocument();
 
     await user.click(await theSwitch());
@@ -104,7 +106,7 @@ describe("an organization's agents", () => {
     await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
     const confirm = await screen.findByRole("dialog", { name: "Revoke assistant?" });
     expect(confirm).toHaveTextContent(
-      "Priya Shah’s assistant will stop working immediately. Runs it started carry on, and its branches and reviews stay. Priya Shah can let it in again while the switch is on.",
+      '"Cursor" will stop working immediately. Runs it started carry on, and its branches and reviews stay. Priya Shah can let it in again.',
     );
     expect(revoke).not.toHaveBeenCalled();
     answers({ agents: [claude] });
@@ -115,12 +117,13 @@ describe("an organization's agents", () => {
     expect(toast.success).toHaveBeenCalledWith('Revoked "Cursor"');
   });
 
-  it("speaks to you of your own agent", async () => {
+  it("speaks to you of your own agent, and says what it waits for while agents are off", async () => {
+    answers({ paused: true });
     const user = userEvent.setup();
     show(MEMBER, "priya");
     await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
     expect(await screen.findByRole("dialog", { name: "Revoke assistant?" })).toHaveTextContent(
-      "Your assistant will stop working immediately. Runs it started carry on, and its branches and reviews stay. You can let it in again while the switch is on.",
+      '"Cursor" will stop working immediately. Runs it started carry on, and its branches and reviews stay. You can let it in again once assistants are turned on again.',
     );
   });
 
