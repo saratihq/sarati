@@ -39,7 +39,7 @@ export interface TeamToldTest extends Pick<
 }
 
 const VERDICT_ONLY =
-  "In a team workspace an agent is told a test's verdict and which steps' output changed, not what the steps returned or why one failed.";
+  "In a team workspace an assistant is told a test's verdict and which steps' output changed, not what the steps returned or why one failed.";
 
 /** The test without the data its two runs read: no value, no field path and no error text, whatever the key may do. */
 export function testToldToTeam(test: NamedReviewTest): TeamToldTest {

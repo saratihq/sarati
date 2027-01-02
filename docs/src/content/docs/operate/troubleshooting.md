@@ -779,7 +779,7 @@ message says so instead of naming it. Commit a fix, or re-test once the cause is
 ```
 
 One person, key or agent asked too often: it works again after the wait the message names. *Too many
-requests from your agents and keys together* means their shared total ran out, not one agent's own
+requests from your assistants and keys together* means their shared total ran out, not one agent's own
 count. [Rate limits](/operate/configuration/#rate-limits) lists the numbers and how to change them.
 
 ### Everyone is refused at once

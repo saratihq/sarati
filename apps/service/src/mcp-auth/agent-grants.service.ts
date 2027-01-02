@@ -122,14 +122,16 @@ const requestEnded = (): DomainError =>
   new DomainError('This request has ended. Start again from your agent.', 404, { code: 'request_ended' });
 
 const noPersonalWorkspace = (): DomainError =>
-  new DomainError('This account has no personal workspace, so no agent can be connected to it.', 409, {
+  new DomainError('This account has no personal workspace, so no assistant can be connected to it.', 409, {
     code: 'no_personal_workspace',
   });
 
 const notAMember = (): DomainError => new DomainError('Not a member of this organization', 403);
 
 const teamAgentsClosed = (): DomainError =>
-  new DomainError('An agent can work only in your personal workspace.', 403, { code: 'team_agents_closed' });
+  new DomainError('An assistant can work only in your personal workspace.', 403, {
+    code: 'team_agents_closed',
+  });
 
 const invalidGrant = (why: string): OAuthError => new OAuthError('invalid_grant', why);
 

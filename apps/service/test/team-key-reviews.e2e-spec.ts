@@ -14,7 +14,7 @@ const FIELD = 'customer-4721';
 const VALUE = 'balance-4722';
 const APP_TEXT = 'vendor-said-4723';
 const NOTE =
-  "In a team workspace an agent is told a test's verdict and which steps' output changed, not what the steps returned or why one failed.";
+  "In a team workspace an assistant is told a test's verdict and which steps' output changed, not what the steps returned or why one failed.";
 
 /** Trigger, then code steps by id, one after the other. */
 const codeWf = (steps: Record<string, string>): Record<string, unknown> => {

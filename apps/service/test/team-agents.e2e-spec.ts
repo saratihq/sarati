@@ -183,7 +183,7 @@ describe('the agents of a shared workspace (e2e, isolated DB)', () => {
         turn(member, true, member.personalOrg),
         revoke(member, home.id, member.personalOrg),
       ]) {
-        expect((await r.expect(400)).body.detail).toContain('A personal workspace has no list of agents');
+        expect((await r.expect(400)).body.detail).toContain('A personal workspace has no list of assistants');
       }
       expect((await mcp(home.token)).status).toBe(200);
       await expect(
@@ -404,7 +404,7 @@ describe('the agents of a shared workspace (e2e, isolated DB)', () => {
       const waiting = await insertAgent(db, member.id, team, { name: 'never connected', redeemed: false });
       for (const id of [elsewhere.id, waiting.id, randomUUID(), 'no-id']) {
         expect((await revoke(owner, id).expect(404)).body.detail).toBe(
-          'Agent not found in this organization',
+          'Assistant not found in this organization',
         );
       }
       expect((await mcp(elsewhere.token)).status).toBe(200);

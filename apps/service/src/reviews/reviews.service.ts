@@ -45,7 +45,7 @@ import {
   type StandingDecision,
 } from './standing-decisions';
 import { blockToldToTeam, type MergeBlockedByTest, type NamedReviewTest, testToldToTeam } from './told-test';
-import { assertMayApprove } from './who-may-approve';
+import { mayApprove, type ApprovalAnswer } from './who-may-approve';
 
 const PG_LOCK_NOT_AVAILABLE = '55P03';
 
@@ -240,6 +240,16 @@ export class ReviewsService {
 
     const mustCover = target?.isProtected && !isEnded(review) ? source : null;
     const teamKey = isTeamKey(viewer);
+    const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
+    const approval = isEnded(review)
+      ? null
+      : await this.mayApproveNow(
+          em,
+          wf?.orgId ?? null,
+          viewer.user.id,
+          review,
+          source?.headVersionId ?? null,
+        );
     const blocked = await this.mergeBlockedByTest(em, review);
     const lastTest = review.lastTest ? await this.namingVersions(workflowId, review.lastTest) : null;
 
@@ -257,6 +267,7 @@ export class ReviewsService {
           cleared_by_others: d.clearedByOthers,
           is_you: d.reviewerId === viewer.user.id,
         })),
+      approval_refused: approval?.refusal?.message ?? null,
       merge_blocked_by_test: blocked && teamKey ? blockToldToTeam(blocked) : blocked,
       description: review.description,
       last_test: lastTest && teamKey ? testToldToTeam(lastTest) : lastTest,
@@ -331,9 +342,11 @@ export class ReviewsService {
       }
       const sourceVersionId = sourceBranch?.headVersionId ?? null;
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
-      const nobodyElseCould =
-        decision === 'approved' &&
-        (await this.assertMayApproveNow(em, wf?.orgId ?? null, reviewerId, review, sourceVersionId));
+      const { refusal, nobodyElseCould } =
+        decision === 'approved'
+          ? await this.mayApproveNow(em, wf?.orgId ?? null, reviewerId, review, sourceVersionId)
+          : { refusal: null, nobodyElseCould: false };
+      if (refusal) throw refusal;
       const approval = em.create(ReviewApprovalEntity, {
         id: newId(),
         reviewId: review.id,
@@ -362,24 +375,23 @@ export class ReviewsService {
     });
   }
 
-  /** {@link assertMayApprove} of what `review` brings while its source is at `sourceVersionId`; a target that moves on can only take from it. */
-  private async assertMayApproveNow(
+  /** {@link mayApprove} of what `review` brings while its source is at `sourceVersionId`; a target that moves on can only take from it. */
+  private async mayApproveNow(
     em: EntityManager,
     orgId: string | null,
     reviewerId: string,
     review: WorkflowReviewEntity,
     sourceVersionId: string | null,
-  ): Promise<boolean> {
+  ): Promise<ApprovalAnswer> {
     const target = await em.findOne(WorkflowBranchEntity, { where: { id: review.targetBranchId } });
     const targetVersionId = target?.headVersionId ?? null;
     const proposed = {
       authorId: review.authorId,
       makers: await makersBrought(em, sourceVersionId, targetVersionId),
     };
-    const { nobodyElseCould } = await assertMayApprove(em, orgId, reviewerId, proposed, () =>
+    return mayApprove(em, orgId, reviewerId, proposed, () =>
       this.branches.lastChangeBrought(em, sourceVersionId, targetVersionId),
     );
-    return nobodyElseCould;
   }
 
   async mergeReview(

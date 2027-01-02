@@ -137,9 +137,22 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     as(who.session, http().post(`/api/workflows/${workflow}/reviews/${review}/${what}`), org);
 
   /** What approving answers: the refusal's code, or whether the approval stands only because nobody else could. */
-  const approve = async (team: Team, who: Account, review: string): Promise<unknown[]> => {
+  const decide = async (
+    team: Team,
+    who: Account,
+    review: string,
+  ): Promise<{ answer: unknown[]; refused: string | null }> => {
     const { status, body } = await post(team, who, review, 'approve').send({ decision: 'approved' });
-    return [status, status === 201 ? body.nobody_else_could : body.code];
+    return status === 201
+      ? { answer: [status, body.nobody_else_could], refused: null }
+      : { answer: [status, body.code], refused: body.detail };
+  };
+  /** {@link decide}, once the review has told them beforehand exactly what it answers. */
+  const approve = async (team: Team, who: Account, review: string): Promise<unknown[]> => {
+    const { approval_refused: said } = await detailOf(team, review, who);
+    const { answer, refused } = await decide(team, who, review);
+    expect(said).toBe(refused);
+    return answer;
   };
   const merge = async (team: Team, who: Account, review: string): Promise<unknown[]> => {
     const { status, body } = await post(team, who, review, 'merge').send({});
@@ -149,12 +162,10 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
   const detailOf = async (
     { org, workflow, people }: Team,
     review: string,
+    viewer = people[0]!,
   ): Promise<Record<string, unknown>> =>
-    (
-      await as(people[0]!.session, http().get(`/api/workflows/${workflow}/reviews/${review}`), org).expect(
-        200,
-      )
-    ).body;
+    (await as(viewer.session, http().get(`/api/workflows/${workflow}/reviews/${review}`), org).expect(200))
+      .body;
   /** A branch `name` holding a change by a key of each of `makers`, the last one's on top; their keys, in that order. */
   const changedInTurn = async (team: Team, name: string, makers: Account[]): Promise<string[]> => {
     const keys: string[] = [];
@@ -218,7 +229,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     const refused = await post(team, priya, review, 'approve').send({ decision: 'approved' }).expect(409);
     expect(refused.body).toMatchObject({
       code: 'own_agents_work',
-      detail: expect.stringContaining('Your agent or API key made part of this change'),
+      detail: expect.stringContaining('Your assistant or API key made part of this change'),
     });
     expect(await merge(team, priya, review)).toEqual([400, undefined]);
     expect(await approve(team, sam, review)).toEqual(APPROVED);
@@ -637,11 +648,11 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     try {
       await holder.query('BEGIN');
       await holder.query(`SELECT 1 FROM workflow_reviews WHERE id = $1 FOR UPDATE`, [review]);
-      const waiting = approve(team, priya, review);
+      const waiting = decide(team, priya, review);
       await probes.lockWaiters(1, { until: waiting });
       await addMember(db, team.org, ana.id, 'member');
       await holder.query('COMMIT');
-      expect(await waiting).toEqual(OWN_AGENT);
+      expect((await waiting).answer).toEqual(OWN_AGENT);
     } finally {
       await holder.end();
     }

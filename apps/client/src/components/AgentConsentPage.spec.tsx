@@ -122,7 +122,7 @@ describe("AgentConsentPage: the request", () => {
   it("says why an approval failed and stays to try again", async () => {
     const user = userEvent.setup();
     approveAgentRequest.mockRejectedValueOnce(
-      new api.ApiError("This account has no personal workspace, so no agent can be connected to it.", 409, "no_personal_workspace", {
+      new api.ApiError("This account has no personal workspace, so no assistant can be connected to it.", 409, "no_personal_workspace", {
         code: "no_personal_workspace",
       }),
     );

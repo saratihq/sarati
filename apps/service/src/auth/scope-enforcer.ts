@@ -24,7 +24,7 @@ export class ScopeEnforcer {
       return;
     throw new ForbiddenException({
       detail:
-        'This endpoint is not available to the API keys and agents of a team workspace. Use a signed-in session.',
+        'This endpoint is not available to the API keys and assistants of a team workspace. Use a signed-in session.',
       code: 'closed_to_team_keys',
     });
   }

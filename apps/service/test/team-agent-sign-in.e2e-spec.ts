@@ -20,7 +20,10 @@ const SECRET_KEY = 'team-agent-sign-in-e2e-secret-key-long-enough';
 const PROPOSE = ['workflow:view', 'workflow:propose', 'run:preview'];
 const CALLBACK = 'http://127.0.0.1:33418/callback';
 const NOT_A_MEMBER = 'Not a member of this organization';
-const CLOSED = { detail: 'An agent can work only in your personal workspace.', code: 'team_agents_closed' };
+const CLOSED = {
+  detail: 'An assistant can work only in your personal workspace.',
+  code: 'team_agents_closed',
+};
 
 describe('an agent signing in to a shared workspace (e2e, isolated DB, real MCP SDK OAuth client)', () => {
   let app: INestApplication;
@@ -255,7 +258,7 @@ describe('an agent signing in to a shared workspace (e2e, isolated DB, real MCP 
       const { agent, handle, finish } = await arrive();
       const before = await stored();
       for (const [scopes, says] of [
-        [[], 'Choose what this agent may do there.'],
+        [[], 'Choose what this assistant may do there.'],
         [['workflow:read'], 'Not in a team workspace: workflow:read.'],
         [[...PROPOSE, 'workflow:deploy', 'nonsense'], 'Not in a team workspace: workflow:deploy, nonsense.'],
         [['toString'], 'Not in a team workspace: toString.'],

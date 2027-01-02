@@ -1426,6 +1426,18 @@ describe("ActivityFeed protected merges", () => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
   });
 
+  it("says beforehand why the viewer can't approve, and still lets them request changes", async () => {
+    const why = "Your assistant or API key made part of this change, so someone else needs to approve it. You can still request changes";
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, status: "open", approval_stale_reason: null, approval_refused: why });
+    render(
+      <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />,
+    );
+
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Request changes" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Approve" })).toHaveAccessibleDescription(`${why}.`);
+  });
+
   it("says why Approve is off when the review can't load, and turns it on once it does", async () => {
     vi.mocked(api.getReview).mockRejectedValueOnce(new Error("down")).mockResolvedValue({
       ...approvedDetail,

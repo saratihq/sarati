@@ -14,7 +14,8 @@ import { callWithKey, type ToolAnswer } from './support/mcp-key';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'team-runs-e2e-secret-key-long-enough';
-const ONLY_THEIRS = 'Agents in a team workspace see only the runs that your own agents and keys started';
+const ONLY_THEIRS =
+  'Assistants in a team workspace see only the runs that your own assistants and keys started';
 /** What a step returned that is not its workflow's answer, and what an app said as it failed. */
 const HIDDEN = 'customer-4711';
 const APP_TEXT = 'vendor-said-4712';

@@ -407,6 +407,8 @@ function ReviewFeedCard({
     : { label: status, ...(STATUS_STYLES[status] || STATUS_STYLES.open) };
   const canMerge = !nothingToReview && status === "approved" && !approvalStale;
   const changesRequested = changesRequestedText(detail?.changes_requested_by ?? []);
+  const approvalRefused = nothingToReview ? null : detail?.approval_refused;
+  const approvalRefusedId = `approval-refused-${review.id}`;
   // Comments/approvals are rejected server-side once a review is merged/closed.
   const canCollaborate = actionable;
   // The thread's own length is the truth once loaded; the summary count covers the gap before that.
@@ -677,7 +679,8 @@ function ReviewFeedCard({
                       variant="success"
                       size="sm"
                       onClick={() => void submitApproval("approved")}
-                      disabled={busy || !detail}
+                      disabled={busy || !detail || !!approvalRefused}
+                      aria-describedby={approvalRefused ? approvalRefusedId : undefined}
                       focusableWhenDisabled={busy}
                     >
                       Approve
@@ -713,6 +716,11 @@ function ReviewFeedCard({
                   Close
                 </Button>
               </div>
+              {approvalRefused && (
+                <p id={approvalRefusedId} className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+                  {approvalRefused}.
+                </p>
+              )}
               {canMerge && updateOffer && (
                 <p className="text-[11px]" style={{ color: "var(--orchestr-danger)" }}>
                   {updateOffer.refusal}

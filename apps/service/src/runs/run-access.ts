@@ -66,7 +66,7 @@ function teamReachOf(principal: Principal): TeamKeyReach {
 
 /** Said to a key or agent of a team workspace of every run it isn't shown. */
 export const ONLY_THEIR_KEYS_RUNS =
-  'Agents in a team workspace see only the runs that your own agents and keys started';
+  'Assistants in a team workspace see only the runs that your own assistants and keys started';
 
 /** Whether a run of the caller's own person is one `access` sees: any, but for a team key only those keys and agents started, and none a real one called, whose answer is a step of its caller's. One it is refused throws. */
 export function seesOwnRun(

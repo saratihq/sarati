@@ -21,7 +21,7 @@ export interface TeamRunTold {
 }
 
 const ANSWER_ONLY =
-  'In a team workspace an agent is told what a workflow it called answered and which step failed, not what its steps returned.';
+  'In a team workspace an assistant is told what a workflow it called answered and which step failed, not what its steps returned.';
 
 const ANSWER_CUT = ' Its answer was too long to keep whole with the run, so it is left out here.';
 

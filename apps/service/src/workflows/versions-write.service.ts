@@ -114,7 +114,7 @@ function assertMayChange(principal: Principal, branch: WorkflowBranchEntity): vo
   if (!isTeamKey(principal)) return;
   if (branch.isDefault) {
     throw new DomainError(
-      `The API keys and agents of a team workspace can't change '${branch.name}' themselves — create a branch, commit there, and open a review`,
+      `The API keys and assistants of a team workspace can't change '${branch.name}' themselves — create a branch, commit there, and open a review`,
       403,
       { code: 'propose_only' },
     );

@@ -41,7 +41,8 @@ const ENV = {
 };
 const RESOURCE = `${ENV.PUBLIC_BASE_URL}/mcp`;
 const WAIT = /^Too many requests\. Try again in \d+ seconds?\.$/;
-const WAIT_TOGETHER = /^Too many requests from your agents and keys together\. Try again in \d+ seconds?\.$/;
+const WAIT_TOGETHER =
+  /^Too many requests from your assistants and keys together\. Try again in \d+ seconds?\.$/;
 
 const hashOf = (secret: string): string => createHash('sha256').update(secret).digest('hex');
 const sidOf = (session: string): string =>

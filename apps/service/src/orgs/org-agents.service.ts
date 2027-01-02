@@ -46,7 +46,9 @@ export interface ActingMember {
 }
 
 const notShared = (): DomainError =>
-  new DomainError('A personal workspace has no list of agents and no switch for them: its agents are yours.');
+  new DomainError(
+    'A personal workspace has no list of assistants and no switch for them: its assistants are yours.',
+  );
 
 /** Its own person may revoke an agent, and an owner or admin anybody's. */
 const mayRevoke = (who: ActingMember, holderId: string): boolean =>
@@ -115,7 +117,7 @@ export class OrgAgentsService {
   /** Ends an agent of `org` at once, recorded with who did it; one already ended there is answered alike and not recorded again. */
   async revoke(org: OrganizationEntity, by: ActingMember, agentId: string): Promise<void> {
     if (org.isPersonal) throw notShared();
-    const notFound = new DomainError('Agent not found in this organization', 404);
+    const notFound = new DomainError('Assistant not found in this organization', 404);
     if (!isIdShape(agentId)) throw notFound;
     await this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, org.id);
@@ -127,7 +129,10 @@ export class OrgAgentsService {
       const holderId = live?.user_id ?? (await endedAgentsHolder(sqlOver(em), org.id, agentId));
       if (!holderId) throw notFound;
       if (!mayRevoke(by, holderId))
-        throw new DomainError('Only an owner, an admin or the person it works for can revoke an agent', 403);
+        throw new DomainError(
+          'Only an owner, an admin or the person it works for can revoke an assistant',
+          403,
+        );
       await disconnectAgents(
         em,
         'g.id = $1 AND g.org_id = $2',

@@ -19,7 +19,7 @@ export type ApprovalStop = 'own_agents_work' | 'self_approval_blocked';
 
 const STOPPED: Record<ApprovalStop, string> = {
   own_agents_work:
-    'Your agent or API key made part of this change, so someone else needs to approve it. You can still request changes',
+    'Your assistant or API key made part of this change, so someone else needs to approve it. You can still request changes',
   self_approval_blocked: 'Your own review needs someone else to approve it',
 };
 
@@ -34,33 +34,40 @@ export function approvalStop(personId: string, { authorId, makers }: Proposed): 
   return onlyOthersWork && makers.some((maker) => maker.byCredential) ? null : 'self_approval_blocked';
 }
 
+/** Whether an approval may be given now: why not, or that it stands because everybody else who may approve is stopped too. */
+export interface ApprovalAnswer {
+  refusal: DomainError | null;
+  nobodyElseCould: boolean;
+}
+
 /**
- * Refuses `reviewerId`'s approval while somebody whom nothing stops could give it; where everybody is stopped, only
- * whoever made the `lastChange` still waits for somebody else. Answers whether the approval stands because everybody
- * else who may approve is stopped too; nobody alone in a workspace is told so.
+ * Whether `reviewerId` may approve: not while somebody whom nothing stops could; where everybody is stopped, only
+ * whoever made the `lastChange` still waits for somebody else. Nobody alone in a workspace is told so.
  */
-export async function assertMayApprove(
+export async function mayApprove(
   em: EntityManager,
   orgId: string | null,
   reviewerId: string,
   proposed: Proposed,
   lastChange: () => Promise<Pick<BroughtVersion, 'personId'> | null>,
-): Promise<{ nobodyElseCould: boolean }> {
+): Promise<ApprovalAnswer> {
   const stop = approvalStop(reviewerId, proposed);
-  if (!stop) return { nobodyElseCould: false };
+  if (!stop) return { refusal: null, nobodyElseCould: false };
   const others = await rawQuery<{ id: string }>(
     em,
     `SELECT u.id FROM org_members m JOIN users u ON u.id = m.user_id
       WHERE m.org_id = $1 AND m.role = ANY($2::text[]) AND u.id <> $3 AND u.deleted_at IS NULL`,
     [orgId, REVIEWER_ROLES, reviewerId],
   );
-  if (others.some(({ id }) => !approvalStop(id, proposed))) {
-    throw new DomainError(STOPPED[stop], 409, { code: stop });
-  }
-  if (others.length === 0) return { nobodyElseCould: false };
+  const refused = (message: string, code: string): ApprovalAnswer => ({
+    refusal: new DomainError(message, 409, { code }),
+    nobodyElseCould: false,
+  });
+  if (others.some(({ id }) => !approvalStop(id, proposed))) return refused(STOPPED[stop], stop);
+  if (others.length === 0) return { refusal: null, nobodyElseCould: false };
   const last = await lastChange();
   if (last && (last.personId ?? proposed.authorId) === reviewerId) {
-    throw new DomainError(CHANGED_IT_LAST, 409, { code: 'changed_it_last' });
+    return refused(CHANGED_IT_LAST, 'changed_it_last');
   }
-  return { nobodyElseCould: true };
+  return { refusal: null, nobodyElseCould: true };
 }

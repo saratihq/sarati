@@ -51,10 +51,10 @@ export function recordedKindOf({ holder }: ApiKeyPrincipal): 'api_key' | 'agent'
 export const KEY_SCOPED_TO_OTHER_ORG = 'This API key is scoped to a different organization';
 
 /** The refusal when an agent, approved in its holder's personal workspace, is used against another org. */
-export const AGENT_SCOPED_TO_OTHER_ORG = 'This agent acts only in your personal workspace';
+export const AGENT_SCOPED_TO_OTHER_ORG = 'This assistant acts only in your personal workspace';
 
 /** The refusal when an agent, let into a shared workspace, is used against another org. */
-export const TEAM_AGENT_SCOPED_TO_OTHER_ORG = 'This agent acts only in the workspace it was approved for';
+export const TEAM_AGENT_SCOPED_TO_OTHER_ORG = 'This assistant acts only in the workspace it was approved for';
 
 /** The refusal for a principal held to one org that asks for another, worded for what holds it. */
 export function scopedToOtherOrg(principal: Principal): string {
