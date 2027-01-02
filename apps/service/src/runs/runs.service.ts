@@ -374,11 +374,11 @@ function decisionView(
 
 /** A run's detail shape: status + provenance + the per-step log. */
 export type RunDetail = RunStatus & {
-  /** The run that called this one, when a sub-workflow call started it. */
   /** The run this one runs again; its `run_id` is null once that run is deleted. */
   again_of: RunLink | null;
   /** The run that runs this one again; null while none does, or it was cancelled. */
   run_again: RunLink | null;
+  /** The run that called this one, when a sub-workflow call started it. */
   called_by: SubWorkflowRunLink | null;
   /** The runs this one started by calling other workflows. */
   calls: SubWorkflowRunLink[];

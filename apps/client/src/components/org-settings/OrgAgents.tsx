@@ -85,7 +85,7 @@ function AgentsSwitch({
 function revokeMessage(agent: WorkspaceAgent, myUserId: string | null): string {
   const mine = agent.user_id === myUserId;
   const again = mine ? "You can let it in again" : `${agent.user_name} can let it in again`;
-  return `${mine ? "Your" : `${agent.user_name}’s`} assistant will stop working immediately. The branches and reviews it made stay. ${again} while the switch is on.`;
+  return `${mine ? "Your" : `${agent.user_name}’s`} assistant will stop working immediately. Runs it started carry on, and its branches and reviews stay. ${again} while the switch is on.`;
 }
 
 /** Organization → Assistants: those members let work here, seen by every member, with the switch that stops them all and Revoke for whoever may; nothing at all while the workspace is closed to agents and has none. */

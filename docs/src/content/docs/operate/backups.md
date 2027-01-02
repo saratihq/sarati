@@ -174,7 +174,8 @@ Everything is as it was that night, and goes on from now:
 **What people changed after that night is undone.** Tell them: "Check your password, two-step verification,
 sign-ins, members, connections and webhook secrets. Anything you changed after *(time of the copy)* is as it
 was before. A key you replaced since is the old one again, so replace it once more. A workflow you switched off,
-changed or deleted since is back as it was, and runs."
+changed or deleted since is back as it was, and runs. If you turned assistants off for a workspace since, turn
+them off again."
 
 ### Accounts deleted since the copy
 

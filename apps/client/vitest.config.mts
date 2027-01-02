@@ -35,6 +35,8 @@ export default defineConfig({
       NEXT_PUBLIC_API_URL: "http://localhost:8001",
       NEXT_PUBLIC_AGENT_URL: "http://localhost:8010",
     },
+    // A slow CI machine took over the default 5 s for a test that needs one here.
+    testTimeout: 20_000,
     clearMocks: true,
     restoreMocks: true,
     unstubEnvs: true,

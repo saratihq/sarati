@@ -104,7 +104,7 @@ describe("an organization's agents", () => {
     await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
     const confirm = await screen.findByRole("dialog", { name: "Revoke assistant?" });
     expect(confirm).toHaveTextContent(
-      "Priya Shah’s assistant will stop working immediately. The branches and reviews it made stay. Priya Shah can let it in again while the switch is on.",
+      "Priya Shah’s assistant will stop working immediately. Runs it started carry on, and its branches and reviews stay. Priya Shah can let it in again while the switch is on.",
     );
     expect(revoke).not.toHaveBeenCalled();
     answers({ agents: [claude] });
@@ -120,7 +120,7 @@ describe("an organization's agents", () => {
     show(MEMBER, "priya");
     await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
     expect(await screen.findByRole("dialog", { name: "Revoke assistant?" })).toHaveTextContent(
-      "Your assistant will stop working immediately. The branches and reviews it made stay. You can let it in again while the switch is on.",
+      "Your assistant will stop working immediately. Runs it started carry on, and its branches and reviews stay. You can let it in again while the switch is on.",
     );
   });
 

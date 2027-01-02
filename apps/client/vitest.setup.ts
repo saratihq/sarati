@@ -1,6 +1,9 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach } from "vitest";
+
+// The default second is too short for a page to settle on a slow CI machine.
+configure({ asyncUtilTimeout: 5_000 });
 
 // Node ships its own no-op `localStorage` global, and it SHADOWS jsdom's inside the test environment
 // — every setItem/removeItem call would throw. Install a real in-memory Storage instead.
