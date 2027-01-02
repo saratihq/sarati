@@ -38,7 +38,7 @@ export function withheldAccount(): DryRunMarker {
   return {
     dry_run: true,
     withheld: 'account',
-    skipped: 'needs an account, which the key or agent that started this dry run may not use',
+    skipped: 'needs an account, which the key or assistant that started this dry run may not use',
   };
 }
 

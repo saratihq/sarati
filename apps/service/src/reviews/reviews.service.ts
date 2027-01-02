@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { In, type DataSource, type EntityManager } from 'typeorm';
 
@@ -83,6 +83,8 @@ function wayOn({ status, decisions }: LiveReview, source: string, stale: StaleAp
  */
 @Injectable()
 export class ReviewsService {
+  private readonly logger = new Logger(ReviewsService.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly branches: BranchService,
@@ -241,9 +243,9 @@ export class ReviewsService {
     const mustCover = target?.isProtected && !isEnded(review) ? source : null;
     const teamKey = isTeamKey(viewer);
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
-    const approval = isEnded(review)
+    const approvalRefused = isEnded(review)
       ? null
-      : await this.mayApproveNow(
+      : await this.approvalRefusedNow(
           em,
           wf?.orgId ?? null,
           viewer.user.id,
@@ -267,7 +269,7 @@ export class ReviewsService {
           cleared_by_others: d.clearedByOthers,
           is_you: d.reviewerId === viewer.user.id,
         })),
-      approval_refused: approval?.refusal?.message ?? null,
+      approval_refused: approvalRefused,
       merge_blocked_by_test: blocked && teamKey ? blockToldToTeam(blocked) : blocked,
       description: review.description,
       last_test: lastTest && teamKey ? testToldToTeam(lastTest) : lastTest,
@@ -373,6 +375,23 @@ export class ReviewsService {
       });
       return { approval, reviewStatus: review.status };
     });
+  }
+
+  /** Why {@link mayApproveNow} would refuse, for the card to say beforehand. Fail-open: where that can't be told the card still loads, and approving decides. */
+  private async approvalRefusedNow(
+    em: EntityManager,
+    orgId: string | null,
+    viewerId: string,
+    review: WorkflowReviewEntity,
+    sourceVersionId: string | null,
+  ): Promise<string | null> {
+    try {
+      const { refusal } = await this.mayApproveNow(em, orgId, viewerId, review, sourceVersionId);
+      return refusal?.message ?? null;
+    } catch (err) {
+      this.logger.warn(`Review ${review.id}: can't tell beforehand who may approve it: ${String(err)}`);
+      return null;
+    }
   }
 
   /** {@link mayApprove} of what `review` brings while its source is at `sourceVersionId`; a target that moves on can only take from it. */

@@ -20,7 +20,7 @@ export type ApprovalStop = 'own_agents_work' | 'self_approval_blocked';
 const STOPPED: Record<ApprovalStop, string> = {
   own_agents_work:
     'Your assistant or API key made part of this change, so you can’t approve it. A teammate can',
-  self_approval_blocked: 'You opened this review, so you can’t approve it. A teammate can',
+  self_approval_blocked: 'This review is yours, so you can’t approve it. A teammate can',
 };
 
 const CHANGED_IT_LAST =

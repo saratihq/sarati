@@ -408,6 +408,8 @@ function ReviewFeedCard({
   const canMerge = !nothingToReview && status === "approved" && !approvalStale;
   const changesRequested = changesRequestedText(detail?.changes_requested_by ?? []);
   const approvalRefused = nothingToReview ? null : detail?.approval_refused;
+  // Somebody else's approval stands, so there is nothing left for them to approve.
+  const offersApprove = !(canMerge && approvalRefused);
   const approvalRefusedId = `approval-refused-${review.id}`;
   // Comments/approvals are rejected server-side once a review is merged/closed.
   const canCollaborate = actionable;
@@ -675,16 +677,18 @@ function ReviewFeedCard({
               <div className="flex gap-2 flex-wrap">
                 {!nothingToReview && (
                   <>
-                    <Button
-                      variant="success"
-                      size="sm"
-                      onClick={() => void submitApproval("approved")}
-                      disabled={busy || !detail || !!approvalRefused}
-                      aria-describedby={approvalRefused ? approvalRefusedId : undefined}
-                      focusableWhenDisabled={busy}
-                    >
-                      Approve
-                    </Button>
+                    {offersApprove && (
+                      <Button
+                        variant="success"
+                        size="sm"
+                        onClick={() => void submitApproval("approved")}
+                        disabled={busy || !detail || !!approvalRefused}
+                        aria-describedby={approvalRefused ? approvalRefusedId : undefined}
+                        focusableWhenDisabled={busy}
+                      >
+                        Approve
+                      </Button>
+                    )}
                     <Button
                       variant="destructive"
                       size="sm"
@@ -716,7 +720,7 @@ function ReviewFeedCard({
                   Close
                 </Button>
               </div>
-              {approvalRefused && (
+              {offersApprove && approvalRefused && (
                 <p id={approvalRefusedId} className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
                   {approvalRefused}.
                 </p>

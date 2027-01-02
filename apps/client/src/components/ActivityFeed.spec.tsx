@@ -1438,6 +1438,27 @@ describe("ActivityFeed protected merges", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toHaveAccessibleDescription(`${why}.`);
   });
 
+  it("offers who can't approve only Merge once somebody else's approval stands, and says why again when it is out of date", async () => {
+    const why = "This review is yours, so you can’t approve it. A teammate can";
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, status: "approved" }] });
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, approval_current: true, approval_stale_reason: null, approval_refused: why });
+    const { unmount } = render(
+      <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />,
+    );
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Merge" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.queryByText(`${why}.`)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Request changes" })).toBeEnabled();
+    unmount();
+
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, approval_current: false, approval_stale_reason: "moved", approval_refused: why });
+    render(
+      <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />,
+    );
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveAccessibleDescription(`${why}.`));
+    expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+  });
+
   it("says why Approve is off when the review can't load, and turns it on once it does", async () => {
     vi.mocked(api.getReview).mockRejectedValueOnce(new Error("down")).mockResolvedValue({
       ...approvedDetail,

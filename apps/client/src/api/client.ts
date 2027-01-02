@@ -2152,7 +2152,7 @@ export interface ReviewDetail extends ReviewSummary {
   up_to_date?: boolean;
   /** Whose request for changes still holds the review; empty when nobody's does. */
   changes_requested_by?: ChangesRequest[];
-  /** Why the service would refuse the viewer's approval right now; null when it would take it. */
+  /** Why the viewer can't approve, by whose work the change is; null when that doesn't stop them, or couldn't be told. */
   approval_refused?: string | null;
   /** The conclusive failing test that refuses this merge right now, as the service's merge gate answers it. */
   merge_blocked_by_test?: {

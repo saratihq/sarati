@@ -778,8 +778,8 @@ message says so instead of naming it. Commit a fix, or re-test once the cause is
 {"detail":"Too many requests. Try again in 24 seconds.","retry_after_s":24}
 ```
 
-One person, key or agent asked too often: it works again after the wait the message names. *Too many
-requests from your assistants and keys together* means their shared total ran out, not one agent's own
+One person, key or assistant asked too often: it works again after the wait the message names. *Too many
+requests from your assistants and keys together* means their shared total ran out, not one assistant's own
 count. [Rate limits](/operate/configuration/#rate-limits) lists the numbers and how to change them.
 
 ### Everyone is refused at once

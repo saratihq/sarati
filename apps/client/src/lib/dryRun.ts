@@ -38,7 +38,7 @@ export function withheldSummary(marker: DryRunMarker): string {
     return "Not run — a dry run does not run steps on a managed connection";
   }
   if (marker.withheld === "account") {
-    return "Not run — it needs an account, which the key or agent that started this may not use";
+    return "Not run — it needs an account, which the key or assistant that started this may not use";
   }
   return marker.skipped ? `Not run — ${marker.skipped}` : "Not run";
 }

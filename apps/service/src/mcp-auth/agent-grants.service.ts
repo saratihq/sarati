@@ -119,7 +119,7 @@ type Redeemed = { tokens: TokenAnswer } | { refused: OAuthError };
 const VERIFIER = /^[A-Za-z0-9\-._~]{43,128}$/;
 
 const requestEnded = (): DomainError =>
-  new DomainError('This request has ended. Start again from your agent.', 404, { code: 'request_ended' });
+  new DomainError('This request has ended. Start again from your assistant.', 404, { code: 'request_ended' });
 
 const noPersonalWorkspace = (): DomainError =>
   new DomainError('This account has no personal workspace, so no assistant can be connected to it.', 409, {

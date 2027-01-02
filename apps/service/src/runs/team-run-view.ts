@@ -26,7 +26,7 @@ const ANSWER_ONLY =
 const ANSWER_CUT = ' Its answer was too long to keep whole with the run, so it is left out here.';
 
 const outlineOnly = (dryRun: boolean): string =>
-  `In a team workspace only the key or agent that started this run${dryRun ? ', or one with "connection:use",' : ''} sees more than how it ended.`;
+  `In a team workspace only the key or assistant that started this run${dryRun ? ', or one with "connection:use",' : ''} sees more than how it ended.`;
 
 /** The run a team key asks about, as its row has it. */
 type Asked = Pick<RuntimeRunEntity, 'id' | 'dryRun' | 'startedById' | 'workflowVersionId' | 'answeredBy'>;

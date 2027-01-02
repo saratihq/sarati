@@ -634,6 +634,22 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     expect(await approve(team, priya, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
   });
 
+  it('a version that can’t be read takes only the hint off the review, which still loads', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    await changedInTurn(team, 'lane', [priya, sam]);
+    const review = await open(team, sam.session, 'lane');
+    await landOnMain(team, docSaying('ok', { separator: '-' }));
+    await update(team, priya, 'lane', 'main');
+    const damaged = await headOf(team, 'lane');
+    expect((await detailOf(team, review, sam)).approval_refused).toContain('you changed it last');
+    await db.query(`UPDATE workflow_versions SET workflow_ir = '{}' WHERE id = $1`, [damaged]);
+    expect(await detailOf(team, review, sam)).toMatchObject({
+      approval_refused: null,
+      source_head_version_id: damaged,
+    });
+  });
+
   it('who else could is asked once the approval has its turn: somebody who joined while it waited can, so it is refused', async () => {
     const team = await teamOf('owner');
     const [priya] = team.people as [Account];

@@ -121,7 +121,7 @@ function assertMayChange(principal: Principal, branch: WorkflowBranchEntity): vo
   }
   if (branch.createdBy !== principal.user.id) {
     throw new DomainError(
-      `'${branch.name}' is somebody else's branch, and an API key or agent of a team workspace saves only to the branches it or its person made. Create a branch of your own, commit there, and open a review`,
+      `'${branch.name}' is somebody else's branch, and an API key or assistant of a team workspace saves only to the branches it or its person made. Create a branch of your own, commit there, and open a review`,
       403,
       { code: 'not_your_branch' },
     );

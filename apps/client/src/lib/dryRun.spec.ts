@@ -51,7 +51,7 @@ describe("withheldSummary", () => {
 
   it("says a step was left out because whoever started the run may not use accounts", () => {
     expect(withheldSummary({ dry_run: true, withheld: "account" })).toBe(
-      "Not run — it needs an account, which the key or agent that started this may not use",
+      "Not run — it needs an account, which the key or assistant that started this may not use",
     );
   });
 

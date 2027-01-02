@@ -299,7 +299,7 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
         status: 'completed',
         failed_node_id: null,
         steps: [],
-        note: 'In a team workspace only the key or agent that started this run sees more than how it ended.',
+        note: 'In a team workspace only the key or assistant that started this run sees more than how it ended.',
       });
       expect(run).not.toHaveProperty('output');
       const refused = { detail: run.note, code: 'steps_not_shown' };
