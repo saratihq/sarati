@@ -1,19 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, FlaskConical, XCircle } from "lucide-react";
 import * as api from "@/api/client";
 import type { NamedVersion, ReviewTestReadiness, ReviewTestRun, ReviewTestSummary, ShownVersions } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import ChangedValue from "@/components/ChangedValue";
+import RefusedKeyNotice from "@/components/RefusedKeyNotice";
 import StepId from "@/components/StepId";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { readableJson } from "@/lib/changedValue";
 import { timeAgo } from "@/lib/format";
+import { own } from "@/lib/own";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { toast } from "@/lib/toast";
+import { useNewKey } from "@/store/useNewKeys";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 
 // Sentinel for the "Default (your connections)" option — an empty string can
@@ -63,7 +66,7 @@ function EntryCountCell({ count, added, sample }: { count: number; added: boolea
 
 // A step by its name, with its id where another has the name too; by its id alone once it is gone from both versions.
 function StepName({ id, steps }: { id: string; steps: ReviewTestSummary["steps"] }) {
-  const step = steps?.[id];
+  const step = steps && own(steps, id);
   if (!step) return <span className="font-mono">{id}</span>;
   return (
     <>
@@ -148,8 +151,10 @@ function TestReadiness({
   const toPick = blocked.filter((step) =>
     ["several", "stale", "wrong_app", "needs_managed", "inactive"].includes(step.reason),
   ).length;
-  const toConnect = blocked.some((step) =>
-    ["none", "needs_managed", "empty_slot", "wrong_app_slot", "needs_managed_slot", "inactive_slot"].includes(step.reason),
+  const toConnect = blocked.some(
+    (step) =>
+      !step.refused_key &&
+      ["none", "needs_managed", "empty_slot", "wrong_app_slot", "needs_managed_slot", "inactive_slot"].includes(step.reason),
   );
   return (
     <div
@@ -158,9 +163,13 @@ function TestReadiness({
       className="rounded-lg py-2 px-2.5 text-[12px] space-y-1"
       style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
     >
-      {blocked.map((step) => (
-        <div key={step.node_id}>{step.message}</div>
-      ))}
+      {blocked.map((step) =>
+        step.refused_key ? (
+          <RefusedKeyNotice key={step.node_id} refused={step.refused_key} where={step.node_name} />
+        ) : (
+          <div key={step.node_id}>{step.message}</div>
+        ),
+      )}
       {toPick > 0 && (
         <Link
           href={`/workflows/${workflowId}/edit?branch=${encodeURIComponent(sourceBranch)}`}
@@ -344,15 +353,16 @@ export default function ReviewTestPanel({
   const [readiness, setReadiness] = useState<
     { asked: string; value: ReviewTestReadiness } | { asked: string; error: string } | null
   >(null);
-  // A slot assigned or a step picked in another tab is seen once this one has focus back.
-  const [focused, setFocused] = useState(0);
+  const [checks, setChecks] = useState(0);
+  const checkAgain = useCallback(() => setChecks((n) => n + 1), []);
+  useNewKey(checkAgain);
 
   useEffect(() => {
     if (!canRun) return;
-    const askAgain = () => setFocused((n) => n + 1);
-    window.addEventListener("focus", askAgain);
-    return () => window.removeEventListener("focus", askAgain);
-  }, [canRun]);
+    // A slot assigned or a step picked in another tab is seen once this one has focus back.
+    window.addEventListener("focus", checkAgain);
+    return () => window.removeEventListener("focus", checkAgain);
+  }, [canRun, checkAgain]);
 
   const loaded = shown !== null;
   const sourceHead = shown?.source;
@@ -371,7 +381,7 @@ export default function ReviewTestPanel({
     return () => {
       cancelled = true;
     };
-  }, [workflowId, reviewId, envId, canRun, result, loaded, sourceHead, asked, focused]);
+  }, [workflowId, reviewId, envId, canRun, result, loaded, sourceHead, asked, checks]);
   const ready = readiness?.asked === asked && "value" in readiness ? readiness.value : null;
   const readinessError = readiness?.asked === asked && "error" in readiness ? readiness.error : null;
   // An environment whose slot can't run a step refuses the test outright, so it isn't offered.
@@ -543,7 +553,9 @@ export default function ReviewTestPanel({
             </div>
           )}
 
-          {ready && <TestReadiness readiness={ready} workflowId={workflowId} sourceBranch={sourceBranch} />}
+          {ready && (
+            <TestReadiness readiness={ready} workflowId={workflowId} sourceBranch={sourceBranch} />
+          )}
           {readinessError && (
             <div className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {`Couldn't check this branch's accounts before running (${readinessError}). The test still reports what fails.`}

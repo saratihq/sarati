@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -7,9 +7,10 @@ import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import ConnectCaptureBanner from "@/components/ConnectCaptureBanner";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
+import { reloadStepAccounts } from "@/store/useStepAccounts";
 import { useWorkflow } from "@/store/useWorkflow";
 
-vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
+vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn(), catalogEntries: vi.fn(async () => null) }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/lib/managedConnect", () => ({ connectAppWithFeedback: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -19,6 +20,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   connectionAccount: vi.fn(),
   loadNodeTypeOptions: vi.fn(),
   listTriggerCatalog: vi.fn(),
+  testStep: vi.fn(),
 }));
 vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -31,6 +33,7 @@ const listConnections = vi.mocked(api.listConnections);
 const runAsAccounts = vi.mocked(api.runAsAccounts);
 const connectionAccount = vi.mocked(api.connectionAccount);
 const loadNodeTypeOptions = vi.mocked(api.loadNodeTypeOptions);
+const testStep = vi.mocked(api.testStep);
 
 const gmail = (id: string, email: string): Connection => ({
   id,
@@ -314,6 +317,28 @@ describe("the step's account, as the run would decide it", () => {
     expect(useWorkflow.getState().dirty).toBe(false);
   });
 
+  it("asks for a new key where your own was refused, and offers no second account", async () => {
+    const refused_key: api.RefusedKey = { connection_id: mine.id, app: "Gmail", account: "you@e2e.local", trouble: "refused", replaced: false, note: null };
+    runAsAccounts.mockResolvedValue({ steps: [{ ...none, refused_key }] });
+    openStep({});
+    expect(await screen.findByTestId("refused-key")).toHaveTextContent("Gmail refused the key of you@e2e.local. Replace key");
+    expect(screen.queryByTestId("connection-run-as")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("connect-app-gmail")).not.toBeInTheDocument();
+    expect(screen.getByTestId("test-step-connection-block")).toHaveTextContent("Replace the Gmail key above first.");
+    expect(screen.getByTestId("test-step-button")).toBeDisabled();
+  });
+
+  it("a test its app refuses the key of leads to a new one", async () => {
+    runAsAccounts.mockResolvedValue({ steps: [answer({})] });
+    openStep({ to: "me@e2e.local" });
+    const refused_key: api.RefusedKey = { connection_id: mine.id, app: "Gmail", account: "you@e2e.local", trouble: "refused", replaced: false, note: "HTTP 401" };
+    const said = 'Step "Email me the report" runs as a Gmail account whose key Gmail refused (HTTP 401) — replace the key under Integrations';
+    testStep.mockRejectedValue(new api.ApiError(said, 422, undefined, { detail: said, refused_key }));
+    await waitFor(() => expect(screen.getByTestId("test-step-button")).toBeEnabled());
+    await userEvent.click(screen.getByTestId("test-step-button"));
+    expect(await screen.findByTestId("test-step-error")).toHaveTextContent("Gmail refused the key of you@e2e.local. Replace keyHTTP 401");
+  });
+
   it("a step only one-click accounts run says so wherever it counts them", async () => {
     runAsAccounts.mockResolvedValue({ steps: [answer({ managed_only: true })] });
     openStep({});
@@ -462,6 +487,61 @@ describe("the step's account, as the run would decide it", () => {
   });
 });
 
+describe("Needs setup, on a step of an app that takes your own key", () => {
+  const badge = () => screen.queryByText("Needs setup");
+  const reason = "Needs your own OAuth app or API key connected first";
+  const withSupport = async (support: NodeTypeEntry["support"]) => {
+    const entry = (await catalogEntryFor("gmail.send_email")) as NodeTypeEntry;
+    catalogEntry.mockResolvedValue({ ...entry, support });
+  };
+  beforeEach(() => withSupport({ tier: "needs_setup", reason }));
+
+  it.each([
+    ["only", {}],
+    ["chosen", { connectionId: mine.id }],
+  ] as const)("is gone where the step runs as the %s account, and was never shown before that was known", async (state, parameters) => {
+    let answerNow: (answered: { steps: StepAccount[] }) => void = () => {};
+    runAsAccounts.mockReturnValue(new Promise((resolve) => (answerNow = resolve)));
+    openStep(parameters);
+    await waitFor(() => expect(runAsAccounts).toHaveBeenCalled());
+    expect(badge()).not.toBeInTheDocument();
+
+    answerNow({ steps: [answer({ state })] });
+    await screen.findByTestId(state === "only" ? "connection-run-as" : "connection-account-line");
+    expect(badge()).not.toBeInTheDocument();
+    expect(screen.queryByTitle(reason)).not.toBeInTheDocument();
+  });
+
+  it.each(["none", "several", "stale", "inactive", "wrong_app", "needs_managed"] as const)("stays where the answer is %s", async (state) => {
+    runAsAccounts.mockResolvedValue({ steps: [answer({ state, connection_id: null, message: "It can't run." })] });
+    openStep({});
+    expect(await screen.findByText("Needs setup")).toHaveAttribute("title", reason);
+  });
+
+  it("stays where the accounts can't be checked", async () => {
+    runAsAccounts.mockRejectedValue(new Error("offline"));
+    openStep({});
+    expect(await screen.findByText("Needs setup")).toBeInTheDocument();
+  });
+
+  it("goes when an account is connected", async () => {
+    runAsAccounts.mockResolvedValue({ steps: [none] });
+    openStep({});
+    expect(await screen.findByText("Needs setup")).toBeInTheDocument();
+    runAsAccounts.mockResolvedValue({ steps: [answer({})] });
+    await act(() => reloadStepAccounts());
+    expect(badge()).not.toBeInTheDocument();
+  });
+
+  it("leaves Limited, which is about one-click accounts, whatever the step runs as", async () => {
+    await withSupport({ tier: "limited", reason: "Not available on managed connections yet" });
+    runAsAccounts.mockResolvedValue({ steps: [answer({})] });
+    openStep({});
+    await screen.findByTestId("connection-run-as");
+    expect(screen.getByText("Limited")).toBeInTheDocument();
+  });
+});
+
 describe("an app trigger's account", () => {
   const openTrigger = (slots: EnvironmentSlot[]) => {
     vi.mocked(listEnvironments).mockResolvedValue({
@@ -506,7 +586,7 @@ describe("an app trigger's account", () => {
   it("is asked for where production has none, and for the list of choices", async () => {
     openTrigger([]);
     expect(await screen.findByTestId("trigger-slot-missing")).toHaveTextContent(
-      /^Production has no Slack account yet — this trigger can't go live until one is assigned under Integrations\.$/,
+      /^Production has no Slack account yet\. One is picked when this is published, or now under Integrations\.$/,
     );
     expect(
       await screen.findByText("Assign an account for Slack to production (or connect one) to pick from a list instead of typing an id."),

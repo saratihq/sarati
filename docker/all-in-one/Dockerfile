@@ -22,12 +22,17 @@ ENV NODE_ENV=production \
     SARATI_SERVICE_DIR=/opt/sarati/service \
     PATH=/usr/libexec/postgresql16:$PATH
 
+# What a backup says it was made by; SARATI_VERSION itself is taken by the tag in an operator's .env.
+ARG VERSION
+ENV SARATI_IMAGE_VERSION=$VERSION
+
 # Real Postgres, not an embedded stand-in: the engine runs two processes against one database and
 # needs pg-boss and DBOS, none of which survive a single-connection database.
 # -contrib carries uuid-ossp, which the schema creates; without it every boot dies on migrate.
 RUN apk add --no-cache postgresql16 postgresql16-contrib postgresql16-client caddy supervisor tini su-exec \
  && mkdir -p /run/postgresql /data \
- && chown postgres:postgres /run/postgresql
+ && chown postgres:postgres /run/postgresql \
+ && addgroup -S backup && adduser -S -D -H -h /tmp -G backup backup
 
 COPY --from=service /app /opt/sarati/service
 COPY --from=agent /app /opt/sarati/agent
@@ -42,12 +47,19 @@ COPY --from=service /usr/local/bin/sarati-test-mail /usr/local/bin/sarati-test-m
 COPY --from=service /usr/local/bin/sarati-sign-out /usr/local/bin/sarati-sign-out
 COPY --from=service /usr/local/bin/sarati-reset-two-step /usr/local/bin/sarati-reset-two-step
 
+COPY --from=ghcr.io/restic/restic:0.20.0@sha256:ccb3af1abb107769156f339823d746722eba67bed2d0590a775a566ae7fc2454 /usr/bin/restic /usr/local/bin/restic
+COPY docker/all-in-one/restic-LICENSE /usr/local/share/licenses/restic/LICENSE
+COPY docker/all-in-one/sarati-check-backup /usr/local/bin/sarati-check-backup
+COPY docker/all-in-one/backup.sh /usr/local/lib/sarati/backup.sh
+COPY docker/all-in-one/backup-settings.sh /usr/local/lib/sarati/backup-settings.sh
+COPY docker/all-in-one/restore.sh /usr/local/lib/sarati/restore.sh
+
 COPY docker/all-in-one/Caddyfile /etc/caddy/Caddyfile
 COPY docker/all-in-one/supervisord.conf /etc/supervisord.conf
 COPY docker/all-in-one/boot.sh /usr/local/bin/boot.sh
 COPY docker/all-in-one/runtime-env.sh /usr/local/lib/sarati/runtime-env.sh
 COPY docker/all-in-one/client-ip.sh /usr/local/lib/sarati/client-ip.sh
-RUN chmod +x /usr/local/bin/boot.sh /usr/local/bin/entrypoint.sh /usr/local/bin/sarati-set-password /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-failure-report /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-delete-account /usr/local/bin/sarati-test-mail /usr/local/bin/sarati-sign-out /usr/local/bin/sarati-reset-two-step
+RUN chmod +x /usr/local/bin/boot.sh /usr/local/bin/entrypoint.sh /usr/local/bin/sarati-set-password /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-failure-report /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-delete-account /usr/local/bin/sarati-test-mail /usr/local/bin/sarati-sign-out /usr/local/bin/sarati-reset-two-step /usr/local/bin/sarati-check-backup /usr/local/lib/sarati/backup.sh
 
 # Everything that must outlive the container: the database, and the keys that decrypt credentials.
 VOLUME /data

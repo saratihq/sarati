@@ -1,19 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Layers, Pencil, Plus, Trash2, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { Connection } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { Environment, EnvironmentSlot } from "@/api/environments";
+import type { Variable } from "@/api/variables";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import ConnectAppButton from "@/components/ConnectAppButton";
 import { accountInWords, appDisplayName, connectionDetails, connectionHealth, connectionInSlot, connectionName } from "@/lib/connections";
 import { toast } from "@/lib/toast";
+import { useLandOn } from "@/lib/useLandOn";
+import { useVariableList } from "@/lib/useVariableList";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
+import ReplaceKeyDialog from "./ReplaceKeyDialog";
 import { SaratiLoader } from "./SaratiLogo";
+import VariablesSettings from "./VariablesSettings";
 import { RetryRegion } from "./ui/retry-region";
 import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { isProtectedEnv } from "@/lib/envPresentation";
@@ -42,15 +47,19 @@ interface PendingAssign {
   alsoIn: string[];
 }
 
-export default function EnvironmentsSettings() {
+/** The workspace's environments with their accounts, and its variables under them; `lands` scrolls to the one of the two the address names. */
+export default function EnvironmentsSettings({ lands = true }: { lands?: boolean }) {
   // Members see the curation read-only, and so does anyone until the list says their role; this page has no other part that asks for it.
-  const canManage = useOrgs(actsAsOwner) === true;
+  const mayManage = useOrgs(actsAsOwner);
+  const canManage = mayManage === true;
+  const list = useVariableList();
   useEffect(() => void useOrgs.getState().fetchOrgs(), []);
   const [environments, setEnvironments] = useState<Environment[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pool, setPool] = useState<Connection[]>([]);
   const [picker, setPicker] = useState<{ envId: string; app: string } | null>(null);
   const [pendingAssign, setPendingAssign] = useState<PendingAssign | null>(null);
+  const [replacingKey, setReplacingKey] = useState<EnvironmentSlot | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState<{ env: Environment; slot: EnvironmentSlot } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Environment | null>(null);
   const [pendingRename, setPendingRename] = useState<{
@@ -88,6 +97,7 @@ export default function EnvironmentsSettings() {
   useEffect(() => {
     void load();
   }, [load]);
+  useLandOn("environments", lands && environments !== null);
 
   // Pool apps plus apps already assigned somewhere, so an assignment owned by another member renders.
   const slotApps = useMemo(() => {
@@ -182,7 +192,8 @@ export default function EnvironmentsSettings() {
   };
 
   return (
-    <section className="mb-10" data-testid="environments-section">
+    <>
+    <section id="environments" className="mb-10 scroll-mt-7" data-testid="environments-section">
       <h2 className="text-xs text-[var(--orchestr-ink-muted)] font-semibold uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
         <Layers size={13} /> Environments
       </h2>
@@ -212,6 +223,7 @@ export default function EnvironmentsSettings() {
                 onClosePicker={() => setPicker(null)}
                 onPick={(app, connection) => requestAssign(env, app, connection)}
                 onConnectedNew={(app, connectionId) => void assignFreshConnection(env, app, connectionId)}
+                onReplaceKey={(slot) => setReplacingKey(slot)}
                 onEmpty={(slot) => setConfirmEmpty({ env, slot })}
                 onRename={(name) => void rename(env, name)}
                 renameButtonRef={(el) => {
@@ -235,6 +247,17 @@ export default function EnvironmentsSettings() {
           </div>
         )}
       </RetryRegion>
+
+      {replacingKey && (
+        <ReplaceKeyDialog
+          connectionId={replacingKey.connection_id}
+          appName={appDisplayName(replacingKey.app)}
+          onClose={() => {
+            setReplacingKey(null);
+            void load();
+          }}
+        />
+      )}
 
       {/* Assign: carries the occupied-slot replacement and shared-account warnings. */}
       <ConfirmDialog
@@ -278,7 +301,7 @@ export default function EnvironmentsSettings() {
         title={confirmDelete ? `Delete ${confirmDelete.name}?` : ""}
         message={
           confirmDelete
-            ? whatDeletingStops(confirmDelete)
+            ? whatDeletingStops(confirmDelete) + valuesThatGo(confirmDelete, list.variables)
             : ""
         }
         confirmLabel="Delete environment"
@@ -308,6 +331,8 @@ export default function EnvironmentsSettings() {
         {pendingRename && <UrlChangeList changes={pendingRename.changes} />}
       </ConfirmDialog>
     </section>
+    {environments && <VariablesSettings list={list} environments={environments} canManage={mayManage} lands={lands} onStale={() => void load()} />}
+    </>
   );
 }
 
@@ -345,13 +370,20 @@ function whatDeletingStops({ name, pointer_count: workflows, trigger_count: trig
   return `${workflows} ${workflow} running in ${name}${triggers > 0 ? `, with ${triggers} ${trigger}` : ""}.`;
 }
 
+function valuesThatGo({ id }: Environment, variables: Variable[] | null): string {
+  if (variables === null) return " Its variable values go too.";
+  const count = variables.filter(({ values }) => values[id] !== undefined).length;
+  if (count === 0) return "";
+  return ` Its ${count} variable ${count === 1 ? "value goes" : "values go"} too.`;
+}
+
 const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 
 function assignMessage({ env, app, connection, alsoIn }: PendingAssign, pool: Connection[]): string {
   const parts = [`${sentence(accountInWords(connection, pool))} will handle ${appDisplayName(app)} in ${env.name}.`];
   const { trouble, reason } = connectionHealth(connection);
   const why = reason?.split(" — ")[0]!.replace(/\.$/, "");
-  if (trouble) parts.push(`${why}, so ${env.name}'s ${appDisplayName(app)} steps will fail until it's reconnected.`);
+  if (trouble) parts.push(`${why}, so ${env.name}'s ${appDisplayName(app)} steps will fail until it works again.`);
   if (alsoIn.length > 0) {
     const list = alsoIn.join(", ");
     parts.push(`This account is also ${list}'s — ${list} tests/runs share its data. Assign anyway?`);
@@ -365,12 +397,15 @@ function AccountShown({
   pool,
   unnamed,
   owner,
+  wayOut,
 }: {
   connection: Connection;
   pool: Connection[];
   /** What stands for its name when it has none. */
   unnamed?: string;
   owner?: string | null;
+  /** What puts its trouble right, under why it is in it. */
+  wayOut?: ReactNode;
 }) {
   const { trouble, dot, says } = connectionHealth(connection);
   const name = connectionName(connection) ?? unnamed;
@@ -399,6 +434,7 @@ function AccountShown({
             {connection.status_reason}
           </span>
         )}
+        {wayOut && <span className="block text-[11px]">{wayOut}</span>}
       </span>
     </>
   );
@@ -415,6 +451,7 @@ function EnvironmentRow({
   onClosePicker,
   onPick,
   onConnectedNew,
+  onReplaceKey,
   onEmpty,
   onRename,
   renameButtonRef,
@@ -432,6 +469,7 @@ function EnvironmentRow({
   onClosePicker: () => void;
   onPick: (app: string, connection: Connection) => void;
   onConnectedNew: (app: string, connectionId: string) => void;
+  onReplaceKey: (slot: EnvironmentSlot) => void;
   onEmpty: (slot: EnvironmentSlot) => void;
   onRename: (name: string) => void;
   renameButtonRef: (el: HTMLButtonElement | null) => void;
@@ -495,12 +533,14 @@ function EnvironmentRow({
                   readOnly={!canManage}
                   pickerOpen={picker === app}
                   onOpenPicker={() => onOpenPicker(app)}
+                  onReplaceKey={() => slot && onReplaceKey(slot)}
                   onEmpty={() => slot && onEmpty(slot)}
                 />
                 {canManage && picker === app && (
                   <AssignPicker
                     env={env}
                     app={app}
+                    refused={wantsNewKey(slot) ? slot.connection_id : undefined}
                     pool={pool}
                     onPick={(c) => onPick(app, c)}
                     onConnectedNew={(id) => onConnectedNew(app, id)}
@@ -657,7 +697,12 @@ function EnvName({
   );
 }
 
-// One slot: the assigned account with Replace/Empty, or an empty slot with Assign.
+// One slot: the assigned account with its way out of trouble, another one or none in its place, or an empty slot with Assign.
+/** Whether a slot's account works again once its owner pastes a new key. */
+function wantsNewKey(slot: EnvironmentSlot | null): slot is EnvironmentSlot {
+  return slot?.pasted_key === true && slot.status !== "active";
+}
+
 function SlotRow({
   env,
   app,
@@ -666,6 +711,7 @@ function SlotRow({
   readOnly,
   pickerOpen,
   onOpenPicker,
+  onReplaceKey,
   onEmpty,
 }: {
   env: Environment;
@@ -676,9 +722,24 @@ function SlotRow({
   readOnly: boolean;
   pickerOpen: boolean;
   onOpenPicker: () => void;
+  onReplaceKey: () => void;
   onEmpty: () => void;
 }) {
   const appName = appDisplayName(app);
+  const yours = pool.some((c) => c.id === slot?.connection_id);
+  const wayOut = !wantsNewKey(slot) ? null : yours ? (
+    <button
+      type="button"
+      onClick={onReplaceKey}
+      aria-label={`Replace key of ${appName} in ${env.name}`}
+      className="min-h-6 max-sm:min-h-8 bg-transparent border-none p-0 cursor-pointer font-medium underline underline-offset-2"
+      style={{ color: "var(--orchestr-accent)" }}
+    >
+      Replace key
+    </button>
+  ) : slot.owner_label ? (
+    `Ask ${slot.owner_label} to replace it.`
+  ) : null;
   return (
     <div
       className="flex max-sm:flex-wrap items-center gap-x-2 gap-y-1 rounded-lg py-1.5 px-2"
@@ -691,17 +752,17 @@ function SlotRow({
       </span>
       {slot ? (
         <>
-          <AccountShown connection={connectionInSlot(slot, pool)} pool={pool} owner={slot.owner_label} />
+          <AccountShown connection={connectionInSlot(slot, pool)} pool={pool} owner={slot.owner_label} wayOut={wayOut} />
           {!readOnly && (
           <span className="ml-auto inline-flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               onClick={onOpenPicker}
-              aria-label={`Replace ${appName} in ${env.name}`}
+              aria-label={`Use another ${appName} account in ${env.name}`}
               aria-expanded={pickerOpen}
               className="text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded text-[var(--orchestr-ink-subtle)] hover:text-[var(--orchestr-ink)] transition-colors"
             >
-              Replace
+              Use another account
             </button>
             <button
               type="button"
@@ -742,6 +803,7 @@ function SlotRow({
 function AssignPicker({
   env,
   app,
+  refused,
   pool,
   onPick,
   onConnectedNew,
@@ -749,6 +811,8 @@ function AssignPicker({
 }: {
   env: Environment;
   app: string;
+  /** The connection in the slot whose key was refused: it is replaced there, never picked again. */
+  refused?: string;
   pool: Connection[];
   onPick: (connection: Connection) => void;
   onConnectedNew: (connectionId: string) => void;
@@ -764,12 +828,12 @@ function AssignPicker({
     try {
       const { connections } = await api.listConnections(app);
       if (ask !== asked.current) return;
-      setOptions(connections);
+      setOptions(connections.filter((c) => c.id !== refused));
       setOptionsError(null);
     } catch (e) {
       if (ask === asked.current) setOptionsError(e instanceof Error ? e.message : `Couldn't load your ${appName} accounts`);
     }
-  }, [app, appName]);
+  }, [app, appName, refused]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
     void load();
@@ -781,7 +845,7 @@ function AssignPicker({
       className="mt-1 mb-1.5 rounded-lg p-2"
       style={{ background: "var(--orchestr-surface)", border: "1px solid var(--orchestr-line)" }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
+        if (e.key === "Escape" && e.currentTarget.contains(e.target as Node)) onClose();
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1.5 px-1">
@@ -805,7 +869,7 @@ function AssignPicker({
           </p>
         ) : options.length === 0 ? (
           <p className="text-[11px] m-0 px-1 pb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            No {appName} accounts in Default yet.
+            {refused ? `No other ${appName} account in Default yet.` : `No ${appName} accounts in Default yet.`}
           </p>
         ) : (
           <div className="space-y-0.5 mb-1.5">

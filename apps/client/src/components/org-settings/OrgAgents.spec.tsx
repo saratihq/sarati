@@ -33,8 +33,8 @@ const cursor: api.WorkspaceAgent = {
 };
 const claude: api.WorkspaceAgent = { ...cursor, id: "g2", name: null, user_id: "ben", user_name: "Ben Okafor", scopes: [...PROPOSE, "workflow:call"], last_used_at: null };
 
-const section = () => screen.findByRole("region", { name: "Agents" });
-const theSwitch = () => screen.findByRole("switch", { name: "Members may let agents work here" });
+const section = () => screen.findByRole("region", { name: "Assistants" });
+const theSwitch = () => screen.findByRole("switch", { name: "Members may let assistants work here" });
 const answers = (over: Partial<api.WorkspaceAgents> = {}) => list.mockResolvedValue({ open: true, paused: false, agents: [cursor, claude], ...over });
 const show = (org: api.OrgSummary, me = "maya") => render(<OrgAgents org={org} myUserId={me} />);
 
@@ -50,10 +50,10 @@ describe("an organization's agents", () => {
     show(OWNER);
     const rows = within(await section()).getAllByRole("listitem");
     expect(rows.slice(1).map((row) => row.textContent)).toEqual([
-      "CursorPriya Shah’s agent · Proposes changes · Uses Priya Shah’s accounts in dry runsconnected Dec 20, 2026 · last used Dec 23, 2026Revoke",
-      "Unnamed agentBen Okafor’s agent · Proposes changes · Runs published workflowsconnected Dec 20, 2026 · never usedRevoke",
+      "CursorPriya Shah’s assistant · Proposes changes · Uses Priya Shah’s accounts in dry runsconnected Dec 20, 2026 · last used Dec 23, 2026Revoke",
+      "Unnamed assistantBen Okafor’s assistant · Proposes changes · Runs published workflowsconnected Dec 20, 2026 · never usedRevoke",
     ]);
-    expect(await section()).toHaveTextContent("Agents that members let work here. None of them can merge or publish.");
+    expect(await section()).toHaveTextContent("AI assistants that members let work here. None of them can merge or publish.");
     expect(list).toHaveBeenCalledWith("org-a");
   });
 
@@ -61,15 +61,15 @@ describe("an organization's agents", () => {
     answers({ agents: [{ ...cursor, can_revoke: false }, claude] });
     show(MEMBER, "ben");
     const shown = within(await section());
-    expect(shown.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Revoke Ben Okafor’s agent Unnamed agent"]);
+    expect(shown.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Revoke Ben Okafor’s assistant Unnamed assistant"]);
     expect(shown.queryByRole("switch")).not.toBeInTheDocument();
-    expect(shown.queryByText(/turned agents off/)).not.toBeInTheDocument();
+    expect(shown.queryByText(/turned assistants off/)).not.toBeInTheDocument();
   });
 
   it("tells a member while agents are off", async () => {
     answers({ paused: true });
     show(MEMBER);
-    expect(await section()).toHaveTextContent("An owner or admin has turned agents off here. Each works again once they are turned back on.");
+    expect(await section()).toHaveTextContent("An owner or admin has turned assistants off here. Each works again once they are turned back on.");
   });
 
   it("turns them all off and on at the switch, keeping the list", async () => {
@@ -101,10 +101,10 @@ describe("an organization's agents", () => {
   it("revokes one only once confirmed, saying what stays and who can let it in again, then lists what is left", async () => {
     const user = userEvent.setup();
     show(OWNER);
-    await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s agent Cursor" }));
-    const confirm = await screen.findByRole("dialog", { name: "Revoke agent?" });
+    await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
+    const confirm = await screen.findByRole("dialog", { name: "Revoke assistant?" });
     expect(confirm).toHaveTextContent(
-      "Priya Shah’s agent will stop working immediately. The branches and reviews it made stay. Priya Shah can let it in again while the switch is on.",
+      "Priya Shah’s assistant will stop working immediately. The branches and reviews it made stay. Priya Shah can let it in again while the switch is on.",
     );
     expect(revoke).not.toHaveBeenCalled();
     answers({ agents: [claude] });
@@ -118,9 +118,9 @@ describe("an organization's agents", () => {
   it("speaks to you of your own agent", async () => {
     const user = userEvent.setup();
     show(MEMBER, "priya");
-    await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s agent Cursor" }));
-    expect(await screen.findByRole("dialog", { name: "Revoke agent?" })).toHaveTextContent(
-      "Your agent will stop working immediately. The branches and reviews it made stay. You can let it in again while the switch is on.",
+    await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
+    expect(await screen.findByRole("dialog", { name: "Revoke assistant?" })).toHaveTextContent(
+      "Your assistant will stop working immediately. The branches and reviews it made stay. You can let it in again while the switch is on.",
     );
   });
 
@@ -128,16 +128,16 @@ describe("an organization's agents", () => {
     revoke.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
     const user = userEvent.setup();
     show(OWNER);
-    await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s agent Cursor" }));
-    await user.click(within(await screen.findByRole("dialog", { name: "Revoke agent?" })).getByRole("button", { name: "Revoke" }));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't revoke agent", "Can't reach the Sarati server."));
+    await user.click(await screen.findByRole("button", { name: "Revoke Priya Shah’s assistant Cursor" }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Revoke assistant?" })).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't revoke assistant", "Can't reach the Sarati server."));
     expect(screen.getByText("Cursor")).toBeInTheDocument();
   });
 
   it("says when there are none", async () => {
     answers({ agents: [] });
     show(OWNER);
-    expect(await section()).toHaveTextContent("None yet. An agent shows here once a member lets it work in Acme Studio.");
+    expect(await section()).toHaveTextContent("None yet. An assistant shows here once a member lets it work in Acme Studio.");
   });
 
   it("offers Retry when they can't load", async () => {
@@ -153,7 +153,7 @@ describe("an organization's agents", () => {
     const { unmount } = show(OWNER);
     await waitFor(() => expect(list).toHaveBeenCalled());
     await list.mock.results[0]!.value;
-    expect(screen.queryByRole("region", { name: "Agents" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Assistants" })).not.toBeInTheDocument();
     unmount();
 
     answers({ open: false, agents: [cursor] });

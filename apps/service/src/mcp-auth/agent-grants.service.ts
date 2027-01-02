@@ -240,7 +240,7 @@ export class AgentGrantsService {
     const request = await this.takeRequest(this.dataSource.manager, handle);
     return authorizationResponse(request.redirect_uri, issuer, {
       error: 'access_denied',
-      error_description: 'The person declined to connect this agent.',
+      error_description: 'The person declined to connect this assistant.',
       state: request.state,
     });
   }

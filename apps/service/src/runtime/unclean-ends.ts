@@ -62,7 +62,7 @@ const STRIKE = `
            array_agg(called_by) FILTER (WHERE called_by IS NOT NULL) OVER (PARTITION BY run_id) AS calls
       FROM (
         SELECT run_id, id, step_key, kind, NULL AS called_by FROM open
-         WHERE begun_in = $1::bigint AND kind IN ('action', 'code', 'agent', 'callWorkflow') AND next_try_at IS NULL
+         WHERE begun_in = $1::bigint AND kind IN ('action', 'code', 'agent', 'callWorkflow', 'reply') AND next_try_at IS NULL
         UNION ALL
         SELECT DISTINCT parent_run_id, NULL::uuid, NULL, NULL, parent_step_key FROM open WHERE parent_run_id IS NOT NULL
       ) steps_and_calls

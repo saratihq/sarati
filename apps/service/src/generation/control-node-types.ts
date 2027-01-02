@@ -1,3 +1,6 @@
+import { actions, type ManifestProp } from '@sarati/actions-sdk';
+
+import { AGENT_PROVIDER_LABEL, type AgentProvider } from '../runtime/agent';
 import {
   CODE_LANGUAGE_CHOICES,
   CODE_LANGUAGES,
@@ -10,6 +13,22 @@ import {
  * parameter schema; the palette and the compose catalog both derive from it (spec-guarded).
  */
 
+/** The AI Agent's models are the text steps' own, vendor by vendor, so the two never offer different ones. */
+const TEXT_STEP_MODELS: ReadonlyArray<{ provider: AgentProvider; field: ManifestProp | undefined }> = [
+  { provider: 'claude', field: actions.ai.claudeGenerateText.toManifest().props.model },
+  { provider: 'openai', field: actions.ai.openaiGenerateText.toManifest().props.model },
+  { provider: 'gemini', field: actions.ai.geminiGenerateText.toManifest().props.model },
+  { provider: 'mistral', field: actions.ai.mistralGenerateText.toManifest().props.model },
+];
+
+const AGENT_MODEL_OPTIONS = TEXT_STEP_MODELS.flatMap(({ provider, field }) =>
+  (field?.options ?? []).map(({ label, value }) => ({
+    label,
+    value: { provider, model: value },
+    group: AGENT_PROVIDER_LABEL[provider],
+  })),
+);
+
 const CODE_LANGUAGE_LABELS: Record<CodeLanguage, string> = { js: 'JavaScript', ts: 'TypeScript' };
 
 /** One configurable parameter on a control node. */
@@ -21,8 +40,8 @@ export type ControlNodeParam = {
   defaultValue?: unknown;
   /** Advisory documented default (surfaced to the model; not seeded). */
   default?: unknown;
-  /** The only values it takes, as the editor's dropdown offers them. */
-  options?: ReadonlyArray<{ label: string; value: string }>;
+  /** The values it is offered with, in the editor's dropdown and to the composer. */
+  options?: ReadonlyArray<{ label: string; value: unknown; group?: string }>;
   /** Read when the workflow is saved, so data from an earlier step can't fill it. */
   literal?: true;
 };
@@ -74,6 +93,21 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
         type: 'array',
         description:
           'Ordered list of conditions, one per output. Each is {left, op (eq|ne|gt|gte|lt|lte|contains|truthy|falsy), right}. Case i is output i (source_port i); the default/fallback is the next output (source_port = cases.length).',
+        required: true,
+      },
+    },
+  },
+  {
+    name: 'Reply',
+    type: 'orchestr:respond',
+    category: 'control',
+    description:
+      'Answers whoever asked, a chat visitor, an agent or an API call, and the run goes on. Use it where the answer is ready before the work is done.',
+    auth: 'none',
+    parameters: {
+      answer: {
+        type: 'longText',
+        description: 'What the visitor gets, e.g. {{answer.text}}',
         required: true,
       },
     },
@@ -204,8 +238,9 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
       model: {
         type: 'object',
         description:
-          'The model to run, as { provider, model }: provider is one of openai|claude|gemini|mistral and model is that provider\'s model id (default { provider: "claude", model: "claude-opus-4-8" }).',
+          'The model to run, as { provider, model }: provider is one of openai|claude|gemini|mistral and model is that provider\'s model id, best one of the options (default { provider: "claude", model: "claude-opus-4-8" }).',
         required: false,
+        options: AGENT_MODEL_OPTIONS,
       },
       connectionId: {
         type: 'string',

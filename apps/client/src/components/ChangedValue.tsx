@@ -8,7 +8,8 @@ const SIDES = {
 
 const QUIET = { color: "var(--orchestr-ink-subtle)" } as const;
 
-function Part({ part, breakLines }: { part: TextPart; breakLines: boolean }) {
+/** A run of a value's text as it is, or the mark that stands for a character that would not show. */
+export function MarkedPart({ part, breakLines }: { part: TextPart; breakLines: boolean }) {
   if (typeof part === "string") return part;
   return (
     <>
@@ -46,7 +47,7 @@ export default function ChangedValue({
 
   const parts = (a: number, b: number, isChange: boolean) =>
     markInvisible(shown, Math.max(a, start), Math.max(Math.min(b, end), a, start), isChange).map((part, i) => (
-      <Part key={i} part={part} breakLines={expanded} />
+      <MarkedPart key={i} part={part} breakLines={expanded} />
     ));
   const change = parts(from, to, true);
   const hasMore = !expanded && before != null && after != null && to > end;

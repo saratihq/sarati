@@ -1,10 +1,10 @@
-import { ActionError } from '@sarati/actions-sdk';
+import { ActionError, createDirectAuth, HttpClient } from '@sarati/actions-sdk';
 
 import { DomainError } from '../common/domain-error';
 import { ComposioRequestError } from '../connections/composio.provider';
 import { unfinishedDataFull } from '../entitlements/run-limits';
 import { ConnectionGoneError } from '../providers/sdk-trigger-auth';
-import { WebhookCredentialError } from '../providers/sdk-webhook.provider';
+import { WebhookAccountGoneError, WebhookCredentialError } from '../providers/sdk-webhook.provider';
 import { failureOf, VersionCannotRun } from './activation-failure';
 import {
   type ActivationFault,
@@ -189,6 +189,7 @@ describe('what a trigger failed for', () => {
     ['no room for its runs', FULL, 'no_room'],
     ['a connection that is gone', new ConnectionGoneError(), 'refused'],
     ['a webhook credential the app rejects', new WebhookCredentialError('no'), 'refused'],
+    ['a webhook whose account is gone', new WebhookAccountGoneError('gone'), 'refused'],
     ['an app that says no', answered(401), 'refused'],
     ['an app that may answer later', answered(503), 'passing'],
     ['an SDK error of no known kind', new ActionError({ message: 'what?', retryable: false }), 'passing'],
@@ -200,5 +201,15 @@ describe('what a trigger failed for', () => {
     ['our own database', new Error('Connection terminated unexpectedly'), 'passing'],
   ] as Array<[string, unknown, string]>)('%s is %s', (_, err, cause) => {
     expect(failureOf(err, 'check').cause).toBe(cause);
+  });
+
+  it('is passing where Google says inside its error that too much was asked', async () => {
+    const said = { error: { code: 403, message: 'User Rate Limit Exceeded' } };
+    const fetchImpl = () => Promise.resolve(Response.json(said, { status: 403 }));
+    const auth = createDirectAuth({ type: 'none' }, { type: 'none' }, { fetchImpl });
+    const refusal: unknown = await new HttpClient()
+      .get('https://www.googleapis.com/drive/v3/changes', { auth })
+      .catch((err: unknown) => err);
+    expect(failureOf(refusal, 'check').cause).toBe('passing');
   });
 });

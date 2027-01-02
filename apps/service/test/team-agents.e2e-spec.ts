@@ -56,7 +56,7 @@ describe('the agents of a shared workspace (e2e, isolated DB)', () => {
   const ended = (): Promise<unknown[]> => records('agent.disconnected');
   const refusal = {
     detail:
-      'An owner or admin of Acme Studio has turned agents off there. This one works again once they are turned back on.',
+      'An owner or admin of Acme Studio has turned assistants off there. This one works again once they are turned back on.',
     code: 'agents_paused',
   };
 

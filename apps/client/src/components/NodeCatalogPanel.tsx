@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { NodeTypeEntry } from "@/api/client";
+import { withoutAddresses } from "@/lib/withoutAddresses";
 import { SaratiLoader } from "./SaratiLogo";
 import SupportBadge from "./SupportBadge";
 import { RetryRegion } from "./ui/retry-region";
@@ -14,8 +15,8 @@ let catalogCache: NodeTypeEntry[] | null = null;
 // full-catalog request.
 let catalogInFlight: Promise<NodeTypeEntry[]> | null = null;
 
-/** Cached lookup for the inspector (schema by node_type). */
-export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry | null> {
+/** The whole catalog, asked for once; null where that failed, so the next call asks again. */
+export async function catalogEntries(): Promise<NodeTypeEntry[] | null> {
   if (!catalogCache) {
     catalogInFlight ??= api.listNodeTypes("orchestr").then((res) => res.node_types);
     try {
@@ -27,7 +28,39 @@ export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry |
       catalogInFlight = null;
     }
   }
-  return catalogCache.find((e) => e.type === nodeType) ?? null;
+  return catalogCache;
+}
+
+/** Cached lookup for the inspector (schema by node_type). */
+export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry | null> {
+  return (await catalogEntries())?.find((e) => e.type === nodeType) ?? null;
+}
+
+interface FoundStep {
+  entry: NodeTypeEntry;
+  description: string;
+  /** Its name and app, in small letters. */
+  named: string;
+}
+
+const SHOWN = 50;
+// How far a word of the search is from the step's name; one only in the description outweighs any in the name.
+const [STARTS_A_WORD, IN_A_WORD, IN_THE_DESCRIPTION] = [0, 1, 100];
+
+/** The steps that have every word of `search`, in any order: those with the words in their name or app first. */
+function stepsFound(steps: FoundStep[], search: string): FoundStep[] {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return steps.slice(0, SHOWN);
+  return steps
+    .filter(({ named, description }) => words.every((word) => named.includes(word) || description.toLowerCase().includes(word)))
+    .map((step) => {
+      const distance = (word: string) =>
+        ` ${step.named}`.includes(` ${word}`) ? STARTS_A_WORD : step.named.includes(word) ? IN_A_WORD : IN_THE_DESCRIPTION;
+      return { step, away: words.reduce((sum, word) => sum + distance(word), 0) };
+    })
+    .sort((a, b) => a.away - b.away)
+    .slice(0, SHOWN)
+    .map(({ step }) => step);
 }
 
 /** The build palette — search the action catalog and add steps; stays open across adds. */
@@ -62,14 +95,16 @@ export default function NodeCatalogPanel({
     if (!catalogCache) void load();
   }, [load]);
 
-  const filtered = useMemo(() => {
-    if (!entries) return [];
-    const needle = q.trim().toLowerCase();
-    if (!needle) return entries.slice(0, 50);
-    return entries
-      .filter((e) => `${e.name} ${e.category} ${e.description}`.toLowerCase().includes(needle))
-      .slice(0, 50);
-  }, [entries, q]);
+  const steps = useMemo(
+    () =>
+      (entries ?? []).map((entry) => ({
+        entry,
+        description: withoutAddresses(entry.description ?? ""),
+        named: `${entry.name} ${entry.category}`.toLowerCase(),
+      })),
+    [entries],
+  );
+  const filtered = useMemo(() => stepsFound(steps, q), [steps, q]);
 
   return (
     <div
@@ -116,7 +151,7 @@ export default function NodeCatalogPanel({
             No matching steps.
           </div>
         ) : (
-          filtered.map((e) => (
+          filtered.map(({ entry: e, description }) => (
             <button
               key={e.type}
               onClick={() => onAdd(e)}
@@ -136,9 +171,9 @@ export default function NodeCatalogPanel({
                 </span>
                 <SupportBadge support={e.support} />
               </div>
-              {e.description && (
+              {description && (
                 <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {e.description}
+                  {description}
                 </div>
               )}
             </button>

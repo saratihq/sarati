@@ -16,6 +16,8 @@ import { ThreadStore } from './thread-store';
 
 const SWEEP_EVERY_MS = 10 * 60_000;
 const UNUSED_HOME_MS = 30 * 24 * 60 * 60_000 + SWEEP_EVERY_MS;
+/** How long the conversation about a workflow never saved is kept after its last message: its browser may be gone, and nothing else asks for it. */
+export const UNSAVED_CHAT_DAYS = 30;
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const SESSION_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const INSTALL_HOME = /^[0-9a-f]{16}$/;
@@ -28,7 +30,7 @@ const running = (pid: number): boolean => {
   }
 };
 
-/** Deletes the SDK transcripts no thread or live session holds any more — after Clear, a workflow delete or an account deletion — once each is older than a session's TTL, so a turn writing its first lines is never touched. */
+/** Deletes the threads about workflows never saved once unused for {@link UNSAVED_CHAT_DAYS}, and the SDK transcripts no thread or live session holds any more — after Clear, a workflow delete or an account deletion — once each is older than a session's TTL, so a turn writing its first lines is never touched. */
 @Injectable()
 export class TranscriptSweeper implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(TranscriptSweeper.name);
@@ -62,6 +64,11 @@ export class TranscriptSweeper implements OnApplicationBootstrap, OnApplicationS
   async sweep(now = Date.now()): Promise<string[]> {
     try {
       if (this.threads.enabled) {
+        const unused = await this.threads.deleteUnsavedUnused(UNSAVED_CHAT_DAYS);
+        if (unused > 0)
+          this.logger.log(
+            `deleted ${unused} conversation(s) about workflows never saved, unused for ${UNSAVED_CHAT_DAYS} days`,
+          );
         const checked = this.sessions.boundThreadIds();
         this.sessions.dropUnbound(checked, await this.threads.existingThreads(checked));
       }

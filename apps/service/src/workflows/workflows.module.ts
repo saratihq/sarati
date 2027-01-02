@@ -16,12 +16,14 @@ import { DiffService } from './diff.service';
 import { MergeOrchestrationService } from './merge-orchestration.service';
 import { VersionsReadService } from './versions-read.service';
 import { VersionsWriteService } from './versions-write.service';
+import { WorkflowCheckController } from './workflow-check.controller';
 import { WorkflowInvokeController } from './workflow-invoke.controller';
 import { WorkflowInvokeService } from './workflow-invoke.service';
 import { WorkflowLifecycleService } from './workflow-lifecycle.service';
 import { WorkflowsController } from './workflows.controller';
 import { WorkflowAccessService } from './workflow-access.service';
 import { CallableWorkflowsService } from './callable-workflows.service';
+import { WorkflowSwitchService } from './workflow-switch.service';
 import { WorkflowToolContractService } from './workflow-tool-contract.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { WorkflowsWriteController } from './workflows-write.controller';
@@ -42,6 +44,7 @@ import { WorkflowsWriteController } from './workflows-write.controller';
   controllers: [
     DeployController,
     WorkflowsWriteController,
+    WorkflowCheckController,
     BranchesController,
     WorkflowInvokeController,
     WorkflowsController,
@@ -59,6 +62,7 @@ import { WorkflowsWriteController } from './workflows-write.controller';
     EnvReadinessService,
     WorkflowInvokeService,
     WorkflowLifecycleService,
+    WorkflowSwitchService,
     MergeOrchestrationService,
   ],
   exports: [

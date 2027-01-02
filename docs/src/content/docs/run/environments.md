@@ -56,7 +56,9 @@ scope. A member is refused, naming the environment:
 
 > Only owners and admins can move the 'staging' pointer in an organization
 
-[Testing a branch](/version-control/reviews/#review-it) under an environment takes the same right,
+[Switching a workflow on or off](/version-control/save-version-publish/#switching-a-workflow-off) takes the same right.
+
+[Testing a branch](/version-control/reviews/#review-it) under an environment takes it too,
 because it runs the branch on that environment's accounts before any review has passed it. On
 Default, it runs as your own accounts, and anyone who can run the branch can test it there.
 
@@ -88,7 +90,26 @@ account can't run the step, or whose account for it no longer works, is refused 
 > staging has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of the
 > workspace picks one of their own under Integrations → Environments.
 
-It names up to three steps and counts the rest: "and 2 more". The refusal lists every one under
+**From v0.2.46 on**, you set the accounts where you publish. **Publish** and **Promote** list each app the version
+needs an account for, and the account it will run as there:
+
+- With one account of yours that fits, it is chosen already. With several you pick one, and with none **Connect**
+  is right there.
+- An account the environment already has is shown and stays, because other workflows there may use it. Change it
+  under Integrations → Environments.
+- An account that no longer works is replaced: the window names both, and how many other workflows run on the new
+  one too.
+- An account that works, but can't run this version, is replaced only if no other workflow in the environment uses
+  it. If others do, publishing waits until you change it under Integrations → Environments.
+- The environment has one account per app. If the steps of a workflow name different ones, you choose which.
+
+The accounts and the version go live together, or neither does. In a workspace with several people, everybody's
+workflows in that environment then run on the account you choose. If somebody changes it while your window is
+open, nothing is set and you are asked to look again.
+
+This takes the right to promote there. Everybody else sees what is missing.
+
+The refusal names up to three steps and counts the rest: "and 2 more". It lists every one under
 `steps`, each with its reason. In a personal workspace the message says it to you: "Pick one of yours
 under Integrations → Environments."
 
@@ -105,9 +126,16 @@ An account that no longer works is refused the same way:
 > admin of the workspace connects Gmail again and picks that account under Integrations →
 > Environments.
 
-**Reconnect** connects a new account, which the environment uses only once an owner or admin picks it
-there. If the old account works again by itself, for example after the app was down, its owner's
-**Test** under Integrations is enough.
+If the app refused the account's pasted key, a new account isn't needed, and the message says so:
+
+> GitHub refused the key of the account for staging, so "List issues" can't run there. The owner of the GitHub
+> key replaces it under Integrations.
+
+Its owner presses [**Replace key**](/build/connections/#replace-a-key) beside the account under
+**Integrations → Environments**, and it stays the same account here. **Use another account** picks a different one.
+**Reconnect**, for an account made by signing in, connects a new one, which the environment uses only once an owner or
+admin picks it there. If the old account works again by itself, for example after the app was down, its owner's
+**Test** is enough.
 
 A run already there stops before that step calls the app, naming the step and the environment as it
 is called now.
@@ -116,6 +144,27 @@ To ask before publishing, `GET /api/workflows/<id>/environments/<environment id>
 the version Publish would release — the default branch's head — against that environment's
 accounts and changes nothing. Its `refusal` is the body Publish's `428` would carry, or `null` when
 every step and app trigger has an account to run as there.
+
+**From v0.2.46 on**, `?version_id=<id>` asks about another version, and the answer covers
+[variables](/build/variables/) too: `variables_refusal` is the body of the `409` for a value that isn't set,
+or `null`, and `variables_missing` lists each one with the step that uses it. `exists` is `false` there when
+the workspace has no variable of that name. `accounts_missing` gives the reasons in `refusal` one app at a
+time, and `code_steps_with_variables` the Code steps whose variables nobody checked.
+
+`accounts` has one entry for each app the version needs an account for: the one that is set (`slot`), why it can't
+run the version (`why`), your own accounts that fit (`choices`) and the one to start with (`chosen`). `may_assign`
+says whether you may set them. To do so, send them with `POST …/publish` or `POST …/promote`:
+
+```json
+{"accounts": [{"app": "slack", "connection_id": "<yours>", "replaces": null}]}
+```
+
+`replaces` is the `connection_id` you saw in `slot`, or `null` for none. If the environment has another by then,
+the answer is `409` with the code `environment_account_changed`, and nothing has changed. A release never
+replaces an account that can run the version: naming one in `replaces` is a `409` with
+`environment_account_works`, "production already has a Slack account that works", so leave that app out. `409` with
+`environment_account_in_use` means the account there still works and other workflows use it, which counts those
+that are switched off; `other_workflows` says how many, as in `accounts`, and `choices` is empty then. An API key needs `connection:write` for it, besides `workflow:deploy`.
 
 ### Triggers listen as the environment's account
 
@@ -186,7 +235,7 @@ had read:
   account that registered it, and the trigger's reason gives the app's refusal.
 
 The overview gives the reason, and who puts it right: an owner or admin connects the app again and
-picks that account. If the old account works again by itself, its owner's **Test** under Integrations is
+picks that account, or the owner of a refused key replaces it. If the old account works again by itself, its owner's **Test** under Integrations is
 enough. A trigger whose stand-up
 never finished had nothing live to hold, so it waits as a new one does, saying it starts no runs.
 Until a stand-up finishes, the overview shows a trigger as **Not listening**, with the app's error.
@@ -204,35 +253,10 @@ schedule, an incoming webhook or chat, an RSS or HTTP feed — needs no account.
 
 ## Variables
 
-**From v0.2.40 on**, a value that differs between environments, such as the Slack channel to post to, can be
-a variable: one name, with a value of its own in each environment. A step reads it as
-`{{$vars.channel}}`, a Code step as `$vars.channel`.
-
-There is no screen for them yet: an owner or admin sets them through the API, for the active workspace. An
-API key needs the `workflow:deploy` scope:
-
-```bash
-curl -X POST http://localhost:8080/api/variables \
-  -H "Authorization: Bearer ork_…" \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"channel","type":"text","default_value":"#test","values":{"<environment id>":"#news"}}'
-```
-
-- **`type`** is `text`, `number` or `boolean`, the same in every environment.
-- **`default_value`** is what a run on Default gets, such as one you start in the editor. An environment
-  never falls back to it.
-- **`values`** go by the environment's `id`, from `GET /api/environments`.
-
-A name starts with a small letter and has only small letters, digits and `_`. A workspace can have 100
-variables, and a text up to 1,000 characters. `PATCH /api/variables/<name>` changes the values you name,
-`null` takes one away, and `DELETE` removes the variable.
-
-A version goes live in an environment only if every variable it reads has a value there:
-
-> staging has no value for the variable "channel", which "Say" uses
-
-A value that a live version reads can't be taken away. A run keeps the values it started with, and its
-history shows them, so a variable is no place for a password. Use a [connection](/build/connections/) for that.
+**From v0.2.40 on**, a value that isn't the same everywhere, such as the Slack channel, can be a
+[variable](/build/variables/): one name, with its own value in each environment. A version goes live only
+where every variable its steps use is set; what a **Code** step reads
+[isn't checked](/build/variables/#in-a-code-step).
 
 ## Rename and delete
 

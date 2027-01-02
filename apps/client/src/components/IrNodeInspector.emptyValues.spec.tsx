@@ -5,7 +5,7 @@ import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { LOCAL_SESSION_COOKIE } from "@/lib/localSession";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -42,7 +42,7 @@ const question = () => screen.queryByTestId("empty-values-question");
 const asks = () => within(question()!).getByRole("alert").textContent;
 const choices = () => within(question()!).getAllByRole("button").map((b) => b.textContent);
 const answer = (name: string | RegExp) => userEvent.click(within(question()!).getByRole("button", { name }));
-const got = (id: string, output: unknown) => act(() => useStepSamples.getState().setSample("doc", id, output));
+const got = (id: string, output: unknown) => act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), id, output));
 
 const START = { id: "start", name: "Start", node_type: "orchestr:webhook" };
 const FETCH = { id: "fetch", name: "Fetch orders" };
@@ -65,6 +65,20 @@ beforeEach(() => {
       return Promise.resolve(json(200, { outputs: { send: { ok: true }, agent: { text: "done", steps: [] } } }));
     }),
   );
+});
+
+describe("testing a step with a required field left empty", () => {
+  it("names the field as the form does, in the hint and in the line below the button", async () => {
+    const parameters = { sendUpdates: { type: "SHORT_TEXT", label: "Notify guests", required: true }, calendar_id: { type: "SHORT_TEXT", required: true } };
+    vi.mocked(catalogEntryFor).mockResolvedValue({ type: SEND, name: "Send", parameters } as unknown as NodeTypeEntry);
+    const doc = { version: "1", name: "doc", nodes: [{ ...START, position: { x: 0, y: 0 } }, { ...send(""), node_type: SEND, parameters: {}, position: { x: 0, y: 0 } }], edges: [{ id: "e", source_node_id: "start", target_node_id: "send" }] };
+    useWorkflow.setState({ workflowId: null, workflowJson: doc, workflowIr: structuredClone(doc) });
+    render(<IrNodeInspector nodeId="send" onClose={() => {}} onOpenStep={opened} />);
+
+    expect(await screen.findByTestId("test-step-required-block")).toHaveTextContent("Fill Notify guests, Calendar ID before testing this step.");
+    expect(testButton()).toHaveAttribute("title", "Fill the required fields first: Notify guests, Calendar ID");
+    for (const name of ["Notify guests", "Calendar ID"]) expect(screen.getByText(name, { exact: false, selector: "label" })).toBeInTheDocument();
+  });
 });
 
 describe("testing a step that reads one with no data yet", () => {

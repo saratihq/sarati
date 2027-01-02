@@ -8,10 +8,9 @@ import { DomainError } from '../common/domain-error';
 import type { EnvConfig } from '../config/env.config';
 import { ComposioProvider } from './composio.provider';
 import { ComposioExecutionProvider } from './composio-execution.provider';
-import { fieldLabel } from './composio-tool-mapping';
 import type { ComposioUsageService } from '../platform/composio-usage.service';
 import { PlatformKeysService } from '../platform/platform-keys.service';
-import { composioToolFor } from '../providers/sdk-actions.registry';
+import { composioToolFor, declaredProps } from '../providers/sdk-actions.registry';
 
 const noCharge = { charge: () => Promise.resolve() } as unknown as ComposioUsageService;
 
@@ -150,8 +149,25 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
     expect((call.body.arguments as Record<string, unknown>).sendAsBot).toBeUndefined();
     // …and the drop is surfaced on the honesty channel, not silent.
     expect(result.warnings).toEqual([
-      'Input "sendAsBot" has no matching argument on SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL and was ignored.',
+      'Input "Send As Bot" has no matching argument on SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL and was ignored.',
     ]);
+  });
+
+  it('names the reason in the data when a failed tool gives no error text', async () => {
+    executeResponse = {
+      status: 200,
+      body: { successful: false, data: { message: '403 Forbidden' }, error: null },
+    };
+    await expect(
+      provider.execute({
+        scope: SCOPE,
+        appSlug: 'slack',
+        actionName: 'send_channel_message',
+        props: { channel: 'C123', text: 'x' },
+        connectedAccountId: 'ca__stub',
+        userId: 'user-1',
+      }),
+    ).rejects.toThrow('403 Forbidden');
   });
 
   it('turns a ran-but-failed tool into a structured step error (not a 500)', async () => {
@@ -172,6 +188,27 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       constructor: DomainError,
       status: 422,
       message: expect.stringContaining('channel_not_found'),
+    });
+  });
+
+  it('says in plain words that a one-click post was refused for the channel, with the code in the details', async () => {
+    executeResponse = {
+      status: 200,
+      body: { successful: true, data: { ok: false, error: 'not_in_channel' }, error: null },
+    };
+    const post = provider.execute({
+      scope: SCOPE,
+      appSlug: 'slack',
+      actionName: 'send_channel_message',
+      props: { channel: 'C123', text: 'x' },
+      connectedAccountId: 'ca__stub',
+      userId: 'user-1',
+    });
+    await expect(post).rejects.toMatchObject({
+      status: 422,
+      message:
+        "slack.send_channel_message failed: The Slack account this step uses isn't in that channel, so nothing was posted. Join the channel with that account, then run this again.",
+      details: { code: 'refused_by_app', app_code: 'not_in_channel' },
     });
   });
 
@@ -334,7 +371,9 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       }),
     ).rejects.toMatchObject({
       status: 400,
-      message: expect.stringContaining('set timeMax — left empty, the provider fills in a fixed past date'),
+      message: expect.stringContaining(
+        'set "Time Max" — left empty, the provider fills in a fixed past date',
+      ),
     });
     await expect(
       provider.execute({
@@ -346,7 +385,7 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
         userId: 'u1',
         tool: eventsList,
       }),
-    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('set timeMax') });
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('set "Time Max"') });
     expect(executeCalls).toHaveLength(0);
 
     await provider.execute({
@@ -428,7 +467,8 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       const named = /missing required input\(s\): ([^;]*)/
         .exec((refusal as DomainError).message)![1]!
         .split(', ');
-      expect(named.sort()).toEqual(fields.split(', ').map(fieldLabel).sort());
+      const own = fields.split(', ').map((field) => declaredProps(type).get(field)!.label);
+      expect(named.sort()).toEqual(own.sort());
       expect(executeCalls).toHaveLength(0);
 
       const nulls = Object.fromEntries(fields.split(', ').map((name) => [name, null]));
@@ -445,7 +485,7 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
 
   const notRows = 'Values must be a list of rows, such as [["Ann", 3], ["Ben", 5]]';
   it.each([
-    ['insert_row', { spreadsheetId: '', values: '  ' }, 'missing required input(s): Spreadsheet ID, Values'],
+    ['insert_row', { spreadsheetId: '', values: '  ' }, 'missing required input(s): Spreadsheet, Values'],
     ['update_row', { range: '' }, 'missing required input(s): Range'],
     ['update_row', { range: '', values: [] }, 'missing required input(s): Values, Range'],
     ['insert_row', { values: 'a,b' }, notRows],
@@ -543,9 +583,10 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       userId: 'user-1',
       tool: GMAIL_SEND,
     });
-    expect(result.warnings).toBeDefined();
-    expect(result.warnings!.some((w) => w.includes('bogusField'))).toBe(true);
-    expect(result.warnings!.some((w) => w.includes('"to"'))).toBe(false); // the alias was rescued, not dropped
+    // `to` was rescued, not dropped, so nothing is said of it.
+    expect(result.warnings).toEqual([
+      'Input "Bogus Field" has no matching argument on GMAIL_SEND_EMAIL and was ignored.',
+    ]);
   });
 
   it('surfaces a coercion skip as a soft warning (value left a string against a declared type)', async () => {
@@ -563,7 +604,9 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
         required: [],
       },
     });
-    expect(result.warnings!.some((w) => w.includes('opt_fields') && w.includes('declared type'))).toBe(true);
+    expect(result.warnings).toEqual([
+      `Input "Opt Fields" couldn't be converted to its declared type; ASANA_GET_TEAM_MEMBERSHIPS may reject it.`,
+    ]);
   });
 
   it('says nothing of a list it sends properly, such as addresses in Cc and Bcc parted by commas', async () => {
@@ -592,7 +635,7 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
     });
     expect(gmailArgs().is_html).toBe('abc');
     expect(result.warnings).toEqual([
-      `Input "is_html" couldn't be converted to its declared type; GMAIL_SEND_EMAIL may reject it.`,
+      `Input "Is HTML" couldn't be converted to its declared type; GMAIL_SEND_EMAIL may reject it.`,
     ]);
   });
 

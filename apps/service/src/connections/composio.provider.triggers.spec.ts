@@ -218,3 +218,21 @@ describe('ComposioProvider — trigger instances (v3, fetch mocked)', () => {
     await expect(makeProvider().listTriggerInstances(SCOPE)).rejects.toThrow(/unexpected shape/);
   });
 });
+
+describe('ComposioProvider — a tool that Composio answers with an error status', () => {
+  const run = () =>
+    makeProvider().executeTool(SCOPE, 'GOOGLESHEETS_CREATE_GOOGLE_SHEET1', {
+      connectedAccountId: 'ca_1',
+      userId: 'user-1',
+      arguments: { title: 'Website leads' },
+    });
+
+  it.each([
+    [403, 400],
+    [408, 502],
+    [503, 502],
+  ])('%i is a %i: only a refusal says that nothing was done', async (answered, status) => {
+    mockFetch.mockReset().mockResolvedValue(response(answered, 'no'));
+    await expect(run()).rejects.toMatchObject({ status });
+  });
+});

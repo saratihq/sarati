@@ -1,8 +1,8 @@
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { compileForRun } from './compile-for-run';
-import { compileWorkflowIrDag } from './compile-ir-dag';
+import { compileWorkflowIrDag, valuesFilledIn } from './compile-ir-dag';
 import { seeded } from '../runtime/random-dag-plan.testkit';
-import { varsLeftAsText, varsUsedBy } from './vars-used';
+import { codeStepsWithVars, varsLeftAsText, varsUsedBy } from './vars-used';
 
 const step = (
   parameters: Record<string, unknown>,
@@ -254,7 +254,7 @@ describe('which variables a workflow reads', () => {
     const read = [...plan.matchAll(/\{\{vars\$\.(\w+)\}\}/g)].map(([, name]) => name!);
     expect(read.sort()).toEqual([...used].sort());
     expect(varsUsedBy(doc(nodes, edges)).map(({ name }) => name)).toEqual(used);
-    expect([...varsLeftAsText(doc(nodes, edges)).keys()].sort()).toEqual([...asText].sort());
+    expect([...varsLeftAsText(valuesFilledIn(doc(nodes, edges))).keys()].sort()).toEqual([...asText].sort());
   });
 
   it('names each once for every step that reads it, in the order of the document, steps behind a condition and in an error output included', () => {
@@ -376,7 +376,37 @@ describe('which variables a workflow reads', () => {
     ]);
     for (const nodes of [undefined, 'x', [null, 'x', {}, { id: 'a', node_type: 'slack.send_message' }]]) {
       expect(varsUsedBy({ nodes, edges: [null, {}] })).toEqual([]);
-      expect(varsLeftAsText({ nodes }).size).toBe(0);
+      expect(varsLeftAsText(valuesFilledIn({ nodes })).size).toBe(0);
     }
+  });
+});
+
+describe('the Code steps that mention $vars', () => {
+  const code = (id: string, text: unknown): IRNode => step({ code: text }, 'orchestr:code', id);
+
+  it('are named in the order they stand, whatever way they read it, and nothing else is', () => {
+    const nodes = [
+      code('dot', 'return $vars.channel;'),
+      step({ text: '{{$vars.channel}}' }),
+      code('all', 'const { a } = $vars;'),
+      code('mine', 'const my$vars = 1; return my$vars + $varsity;'),
+      code('none', 'return 1;'),
+      { ...code('', 'return $vars[trigger.name];'), id: 'unnamed' },
+    ];
+    expect(codeStepsWithVars(doc(nodes))).toEqual([
+      { node_id: 'dot', node_name: 'dot' },
+      { node_id: 'all', node_name: 'all' },
+      { node_id: 'unnamed', node_name: 'unnamed' },
+    ]);
+  });
+
+  it('are none in a document that has no code, or is not whole', () => {
+    const half = [{ id: 'a', node_type: 'orchestr:code' }, null, 'x', code('b', 5)] as never;
+    expect([doc([]), {}, { nodes: 'x' }, { nodes: half }].map((ir) => codeStepsWithVars(ir))).toEqual([
+      [],
+      [],
+      [],
+      [],
+    ]);
   });
 });

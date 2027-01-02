@@ -38,6 +38,7 @@ const ALL_SOURCE_SLUGS = [
   'baserow',
   'bigquery',
   'binance',
+  'buffer',
   'calendar',
   'calendly',
   'claude',
@@ -158,6 +159,7 @@ const LOGOS_MAP = {
   airtable: 'airtable',
   asana: 'asana',
   'azure-openai': 'microsoft-azure', // Azure OpenAI is an Azure service
+  buffer: 'buffer',
   calendar: 'google-calendar',
   claude: 'claude',
   customerio: 'customerio-icon',

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { ArrowUp, Check, CircleDot, Database, MessageSquare, Paperclip, Plus, Table2, X } from "lucide-react";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { useComposer, type ThreadEntry } from "@/store/useComposer";
@@ -14,13 +14,19 @@ import { SaratiLoader } from "./SaratiLogo";
 /** The composer thread — one component in two shapes: the editor's bottom bar, or a `panel` column. */
 export default function ComposerBar({
   workflowId,
+  draftId,
   panel = false,
   saveBlocked = null,
+  aboveField,
 }: {
   workflowId?: string;
+  /** Without a `workflowId`: whose chat this is, by the unsaved workflow's draft. */
+  draftId?: string;
   panel?: boolean;
   /** Why this canvas can't be saved right now (e.g. a protected branch); the save chip follows it, as the editor's Save does. */
   saveBlocked?: string | null;
+  /** What stands above the field until the conversation starts. */
+  aboveField?: ReactNode;
 }) {
   const thread = useComposer((s) => s.thread);
   const questions = useComposer((s) => s.questions);
@@ -77,8 +83,8 @@ export default function ComposerBar({
 
   // A refresh mid-conversation reattaches to the stored session and replays the thread.
   useEffect(() => {
-    if (composerReady && useComposer.getState().thread.length === 0) void attach(workflowId);
-  }, [attach, composerReady, workflowId]);
+    if (composerReady && useComposer.getState().thread.length === 0) void attach(workflowId, draftId);
+  }, [attach, composerReady, workflowId, draftId]);
 
   useEffect(() => {
     return () => {
@@ -277,6 +283,7 @@ export default function ComposerBar({
           </button>
         </div>
       )}
+      {!hasThread && !streaming && aboveField}
       {/* The compose box: a stacked field in panel mode, a single inline row in the editor's bar. */}
       <form
         className={`${
@@ -583,8 +590,7 @@ export function ComposerConnectChip({
   );
 }
 
-// A new workflow's offer turns it on only for someone who may publish, and never one from a template, which is saved as a draft.
+// A new workflow's offer turns it on only for someone who may publish, and never one from a template, which is only saved.
 function offerSaveLabel(workflowId: string | undefined, canTurnOn: boolean, fromTemplate: boolean): string {
-  if (workflowId || !canTurnOn) return "Save";
-  return fromTemplate ? "Save draft" : "Save and turn on";
+  return workflowId || !canTurnOn || fromTemplate ? "Save" : "Save and turn on";
 }

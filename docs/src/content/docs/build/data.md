@@ -37,6 +37,11 @@ return steps.fetch_rows["user.name"];
 A step's id is shown under its name in the inspector — for example `fetch_top_stories`. It is the
 step's identity and does not change when you rename the step.
 
+A step can use only the steps before it. One beside it or after it may not be done yet, and then the run
+fails, also where a `??` says what to use instead. What the steps of a loop return can be used only in
+the same round. **From v0.2.46 on**, the editor warns you about a step that uses another one without waiting for it.
+It doesn't look into the code of a **Code** step: there, a step that isn't done yet is missing from `steps`.
+
 Only a reference written in the workflow is filled in. Text that comes in with a run — a form, a chat
 message, an app's answer — is used exactly as it came, braces included, and so is what an AI Agent's
 model writes for its tools.
@@ -78,7 +83,7 @@ the [environment](/run/environments/) once it is promoted — a workflow promote
 to production's account, not yours. When Sarati can't tell which account that is, the step stops
 before it calls the app instead of sending to an empty address. A step that signs in to nothing —
 joining text, say — has no account to refer to, so `{{$account…}}` there stops it too, whatever
-account it holds, and saving it warns you. A step with no account picked gets no warning: its run
+account it holds, and the editor warns you. A step with no account picked gets no warning: its run
 decides the account. In a **Call workflow** step, use it in the app step of the workflow it calls.
 An **AI Agent**'s task and system prompt don't fill it in: use it in a separate app step after the
 agent.
@@ -86,6 +91,11 @@ agent.
 Sarati knows the account for Gmail, and for Google Sheets, Google Drive and GitHub when they are
 connected with one-click sign-in. Slack names the workspace, not the person, so a Slack step has no
 **Me**.
+
+## A value that differs between environments
+
+**From v0.2.40 on**, `{{$vars.channel}}` reads a [variable](/build/variables/): one name, with a
+different value in each environment. From v0.2.46 on, the `{}` menu lists them after the earlier steps.
 
 ## Get real fields to pick from
 

@@ -23,6 +23,7 @@ jest.mock('@dbos-inc/dbos-sdk', () => {
       deleteWorkflows: jest.fn(done),
       startWorkflow: jest.fn(() => () => Promise.resolve({ getResult: done })),
       listWorkflows: jest.fn(() => Promise.resolve([])),
+      listWorkflowSteps: jest.fn(done),
       getWorkflowStatus: jest.fn(done),
       retrieveWorkflow: jest.fn(() => ({ getStatus: done, getResult: done })),
     },
@@ -53,6 +54,7 @@ it('lets DBOS give up no run for the number of its starts', () => {
   expect(REGISTERED.map(([, { name, maxRecoveryAttempts }]) => [name, maxRecoveryAttempts])).toEqual([
     ['orchestr.runPlan', Number.MAX_SAFE_INTEGER],
     ['orchestr.runPlan.v2', Number.MAX_SAFE_INTEGER],
+    ['orchestr.runPlan.v3', Number.MAX_SAFE_INTEGER],
   ]);
 });
 
@@ -62,6 +64,7 @@ const DBOS_CALLS = [
   'deleteWorkflows',
   'startWorkflow',
   'listWorkflows',
+  'listWorkflowSteps',
   'getWorkflowStatus',
   'retrieveWorkflow',
 ] as const;
@@ -126,8 +129,11 @@ describe('DbosRuntime, held to the launch', () => {
         'forgetWorkflow',
         'getRunStatus',
         'holdsWorkflow',
+        'recordOf',
         'sendEvent',
         'startDurably',
+        'startedWith',
+        'stepReturned',
         'wontResume',
         'workflowStates',
       ].sort(),

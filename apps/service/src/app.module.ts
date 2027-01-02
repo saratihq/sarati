@@ -34,6 +34,7 @@ import { WorkflowsModule } from './workflows/workflows.module';
 import { ProvidersModule } from './providers/providers.module';
 import { RuntimeModule } from './runtime/runtime.module';
 import { DbosModule } from './dbos/dbos.module';
+import { RunAgainModule } from './run-again/run-again.module';
 import { RunsModule } from './runs/runs.module';
 import { TriggersModule } from './triggers/triggers.module';
 import { ConnectionsModule } from './connections/connections.module';
@@ -105,6 +106,7 @@ import { rateLimitKey } from './common/rate-limit-key';
     DbosModule,
     // The runtime's HTTP surface — POST /api/runs executes a plan.
     RunsModule,
+    RunAgainModule,
     // Polling triggers fire embedded RunPlans.
     TriggersModule,
     // Managed-integration connections (credentials for actions).

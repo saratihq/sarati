@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import * as envApi from "@/api/environments";
 import PublishDialog from "@/components/PublishDialog";
 import { toast } from "@/lib/toast";
 
@@ -12,10 +13,27 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   publishWorkflow: vi.fn(),
 }));
+vi.mock("@/api/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof envApi>()),
+  listEnvironments: vi.fn(),
+  getEnvironmentReadiness: vi.fn(),
+}));
 
+const READY: envApi.EnvironmentReadiness = {
+  environment: { id: "env-prod", name: "production" },
+  version_id: "v-3",
+  version_number: 3,
+  refusal: null,
+  accounts_missing: [],
+  variables_missing: [],
+  code_steps_with_variables: [],
+  accounts: [],
+  may_assign: true,
+  shared: false,
+};
 type Published = Awaited<ReturnType<typeof api.publishWorkflow>>;
 
-function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {
+function Checklist({ liveVersion = 2, off = false }: { liveVersion?: number | null; off?: boolean }) {
   const [open, setOpen] = useState(false);
   const [live, setLive] = useState(false);
   return (
@@ -32,6 +50,7 @@ function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {
           liveVersionId={liveVersion === null ? null : "v-live"}
           latestVersion={3}
           latestVersionId="v-3"
+          off={off}
           onClose={() => setOpen(false)}
           onPublished={() => {
             setOpen(false);
@@ -43,18 +62,20 @@ function Checklist({ liveVersion = 2 }: { liveVersion?: number | null }) {
   );
 }
 
-async function openByKeyboard(liveVersion?: number | null) {
+async function openByKeyboard(liveVersion?: number | null, off = false) {
   const user = userEvent.setup();
-  render(<Checklist liveVersion={liveVersion} />);
+  render(<Checklist liveVersion={liveVersion} off={off} />);
   await user.tab();
   await user.keyboard("{Enter}");
   const dialog = screen.getByRole("dialog", { name: "Publish v3" });
-  return { user, dialog, publish: within(dialog).getByRole("button", { name: "Publish v3" }) };
+  return { user, dialog, publish: await within(dialog).findByRole("button", { name: "Publish v3" }) };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.publishWorkflow).mockReset();
+  vi.mocked(envApi.listEnvironments).mockResolvedValue({ environments: [{ id: "env-prod", is_prod: true } as envApi.Environment] });
+  vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(READY);
 });
 
 describe("PublishDialog", () => {
@@ -143,12 +164,29 @@ describe("PublishDialog", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("hands on all it warned of, not only the first", async () => {
+    const warnings = ["One fails.", "Two fails."].map((message) => ({ code: "fails_on_one_click", message }));
+    vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings } as Published);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith("v3 is live, with a warning", "One fails. (+1 more)", ["One fails.", "Two fails."]);
+  });
+
   it("says it is done where there is nothing to warn of", async () => {
     vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings: [] as api.SaveWarning[] } as Published);
     const { user } = await openByKeyboard();
     await user.keyboard("{Enter}");
     expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3 — now live", expect.any(String));
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([2, null])("says before and after that a switched-off workflow stays off, with v%s live", async (liveVersion) => {
+    vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, switched_off: true, triggers: [] } as unknown as Published);
+    const { user, dialog } = await openByKeyboard(liveVersion, true);
+    expect(dialog).toHaveTextContent("Nothing starts it until it is switched on.");
+    expect(dialog).not.toHaveTextContent("immediately");
+    await user.keyboard("{Enter}");
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3, still off", "Nothing starts it until it is switched on.");
   });
 
   describe("the trigger of the version", () => {

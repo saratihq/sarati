@@ -5,6 +5,8 @@ import { create } from "zustand";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
 import { isAppTriggerNode } from "@/lib/constants";
+import { onNewKey } from "@/store/useNewKeys";
+import { own } from "@/lib/own";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const SETTLE_MS = 300;
@@ -80,7 +82,7 @@ function askSoon(): void {
 }
 
 function answersFit(canvas: Record<string, string>, answers: Record<string, Answer>): boolean {
-  return Object.keys(canvas).every((id) => answers[id]?.facts === canvas[id]);
+  return Object.keys(canvas).every((id) => own(answers, id)?.facts === canvas[id]);
 }
 
 function ask(): Promise<void> {
@@ -139,6 +141,8 @@ export function reloadStepAccounts(): Promise<void> {
   return users > 0 ? ask() : Promise.resolve();
 }
 
+onNewKey(() => void reloadStepAccounts());
+
 function nodesOf(doc: Record<string, unknown> | null): CanvasNode[] {
   return Array.isArray(doc?.nodes) ? (doc.nodes as CanvasNode[]) : [];
 }
@@ -156,8 +160,8 @@ function current(
   { canvas, answers }: Pick<StepAccountsStore, "canvas" | "answers">,
   nodeId: string,
 ): StepAccount | null | undefined {
-  const answer = answers[nodeId];
-  return answer && answer.facts === canvas[nodeId] ? answer.step : undefined;
+  const answer = own(answers, nodeId);
+  return answer && answer.facts === own(canvas, nodeId) ? answer.step : undefined;
 }
 
 // A composer's Connect stands on an app trigger as placed; on a step only while the rule finds it no account to run as, or can't be asked (fail-open).
@@ -165,10 +169,10 @@ function composerConnectShows(
   state: Pick<StepAccountsStore, "canvas" | "answers" | "appTriggers" | "error">,
   nodeId: string,
 ): boolean | undefined {
-  if (state.appTriggers[nodeId]) return true;
+  if (own(state.appTriggers, nodeId)) return true;
   const step = current(state, nodeId);
   if (step === undefined) return state.error === null ? undefined : true;
-  return step?.state === "none";
+  return step?.state === "none" && !step.refused_key;
 }
 
 export interface StepAccounts {
@@ -215,6 +219,20 @@ export function useStepAccounts(enabled = true): StepAccounts {
   return { steps, connecting, error, pending, reload };
 }
 
+/** The apps some step of the open canvas has no account for, in its order. One whose key was refused waits for a new key instead, and an AI Agent's model account is your own credentials, chosen on the agent itself. */
+export function useUnconnectedApps(): { apps: string[]; pending: boolean } {
+  const workflowJson = useWorkflow((s) => s.workflowJson);
+  const { steps, pending } = useStepAccounts();
+  const apps = useMemo(() => {
+    const waiting = nodesOf(workflowJson).flatMap(({ id, node_type }) => {
+      const step = typeof id === "string" && typeof node_type === "string" && node_type.includes(".") ? steps[id] : null;
+      return step?.state === "none" && !step.refused_key ? [step.app] : [];
+    });
+    return [...new Set(waiting)];
+  }, [workflowJson, steps]);
+  return { apps, pending };
+}
+
 /** One step's account as its surface shows it. */
 export interface StepAccountView {
   /** What it runs as (null: no account); undefined until first answered. */
@@ -228,8 +246,8 @@ export interface StepAccountView {
 /** What one step runs as, keeping its last answer on screen while a change to it settles. */
 export function useStepAccount(nodeId: string, enabled = true): StepAccountView {
   useAskWhile(enabled);
-  const account = useStore((s) => s.answers[nodeId]?.step);
-  const settling = useStore((s) => s.answers[nodeId] !== undefined && current(s, nodeId) === undefined);
+  const account = useStore((s) => own(s.answers, nodeId)?.step);
+  const settling = useStore((s) => own(s.answers, nodeId) !== undefined && current(s, nodeId) === undefined);
   const error = useStore((s) => s.error);
   const reload = useCallback(() => reloadStepAccounts(), []);
   return { account, settling, error, reload };

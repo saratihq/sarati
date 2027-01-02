@@ -314,6 +314,7 @@ describe('Composio trigger intake (e2e, isolated DB)', () => {
         authType: 'managed',
         status: 'active',
         connectedAccountId: 'ca_expected',
+        keyRevision: 0,
       });
     });
 

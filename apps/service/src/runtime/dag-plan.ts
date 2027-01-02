@@ -87,6 +87,8 @@ export interface DagForEachNode {
 export interface DagWhileNode {
   kind: 'while';
   id: string;
+  /** The name a person knows the step by. */
+  name?: string;
   /** Tested AFTER each round (do-while) against that round's child scope; loop on WHILE-true. */
   condition: Condition;
   /** Hard cap on rounds (a positive integer) — the infinite-loop guard; reaching it stops cleanly. */
@@ -152,6 +154,15 @@ export interface DagCallWorkflowNode {
   guards: Guard[];
 }
 
+/** Answers whoever waits for the run, if no other has yet; its output is that answer, filled in. */
+export interface DagReplyNode {
+  kind: 'reply';
+  id: string;
+  answer: unknown;
+  onError?: 'continue';
+  guards: Guard[];
+}
+
 /** Durable delay (reuses `DelayNode`), flattened with guards. */
 export type DagDelayNode = DelayNode & { guards: Guard[] };
 
@@ -168,6 +179,7 @@ export type DagNode = (
   | DagParallelNode
   | DagAgentNode
   | DagCallWorkflowNode
+  | DagReplyNode
   | DagDelayNode
   | DagWaitForEventNode
 ) & {

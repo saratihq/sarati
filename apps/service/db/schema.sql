@@ -142,7 +142,8 @@ CREATE TABLE public.composer_threads (
     sdk_session_id text,
     last_seq integer DEFAULT 0 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    draft_id uuid
 );
 
 
@@ -179,7 +180,9 @@ CREATE TABLE public.connections (
     last_checked_at timestamp with time zone,
     oauth_client text,
     account jsonb,
-    account_checked_at timestamp with time zone
+    account_checked_at timestamp with time zone,
+    key_revision integer DEFAULT 0 NOT NULL,
+    account_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -429,7 +432,9 @@ CREATE TABLE public.runtime_run_steps (
     given_up boolean DEFAULT false NOT NULL,
     failed_tries integer DEFAULT 0 NOT NULL,
     next_try_at timestamp with time zone,
-    handed_on json
+    handed_on json,
+    refused_key jsonb,
+    taken_over boolean DEFAULT false NOT NULL
 );
 
 
@@ -474,6 +479,9 @@ CREATE TABLE public.runtime_runs (
     started_by_kind character varying(20),
     started_by_id uuid,
     started_by_name character varying(120),
+    answered_by character varying(500),
+    again_of character varying(200),
+    start_data json,
     CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 
@@ -503,7 +511,8 @@ CREATE TABLE public.runtime_trigger_activations (
     materialized jsonb,
     webhook_url text,
     held boolean DEFAULT false NOT NULL,
-    fault jsonb
+    fault jsonb,
+    key_revision integer DEFAULT 0 NOT NULL
 );
 
 
@@ -704,7 +713,9 @@ CREATE TABLE public.workflows (
     user_id uuid,
     default_branch_id uuid,
     source character varying(20) DEFAULT 'generated'::character varying NOT NULL,
-    org_id uuid
+    org_id uuid,
+    switched_off_at timestamp with time zone,
+    template_slug character varying(80)
 );
 
 
@@ -1139,6 +1150,13 @@ CREATE INDEX ix_domain_events_org_created ON public.domain_events USING btree (o
 
 
 --
+-- Name: ix_domain_events_switched_off; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_domain_events_switched_off ON public.domain_events USING btree (subject_id, created_at DESC) WHERE ((type)::text = 'workflow.switched_off'::text);
+
+
+--
 -- Name: ix_domain_events_type; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1318,6 +1336,13 @@ CREATE INDEX ix_runtime_runs_failures_uncounted ON public.runtime_runs USING btr
 
 
 --
+-- Name: uq_runtime_runs_again_of; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE UNIQUE INDEX uq_runtime_runs_again_of ON public.runtime_runs USING btree (again_of) WHERE again_of IS NOT NULL;
+
+
+--
 -- Name: ix_users_clerk_user_id; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1433,7 +1458,7 @@ CREATE UNIQUE INDEX uq_api_keys_user_idempotency_key ON public.api_keys USING bt
 -- Name: uq_composer_threads_user_scratch; Type: INDEX; Schema: public; Owner: orchestr
 --
 
-CREATE UNIQUE INDEX uq_composer_threads_user_scratch ON public.composer_threads USING btree (user_key) WHERE (workflow_id IS NULL);
+CREATE UNIQUE INDEX uq_composer_threads_user_scratch ON public.composer_threads USING btree (user_key, COALESCE((draft_id)::text, ''::text)) WHERE (workflow_id IS NULL);
 
 
 --
@@ -1999,6 +2024,7 @@ CREATE TABLE public.trigger_retired_webhooks (
     last_error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    refused_key_revision integer,
     CONSTRAINT trigger_retired_webhooks_pkey PRIMARY KEY (id)
 );
 

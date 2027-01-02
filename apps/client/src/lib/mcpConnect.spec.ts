@@ -32,20 +32,20 @@ describe("mcpConnect: each client's setup is the docs' own", () => {
   });
 
   it("gives Cursor and other clients only the address to sign in to", () => {
-    expect(JSON.parse(signInSetup("cursor", "https://try.sarati.io/mcp"))).toEqual({
-      mcpServers: { sarati: { url: "https://try.sarati.io/mcp" } },
+    expect(JSON.parse(signInSetup("cursor", "https://app.sarati.io/mcp"))).toEqual({
+      mcpServers: { sarati: { url: "https://app.sarati.io/mcp" } },
     });
-    expect(signInSetup("other", "https://try.sarati.io/mcp")).toBe("https://try.sarati.io/mcp");
+    expect(signInSetup("other", "https://app.sarati.io/mcp")).toBe("https://app.sarati.io/mcp");
   });
 
   it("writes a real key and address into JSON that parses to what each client reads", () => {
     const key = "ork_AbC-12_xyz";
-    expect(JSON.parse(clientSetup("cursor", "https://try.sarati.io", key))).toEqual({
-      mcpServers: { sarati: { url: "https://try.sarati.io/mcp", headers: { Authorization: `Bearer ${key}` } } },
+    expect(JSON.parse(clientSetup("cursor", "https://app.sarati.io", key))).toEqual({
+      mcpServers: { sarati: { url: "https://app.sarati.io/mcp", headers: { Authorization: `Bearer ${key}` } } },
     });
-    expect(JSON.parse(clientSetup("other", "https://try.sarati.io", key))).toEqual({
+    expect(JSON.parse(clientSetup("other", "https://app.sarati.io", key))).toEqual({
       mcpServers: {
-        sarati: { command: "npx", args: ["-y", "sarati-mcp"], env: { SARATI_BASE_URL: "https://try.sarati.io", SARATI_API_KEY: key } },
+        sarati: { command: "npx", args: ["-y", "sarati-mcp"], env: { SARATI_BASE_URL: "https://app.sarati.io", SARATI_API_KEY: key } },
       },
     });
   });
@@ -64,19 +64,19 @@ describe("mcpConnect: the key it makes", () => {
   });
 
   it.each([
-    ["build", "Build agent · Dec 20, 14:32:05"],
+    ["build", "Assistant · Dec 20, 14:32:05"],
     ["invoke", "Workflow tools · Dec 20, 14:32:05"],
   ] as const)("names a %s key by the second it was made", (choice, name) => {
     expect(agentKeyName(choice, new Date(2026, 11, 20, 14, 32, 5))).toBe(name);
   });
 
   it("pads the hour, minute and second", () => {
-    expect(agentKeyName("build", new Date(2026, 0, 3, 4, 5, 6))).toBe("Build agent · Jan 3, 04:05:06");
+    expect(agentKeyName("build", new Date(2026, 0, 3, 4, 5, 6))).toBe("Assistant · Jan 3, 04:05:06");
   });
 
   it("tells its name apart from every one already taken", () => {
     const at = new Date(2026, 11, 20, 14, 32, 5);
-    const taken = new Set(["Build agent · Dec 20, 14:32:05", "Build agent · Dec 20, 14:32:05 (2)"]);
-    expect(agentKeyName("build", at, taken)).toBe("Build agent · Dec 20, 14:32:05 (3)");
+    const taken = new Set(["Assistant · Dec 20, 14:32:05", "Assistant · Dec 20, 14:32:05 (2)"]);
+    expect(agentKeyName("build", at, taken)).toBe("Assistant · Dec 20, 14:32:05 (3)");
   });
 });

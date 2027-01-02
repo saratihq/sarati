@@ -15,6 +15,8 @@ interface BranchSelectorProps {
   onBranchChange: (branch: string) => void;
   /** Called after a branch is created or deleted so siblings (feed, rail) refetch. */
   onBranchesChanged?: () => void;
+  /** Another number lists the branches again, as after a merge that deleted one. */
+  refreshKey?: number;
 }
 
 export default function BranchSelector({
@@ -22,6 +24,7 @@ export default function BranchSelector({
   currentBranch,
   onBranchChange,
   onBranchesChanged,
+  refreshKey,
 }: BranchSelectorProps) {
   const [branches, setBranches] = useState<BranchSummary[]>([]);
   const [open, setOpen] = useState(false);
@@ -79,7 +82,7 @@ export default function BranchSelector({
     // Mount data-fetch; setStates happen inside fetchBranches after its await.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchBranches();
-  }, [fetchBranches]);
+  }, [fetchBranches, refreshKey]);
 
   // Reversible, so no confirm; the service is what enforces review-only merges on a protected branch.
   const handleToggleProtection = async (b: BranchSummary) => {

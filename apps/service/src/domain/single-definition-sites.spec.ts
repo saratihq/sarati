@@ -22,6 +22,9 @@ const SINGLE_DEFINITION = [
   { symbol: 'CODE_LANGUAGES', definedIn: 'runtime/run-plan.ts' },
   { symbol: 'DEFAULT_CODE_LANGUAGE', definedIn: 'runtime/run-plan.ts' },
   { symbol: 'codeLanguageOf', definedIn: 'compiler/code-node.ts' },
+  // Constitution #38 — which steps are Reply steps, and what a run answers.
+  { symbol: 'isReplyNode', definedIn: 'compiler/compile-ir.ts' },
+  { symbol: 'extractChatReply', definedIn: 'runtime/terminal-output.ts' },
   // Constitution #4 — "did the content change?" is answered ONLY by computeDiff.
   { symbol: 'computeDiff', definedIn: 'ir/diff.ts' },
   // Constitution #7 — the name an environment may take, and the environment a name reaches without making one.
@@ -649,6 +652,7 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(calling('revokeSessions')).toEqual([
       'auth/credentials.ts',
       'auth/two-step/second-factors.ts',
+      'backup/from-now.ts',
       'scripts/link-sso.cli.ts',
       'scripts/sign-out.cli.ts',
     ]);
@@ -743,6 +747,12 @@ describe('vault: one definition site per load-bearing question', () => {
       .filter((f) => callsTo(f.text, 'verifyPassword') > 0)
       .map((f) => f.rel);
     expect(judging).toEqual(['auth/local/sign-in-failures.ts']);
+  });
+
+  /** Constitution #30: `startFromNow` signs out everybody and ends every key, agent and run, so only a restore may ask for it, of the database it has just made. */
+  it('everything of an install is ended at once only by a restore', () => {
+    const callers = sources().filter((f) => callsTo(f.text, 'startFromNow') > 0);
+    expect(callers.map((f) => f.rel)).toEqual(['backup/restore.ts']);
   });
 
   /** Constitution #31: an emailed code is minted, stored and judged only by `EmailChallenges`; only it, and the deletion that takes an account's, read or write challenge rows. */
@@ -1194,8 +1204,8 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(offenders).toEqual([]);
   });
 
-  /** Constitution #21: who may change what an environment runs is one answer, and a branch test under one asks it too. */
-  it('every pointer move, and a branch test under an environment, asks the one promote decision', () => {
+  /** Constitution #21: who may change what an environment runs is one answer; a branch test under one, the on/off switch, and running a run again with a version that isn't live there, ask it too. */
+  it('every pointer move, the on/off switch, and a branch test under an environment, asks the one promote decision', () => {
     const asking = sources()
       .filter((f) => /\.(?:assertMayPromote|promoteRightMissing)\s*\(/.test(f.text))
       .map((f) => f.rel)
@@ -1203,9 +1213,29 @@ describe('vault: one definition site per load-bearing question', () => {
 
     expect(asking).toEqual([
       'reviews/review-test.service.ts',
+      'run-again/run-again.service.ts',
       'workflows/env-pointers.service.ts',
       'workflows/versions-write.service.ts',
       'workflows/workflow-lifecycle.service.ts',
+      'workflows/workflow-switch.service.ts',
+    ]);
+  });
+
+  /** Constitution #21: a release's accounts go through the one door that asks the promote decision first. */
+  it("only the environments service sets an environment's account, and only a release's one door asks it to with a version", () => {
+    const naming = (form: RegExp): string[] =>
+      sources()
+        .filter((f) => form.test(f.text))
+        .map((f) => f.rel)
+        .sort();
+
+    expect(naming(/(?:INSERT\s+INTO|UPDATE)\s+(?:"?public"?\.)?"?environment_connections\b/i)).toEqual([
+      'environments/environments.service.ts',
+    ]);
+    expect(naming(/\.fillSlots\s*\(/)).toEqual(['workflows/env-pointers.service.ts']);
+    expect(naming(/\.setAccounts\s*\(/)).toEqual([
+      'workflows/env-pointers.service.ts',
+      'workflows/versions-write.service.ts',
     ]);
   });
 

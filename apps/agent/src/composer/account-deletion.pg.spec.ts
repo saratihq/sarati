@@ -95,7 +95,7 @@ describe('the composer and a deleted account (e2e, throwaway Postgres database)'
 
       const cleared = transcript();
       await thread('clearer', null, cleared);
-      await threads.deleteThread('clearer', null);
+      await threads.deleteThread('clearer', { workflowId: null, draftId: null });
       const ofDeletedWorkflow = transcript();
       await thread('builder', workflowId, ofDeletedWorkflow);
       await db.query(`DELETE FROM workflows WHERE id = $1`, [workflowId]);

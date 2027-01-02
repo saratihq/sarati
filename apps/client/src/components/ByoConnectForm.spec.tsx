@@ -49,6 +49,41 @@ describe("ByoConnectForm, basic auth", () => {
   });
 });
 
+describe("ByoConnectForm, an API key", () => {
+  const key = (slug: string, name: string): ByoApp => ({
+    slug,
+    name,
+    scheme: { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer " },
+  });
+
+  it("says where Buffer's is made and what it has to be allowed, with and without pictures", async () => {
+    await openForm(key("buffer", "Buffer"));
+    const field = screen.getByLabelText("API key");
+    expect(field).toHaveAccessibleDescription(
+      "In Buffer: Settings → API → create a key. Tick account:read, posts:write, assets:read and assets:write; the last two are for pictures. Pick the longest time; after it the key stops working.",
+    );
+    expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["claude", "Claude", "platform.claude.com/keys/api-keys", /You need credit there first: .+ comes with Claude Max, Ultra or Team\.$/],
+    ["openai", "OpenAI", "platform.openai.com/api-keys", /You need credit there first: .+ comes with ChatGPT Pro or Business\.$/],
+    ["gemini", "Google Gemini", "aistudio.google.com/apikey", /free up to a limit; for the others, set up billing there\.$/],
+    ["mistral", "Mistral", "console.mistral.ai/api-keys", /only with a paid Mistral plan, or with credit and pay-as-you-go switched on there\.$/],
+  ])("links to where the key of %s is made, and says what it needs before it answers", async (slug, name, address, paid) => {
+    await openForm(key(slug, name));
+    expect(screen.getByRole("link", { name: address })).toHaveAttribute("href", `https://${address}`);
+    expect(screen.getByLabelText("API key")).toHaveAccessibleDescription(paid);
+    expect(screen.queryByText(/Sent as the/)).not.toBeInTheDocument();
+  });
+
+  it("says how it is sent where nothing more is known of it", async () => {
+    await openForm(key("acme", "Acme"));
+    expect(screen.getByLabelText("API key")).not.toHaveAttribute("aria-describedby");
+    expect(screen.getByText(/Sent as the/)).toBeInTheDocument();
+  });
+});
+
 describe("ByoConnectForm, a token made in the app", () => {
   const app = (slug: string, name: string): ByoApp => ({ slug, name, scheme: { type: "oauth2", scopes: [] } });
 

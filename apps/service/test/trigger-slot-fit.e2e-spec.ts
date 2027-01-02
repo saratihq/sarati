@@ -235,8 +235,20 @@ const anAccount = (appSlug: string): string =>
   `${/^[aeiou]/.test(appSlug) ? 'an' : 'a'} ${appNamed(appSlug)} account`;
 const PUT_RIGHT = (act: string): string =>
   `An owner or admin of the workspace ${act} under Integrations → Environments.`;
-const AGAIN = (appSlug: string): string =>
-  PUT_RIGHT(`connects ${appNamed(appSlug)} again and picks that account`);
+// What an account that stopped working reads as: one signed in to is connected again; a pasted key was refused or can't be read, and its owner replaces it.
+type Stopped = 'ended' | 'refused' | 'unreadable';
+const ONE_CLICK: string[] = [TRIGGERS.composio.app, 'gmail'];
+const stoppedAs = (appSlug: string): Stopped => (ONE_CLICK.includes(appSlug) ? 'ended' : 'refused');
+const STOPPED = (env: string, appSlug: string, how = stoppedAs(appSlug)): string =>
+  ({
+    ended: `The ${appNamed(appSlug)} account for ${env} no longer works`,
+    refused: `${appNamed(appSlug)} refused the key of the account for ${env}`,
+    unreadable: `The key of the ${appNamed(appSlug)} account for ${env} can no longer be read`,
+  })[how];
+const MENDED = (appSlug: string, how = stoppedAs(appSlug)): string =>
+  how === 'ended'
+    ? PUT_RIGHT(`connects ${appNamed(appSlug)} again and picks that account`)
+    : `The owner of the ${appNamed(appSlug)} key replaces it under Integrations.`;
 
 const REFUSED: Record<
   Fault,
@@ -251,8 +263,7 @@ const REFUSED: Record<
   inactive: {
     code: 'environment_slots_inactive',
     reason: 'inactive_slot',
-    promote: (env, app, name) =>
-      `The ${appNamed(app)} account for ${env} no longer works, so "${name}" can't run there. ${AGAIN(app)}`,
+    promote: (env, app, name) => `${STOPPED(env, app)}, so "${name}" can't run there. ${MENDED(app)}`,
   },
   wrong_app: {
     code: 'environment_slots_unfit',
@@ -265,8 +276,7 @@ const REFUSED: Record<
 const LAST_ERROR: Record<Fault, (env: string, app: string, held?: string) => string> = {
   empty: (env, app) =>
     `${env} has no ${appNamed(app)} account yet, so this trigger starts no runs. ${PUT_RIGHT('picks one of their own')}`,
-  inactive: (env, app) =>
-    `The ${appNamed(app)} account for ${env} no longer works, so this trigger starts no runs. ${AGAIN(app)}`,
+  inactive: (env, app) => `${STOPPED(env, app)}, so this trigger starts no runs. ${MENDED(app)}`,
   wrong_app: (env, app, held = '') =>
     `The ${appNamed(app)} account for ${env} is for ${appNamed(held)}, so this trigger starts no runs. ${PUT_RIGHT(`picks ${anAccount(app)} of their own`)}`,
 };
@@ -289,20 +299,21 @@ const NEEDS_OWN = (env: string, app: string): string =>
 const FIRES = ". New events still start runs, but Sarati can't change this trigger until that is fixed";
 const MOVES = (appSlug: string): string =>
   `, so this trigger's move to Sarati's new address waits. What ${appNamed(appSlug)} sends to the old one still starts runs while that address works`;
-const HELD_AS = (env: string, appSlug: string, meanwhile = FIRES): string =>
-  `The ${appNamed(appSlug)} account for ${env} no longer works${meanwhile}. ${AGAIN(appSlug)}`;
+const HELD_AS = (env: string, appSlug: string, meanwhile = FIRES, how = stoppedAs(appSlug)): string =>
+  `${STOPPED(env, appSlug, how)}${meanwhile}. ${MENDED(appSlug, how)}`;
 const MEANWHILE: Record<Rail, string> = {
   webhook: FIRES,
   composio: ', so new events may not start runs',
   polling: ', so this trigger starts no runs',
 };
-const HELD = (env: string, rail: Rail, changeWaits = false): string =>
+const HELD = (env: string, rail: Rail, changeWaits = false, how?: Stopped): string =>
   HELD_AS(
     env,
     TRIGGERS[rail].app,
     changeWaits
       ? ', so a change to this trigger waits, and the trigger starts no runs meanwhile'
       : MEANWHILE[rail],
+    how,
   );
 
 interface ActivationRow {
@@ -1197,6 +1208,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         const account = byToken ? await tokenConnection(appSlug) : await oauthConnection(appSlug, tokens.url);
         await assignSlot(org, production, appSlug, account);
         const { wf } = await deploy(org, triggerDoc(nodeType, name, props));
+        const held = HELD('production', 'webhook', false, byToken ? 'unreadable' : 'ended');
         const live = await activation(wf, production);
         expect(live).toMatchObject({ connection_id: account, held: false, last_error: null });
 
@@ -1213,13 +1225,13 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         await eventually(async () =>
           expect(await activation(wf, production)).toMatchObject({
             held: true,
-            last_error: HELD('production', 'webhook'),
+            last_error: held,
           }),
         );
         expect(await shownOn(org, wf, production)).toMatchObject({
           held_back_by_slot: true,
           listening: true,
-          last_error: HELD('production', 'webhook'),
+          last_error: held,
         });
 
         for (const n of [1, 2]) {
@@ -1229,7 +1241,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         expect(tokens.grants()).toBe(grants);
         expect(await activation(wf, production)).toMatchObject({
           held: true,
-          last_error: HELD('production', 'webhook'),
+          last_error: held,
         });
       } finally {
         await tokens.close();
@@ -1268,7 +1280,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await eventually(async () =>
         expect(await activation(wf, production)).toMatchObject({
           held: true,
-          last_error: HELD('production', 'polling'),
+          last_error: HELD('production', 'polling', false, 'ended'),
         }),
       );
     } finally {
@@ -1307,7 +1319,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     await eventually(async () =>
       expect(await activation(wf, production)).toMatchObject({
         held: true,
-        last_error: HELD_AS('production', 'clickup'),
+        last_error: HELD_AS('production', 'clickup', FIRES, 'unreadable'),
       }),
     );
     expect(await shownOn(org, wf, production)).toMatchObject({ held_back_by_slot: true, listening: true });
@@ -2294,7 +2306,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     await setStatus(code, 'expired');
     const three = await rename('qa').expect(409);
     expect(three.body).toMatchObject({
-      detail: `Renaming 'staging' would leave 3 webhooks registered at their old URLs, which serve nothing, because the accounts they were registered with no longer work: "${name}" in "Billing" (Stripe account Billing), "On push" in "Pushes" (GitHub account Code), "${name}" in "Refunds" (Stripe account Billing). ${PUT_RIGHT('connects them again and picks those accounts')} Then it can be renamed.`,
+      detail: `Renaming 'staging' would leave 3 webhooks registered at their old URLs, which serve nothing, because the accounts they were registered with no longer work: "${name}" in "Billing" (Stripe account Billing), "On push" in "Pushes" (GitHub account Code), "${name}" in "Refunds" (Stripe account Billing). The owners of the Stripe and GitHub keys replace them under Integrations. Then it can be renamed.`,
       held_webhooks: [
         entry(billing.wf, 'Billing'),
         {
@@ -2315,7 +2327,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     await asA(http().delete(`/api/workflows/${pushes}`).set('X-Org-Id', org)).expect(200);
     const both = await rename('qa').expect(409);
     expect(both.body).toMatchObject({
-      detail: `Renaming 'staging' would leave 2 webhooks registered at their old URLs, which serve nothing, because the Stripe account they were registered with (Billing) no longer works: "${name}" in "Billing", "${name}" in "Refunds". ${AGAIN('stripe')} Then it can be renamed.`,
+      detail: `Renaming 'staging' would leave 2 webhooks registered at their old URLs, which serve nothing, because the Stripe account they were registered with (Billing) no longer works: "${name}" in "Billing", "${name}" in "Refunds". ${MENDED('stripe')} Then it can be renamed.`,
       held_webhooks: [entry(billing.wf, 'Billing'), entry(refunds.wf, 'Refunds')],
     });
 
@@ -2328,7 +2340,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     ]);
     const one = await rename('qa').expect(409);
     expect(one.body).toMatchObject({
-      detail: `Renaming 'staging' would leave "${name}" in "Billing" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Billing) no longer works. ${AGAIN('stripe')} Then it can be renamed.`,
+      detail: `Renaming 'staging' would leave "${name}" in "Billing" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Billing) no longer works. ${MENDED('stripe')} Then it can be renamed.`,
       held_webhooks: [entry(billing.wf, 'Billing')],
     });
     expect((await db.query(`SELECT name FROM environments WHERE id = $1`, [staging])).rows).toEqual([
@@ -2413,7 +2425,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ name: 'qa', ...(confirmed ? { confirm_url_changes: confirmed } : {}) }),
       );
     const refusal = {
-      detail: `Renaming 'staging' would leave "${name}" in "Charges" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Payments) no longer works. ${AGAIN('stripe')} Then it can be renamed.`,
+      detail: `Renaming 'staging' would leave "${name}" in "Charges" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Payments) no longer works. ${MENDED('stripe')} Then it can be renamed.`,
       held_webhooks: [
         {
           workflow_id: charges,
@@ -2485,7 +2497,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
 
     await setStatus(lost, 'expired');
     expect((await rename().expect(409)).body.detail).toBe(
-      `Renaming 'staging' would leave "${name}" in "Orders" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Lost) no longer works. ${AGAIN('stripe')} Then it can be renamed.`,
+      `Renaming 'staging' would leave "${name}" in "Orders" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Lost) no longer works. ${MENDED('stripe')} Then it can be renamed.`,
     );
 
     const picked = await fitting('webhook');
@@ -2843,7 +2855,8 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         const first = await assignNew();
         await app.get(ConnectionsService).setStatus(first, 'expired', 'Access has expired');
         // Only a webhook registered at the app itself is still sent events.
-        await becomes(rail === 'webhook' ? { kind: 'held', fix: 'account', lasting: false } : gone);
+        const fix = rail === 'composio' ? 'account' : 'key';
+        await becomes(rail === 'webhook' ? { kind: 'held', fix, lasting: false } : { ...gone, fix });
         await asA(http().delete(`/api/connections/${first}?force=true`)).expect(200);
         await becomes(gone);
         await nextVersion();
@@ -3238,7 +3251,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         await eventually(async () =>
           expect(await activation(wf, production)).toMatchObject({
             held: true,
-            last_error: HELD('production', 'webhook'),
+            last_error: HELD('production', 'webhook', false, 'ended'),
           }),
         );
         const calledUp = standUps();

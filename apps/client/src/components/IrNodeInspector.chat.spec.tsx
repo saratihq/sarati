@@ -77,6 +77,20 @@ describe("trying a live chat in the editor", () => {
     expect(chat[1]!.session).toBe(chat[0]!.session);
   });
 
+  it("says that a switched-off workflow answers nobody, and takes no message", async () => {
+    const asked = service({
+      "GET /api/workflows/wf1": () => json(200, { id: "wf1", live_version: 1, off_since: "2026-12-25T11:52:00.000Z" }),
+    });
+    open({ id: "trigger", name: "Chat", node_type: "orchestr:chat" });
+    const panel = await screen.findByTestId("chat-tryit");
+    expect(await within(panel).findByTestId("chat-tryit-switched-off")).toHaveTextContent(
+      "This workflow is switched off, so its chat answers nobody. Switch it on, on the Overview page, to try it here.",
+    );
+    expect(within(panel).getByLabelText("Chat message")).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(asked.filter(({ call }) => call.includes("/api/chat/"))).toEqual([]);
+  });
+
   it("shows the run's own reason when the chat address says only that it failed", async () => {
     service({
       "GET /api/workflows/wf1": () => json(200, { id: "wf1", live_version: 1 }),

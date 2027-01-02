@@ -1,11 +1,13 @@
+import type { RefusedKey } from '../connections/refused-key';
 import { type ActivationFault, type FaultCause, hasLasted, startsNothing } from './activation-fault';
 import type { ActivationKind } from './canvas/trigger-activation';
+import type { ScheduleHealth } from './schedule';
 
 /** What keeps a trigger from starting runs as it should: it takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
 export type TroubleKind = 'not_listening' | 'held' | 'failing' | 'refusing' | 'waiting';
 
-/** What puts a trouble right: an account for the environment, another version, or whatever the trigger's error names. */
-export type TroubleFix = 'account' | 'version' | 'trigger';
+/** What puts a trouble right: an account for the environment, a new key for the one it has, another version, or whatever the trigger's error names. */
+export type TroubleFix = 'account' | 'key' | 'version' | 'trigger';
 
 export interface TriggerTrouble {
   kind: TroubleKind;
@@ -50,8 +52,28 @@ export interface ActivationHealth {
   /** The last change of the trigger, or of its account, that threw waiting events away. */
   thrown_away: ThrownAway | null;
   updated_at: string | null;
+  /** When a schedule runs; null for any other kind. */
+  schedule: ScheduleHealth | null;
   /** THE answer to what is wrong with it, which the card, the lists and the emails all read; null while nothing is. */
   trouble: TriggerTrouble | null;
+}
+
+/** What is known of a trigger before its trouble is judged. */
+export type TriggerStanding = Omit<ActivationHealth, 'schedule' | 'trouble'>;
+
+/** An activation's health as whoever asks is told it. */
+export interface ActivationHealthTold extends ActivationHealth {
+  /** Set for the owner of the pasted key it is in trouble for. */
+  refused_key: RefusedKey | null;
+}
+
+/** A webhook a trigger registers as a connection, for the person whose connection it is. */
+export interface ConnectionWebhook {
+  workflow_id: string;
+  environment: string;
+  /** Registered with the connection's key as it is now, and taking events. */
+  listening: boolean;
+  last_error: string | null;
 }
 
 export interface WaitingEvents {
@@ -123,17 +145,14 @@ const FIXES: Record<FaultCause, TroubleFix | null> = {
 };
 
 /** What is wrong with a trigger whose health is `entry`, `fault` being what its error is of. Reading it writes nothing. */
-export function troubleOf(
-  entry: Omit<ActivationHealth, 'trouble'>,
-  fault: ActivationFault | null,
-): TriggerTrouble | null {
+export function troubleOf(entry: TriggerStanding, fault: ActivationFault | null): TriggerTrouble | null {
   const kind = kindOf(entry, fault);
   if (!kind) return null;
   // Its events wait for room, whatever else its last one failed for.
   const waited = kind === 'waiting' && fault?.cause !== 'no_room' ? entry.waiting_events : null;
   return {
     kind,
-    fix: waited || !fault ? null : FIXES[fault.cause],
+    fix: waited || !fault ? null : fault.refused_key ? 'key' : FIXES[fault.cause],
     since: waited?.since ?? fault?.since ?? null,
     since_at_least: !waited && fault?.first_seen_at !== undefined,
     lasting: STARTS_NOTHING.has(kind) && fault !== null && hasLasted(fault),
@@ -143,7 +162,7 @@ export function troubleOf(
 const STARTS_NOTHING: ReadonlySet<TroubleKind> = new Set(['not_listening', 'failing', 'refusing']);
 
 // A trigger somebody stopped is in no trouble, whatever its row says: any such reason is asked first.
-function kindOf(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): TroubleKind | null {
+function kindOf(entry: TriggerStanding, fault: ActivationFault | null): TroubleKind | null {
   if (!entry.active) return null;
   if (!entry.listening) return 'not_listening';
   if (entry.held_back_by_slot)
@@ -160,7 +179,7 @@ function kindOf(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault
 }
 
 // Where Composio's list of paused triggers can't be read, a held one that is sent nothing for as long as a trouble has to last is taken to be paused.
-function pausedAtComposio(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): boolean {
+function pausedAtComposio(entry: TriggerStanding, fault: ActivationFault | null): boolean {
   if (entry.kind !== 'composio_subscription' || !fault || !hasLasted(fault)) return false;
   return !entry.last_polled_at || Date.parse(entry.last_polled_at) <= Date.parse(fault.since);
 }

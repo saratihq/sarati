@@ -3,7 +3,7 @@ import { DAILY_FAILURE_EMAILS, moment, turnOffLink, whyYou, type AboutWorkflow }
 
 /** What an email says is wrong with a trigger: what puts it right, and since when it hasn't worked, or since at least then. */
 export interface TriggerTroubleSaid {
-  fix: 'account' | 'version' | 'trigger';
+  fix: 'account' | 'key' | 'version' | 'trigger';
   since: string;
   since_at_least: boolean;
 }
@@ -21,6 +21,8 @@ export interface TriggerTroubleMail extends AboutWorkflow {
 function wayOut({ trouble: { fix }, environment, inTeam }: TriggerTroubleMail): string {
   if (fix === 'account')
     return `${inTeam ? 'An owner or admin can assign' : 'Assign'} a working account to ${suppliedName(environment)}, under Integrations → Environments.`;
+  if (fix === 'key')
+    return `Its app refuses the key of the account it uses. ${inTeam ? "The key's owner can replace it" : 'Replace the key'} under Integrations.`;
   if (fix === 'version') return 'Publish a version that can run.';
   return 'Open the workflow. Its Trigger card says what is wrong.';
 }

@@ -36,6 +36,8 @@ const RUN_HISTORY =
   "one statement on a run's history row; a workflow delete only clears its workflow_id, and it holds no lock before its foreign-key check";
 const RUN_ADMISSION =
   "runs admitted together: their inserts' foreign-key checks take their workflow and environment rows KEY SHARE, then only the workspace's admission lock, whose every holder only reads before it commits, so a workflow delete waits for it to commit, never a cycle";
+const RESTORE =
+  "a restored copy's rows, written before it is moved into place, in a database only the restore can reach (its own socket, tested in test/backup-from-now.e2e-spec.ts); no workflow delete can run beside it";
 const RUN_LOCK =
   "a run's own rows under that run's row lock, taken first, updating the run's row at most once; nothing in it reaches the workflow row, so a workflow delete waiting on the run's row only waits for it to commit, never a cycle";
 const RUN_RETENTION =
@@ -56,6 +58,8 @@ const RUN_STARTERS =
   'one statement that takes which key or agent started them off runs nobody holds, changing no key; it skips a held run, so it waits on nothing, and a workflow delete only waits for it to commit, never a cycle';
 const THREAD =
   'one autocommit statement on a thread row: it holds no other lock while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
+const UNUSED_THREADS =
+  'one statement on the threads about workflows never saved that nobody wrote in for 30 days: it passes over a thread anybody holds, so it waits for nobody, and a rekey, an account deletion or a workflow delete only waits for it to commit, never a cycle';
 
 /** The writes that take no workflow-row lock, as `app:file#member#table`, the one context each may run in, and why that is safe. */
 const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }> = {
@@ -219,6 +223,8 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     why: RUN_LOCK,
   },
   'service:runtime/run-recorder.service.ts#runFinished#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
+  'service:runtime/run-recorder.service.ts#runAnswered#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
+  'service:runtime/run-recorder.service.ts#forgetAnswer#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
   'service:runtime/run-recorder.service.ts#chargeRunStep#runtime_runs': {
     in: 'autocommit',
     why: RUN_HISTORY,
@@ -229,6 +235,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'autocommit',
     why: RUN_HISTORY,
   },
+  'service:backup/restore.ts#fromNow#runtime_runs': { in: 'transaction', why: RESTORE },
+  'service:backup/restore.ts#fromNow#runtime_trigger_activations': { in: 'transaction', why: RESTORE },
+  'service:backup/restore.ts#fromNow#trigger_waiting_events': { in: 'transaction', why: RESTORE },
+  'service:backup/restore.ts#fromNow#failure_alerts': { in: 'transaction', why: RESTORE },
   'service:runs/run-reaper.service.ts#endInterruptedRuns#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/run-reaper.service.ts#reapCrashedRuns#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/run-reaper.service.ts#reapLapsedWaits#runtime_runs': { in: 'transaction', why: RUN_LOCK },
@@ -236,6 +246,7 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'transaction',
     why: RUN_LOCK,
   },
+  'service:run-again/run-again.service.ts#read#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
   'service:runs/runs.service.ts#endRun#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/runs.service.ts#rearmIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/runs.service.ts#refuseIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
@@ -293,6 +304,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   },
   'agent:composer/thread-store.ts#resolve#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#deleteThread#composer_threads': { in: 'autocommit', why: THREAD },
+  'agent:composer/thread-store.ts#deleteUnsavedUnused#composer_threads': {
+    in: 'autocommit',
+    why: UNUSED_THREADS,
+  },
   'agent:composer/thread-store.ts#append#composer_thread_events': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#append#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#recordSdkSession#composer_threads': { in: 'autocommit', why: THREAD },

@@ -883,7 +883,7 @@ describe("the Connect chip", () => {
 });
 
 describe("the composer's save of a new workflow started from a template", () => {
-  it("saves a draft and tells the composer so, never that an owner or admin turns it on", async () => {
+  it("saves it without going live and tells the composer so, never that an owner or admin publishes it", async () => {
     useWorkflow.getState().startFromTemplate(
       { version: "1", name: "Daily digest", nodes: [{ id: "trigger", name: "Trigger", node_type: "orchestr:trigger", type_version: 1, parameters: {}, position: { x: 0, y: 0 }, metadata: {} }], edges: [] },
       "daily-digest",
@@ -894,16 +894,16 @@ describe("the composer's save of a new workflow started from a template", () => 
     deployWorkflow.mockResolvedValue({ workflow_id: "wf-1", workflow_url: "", name: "Daily digest", is_live: false });
     await useComposer.getState().acceptOffer("live");
 
-    expect(deployWorkflow.mock.calls[0]![1]).toEqual({ live: false });
-    expect(lastSent()).toMatchObject({ message: "Saved it as a draft. It runs on its own once it's published." });
+    expect(deployWorkflow.mock.calls[0]![1]).toEqual({ live: false, template: "daily-digest" });
+    expect(lastSent()).toMatchObject({ message: "Saved it. It runs on its own once it's published." });
   });
 });
 
-describe("the composer's save of a new workflow that stays off", () => {
+describe("the composer's save of a new workflow that isn't live yet", () => {
   it.each([
-    ["owner", "Saved it as a draft. It runs on its own once it's published."],
-    ["member", "Saved it. It isn't on yet — an owner or admin of this organization turns it on."],
-  ])("tells the composer who turns it on: %s", async (role, message) => {
+    ["owner", "Saved it. It runs on its own once it's published."],
+    ["member", "Saved it. It isn't live yet — an owner or admin of this organization publishes it."],
+  ])("tells the composer who makes it live: %s", async (role, message) => {
     useOrgs.setState({ activeOrgId: "acme", orgs: [{ id: "acme", name: "Acme", role, is_personal: false }] as api.OrgSummary[] });
     onTestFinished(() => useOrgs.setState({ activeOrgId: null, orgs: [] }));
     composerStream.mockImplementationOnce(buildTurn());

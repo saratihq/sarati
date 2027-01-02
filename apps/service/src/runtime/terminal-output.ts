@@ -1,23 +1,22 @@
-import { isTriggerNode } from '../compiler/compile-ir';
+import { isReplyNode, isTriggerNode } from '../compiler/compile-ir';
 import { isLoopBodyEdge, isLoopNode, reachable, successorsOf } from '../compiler/compile-ir-dag';
 import { isRecord } from '../common/json-util';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import type { AgentResult } from './agent';
 import { type DagNode, type DagPlan, hasOutput, isScopeStart } from './dag-plan';
+import type { Answer } from './run-answers';
 import type { RunResult, TraceEntry } from './run-plan';
 
-/** Reply-extraction seam for the deferred first-class respond node; no node carries this type in v1. */
-const RESPOND_NODE_TYPE = 'orchestr:respond';
-
 /**
- * A run's TERMINAL OUTPUT by a deterministic rule — the ONE place both the chat
- * intake and the sub-workflow-as-tool runner read a finished run's "answer", so they can't diverge:
- * an `orchestr:respond` node that ran wins, else the unique non-trigger leaf, else (ambiguous
- * multi-leaf flow) the LAST-EXECUTED leaf by trace order — never an arbitrary output key. A loop
+ * A run's ANSWER by a deterministic rule — the ONE place every caller reads it, so they can't diverge. A workflow
+ * with a Reply step answers by that alone: `given`, what the first one to run answered, or null while none has.
+ * Any other answers as it ends with its TERMINAL OUTPUT: the unique non-trigger leaf's, else (ambiguous
+ * multi-leaf flow) the LAST-EXECUTED leaf's by trace order — never an arbitrary output key. A loop
  * nothing follows is a leaf and answers with what each of its rounds ended on; a step inside one never
  * answers. Any other output is returned in whatever shape it has, never re-shaped.
  */
-export function extractChatReply(ir: WorkflowIR, result: RunResult): unknown {
+export function extractChatReply(ir: WorkflowIR, result: RunResult, given: Answer | null): unknown {
+  if (answersByReply(ir)) return given?.value ?? null;
   const answering = answeringNodeId(ir, result);
   if (answering === null) return null;
   const errors = ir.edges.filter((e) => edgePortType(e) === 'error');
@@ -27,6 +26,9 @@ export function extractChatReply(ir: WorkflowIR, result: RunResult): unknown {
     handlesOwn: new Set(errors.map((e) => e.source_node_id)),
   });
 }
+
+/** Whether only a Reply step answers for a run of `ir`. */
+export const answersByReply = (ir: WorkflowIR): boolean => ir.nodes.some(isReplyNode);
 
 interface Answering {
   loops: ReadonlySet<string>;
@@ -49,12 +51,14 @@ function answerOfStep(id: string, output: unknown, flow: Answering): unknown {
 
 /** Whether {@link extractChatReply} answers with the rounds of a loop. */
 export function answersWithRounds(ir: WorkflowIR, result: RunResult): boolean {
+  if (answersByReply(ir)) return false;
   const answering = answeringNodeId(ir, result);
   return ir.nodes.some((n) => n.id === answering && isLoopNode(n));
 }
 
 /** The loops {@link extractChatReply} can answer with: those nothing follows, but for a loop in another's body. */
 export function loopsThatAnswer(ir: WorkflowIR): string[] {
+  if (answersByReply(ir)) return [];
   const loops = new Set(ir.nodes.filter(isLoopNode).map((n) => n.id));
   const bodyStarts = ir.edges.filter((e) => isLoopBodyEdge(e, loops)).map((e) => e.target_node_id);
   const inBodies = reachable(bodyStarts, successorsOf(ir.edges));
@@ -126,9 +130,6 @@ function waysToEach(nodes: readonly DagNode[]): Map<string, readonly Way[]> {
 }
 
 function answeringNodeId(ir: WorkflowIR, result: RunResult): string | null {
-  const respondNode = ir.nodes.find((n) => n.node_type === RESPOND_NODE_TYPE);
-  if (respondNode && respondNode.id in result.outputs) return respondNode.id;
-
   const leaves = terminalLeafIds(ir);
   return leaves.length > 1 ? lastExecutedLeaf(leaves, result) : (leaves[0] ?? null);
 }

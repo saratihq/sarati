@@ -72,12 +72,27 @@ the version you go back to.
 
 **Before you go back, see to these**, if you use them:
 
-- **To v0.2.43 or earlier**, an agent that works in a [team workspace](/agents/team-workspaces/) is refused there.
+- **To v0.2.47 or earlier**, an AI assistant that works in a [team workspace](/agents/team-workspaces/) is refused there.
   Approved again on that version, it works in your personal workspace. Its branches and reviews stay.
-- **To v0.2.41 or earlier**, change three drawings in your live workflows that can't start there: an error output
-  that leads to a step of the normal path, one that leads back to the loop its step is in, and a step that
-  handles a failure and has an error output of its own. A run stops there again once an error output has handled
-  a failure. In v0.2.41, runs under way finish as they would here.
+- **To v0.2.46 or earlier**, set each OpenAI step and **AI Agent** that runs `gpt-6-luna` or `gpt-6-sol` back to
+  `gpt-4o` and publish. Those versions ask the new models in a way OpenAI refuses. This helps until January 14,
+  2027: from then on no OpenAI model on those versions' list answers.
+- **To v0.2.45 or earlier**, take the [Reply steps](#a-reply-step-answers-while-the-run-goes-on) out of your live
+  workflows. No run of one starts there. Let runs under way finish first, or cancel them.
+  [This lists both](#a-reply-step-answers-while-the-run-goes-on).
+- **To v0.2.45 or earlier**, also let the runs started with [**Run again**](#a-failed-run-can-be-run-again) finish, or
+  cancel them. They stand still there.
+- **To v0.2.44 or earlier**, take each workflow that is [switched off](#a-workflow-can-be-switched-off) out of every
+  environment: on the version that is live, **Promote**, then **Remove from production**. The dashboard's **Off** filter
+  lists them. An earlier version doesn't know the switch and starts them again. Once you come back they are off as
+  before.
+- **To v0.2.41 or earlier**, change four drawings in your live workflows that can't start there: an error output
+  that leads to a step of the normal path, one that leads back to the loop its step is in, a step that handles a
+  failure and has an error output of its own, and an **AI Agent** on an error output that shares a tool with
+  another agent. A workflow that was *too large to run* there is so again. `sarati-failure-report` lists them all
+  on this version, under *Every run of these failed at its start before*. A run stops there again once an error
+  output has handled a failure. In v0.2.41, runs under way finish as they would here, but a workflow they call
+  there runs the old way.
 - **To v0.2.40 or earlier**, let the runs of workflows with an error output finish. There, such a run ends in an
   error once that step fails or has failed, and what should handle the failure doesn't run. One that went on
   there can also end in an error after you come back to this version.
@@ -88,14 +103,14 @@ the version you go back to.
   step sends the text `{{$vars.channel}}` itself.
 
 **To v0.2.41 or earlier**, events that [wait for room](/build/triggers/#events-that-wait-for-room) stay in the
-database and don't start there. Once you come back, those that came less than 24 hours ago start, and each older
-one is recorded as a failed run. To lose none, wait until this counts none, then go back:
+database and don't start there. Once you come back, those that came less than 24 hours ago start, unless you
+changed their trigger or connected its account again there, and each older one is recorded as a failed run. To lose none, wait until this counts none, then go back:
 
 ```bash
 cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT count(*) FROM trigger_waiting_events"
 ```
 
-**To v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
+**To v0.2.41, v0.2.40, v0.2.39, v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30,
 v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, all other runs carry on as they do here: each resumes a run this
 version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there,
 a step it was running when you went back runs again there, and coming back to this version picks it up where it was.
@@ -430,17 +445,345 @@ Right after it:
 - **You use *New email* in Outlook for another folder than the inbox.**
   [Choose that folder](#new-email-in-outlook-watches-the-inbox-only).
 
-### v0.2.44
+### v0.2.48
 
-#### Agents can work in a team workspace
+#### AI assistants can work in a team workspace
 
-There is nothing to do. When you connect an agent that signs in, you can now choose
+There is nothing to do. When you connect an assistant that signs in, you can now choose
 [a workspace you share](/agents/team-workspaces/) instead of your personal one. There it reads and proposes,
-and a person takes every change from there. Agents and API keys you have already stay in your personal
+and a person takes every change from there. Assistants and API keys you have already stay in your personal
 workspace.
 
-**Owners and admins:** this is on from the start. To keep agents out of a workspace, turn off **Members may let
-agents work here** in **Settings → your workspace → Agents**. Every member sees there which agents work in it.
+**Owners and admins:** this is on from the start. To keep assistants out of a workspace, turn off **Members may let
+assistants work here** in **Settings → your workspace → Assistants**. Every member sees there which ones work in it.
+
+### v0.2.47
+
+#### Update before January 14 if a workflow uses an OpenAI model
+
+On January 14, 2027 OpenAI turns off `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini`, the four on
+Sarati's list until now. On an earlier version, every OpenAI step and every **AI Agent** set to one of them
+fails from that day on. From this version on they carry on by themselves with `gpt-6-luna`, the model OpenAI
+names in their place. You change nothing, and a run in progress that day goes on.
+
+`gpt-6-luna` answers in its own way and has its own price at OpenAI, so try it before that day: pick it on the
+step, test it and publish. A new OpenAI step starts with it, and the larger `gpt-6-sol` is on the list too.
+
+This lists the live workflows that name one of the four:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text ~ 'gpt-4(o|[.]1)' ORDER BY 1, 2"
+```
+
+#### An empty dashboard offers a first template
+
+**Never miss a website lead** stands under **New workflow** as long as you have no workflow: a form on your website
+adds a row to your Google Sheet and tells your team in Slack. It opens unsaved, and
+[**Run** says first what it will do](/build/testing/). There is nothing to do.
+
+### v0.2.46
+
+Before you upgrade:
+
+- **You want to keep something said in an old conversation about a workflow that was never saved.**
+  [Copy it](#the-dashboard-is-quieter-and-shows-what-you-havent-saved). The first start deletes some of them.
+
+Right after it:
+
+- **A step or a run of yours failed with *points at unknown step*.**
+  [It now goes on](#an-if-that-uses-a-skipped-step-finds-it-empty). Look at whether it goes the way you want.
+- **A workflow of yours starts on a Slack message,** through one-click Slack on your own Composio project.
+  [See whether it says that it starts no runs](#slack-triggers-that-cant-start-arent-offered).
+- **You set a password with a letter like *ü* or *é* from the server's terminal.**
+  [Set it once more](#passwords-with-accented-letters-set-from-the-server).
+
+Before you go back to v0.2.45 or earlier:
+
+- **A live workflow has a Reply step.** [Take it out](#a-reply-step-answers-while-the-run-goes-on).
+- **Somebody pressed Run again.** [Let those runs finish, or cancel them](#a-failed-run-can-be-run-again).
+
+For everything else there is nothing to do.
+
+#### An If that uses a skipped step finds it empty
+
+This is about you if a step or a run of yours failed with *points at unknown step*. **It now goes on: an empty value is
+not equal to 100, and neither more nor less than 100. Look at which way the If or Switch takes then, and whether you
+want that.**
+
+- **On an empty value,** *is not equal to* and *is false* hold, and the other conditions don't. A Switch then takes its
+  default output.
+- **Until now it depended on the order** in which you had added the steps: a step that used one on a way the run did
+  not take found it empty, or failed. Now it always finds it empty, as long as it comes after the If or Switch that
+  chose the way. [`??`](/build/data/#when-there-is-no-value) says what to use instead.
+- **The editor warns you about such a step:** it *can't use* the other one, since *each run does only one of the two*.
+- **A run that was already under way at such an If when you upgrade still fails there.**
+  [Run it again](/run/runs/#running-a-failed-run-again), and it goes on.
+- **A loop over the items of a skipped step still fails**, and says that its Items gave nothing.
+- **On going back to v0.2.45 or earlier**, a run started here ends in an error if it has passed such an If, or comes to
+  one. Nothing it did is done twice. One that had passed it can't be run again after the next upgrade either: start it
+  anew. That does every step again, so check its apps first.
+
+#### The dashboard is quieter, and shows what you haven't saved
+
+- Workflows you never saved stand on the dashboard, one line each, with a bin.
+  [**New workflow**](/build/canvas/#edits-you-have-not-saved) opens an empty canvas at once and no longer asks about
+  them. Drafts you have today show there too.
+- Each unsaved workflow has its own conversation with the composer. Until now they all shared one, so a new workflow
+  opened with the talk about the last. Saving the workflow keeps it, and deleting such a workflow deletes it too. So does
+  signing out, which names the drafts it deletes.
+- **A conversation about a workflow you never saved is deleted 30 days after its last message**, by the server and for
+  good, also where a browser still has the draft. One about a saved workflow stays.
+- A second new workflow with the same name gets a number: *Untitled workflow 2*.
+- Click anywhere on a workflow's card to open it; there is no **Open** button any more. The search and the filters appear
+  from seven workflows on, and find your drafts too.
+- The three number boxes at the top are gone, and so is what the empty dashboard said beside **New workflow**.
+  **Open the example** is under **Help**.
+
+There is nothing to do, unless you want to keep something said in an old conversation about a workflow that was never
+saved: copy it **before** you upgrade. The first start deletes those nobody wrote in for 30 days, and where this browser
+has no draft of it, a younger one no longer shows either.
+
+If you go back to v0.2.45, **New workflow** asks about your drafts again. That release knows one conversation about
+unsaved workflows for all of them, and takes any one of those you have by then: **Start fresh** deletes that one, and
+**Save** moves it to the workflow you save. The others are back with their drafts once you upgrade again.
+
+#### A Reply step answers while the run goes on
+
+The new [Reply step](/build/steps/#with-a-reply-step) answers the visitor of a chat, or an agent or script that called
+the workflow, at once. The steps after it go on without them. Nothing changes for a workflow that has none.
+
+A script that calls `POST /api/workflows/<id>/invoke` meets a new `status` once you add one: `answered`, with the answer
+in `output`, while the run goes on.
+
+**Before you go back to v0.2.45 or earlier, take the Reply steps out of every live workflow.** No run of one starts
+there, so a chat answers `422`. A run under way goes on there without its Reply step, or ends in an error when it had
+already answered: let it finish first, or cancel it. This lists the live workflows and the runs under way that have one:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, u.name) AS workflow, coalesce(u.environment, 'Default') AS environment, u.used_by FROM (SELECT p.workflow_id, NULL AS name, p.environment, 'live version' AS used_by, coalesce(v.workflow_ir, v.workflow_json)::text AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id UNION ALL SELECT workflow_id, plan_id, environment, status || ' run of ' || to_char(started_at, 'YYYY-MM-DD HH24:MI'), plan::text FROM runtime_runs WHERE status IN ('running', 'waiting')) u LEFT JOIN workflows w ON w.id = u.workflow_id WHERE u.doc ~ '\"orchestr:respond\"|\"kind\": *\"reply\"' ORDER BY 1, 2, 3"
+```
+
+#### A failed run can be run again
+
+**Runs** has a new button on a failed run, [**Run again**](/run/runs/#running-a-failed-run-again). There is nothing to
+do. For a run that failed before the upgrade, it warns that each failed step may have worked, since that wasn't
+recorded yet.
+
+**Before you go back to v0.2.45 or earlier, let the runs started with it finish, or cancel them.** They stand still
+there: an approval can still be given, but the run takes it only once you come back. This lists those under way:
+
+```bash
+cd sarati && docker compose exec -T sarati psql -h 127.0.0.1 -U sarati sarati -c "SELECT coalesce(w.name, r.plan_id) AS workflow, coalesce(r.environment, 'Default') AS environment, r.status, r.started_at FROM runtime_runs r LEFT JOIN workflows w ON w.id = r.workflow_id WHERE r.again_of IS NOT NULL AND r.status IN ('running', 'waiting') ORDER BY 1, 2"
+```
+
+#### A pasted key is replaced in place
+
+This is about connections with a pasted key. From v0.2.46 on, **Replace key** under **Integrations** puts a new key in
+the same connection, so every step, trigger and environment that uses it goes on.
+[What happens to its triggers](/build/connections/#replace-a-key).
+
+- **A run, trigger or editor that stops for your refused key** has **Replace key** beside the message. It used to ask
+  for a second account. A failed run then [goes on with the new key](/run/runs/#running-a-failed-run-again).
+- **Under Environments, Replace is now called Use another account,** because that is what it does.
+- **Reconnect is only for connections made by signing in.** On a pasted key, **Replace key** stands in its place.
+- **A key you paste for GitHub is checked too,** and the connection says whose it is.
+- **A webhook the app won't let Sarati delete is no longer given up.** Its delete waits for the next key of that
+  connection. Until now it was dropped after the first refusal.
+
+There is nothing to do. If you go back to an earlier version, the new keys stay in place there.
+
+#### A loop is one row of a run
+
+An opened run now shows a [**Loop**](/run/runs/#one-run) as one row that opens onto its rounds, the failed ones first,
+each with what it worked on. Until now every step of every round stood in one long list that didn't say the round.
+Runs from before the upgrade show this way too. The API lists the steps as it did.
+
+There is nothing to do.
+
+#### Set the accounts where you publish
+
+**Publish** and **Promote** now [list the accounts](/run/environments/#connections-belong-to-the-environment) the
+version will run as, and set those the environment lacks when you press. Until now you set each one under
+**Integrations** first. An account that is set already and works stays as it is.
+
+There is nothing to do. The API takes them too, as `accounts`; a call without it does what it did.
+
+#### Slack triggers that can't start aren't offered
+
+This is about you if your Composio project has Slack set up on the app that Slack has approved. That app isn't sent
+messages, so the four triggers for Slack messages never started a run there, while their workflow read *Live*. They are
+no longer in the trigger picker, and a workflow that has one says why it starts no runs. Pick another trigger there: until
+you do, saving that workflow is refused with the same reason. Reactions and Slack's other triggers work as before.
+Sarati looks at the app each trigger's own account was connected through, so accounts on either app can stand side by side.
+
+When Slack is connected for the first time, Sarati now asks Composio for the older app by name, which is sent messages.
+[Which Slack app you connect](/build/connections/#which-slack-app-you-connect).
+
+#### A refused Slack post says what to do
+
+This is about you if a workflow posts to Slack through a one-click account. When Slack refuses a post because the person
+who connected isn't in the channel, the run now says so, and to join it with that account. Until now it showed Slack's code,
+`not_in_channel`. A script that starts a run and waits for it finds the code in the answer's `app_code`.
+
+#### Sarati can back itself up every night
+
+This is about the one-container install with its own database. Give it a bucket and a passphrase, and it makes an
+encrypted copy every night, keeps the newest seven, and emails you when something is wrong:
+[Nightly backups](/operate/backups/). Two settings on a new, empty volume
+[bring a copy back](/operate/backups/#get-back-from-a-copy).
+
+It is off until you set it up. Without the settings, nothing is copied and nothing leaves your server.
+
+#### Passwords with accented letters, set from the server
+
+`sarati-set-password`, typed into a terminal, saved a password with a letter like *ü* or *é* wrongly, so signing in with
+it failed. **If you set such a password with it, set it once more.** Passwords people chose in the browser are fine.
+
+#### Posts through Buffer, to a LinkedIn page too
+
+This is about you if you want a workflow to post to a LinkedIn company page, which LinkedIn's one-click account
+can't do. Connect [Buffer](/build/connections/#buffer-for-a-linkedin-page-and-other-social-accounts) with a key of
+your own. Nothing you have changes.
+
+#### A website can read that its form was taken
+
+This is about you if a page on a website sends to a webhook. From v0.2.46 on, a script on any page can read that Sarati
+took the call, and the ids of the runs it started, so your form can say thank you only when that is true. Until now the
+browser kept every answer from it. It still keeps refusals from it, and a page could always send. There is nothing to
+do. [A whole form to copy](/build/triggers/#a-form-on-your-website).
+
+#### *Read rows* says which sheet it read
+
+This is about you if a workflow reads a Google Sheet. The step's result now holds the sheet's id as well, as
+`spreadsheetId`, so that a later step can write to the same sheet. There is nothing to do.
+
+#### Variables have a screen
+
+Under **Integrations**, below the environments, owners and admins now add, change and delete the workspace's
+[variables](/build/variables/), and everybody in the workspace reads them. Until now that took the API. The AI
+composer can use them in the steps it builds.
+
+**Promote** and **Publish** now say before you press which accounts and variables an environment still lacks, and
+a review lists the variables its branch starts to use. Which variables a **Code** step reads still isn't checked,
+so all three name the Code steps that use any.
+
+In a step's settings, the `{}` button lists the variables after the data of earlier steps, and the line under a
+field that uses one shows its value in Default. A **Code** step lists them above the code.
+
+The API now refuses a whole number too long to be kept exactly, over 9,007,199,254,740,991. It used to round it.
+Use a text for one.
+
+There is nothing to do. A number saved before stays as it is.
+
+#### Warnings stand at the step they are about
+
+The editor now shows [what a run would trip over](/build/canvas/#warnings) while you edit: a few words under the
+step's card, the whole sentence on top of its settings, and how many there are beside the save button. Until now a
+message told you after each save, and only the first. A new workflow has them before its first save too.
+
+Merging, publishing and promoting still tell you in a message. There is nothing to do.
+
+#### You are warned about three more mistakes
+
+This is about you if you edit workflows. From v0.2.46 on, the editor and every save also warn you about a wire from
+the trigger that does nothing, a step [nothing leads to](/build/canvas/#add-and-wire), and a step that [uses another
+one](/build/data/) without waiting for it, with the wire to draw. Nothing is refused, and every workflow runs as
+before.
+
+#### Run starts with the event you gave the trigger
+
+**Run** and **Dry run** in the editor used to start every workflow with an empty event. One started by a webhook, a
+chat, another workflow or an app now starts with the [sample event](/build/triggers/#sample-event) you pasted or
+caught in its trigger, and the result says so. An event that came with your last run, which may be a customer's, is
+used only after you press **Use for Run**. A sample now also stays when you save a new workflow for the first time.
+
+There is nothing to do. Clear the sample if a run should start with an empty event.
+
+#### Three PagerDuty actions can be used
+
+This is about you if you use PagerDuty. A workflow with *Get a trigger*, *Update a trigger* or *Add service to incident
+workflow trigger* couldn't be saved, since each counted as a second start. From v0.2.46 on they are ordinary steps.
+
+- **On the canvas there is nothing to do.** Add them from the list as any other step.
+- **A script that writes workflows uses their new types:** `pagerduty.get_a_trigger_action`,
+  `pagerduty.update_a_trigger_action` and `pagerduty.add_service_to_incident_workflow_trigger_action`.
+- **In v0.2.45 and earlier such a step fails**, since its type isn't known there.
+
+#### Smaller things in the editor
+
+- A workflow's newest version has an **Open in the editor** button. Clicking the version still opens it too.
+- Beside the save button, *Fill in to save* leads the fields that are still empty.
+- Searching for a step finds every word you type, in any order, and shows steps with the words in their name first. It
+  no longer finds words inside web addresses.
+- What an app says of a step and its fields shows as plain words, without the code of links, bold or line breaks.
+- A run that completed although a round of a loop failed says so beside the canvas.
+- A warning that comes while you type in a step's field waits until you leave the field.
+- With the last step deleted, **Undo** and **+ Add step** stay.
+- **Connect** for an app that takes a key, such as Claude, opens a small form for the key right there. Until now it said
+  that the app can't be connected, and you had to find **Integrations** yourself.
+
+### v0.2.45
+
+There is nothing to do for this upgrade. What scripts and agents that use the API notice stands at the end of each part.
+
+#### A workflow can be switched off
+
+This is about everyone. A workflow's page has an on/off switch, for owners and admins. While it is off, nothing starts
+the workflow, and publishing leaves it off. Runs under way finish, unless you
+[cancel them](#you-can-cancel-a-run-on-its-page). [What it does](/version-control/save-version-publish/#switching-a-workflow-off).
+
+- **Every workflow is on after the upgrade.**
+- **The dashboard's Paused is now called Not live yet.** It never meant that somebody had stopped the workflow, only that
+  no version was published. **Off** is a filter of its own, and **Active** leaves out what is switched off.
+- **Scripts:** a webhook or chat of a workflow that is off answers `404`, and calling it over the API answers `409`, each
+  with the code `workflow_off`. A workflow's `active` still says whether a version is live; `off_since` says whether it is
+  switched off. Publishing and promoting answer `switched_off` as well.
+
+#### You can cancel a run on its page
+
+This is about everyone, too. A running or waiting run has a **Cancel** button in the workflow's **Runs**, whether the
+workflow is on or off. It asks first, and says what the run has already done, which stays done. Until now only
+`POST /api/runs/<run-id>/cancel` did it. [What cancelling does](/run/runs/#cancelling).
+
+- **Cancelling now takes the right to edit workflows in the workspace.** Until now anyone who could see a run could
+  cancel it over the API. For owners, admins and members nothing changes. A person who can only view gets `403` with the
+  code `may_not_cancel`, for a run of their own too.
+- **Scripts and assistants:** each step of `GET /api/runs/<run-id>` and of `orchestr_get_run` has `cancelled`, `true` for
+  one a cancel stopped. Its status is still `error`, but `failed_node_id` no longer names it, neither there nor in the
+  `409` with the code `run_cancelled`.
+
+#### A failure the run went on from is no longer red
+
+A step that failed and didn't end its run, because of its error output or *Continue*, now reads *Failed, and the run went
+on.* in grey in **Runs**. Until now it looked like one that ended the run.
+
+- **Scripts:** each step of `GET /api/runs/<run-id>` has `cut_off`, `true` for one a restart cut off in a run that then
+  started over and ended without it. Such a step has `continued` as well, though it didn't fail.
+
+#### Schedules say when they run
+
+This is about you if a workflow runs on a schedule. Its overview now says when it runs and when its next run is, instead
+of when it was last checked. *Every day at* and *Every week on* are new choices for a schedule, so that few need a cron
+expression. [How to set one](/build/triggers/#setting-a-schedule).
+
+- **A cron that says a time each day, or on days of the week, opens as one of the new choices.** It stays as it is until
+  you change it.
+- **Every schedule runs as before, but for the days the clocks change.** Where they go forward at midnight, as in Cairo,
+  Santiago, Beirut, Havana and the Azores, a daily or weekly time in the hour that is skipped didn't run at all. Now it
+  runs an hour later. On Lord Howe Island, where they go back by half an hour, a schedule could run every minute for a
+  while; now it runs once.
+- **Scripts:** `GET /api/triggers/activations` answers `schedule` as well, with `next_run_at`.
+
+#### A failed step of a one-click app says why
+
+Some of these failures read only *the managed action reported failure*. When the app's answer holds a reason, the step
+now shows it, up to 1,000 characters of it.
+
+#### Asking for the versions of a branch that is gone
+
+This is about scripts that call `GET /api/workflows/<id>/versions?branch=<name>`. For a branch the workflow doesn't have,
+such as one deleted by its merge, the answer is now `404`. Until now it gave the versions of every branch. Without
+`branch` it still does.
 
 ### v0.2.43
 
@@ -474,6 +817,30 @@ own Google credentials nothing changes.
   still can't run there, and saving now tells you.
 - **Update event** still doesn't pass *Notify guests* on. That hasn't changed.
 
+#### Publishing tells you which steps can't run
+
+Until now only saving did, so a version could go live whose next run failed. Publishing, promoting and restoring now
+name each step the one-click account of that environment can't run, and each loop without a list to go through. The
+version still goes live.
+
+A warning about several steps begins with one that fails, and **Show all** opens the rest.
+
+#### The example opens unsaved
+
+**Open the example** made a workflow as soon as you pressed it. Now it only opens it: look around, run it, go back, and
+nothing is left behind. **Save** makes it a workflow, with the change to review. Examples you already have stay.
+
+#### "Connect an agent" is now "Connect your AI assistant"
+
+It's about the assistant you already use, such as Claude Code, not about the *AI Agent* step. The list in
+**Settings → Keys** is now called **Connected assistants**. Everything that is connected stays connected.
+
+#### Some fields have a clearer name
+
+Fields of Sarati's own steps were named after their key: Google Calendar's *Notify guests* read *Send Updates*, Slack's
+*Message* read *Text*, Linear's *Team* read *Team ID*. The form, the warnings and a failed run now all say the clearer
+name. Nothing in your workflows changes, and there is nothing to do.
+
 ### v0.2.42
 
 #### Before you upgrade: a run goes on after a handled failure
@@ -486,6 +853,9 @@ Until now the run stopped after that. Now it [goes on](/build/canvas/#go-on-afte
 too: steps beside the failed one run, a loop takes its next item, and a wire back to the normal path is followed.
 A step that then asks for a value the failed step never gave fails too. So a run that ended as completed can now
 end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-workflow-fails-youre-emailed).
+
+After a failure, a step that asks for a value of a step the failure skipped used to fail. Now it runs, with an
+empty value or with what stands after [`??`](/build/data/#when-there-is-no-value).
 
 1. **Be on v0.2.41.** From an earlier version, set `SARATI_VERSION=0.2.41` in `.env` and upgrade to it first. You can
    also upgrade straight to this version: do step 4 first, and steps 2 and 3 right after the upgrade.
@@ -502,9 +872,9 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
    change only what you don't want; they stay on the list. Publish each change, and promote it to every environment
    the list names. It works the same in both versions.
 4. **Take off what must not begin to run.** Some live workflows failed at the start of every run until now, and may
-   begin to run: they were *too large to run*, or an error output led to a step of the normal path or left a step that
-   itself handles a failure. If you know of one and no longer want it, open **Promote** at its live version and choose
-   **Remove from production** now.
+   begin to run: they were *too large to run*, or have one of the four drawings that
+   [can't start in v0.2.41](#going-back). If you know of one and no longer want it, open **Promote** at its live
+   version and choose **Remove from production** now.
 5. **Upgrade, then run the command once more.** If you set `SARATI_VERSION` in step 1, set it to `latest` first. Only
    this version also lists:
    - **Workflows that may begin to run,** the ones of step 4.
@@ -512,7 +882,10 @@ end as failed, and whoever made the workflow is [emailed](/run/runs/#when-a-work
      ignored, and now its target waits for it, through a long **Wait** too. To run the target without that, lead the
      wire to a copy of it.
 
-Runs under way finish the old way.
+   The command lists only what is live. So run it again after you publish, restore or promote a version saved before
+   the upgrade. Doing so also warns you where a step fails, waits or doesn't run because of an error output.
+
+Runs under way finish the old way. A workflow that such a run calls after the upgrade runs the new way.
 
 #### A one-click trigger that Composio paused says so
 
@@ -520,6 +893,10 @@ This is about one-click triggers. Composio pauses a trigger when its account exp
 showing both as working. Now the account reads as expired and the workflow as not listening, within fifteen minutes.
 If you see that right after the upgrade, the trigger was paused before it: connect the account again and assign it
 under **Integrations → Environments** ([more](/build/triggers/)).
+
+In an organization that uses a Composio key of its own, Sarati notices neither a paused trigger nor an expired
+account yet, and **Test** can't check a one-click account there. Disconnecting one there doesn't delete it at
+Composio, so delete it in your Composio account too. A later version mends all of this.
 
 #### An event an app sends to a full workspace waits
 
@@ -713,9 +1090,10 @@ before you reconnect it.
 
 #### Variables
 
-A workspace can now have variables: one name, with a different value in each environment, which a step
-reads as `{{$vars.name}}`. There is no screen for them yet: an owner or admin sets them through the
-API, at `/api/variables`. Nothing changes until somebody adds one.
+A workspace can now have [variables](/build/variables/): one name, with a different value in each
+environment, which a step reads as `{{$vars.name}}`. They get [a screen in v0.2.46](#variables-have-a-screen):
+until then an owner or admin sets them through the API, at `/api/variables`. Nothing changes until somebody
+adds one.
 
 **Before you go back, take the variables out of every live workflow.** Write the value into the step
 itself and publish. Another environment has its own value: save a version with that one and promote it
@@ -1163,7 +1541,7 @@ change with the new image.
 
 An agent that supports MCP authorization now needs only your instance's address. It opens a Sarati
 page in your browser, where you choose what it may do and approve it:
-[Sign in from the agent](/agents/mcp/#sign-in-from-the-agent).
+[Sign in from the agent](/agents/mcp/#sign-in-from-the-assistant).
 
 - **It turns on by itself** where [`PUBLIC_BASE_URL`](/operate/configuration/), which follows
   `SARATI_URL` unless you set it, is `https`, or plain `http` on the machine itself, as on a default
@@ -2891,6 +3269,9 @@ which. It matters here and almost nowhere else.
 one-click triggers.** Turn the first off before the copy starts, or give the copy a key of its own.
 
 ### One container
+
+**From v0.2.46 on**, Sarati can do this by itself, every night, into a storage of your own:
+[Nightly backups](/operate/backups/). By hand it goes like this.
 
 Everything lives in one volume, so the complete backup is that volume. Stop it first: a database
 copied while it is running is not a consistent copy.

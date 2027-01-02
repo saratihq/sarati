@@ -1,7 +1,5 @@
 import type { ActivationFault, FaultCause, FaultMoment } from './activation-fault';
-import { type ActivationHealth, type TroubleKind, troubleOf } from './activation-health';
-
-type Entry = Omit<ActivationHealth, 'trouble'>;
+import { type TriggerStanding as Entry, type TroubleKind, troubleOf } from './activation-health';
 
 const NOW = new Date().toISOString();
 const START = Date.now();

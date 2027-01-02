@@ -1,4 +1,4 @@
-import { cut, nameSaid } from '../common/said';
+import { cut } from '../common/said';
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
 import {
   ID_SHAPE,
@@ -13,7 +13,7 @@ import { referencesIn } from '../runtime/reference-scan';
 import { itemVarOf, namesOfAnyLoop, TRIGGER_NAME } from '../runtime/run-names';
 import { VARS_ROOT } from '../runtime/variable-rules';
 import { isTriggerNode } from './compile-ir';
-import { valuesFilledIn } from './compile-ir-dag';
+import { calledSaid, type FilledIn, valuesFilledIn } from './compile-ir-dag';
 import { varsLeftAsText } from './vars-used';
 
 /**
@@ -26,7 +26,11 @@ import { varsLeftAsText } from './vars-used';
  */
 
 // Control nodes that ROUTE: they write no output, so a `{{<id>.…}}` ref to one never resolves.
-const NO_OUTPUT_TYPES = new Set(['orchestr:if', 'orchestr:switch']);
+export const NO_OUTPUT_TYPES: ReadonlySet<string> = new Set([
+  'orchestr:if',
+  'orchestr:switch',
+  'orchestr:wait_for_duration',
+]);
 
 interface LintNode {
   id: string;
@@ -37,7 +41,7 @@ interface LintNode {
   filled: unknown[];
 }
 
-function lintableNodes(irDoc: Record<string, unknown>, steps: ReturnType<typeof valuesFilledIn>): LintNode[] {
+function lintableNodes(irDoc: Record<string, unknown>, steps: FilledIn[]): LintNode[] {
   const nodes = irDoc.nodes;
   if (!Array.isArray(nodes)) return [];
   const filled = new Map<unknown, unknown[]>(steps.map(({ node, values }) => [node, values]));
@@ -53,7 +57,7 @@ function lintableNodes(irDoc: Record<string, unknown>, steps: ReturnType<typeof 
     )
     .map((n) => ({
       ...n,
-      name: nameSaid(typeof n.name === 'string' && n.name ? n.name : n.id),
+      name: calledSaid({ id: n.id, name: n.name }),
       filled: filled.get(n) ?? [],
     }));
 }
@@ -71,31 +75,40 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
   return bindings;
 }
 
-/** Lint one IR document's data refs into human sentences; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here. */
+/** What is wrong with a data ref, as a human sentence, and the step it is in. */
+export interface RefWarning {
+  node_id: string;
+  message: string;
+}
+
+/** Lint one IR document's data refs; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here; `steps` is what {@link valuesFilledIn} answers for it. */
 export function lintDataRefs(
   irDoc: Record<string, unknown>,
   accountRefsWarnedElsewhere: (node: LintNode) => boolean = () => false,
-): string[] {
-  const steps = valuesFilledIn(irDoc);
+  steps: FilledIn[] = valuesFilledIn(irDoc),
+): RefWarning[] {
   const nodes = lintableNodes(irDoc, steps);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const loopBindings = collectLoopBindings(nodes);
-  const leftAsText = varsLeftAsText(irDoc);
-  const warnings: string[] = [];
+  const leftAsText = varsLeftAsText(steps);
+  const warnings: RefWarning[] = [];
   const seen = new Set<string>();
   const isKnown = (root: string): boolean =>
     root === TRIGGER_NAME || root === VARS_ROOT || loopBindings.has(root) || byId.has(root);
 
   for (const node of nodes) {
-    if (!accountRefsWarnedElsewhere(node)) warnings.push(...lintAccountRefs(node));
+    const warn = (messages: string[]): void => {
+      warnings.push(...messages.map((message) => ({ node_id: node.id, message })));
+    };
+    if (!accountRefsWarnedElsewhere(node)) warn(lintAccountRefs(node));
     const asWritten = isTriggerNode(node)
       ? []
       : lintAsWritten(node, byId, (root) => root !== node.id && isKnown(root));
-    if (asWritten.length === 0) warnings.push(...lintVarsLeft(node, leftAsText.get(node.id)));
+    if (asWritten.length === 0) warn(lintVarsLeft(node, leftAsText.get(node.id)));
     // Trigger parameters configure the trigger; they are never resolved against the run scope.
     if (isTriggerNode(node)) continue;
 
-    warnings.push(...lintSpacing(node.name, node.filled, (root) => root !== node.id && isKnown(root)));
+    warn(lintSpacing(node.name, node.filled, (root) => root !== node.id && isKnown(root)));
     for (const { ref, root, isFallback } of rootsIn(node.filled)) {
       if (!root || root.startsWith('$') || root === TRIGGER_NAME) continue;
       // A root that can be no step's id is not our syntax, but for one behind a `??`.
@@ -120,14 +133,22 @@ export function lintDataRefs(
       }
       if (warning) {
         seen.add(dedupeKey);
-        warnings.push(warning);
+        warn([warning]);
       }
     }
 
-    warnings.push(...asWritten);
+    warn(asWritten);
   }
   return [...warnings, ...lintUnreadable(steps)];
 }
+
+/** What the references in `values` start with: a step's id, or a name a run gives. */
+export const rootsReadIn = (values: unknown): ReadonlySet<string> =>
+  new Set(rootsIn(values).map(({ root }) => root));
+
+/** What the references in `values` start with, but for what a `??` names: whether a step has returned something is asked of the first alone. */
+export const rootsReadFirst = (values: unknown): ReadonlySet<string> =>
+  new Set(rootsIn(values).flatMap(({ root, isFallback }) => (isFallback ? [] : [root])));
 
 /** What each alternative of each reference starts with; a fixed value names nothing. */
 function rootsIn(filled: unknown): Array<{ ref: string; root: string; isFallback: boolean }> {
@@ -144,7 +165,7 @@ function lintSpacing(name: string, filled: unknown, isKnown: (root: string) => b
     const spaced = meantWithSpaces(content, isKnown);
     return spaced === null
       ? []
-      : [`${usesText(name, content)}. Put a space on each side of ??: {{${spaced}}}`];
+      : [`${usesText(name, content)}. Put a space on each side of ??: {{${cut(spaced)}}}`];
   });
 }
 
@@ -154,12 +175,12 @@ export function writtenIn(values: unknown, read = readingOf): Array<Reading & { 
 }
 
 /** The references whose `??` no run can read, where one fills them in. */
-function lintUnreadable(steps: ReturnType<typeof valuesFilledIn>): string[] {
+function lintUnreadable(steps: FilledIn[]): RefWarning[] {
   return steps.flatMap(({ node, values }) => {
     const found = writtenIn(values).flatMap(({ content, unreadable }) =>
-      unreadable ? [unreadableText(nameSaid(node.name || node.id), content, unreadable)] : [],
+      unreadable ? [unreadableText(calledSaid(node), content, unreadable)] : [],
     );
-    return [...new Set(found)];
+    return [...new Set(found)].map((message) => ({ node_id: node.id, message }));
   });
 }
 

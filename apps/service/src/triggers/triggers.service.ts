@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import { In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import type { Principal } from '../auth/principal';
+import { type Principal, signedIn } from '../auth/principal';
 import { runBounded } from '../common/bounded';
 import { withDeadline } from '../common/deadline';
 import { DomainError } from '../common/domain-error';
@@ -29,16 +29,19 @@ import { EnvironmentsService } from '../environments/environments.service';
 import { isValueMissing } from '../environments/run-values';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
-import { failureOf, VersionCannotRun } from './activation-failure';
+import { failureOf, refusedKeyFailure, VersionCannotRun } from './activation-failure';
 import { type ActivationOutcome, failedAt, faultOf, pauseEnded, WORKED } from './activation-fault';
 import {
   type ActivationHealth,
+  type ActivationHealthTold,
+  type ConnectionWebhook,
   LEFT_OUT_KEY,
   MORE_WAITING_KEY,
   notedHealth,
   REFUSED_CALL_KEY,
   type RefusedCall,
   THROWN_AWAY_KEY,
+  type TriggerStanding,
   troubleOf,
   TURNED_AWAY_KEY,
   type WaitingEvents,
@@ -69,10 +72,9 @@ import {
 } from '../providers/sdk-webhook.provider';
 import { AgentStepBus, channelKey } from '../runtime/agent-step-bus';
 import type { DagPlan } from '../runtime/dag-plan';
-import type { RunResult } from '../runtime/run-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import {
-  type AdmittedRun,
+  type AnsweringRun,
   type IrRunOptions,
   isRunExists,
   type RunDispatchOptions,
@@ -80,8 +82,9 @@ import {
 } from '../runs/runs.service';
 import { givenUpError } from '../runs/run-failure';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
-import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
-import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
+import { isContinuedFailure, visitorReply } from '../runtime/terminal-output';
+import { isSwitchedOff, switchedOff, switchedOffAtTheDoor } from '../runtime/workflow-switch';
+import { SCHEDULE_CURSOR_KEY, countedFrom, dueAt, parseScheduleProps, scheduleHealth } from './schedule';
 import {
   CHAT_RUN_TIMEOUT_MS,
   INCOMING_CHAT_PUBLIC,
@@ -124,7 +127,7 @@ export interface InboundChat {
 export interface ChatReply {
   runId: string;
   sessionId: string;
-  /** The terminal node's output (unknown shape) as a visitor may read it — see {@link visitorReply}. */
+  /** The run's answer (unknown shape) as a visitor may read it — see {@link visitorReply}. */
   reply: unknown;
 }
 
@@ -212,6 +215,7 @@ export class TriggersService implements OnModuleInit {
 
   onModuleInit(): void {
     this.signals.registerHealth((workflowIds) => this.healthOf(workflowIds));
+    this.signals.registerWebhooks((connectionId) => this.webhooksOf(connectionId));
   }
 
   /** The trigger palette for the client's canvas picker — served verbatim from the one trigger source. */
@@ -221,9 +225,17 @@ export class TriggersService implements OnModuleInit {
 
   /**
    * Per-`(workflow, env)` webhook intake: resolve the env pointer → PINNED
-   * version → its webhook node, and fire ONLY that version. Inert (404) when unpromoted.
+   * version → its webhook node, and fire ONLY that version. Inert (404) when unpromoted or switched off, which it says.
    */
-  async fireWorkflowEnvWebhook(
+  fireWorkflowEnvWebhook(
+    workflowId: string,
+    environmentName: string,
+    inbound: InboundWebhook,
+  ): Promise<{ runIds: string[]; waiting: number }> {
+    return atTheDoor(this.fireWebhook(workflowId, environmentName, inbound));
+  }
+
+  private async fireWebhook(
     workflowId: string,
     environmentName: string,
     inbound: InboundWebhook,
@@ -238,6 +250,7 @@ export class TriggersService implements OnModuleInit {
     const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
     const node = ir ? this.findInboundWebhookNode(ir) : null;
     if (!ir || !node) throw new DomainError('Webhook not found', 404);
+    if (wf.switchedOffAt) throw switchedOff(wf.name);
 
     // A registered-webhook node MUST route to the SDK's handleRequest — the native path
     // below skips its signature verify, envelope transform, and retry dedupe.
@@ -274,10 +287,14 @@ export class TriggersService implements OnModuleInit {
 
   /**
    * The SYNCHRONOUS chat intake: resolves the env pointer → PINNED
-   * version → its `orchestr:chat` node, AWAITS the run, and returns the terminal-node
-   * output as the reply. Auth is `none` — the unguessable URL is the capability.
+   * version → its `orchestr:chat` node, AWAITS the run's answer, and returns it as the
+   * reply: a Reply step's while the run goes on. Auth is `none` — the unguessable URL is the capability.
    */
-  async fireWorkflowChat(
+  fireWorkflowChat(workflowId: string, environmentName: string, inbound: InboundChat): Promise<ChatReply> {
+    return atTheDoor(this.answerChat(workflowId, environmentName, inbound));
+  }
+
+  private async answerChat(
     workflowId: string,
     environmentName: string,
     inbound: InboundChat,
@@ -292,6 +309,7 @@ export class TriggersService implements OnModuleInit {
     const ir = version?.workflowIr as unknown as WorkflowIR | undefined;
     const chatNode = ir ? this.findChatNode(ir) : null;
     if (!ir || !chatNode) throw new DomainError('Chat workflow not found', 404);
+    if (wf.switchedOffAt) throw switchedOff(wf.name);
 
     const sessionId =
       typeof inbound.sessionId === 'string' && inbound.sessionId.trim() ? inbound.sessionId : newId();
@@ -306,8 +324,8 @@ export class TriggersService implements OnModuleInit {
     // The `finally` close is the single authoritative stream-end signal for the scoped
     // SSE channel — it must fire on every exit (success, error, and timeout alike).
     try {
-      const result = await runWithTimeout(
-        this.chatResult(ir, {
+      const reply = await runWithTimeout(
+        this.chatAnswer(ir, {
           externalUserId: wf.userId ?? '',
           runId,
           initialScope,
@@ -325,7 +343,6 @@ export class TriggersService implements OnModuleInit {
         runId,
       );
 
-      const reply = extractChatReply(ir, result);
       if (isContinuedFailure(reply)) throw chatRunFailed(runId);
       return { runId, sessionId, reply: visitorReply(reply) };
     } finally {
@@ -334,17 +351,18 @@ export class TriggersService implements OnModuleInit {
   }
 
   // A visitor is told that a run failed, never why: the reason names steps and what they held (ADR 148).
-  private async chatResult(ir: WorkflowIR, opts: IrRunOptions & { runId: string }): Promise<RunResult> {
-    let run: AdmittedRun;
+  private async chatAnswer(ir: WorkflowIR, opts: IrRunOptions & { runId: string }): Promise<unknown> {
+    let run: AnsweringRun;
     try {
-      run = await this.runs.startIr(ir, opts);
+      run = await this.runs.startAnswering(ir, opts);
     } catch (err) {
-      const theVisitorsOwn = isDataRefusal(err) || isWorkspaceRunLimit(err);
+      const theVisitorsOwn = isDataRefusal(err) || isWorkspaceRunLimit(err) || isSwitchedOff(err);
       throw err instanceof DomainError && !theVisitorsOwn ? chatRunFailed(opts.runId) : err;
     }
-    return run.outcome().catch(() => {
+    const { answer } = await run.answer().catch(() => {
       throw chatRunFailed(opts.runId);
     });
+    return answer;
   }
 
   /**
@@ -364,7 +382,7 @@ export class TriggersService implements OnModuleInit {
     const called = { workflowId: wf.id, environmentId: resolved.environmentId, triggerNodeId: node.id };
     const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
     if (!row || row.paused) throw new DomainError('Webhook not found', 404);
-    if (!holdsTrigger(row, triggerOf(ir, row.triggerNodeId))) {
+    if (!holdsTrigger(row, triggerOf(ir, row.triggerNodeId)) || (await this.listensAsAnother(row))) {
       this.logger.warn(
         `webhook intake: activation ${row.id} is still to be changed at its app — acked, not fired`,
       );
@@ -710,6 +728,7 @@ export class TriggersService implements OnModuleInit {
       await this.letWait(row, waiting, refusal);
       return { waits: refusal };
     } catch (error) {
+      if (isSwitchedOff(error)) return null;
       const refused = isWorkspaceRunLimit(error) || isRoomToWaitRefusal(error);
       if (!refused && !(error instanceof VersionCannotRun)) throw error;
       return this.notFired(row, error);
@@ -819,6 +838,7 @@ export class TriggersService implements OnModuleInit {
     const target = await this.pointedTarget(row);
     if ('missing' in target || !holdsTrigger(row, triggerOf(target.ir, row.triggerNodeId)))
       return 'trigger_over';
+    if (await this.listensAsAnother(row)) return 'trigger_over';
     const plan = this.planOf(target);
     if (await this.startedAsAnother(event, row, target)) {
       await this.waits.remove(runId);
@@ -829,6 +849,7 @@ export class TriggersService implements OnModuleInit {
     try {
       await this.admitWaiting(row, target, plan, { runId, payload: marked.payload });
     } catch (err) {
+      if (isSwitchedOff(err)) return 'trigger_over';
       if (!isWorkspaceRunLimit(err)) throw err;
       await this.waits.unmark(runId);
       await this.noteWait(row.id, err);
@@ -1113,6 +1134,8 @@ export class TriggersService implements OnModuleInit {
       // The cursor moves only once every event's run is admitted, so a poll that fails part-way yields them again, each run admitted once.
       const store = new HeldWritesStore(activationStore);
       const { events, more, leftOutAfter } = await this.pollableEvents(row, store, target.wf);
+      // Asked once the app has answered, so a key replaced while it did is seen too.
+      if (await this.listensAsAnother(row)) return null;
       for (const event of events) {
         if (signal?.aborted) throw new ShuttingDown();
         await this.admitActivationRun(
@@ -1134,14 +1157,27 @@ export class TriggersService implements OnModuleInit {
     } catch (err) {
       // A stop leaves the activation as it was, its cursor unmoved, for the next boot to poll.
       if (err instanceof ShuttingDown) throw err;
+      // Switched off while it was checked: nothing is wrong with it, and switching on sets it up from then.
+      if (isSwitchedOff(err)) return null;
       const at = now();
+      const failure =
+        (await refusedKeyFailure(err, 'check', row, this.connections)) ?? failureOf(err, 'check');
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: row.id },
-        { lastPolledAt: at, ...failedAt(row, failureOf(err, 'check'), at) },
+        { lastPolledAt: at, ...failedAt(row, failure, at) },
       );
       return null;
     }
+  }
+
+  // A key of another account took the place of its connection's, and its reconcile has yet to run: what it hears is still the old account's (#11).
+  private async listensAsAnother(
+    row: Pick<RuntimeTriggerActivationEntity, 'connectionId' | 'keyRevision'>,
+  ): Promise<boolean> {
+    if (!row.connectionId) return false;
+    const revisions = (await this.connections.keyRevisionsOf([row.connectionId])).get(row.connectionId);
+    return revisions !== undefined && row.keyRevision < revisions.account;
   }
 
   private planOf({ ir, wf }: ActivationTarget): DagPlan {
@@ -1228,7 +1264,7 @@ export class TriggersService implements OnModuleInit {
   ): Promise<TriggerEvent[]> {
     const schedule = parseScheduleProps(row.props);
     const cursor = await store.get<string>(SCHEDULE_CURSOR_KEY);
-    const lastFire = cursor ? new Date(cursor) : row.createdAt;
+    const lastFire = countedFrom(cursor, row.createdAt);
     const nowTs = new Date();
     const scheduledAt = dueAt(schedule, lastFire, nowTs);
     if (!scheduledAt) return [];
@@ -1436,21 +1472,54 @@ export class TriggersService implements OnModuleInit {
    * The runtime health of a workflow's canvas-trigger activations — the read
    * counterpart of {@link pollActivation}'s writes. Authorized through the single policy point.
    */
-  async activationHealth(principal: Principal, workflowId: string): Promise<ActivationHealth[]> {
+  async activationHealth(principal: Principal, workflowId: string): Promise<ActivationHealthTold[]> {
     await this.access.require(principal, workflowId, 'read');
-    return (await this.healthOf([workflowId])).get(workflowId) ?? [];
+    const rows = await this.activationsOf([workflowId]);
+    const refused = await this.connections.refusedKeysTold(
+      signedIn(principal),
+      rows.map((row) => faultOf(row)?.refused_key ?? null),
+    );
+    const health = await this.healthByRow(rows);
+    return health.map(([, known], i) => ({ ...known, refused_key: refused[i] ?? null }));
+  }
+
+  private activationsOf(workflowIds: string[]): Promise<RuntimeTriggerActivationEntity[]> {
+    return this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
+      where: { workflowId: In(workflowIds) },
+      order: { createdAt: 'ASC' },
+    });
   }
 
   // Unauthorized: whoever asks has decided that the caller may read these workflows.
   private async healthOf(workflowIds: string[]): Promise<Map<string, ActivationHealth[]>> {
-    const em = this.dataSource.manager;
+    const rows = await this.activationsOf(workflowIds);
     const health = new Map<string, ActivationHealth[]>();
+    for (const [row, known] of await this.healthByRow(rows)) {
+      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);
+    }
+    return health;
+  }
 
-    const rows = await em.find(RuntimeTriggerActivationEntity, {
-      where: { workflowId: In(workflowIds) },
+  // One an operator paused registers nothing, so it is left out.
+  private async webhooksOf(connectionId: string): Promise<ConnectionWebhook[]> {
+    const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
+      where: { connectionId, kind: 'registered_webhook', paused: false },
       order: { createdAt: 'ASC' },
     });
-    if (rows.length === 0) return health;
+    const keyRevision = (await this.connections.keyRevisionsOf([connectionId])).get(connectionId)?.key;
+    return (await this.healthByRow(rows)).map(([row, { environment, listening, last_error }]) => ({
+      workflow_id: row.workflowId,
+      environment,
+      listening: listening && row.keyRevision === keyRevision,
+      last_error,
+    }));
+  }
+
+  private async healthByRow(
+    rows: RuntimeTriggerActivationEntity[],
+  ): Promise<Array<[RuntimeTriggerActivationEntity, ActivationHealth]>> {
+    if (rows.length === 0) return [];
+    const em = this.dataSource.manager;
 
     // The env FK is always live (cascade delete), so the PROD_ENV fallback is defensive only.
     const envIds = [...new Set(rows.map((r) => r.environmentId))];
@@ -1460,8 +1529,9 @@ export class TriggersService implements OnModuleInit {
     const notes = await this.healthNotes(rows);
     const waiting = await this.waits.counted(rows.map((row) => row.id));
 
-    for (const row of rows) {
-      const entry: Omit<ActivationHealth, 'trouble'> = {
+    return rows.map((row) => {
+      const noted = notes.get(row.id) ?? new Map<string, unknown>();
+      const entry: TriggerStanding = {
         environment: nameById.get(row.environmentId) ?? PROD_ENV,
         environment_id: row.environmentId,
         trigger_type: row.triggerType,
@@ -1472,14 +1542,16 @@ export class TriggersService implements OnModuleInit {
         status: activationStatus(row, waiting.get(row.id) ?? null),
         last_polled_at: row.lastPolledAt?.toISOString() ?? null,
         last_error: row.lastError,
-        ...notedHealth(notes.get(row.id) ?? new Map(), row),
+        ...notedHealth(noted, row),
         waiting_events: waiting.get(row.id) ?? null,
         updated_at: row.updatedAt?.toISOString() ?? null,
       };
-      const known = { ...entry, trouble: troubleOf(entry, faultOf(row)) };
-      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);
-    }
-    return health;
+      const trouble = troubleOf(entry, faultOf(row));
+      const lastFire = countedFrom(noted.get(SCHEDULE_CURSOR_KEY) as string | undefined, row.createdAt);
+      const schedule =
+        row.kind === 'schedule' ? scheduleHealth(row.props, lastFire, !row.paused && !trouble) : null;
+      return [row, { ...entry, schedule, trouble }];
+    });
   }
 
   private async healthNotes(
@@ -1490,7 +1562,14 @@ export class TriggersService implements OnModuleInit {
       `SELECT activation_id, key, value FROM runtime_activation_store WHERE activation_id = ANY($1) AND key = ANY($2)`,
       [
         rows.map((row) => row.id),
-        [MORE_WAITING_KEY, LEFT_OUT_KEY, REFUSED_CALL_KEY, TURNED_AWAY_KEY, THROWN_AWAY_KEY],
+        [
+          MORE_WAITING_KEY,
+          LEFT_OUT_KEY,
+          REFUSED_CALL_KEY,
+          TURNED_AWAY_KEY,
+          THROWN_AWAY_KEY,
+          SCHEDULE_CURSOR_KEY,
+        ],
       ],
     );
     const notes = new Map<string, Map<string, unknown>>();
@@ -1499,6 +1578,13 @@ export class TriggersService implements OnModuleInit {
     }
     return notes;
   }
+}
+
+// Whoever calls a workflow's address hears that it is switched off without being told its name.
+function atTheDoor<T>(answer: Promise<T>): Promise<T> {
+  return answer.catch((err: unknown) => {
+    throw isSwitchedOff(err) ? switchedOffAtTheDoor() : err;
+  });
 }
 
 // An app's event refused for its own data, or for a variable with no value, is done too: its run is recorded as failed, and a resend or the next poll can't change it.

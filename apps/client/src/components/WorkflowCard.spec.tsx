@@ -1,9 +1,7 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { TriggerActivationHealth, TriggerTrouble, WorkflowSummary } from "@/api/client";
 import WorkflowCard from "@/components/WorkflowCard";
-
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHealth => ({
   environment: "production",
@@ -34,6 +32,12 @@ const list = (over: Partial<WorkflowSummary>) =>
   );
 
 describe("WorkflowCard", () => {
+  it("is one link, by the workflow's name, and has no button", () => {
+    list({});
+    expect(screen.getByRole("link", { name: "New posts" })).toHaveAttribute("href", "/workflows/wf-1/overview");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it.each([
     ["Not listening", { listening: false, status: "error", last_error: "HTTP 404", trouble: trouble("not_listening") }],
     ["Live, but its trigger is failing", { status: "error", last_error: "HTTP 500", trouble: trouble("failing") }],
@@ -65,8 +69,14 @@ describe("WorkflowCard", () => {
     expect(screen.getByText("created 3d ago")).toBeTruthy();
   });
 
-  it("says Paused for one with nothing live in production, whatever its triggers elsewhere do", () => {
+  it("says Not live yet for one with nothing live in production, whatever its triggers elsewhere do", () => {
     list({ active: false, triggers: [activation({ environment: "staging", listening: false })] });
-    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.getByText("Not live yet")).toBeTruthy();
+  });
+
+  it.each([true, false])("says Off for a switched-off one before anything else, live in production: %s", (active) => {
+    list({ active, off_since: "2026-12-25T11:52:00.000Z", triggers: [activation({ listening: false, trouble: trouble("not_listening") })] });
+    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.queryByText(/Active|listening|Not live/)).toBeNull();
   });
 });

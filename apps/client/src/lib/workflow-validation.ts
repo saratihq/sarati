@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { isNativeOrTriggerType, opDropsRight } from "@/lib/constants";
-import { humanizeKey } from "@/lib/format";
+import { fieldName } from "@/lib/format";
 import { stepNameProblem } from "@/lib/stepName";
 import type { NodeParamSchema } from "@/api/client";
 
@@ -19,6 +19,8 @@ export interface MissingField {
   label: string;
   /** A ready-to-show sentence, set only where the raw `field` key can't explain the requirement. */
   message?: string;
+  /** It is picked from a list its app gives, see {@link isLiveList}. */
+  listed?: true;
 }
 
 interface IrNodeShape {
@@ -39,6 +41,9 @@ export function isEmpty(value: unknown): boolean {
     (Array.isArray(value) && value.length === 0)
   );
 }
+
+/** Whether a field's one value is picked from a list its app gives, such as a spreadsheet or a channel. */
+export const isLiveList = (spec: NodeParamSchema | undefined): boolean => (spec?.type ?? "").toUpperCase() === "DROPDOWN";
 
 /** Required inputs the user must fill. MARKDOWN params are instructions, not inputs. */
 function requiredKeys(params: Record<string, NodeParamSchema>): string[] {
@@ -172,7 +177,8 @@ export async function collectMissingRequired(
     }
     for (const key of requiredKeys(entry.parameters ?? {})) {
       if (owned.has(key) || !isEmpty(params[key])) continue;
-      missing.push({ nodeId: node.id, nodeName, field: key, label: entry.parameters?.[key]?.label ?? humanizeKey(key) });
+      const spec = entry.parameters?.[key];
+      missing.push({ nodeId: node.id, nodeName, field: key, label: fieldName(key, spec), ...(isLiveList(spec) ? { listed: true } : {}) });
     }
   }
   return missing;

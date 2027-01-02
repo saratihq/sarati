@@ -29,6 +29,12 @@ describe("ConfirmDialog: its confirm", () => {
   });
 });
 
+it("ConfirmDialog holds its place for a moment once it is closed, against the second of two quick taps", () => {
+  const { unmount } = render(<ConfirmDialog open message="It happens." onConfirm={vi.fn()} onCancel={vi.fn()} />);
+  unmount();
+  expect(document.querySelector("[data-place-held]")).toBeInTheDocument();
+});
+
 describe("ConfirmDialog: wide, for what it shows at length", () => {
   const wide = () =>
     render(
@@ -111,6 +117,135 @@ function FieldOfItsOwn({ close }: { close: () => void }) {
     </ConfirmDialog>
   );
 }
+
+describe("ConfirmDialog: in a window lower than it is", () => {
+  const long = (more: { contents: number; room: number }) => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(more.contents);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(more.room);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly tell: () => void) {}
+        observe = () => this.tell();
+        disconnect = () => undefined;
+      },
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    render(
+      <ConfirmDialog open destructive title="Delete it?" message="It is deleted." consequence="For good." nameEcho="Orders" onConfirm={vi.fn()} onCancel={vi.fn()}>
+        <ul aria-label="Steps" />
+      </ConfirmDialog>,
+    );
+    return screen.getByRole("dialog", { name: "Delete it?" });
+  };
+
+  it("never outgrows the window: all between its title and its buttons scrolls, as a region the keyboard reaches", async () => {
+    const user = userEvent.setup();
+    const dialog = long({ contents: 400, room: 120 });
+    const between = within(dialog).getByRole("region", { name: "Delete it?" });
+
+    expect(dialog).toHaveClass("max-h-[calc(100dvh-2rem)]", "flex-col");
+    expect(between).toHaveClass("overflow-y-auto", "min-h-0");
+    for (const inside of [screen.getByText("It is deleted."), screen.getByRole("list"), screen.getByText("For good."), screen.getByRole("textbox")]) expect(between).toContainElement(inside);
+    expect(between).not.toContainElement(within(dialog).getByRole("heading"));
+    expect(between).not.toContainElement(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(between).toHaveFocus();
+  });
+
+  it("has no such stop while all of it shows", () => {
+    const dialog = long({ contents: 120, room: 120 });
+    expect(within(dialog).queryByRole("region")).not.toBeInTheDocument();
+    expect(dialog.querySelectorAll('[tabindex="0"]')).toHaveLength(0);
+  });
+});
+
+describe("ConfirmDialog: opened in a low window with a field to type in", () => {
+  it.each([
+    ["the name to type", undefined, "Orders"],
+    ["one it is given", <input key="own" aria-label="Name" autoFocus />, undefined],
+  ])("starts at its top with the focus in the field, %s", (_, children, nameEcho) => {
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, how) {
+      focus.call(this, how);
+      const scroller = this.closest(".overflow-y-auto");
+      if (scroller && !how?.preventScroll) scroller.scrollTop = 40;
+    });
+    vi.spyOn(Element.prototype, "scrollTo").mockImplementation(function (this: Element, to) {
+      this.scrollTop = (to as ScrollToOptions).top ?? this.scrollTop;
+      return Promise.resolve();
+    });
+    render(
+      <StrictMode>
+        <ConfirmDialog open message="Every version goes." nameEcho={nameEcho} onConfirm={vi.fn()} onCancel={vi.fn()}>
+          {children}
+        </ConfirmDialog>
+      </StrictMode>,
+    );
+    const field = screen.getByRole("textbox");
+    expect(field).toHaveFocus();
+    expect(field.closest(".overflow-y-auto")!.scrollTop).toBe(0);
+  });
+});
+
+describe("ConfirmDialog: why what it started failed", () => {
+  function Refused({ inConsequence = false, refuse }: { inConsequence?: boolean; refuse: Promise<void> }) {
+    const [busy, setBusy] = useState(false);
+    const [reason, setReason] = useState<string>();
+    const go = async () => {
+      setBusy(true);
+      await refuse;
+      setReason("That isn't your password.");
+      setBusy(false);
+    };
+    return (
+      <ConfirmDialog open message="Why." busy={busy} consequence={inConsequence ? reason : undefined} onConfirm={() => void go()} onCancel={vi.fn()}>
+        {!inConsequence && reason && <p role="alert">{reason}</p>}
+      </ConfirmDialog>
+    );
+  }
+
+  it.each([
+    ["an alert among what it shows", false],
+    ["its consequence line", true],
+  ])("comes into view once it is no longer busy, as %s", async (_, inConsequence) => {
+    const scrolledTo: [string | null, unknown][] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element, how) {
+      scrolledTo.push([this.textContent, how]);
+      return Promise.resolve();
+    });
+    let refuse = () => {};
+    render(<Refused inConsequence={inConsequence} refuse={new Promise((done) => (refuse = done))} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Confirm" }));
+    expect(scrolledTo).toEqual([]);
+
+    await act(async () => refuse());
+    expect(screen.getByText("That isn't your password.")).toBeInTheDocument();
+    expect(scrolledTo).toEqual([["That isn't your password.", { block: "nearest" }]]);
+  });
+});
+
+describe("ConfirmDialog: opened with a consequence to name", () => {
+  it("starts at its message, not at that line", () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<ConfirmDialog open message="It is deleted." consequence="For good." onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConfirmDialog: growing upwards, for its buttons to stay where they are", () => {
+  it("does so from its height once it can be confirmed, and only as far as the window has room", () => {
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
+    onTestFinished(() => height.mockRestore());
+    const asks = (confirmDisabled: boolean) => <ConfirmDialog open growsUp confirmDisabled={confirmDisabled} message="Sure?" onConfirm={vi.fn()} onCancel={vi.fn()} />;
+    const { rerender } = render(asks(true));
+    expect(screen.getByRole("dialog").style.translate || "none").toBe("none");
+    rerender(asks(false));
+    expect(screen.getByRole("dialog").style.translate).toMatch(/clamp\(.*50dvh.*300px.*50dvh/);
+  });
+});
 
 describe("ConfirmDialog, under StrictMode as in development: opened by keyboard, focus lands where it does in production", () => {
   it("on its typed-name field, which takes what is typed, and goes back to what opened it on Escape", async () => {

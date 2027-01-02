@@ -271,10 +271,12 @@ export interface RunStart {
   plan: unknown;
   pins?: Record<string, unknown>;
   initialScope?: Record<string, unknown>;
+  /** What it takes over from the run it goes on from. */
+  takenOver?: unknown;
 }
 
 /** What a run holds from its start to its end; one the engine `stored` holds the text of its start too. */
-export function startHeldBytes({ plan, pins, initialScope }: RunStart, stored: boolean): number {
+export function startHeldBytes({ plan, pins, initialScope, takenOver }: RunStart, stored: boolean): number {
   let [bytes, lists, keys] = [0, 0, 0];
   const count = (value: unknown, places = 1): void => {
     if (value === undefined) return;
@@ -285,6 +287,7 @@ export function startHeldBytes({ plan, pins, initialScope }: RunStart, stored: b
   };
   count(plan);
   count(pins);
+  count(takenOver);
   for (const value of Object.values(initialScope ?? {})) {
     const { data, places } = triggerData(value);
     count(data, places);
@@ -351,6 +354,9 @@ export class StoredStartCost {
   }
 }
 
+/** What data nested past {@link MAX_DATA_DEPTH} is refused with. */
+export const NESTED_TOO_DEEPLY = `This data is nested too deeply: more than ${MAX_DATA_DEPTH} levels.`;
+
 /** Why a run can't store `value` under a limit of `maxBytes`, as the error it is refused with; null when it can. */
 export function dataRefusal(
   value: unknown,
@@ -362,9 +368,7 @@ export function dataRefusal(
   const { over } = new StoredDataWalk(bounds, places).walk(value);
   if (over === null) return null;
   return over === 'depth'
-    ? new DomainError(`This data is nested too deeply: more than ${MAX_DATA_DEPTH} levels.`, status, {
-        code: DATA_TOO_DEEP,
-      })
+    ? new DomainError(NESTED_TOO_DEEPLY, status, { code: DATA_TOO_DEEP })
     : new DomainError('This data has too many small pieces to store: split it into smaller parts.', status, {
         code: DATA_TOO_MANY_PIECES,
       });

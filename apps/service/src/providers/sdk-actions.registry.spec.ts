@@ -1,3 +1,4 @@
+import { isTriggerNode } from '../compiler/compile-ir';
 import {
   composioToolFor,
   declaredProps,
@@ -53,6 +54,19 @@ describe('sdk-actions registry', () => {
     }
     // Zero vendor strings leak into the catalog projection.
     expect(JSON.stringify(entries)).not.toMatch(/activepieces|composio/i);
+  });
+
+  it('gives each field its own name, and no two of a step the same one', () => {
+    for (const { type, parameters } of sdkCatalogEntries()) {
+      const names = Object.entries(parameters as Record<string, { label: string }>).map(([key, field]) => {
+        expect([type, key, field.label]).toEqual([type, key, declaredProps(String(type)).get(key)!.label]);
+        expect(field.label).toMatch(/\S/);
+        return field.label;
+      });
+      expect(new Set(names).size).toBe(names.length);
+    }
+    const fields = sdkCatalogEntries().find((e) => e.type === 'calendar.create_google_calendar_event')!;
+    expect(fields.parameters).toMatchObject({ sendUpdates: { label: 'Notify guests' } });
   });
 
   it('exposes the full BYO-authable auth scheme per row (BYO-auth track)', () => {
@@ -120,6 +134,14 @@ describe('Composio universal-fallback catalog (data/composio_catalog.json)', () 
     // A TRUE phantom — in NEITHER catalog — is not routable (still 422s at commit, 400s at run).
     expect(isRoutableActionType('slack.update_profile')).toBe(false);
     expect(isRoutableActionType('nope.definitely_not_real')).toBe(false);
+  });
+
+  it('names no action so that a step of it is taken for the start of its workflow', () => {
+    const starts = [...sdkCatalogEntries(), ...loadComposioCatalog()]
+      .map((row) => String(row.type))
+      .filter((node_type) => isTriggerNode({ node_type }));
+    expect(starts).toEqual([]);
+    expect(composioToolFor('pagerduty.get_a_trigger_action')?.slug).toBe('PAGERDUTY_GET_A_TRIGGER');
   });
 
   it('appends Composio rows for gaps and tags every survivor source:composio', () => {

@@ -159925,7 +159925,7 @@
   },
   {
     "name": "Add service to incident workflow trigger",
-    "type": "pagerduty.add_service_to_incident_workflow_trigger",
+    "type": "pagerduty.add_service_to_incident_workflow_trigger_action",
     "category": "pagerduty",
     "description": "This endpoint adds a service to an existing incident workflow trigger in pagerduty. it allows you to associate a specific service with a trigger, enabling automated incident management processes for that service. use this endpoint when you need to connect a service to an incident workflow, typically during the setup or modification of your incident response procedures. the endpoint requires the trigger's id and the service's id to make the association. it's important to note that this operation doesn't create new services or triggers, but rather links existing ones. ensure that both the trigger and service exist in your pagerduty account before making this call.",
     "parameters": {
@@ -160291,7 +160291,7 @@
   },
   {
     "name": "Create a trigger",
-    "type": "pagerduty.create_a_trigger",
+    "type": "pagerduty.create_a_trigger_action",
     "category": "pagerduty",
     "description": "Create new incident workflow trigger scoped oauth requires: `incident workflows.write`",
     "parameters": {},
@@ -163049,7 +163049,7 @@
   },
   {
     "name": "Get a trigger",
-    "type": "pagerduty.get_a_trigger",
+    "type": "pagerduty.get_a_trigger_action",
     "category": "pagerduty",
     "description": "Retrieve an existing incident workflows trigger scoped oauth requires: `incident workflows.read`",
     "parameters": {
@@ -169087,7 +169087,7 @@
   },
   {
     "name": "Update a trigger",
-    "type": "pagerduty.update_a_trigger",
+    "type": "pagerduty.update_a_trigger_action",
     "category": "pagerduty",
     "description": "Update an existing incident workflow trigger scoped oauth requires: `incident workflows.write`",
     "parameters": {

@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import * as api from "@/api/client";
 import type { DiffEntry, DiffResponse } from "@/api/client";
 import { hasValue, kindAt } from "@/lib/changedValue";
-import { fieldInWords, typeInWords } from "@/lib/stepType";
+import { scheduleChangeInWords } from "@/lib/schedule";
+import { fieldInWords, pathsSharingAName, typeInWords } from "@/lib/stepType";
 import ChangedValue from "./ChangedValue";
+import FieldPath from "./FieldPath";
 import { SaratiLoader } from "./SaratiLogo";
 import StepId from "./StepId";
 
@@ -21,6 +23,8 @@ interface DiffViewProps {
   fromBranch?: string;
   /** Cross-branch compare: resolve toVersion on this branch (api.getVersionDiff opts.toBranch). */
   toBranch?: string;
+  /** What else to say of the change, under it. */
+  below?: (diff: DiffResponse) => ReactNode;
 }
 
 const CHANGED = { label: "changed", bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)" };
@@ -78,6 +82,36 @@ function idBeside(entry: DiffEntry): string | null {
   return isConnection(entry) ? endsOf(entry).join(" → ") : entry.target_id;
 }
 
+/** A step's schedule before and after as one change in words, where both can be said and don't read the same. */
+function withScheduleInWords(changes: DiffEntry[]): DiffEntry[] {
+  const at = (path: string) => changes.find((e) => e.operation === "modify_node" && e.path === `parameters.${path}`);
+  const [cron, interval, timezone] = [at("cron"), at("interval_minutes"), at("timezone")];
+  const said = cron ?? interval;
+  if (!said) return changes;
+  const [before, after] = (["old_value", "new_value"] as const).map((side) =>
+    scheduleChangeInWords(cron?.[side], interval?.[side], timezone && (timezone[side] ?? "UTC")),
+  );
+  if (before === undefined || after === undefined || before === after) return changes;
+  const rest = changes.filter((e) => e !== cron && e !== interval && e !== timezone);
+  return [{ ...said, path: "Schedule", old_value: before, new_value: after }, ...rest];
+}
+
+function FieldChanges({ entries }: { entries: DiffEntry[] }) {
+  const nameOf = (entry: DiffEntry, path: string) => fieldInWords(path, entry.old_value, entry.new_value);
+  const shared = pathsSharingAName(entries.flatMap((entry) => (entry.path ? [{ path: entry.path, name: nameOf(entry, entry.path) }] : [])));
+  return entries.map((entry, i) => (
+    <div key={i} className="py-1 text-[11px]">
+      {entry.path && (
+        <span className="mr-2 font-mono" style={{ color: "var(--orchestr-ink-subtle)" }} title={entry.path}>
+          {nameOf(entry, entry.path)}
+          {shared.has(entry.path) && <FieldPath path={entry.path} />}
+        </span>
+      )}
+      <ChangedPair entry={entry} />
+    </div>
+  ));
+}
+
 export default function DiffView({
   workflowId,
   fromVersion,
@@ -86,6 +120,7 @@ export default function DiffView({
   toVersionId,
   fromBranch,
   toBranch,
+  below,
 }: DiffViewProps) {
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -143,6 +178,7 @@ export default function DiffView({
     }
     grouped.get(key)![isMove(entry) ? "moves" : "changes"].push(entry);
   }
+  for (const group of grouped.values()) group.changes = withScheduleInWords(group.changes);
   // A move folds into its node's card, so it only counts when it is all that changed.
   const changeCount = [...grouped.values()].reduce((n, g) => n + (g.changes.length || 1), 0);
 
@@ -200,16 +236,7 @@ export default function DiffView({
 
               {/* A connection's name, its two steps, is all there is to it. */}
               <div className="py-1.5 px-3 empty:hidden">
-                {changes.filter((e) => !isConnection(e)).map((entry, i) => (
-                  <div key={i} className="py-1 text-[11px]">
-                    {entry.path && (
-                      <span className="mr-2 font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                        {fieldInWords(entry.path, entry.old_value, entry.new_value)}
-                      </span>
-                    )}
-                    <ChangedPair entry={entry} />
-                  </div>
-                ))}
+                <FieldChanges entries={changes.filter((e) => !isConnection(e))} />
                 {moves.length > 0 && (
                   <div className="py-1 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                     moved
@@ -220,6 +247,7 @@ export default function DiffView({
           ),
         )}
       </div>
+      {below?.(diff)}
     </div>
   );
 }

@@ -7,6 +7,12 @@ import {
   type ComposioTriggerType,
   type ListedTriggerInstance,
 } from '../connections/composio.provider';
+import {
+  firesOnSlackMessages,
+  NO_SLACK_MESSAGES,
+  OLD_SLACK_ACCOUNT,
+  SLACK_APP_WITH_MESSAGES,
+} from '../connections/composio-slack-app';
 import { toOurSlug } from '../connections/managed-connections.service';
 import { verifyComposioWebhook, type ComposioWebhookVerifyResult } from './composio-webhook-verify';
 import { isAppTriggerType } from './sdk-actions.registry';
@@ -40,9 +46,9 @@ interface CatalogCache {
 @Injectable()
 export class ComposioTriggerProvider {
   private readonly logger = new Logger(ComposioTriggerProvider.name);
-  // Per project partition: a Composio key addresses one project, so one project's catalog is not another's.
+  // Per Composio project, never per scope: a scope's new key opens a project whose Slack can be on another app.
   private readonly cache = new Map<string, CatalogCache>();
-  // One listing at a time per partition: a caller arriving while it runs waits on that one.
+  // One listing at a time per project: a caller arriving while it runs waits on that one.
   private readonly refreshing = new Map<string, Promise<ComposioProjectedCatalogEntry[] | null>>();
 
   constructor(
@@ -67,49 +73,53 @@ export class ComposioTriggerProvider {
 
   /** {@link catalog}'s rows when they are known, fresh or cached; null when they can't be: no key for this scope, or a failed or empty listing with nothing cached. */
   async knownCatalog(scope: PlatformKeyScope): Promise<ComposioProjectedCatalogEntry[] | null> {
-    if (!(await this.isConfigured(scope))) return null;
-    const partition = this.platformKeys.composioPartition(scope);
-    const cached = this.cache.get(partition);
+    const project = await this.composio.projectOf(scope);
+    if (project === null) return null;
+    const cached = this.cache.get(project);
     if (cached && Date.now() - cached.at < cached.ttl) return knownOrNull(cached.entries);
-    const refresh = this.refreshing.get(partition) ?? this.startRefresh(scope, partition);
+    const refresh = this.refreshing.get(project) ?? this.startRefresh(scope, project);
     // A listing once known is served while it refreshes, so only one never read yet waits on Composio.
     return cached && cached.entries.length > 0 ? cached.entries : refresh;
   }
 
   private startRefresh(
     scope: PlatformKeyScope,
-    partition: string,
+    project: string,
   ): Promise<ComposioProjectedCatalogEntry[] | null> {
-    const refresh = this.refresh(scope).finally(() => this.refreshing.delete(partition));
-    this.refreshing.set(partition, refresh);
+    const refresh = this.refresh(scope, project).finally(() => this.refreshing.delete(project));
+    this.refreshing.set(project, refresh);
     return refresh;
   }
 
-  private async refresh(scope: PlatformKeyScope): Promise<ComposioProjectedCatalogEntry[] | null> {
+  private async refresh(
+    scope: PlatformKeyScope,
+    project: string,
+  ): Promise<ComposioProjectedCatalogEntry[] | null> {
     try {
-      const [types, managed] = await Promise.all([
+      const [types, managed, slackApp] = await Promise.all([
         this.composio.listTriggerTypes(scope),
         this.managedToolkitSlugs(scope),
+        this.slackAppOf(() => this.composio.managedAppInUse(scope, 'slack')),
       ]);
-      const projected = this.project(types, managed);
+      const offered = isSentMessages(slackApp) ? types : types.filter((t) => !firesOnSlackMessages(t.slug));
+      const projected = this.project(offered, managed);
       if (projected.entries.length > 0) {
-        this.cache.set(this.platformKeys.composioPartition(scope), projected); // a good catalog — full TTL
+        this.cache.set(project, projected); // a good catalog — full TTL
         return projected.entries;
       }
       // An HTTP-200 with `items: []` is a transient blip — it must NOT overwrite a previously good cache.
-      return knownOrNull(this.negativeCache(scope));
+      return knownOrNull(this.negativeCache(project));
     } catch (err) {
       this.logger.warn(`Composio trigger catalog refresh failed: ${errorMessage(err)}`);
-      return knownOrNull(this.negativeCache(scope));
+      return knownOrNull(this.negativeCache(project));
     }
   }
 
   /** Keep the last-known entries/slugs but re-check soon (short TTL) — the failed/empty-refresh path. */
-  private negativeCache(scope: PlatformKeyScope): ComposioProjectedCatalogEntry[] {
-    const key = this.platformKeys.composioPartition(scope);
-    const prev = this.cache.get(key);
+  private negativeCache(project: string): ComposioProjectedCatalogEntry[] {
+    const prev = this.cache.get(project);
     const entries = prev?.entries ?? [];
-    this.cache.set(key, {
+    this.cache.set(project, {
       at: Date.now(),
       ttl: CATALOG_NEGATIVE_TTL_MS,
       entries,
@@ -134,6 +144,35 @@ export class ComposioTriggerProvider {
       if (recorded) return recorded;
     }
     return type.slice(dot + 1).toUpperCase();
+  }
+
+  /**
+   * Why the trigger `slug` starts no runs on `connectedAccountId` though Composio would set it up there; null where it does, or while that can't be known.
+   * `version`: only another trigger helps; `account`: a newly connected account does too.
+   */
+  async neverFires(
+    scope: PlatformKeyScope,
+    slug: string,
+    connectedAccountId: string,
+  ): Promise<{ reason: string; fix: 'version' | 'account' } | null> {
+    if (!firesOnSlackMessages(slug)) return null;
+    // A project can have setups on both apps, so only the account's own tells.
+    const app = await this.slackAppOf(() => this.composio.managedAppOfAccount(scope, connectedAccountId));
+    if (isSentMessages(app)) return null;
+    const forNewOnes = await this.slackAppOf(() => this.composio.managedAppInUse(scope, 'slack'));
+    return forNewOnes === SLACK_APP_WITH_MESSAGES
+      ? { reason: `${OLD_SLACK_ACCOUNT}.`, fix: 'account' }
+      : { reason: `${NO_SLACK_MESSAGES}.`, fix: 'version' };
+  }
+
+  // FAIL-OPEN: null, which counts as sent messages, for an app that can't be read or that Composio doesn't name.
+  private async slackAppOf(read: () => Promise<string | null>): Promise<string | null> {
+    try {
+      return await read();
+    } catch (err) {
+      this.logger.warn(`Which Slack app of Composio's is in use could not be read: ${errorMessage(err)}`);
+      return null;
+    }
   }
 
   /** Subscribe: create (idempotent upsert) the Composio trigger instance; returns its id. */
@@ -278,6 +317,9 @@ function fieldType(jsonSchemaType: unknown): string {
       return 'SHORT_TEXT'; // string / array / object / unknown → a text field
   }
 }
+
+const isSentMessages = (slackApp: string | null): boolean =>
+  slackApp === null || slackApp === SLACK_APP_WITH_MESSAGES;
 
 function knownOrNull(entries: ComposioProjectedCatalogEntry[]): ComposioProjectedCatalogEntry[] | null {
   return entries.length > 0 ? entries : null;

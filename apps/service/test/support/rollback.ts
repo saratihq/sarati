@@ -67,6 +67,8 @@ export function rollbackSuite(
   let db: Client | undefined;
   let dbos: Client | undefined;
   let service: ServiceProcess | undefined;
+  // One a failed test left running would keep Jest from ever ending.
+  const booted: ServiceProcess[] = [];
   const fixture = createServer(onRequest);
 
   beforeAll(async () => {
@@ -79,7 +81,7 @@ export function rollbackSuite(
   }, 300_000);
 
   afterAll(async () => {
-    await service?.crash();
+    await Promise.all(booted.map((one) => one.crash()));
     await dbos?.end();
     await db?.end();
     fixture.closeAllConnections();
@@ -104,6 +106,7 @@ export function rollbackSuite(
     boot: async (build, env) => {
       const which = build === 'this' ? { service: THIS_SERVICE } : { service: earlier, earlier: true };
       service = await bootService({ ...which, databaseUrl, env });
+      booted.push(service);
       dbos ??= await connectSystemDatabase(databaseUrl);
       return service;
     },

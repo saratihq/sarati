@@ -4,6 +4,7 @@ import { edgePortType, MAIN_PORT_TYPE, type IREdge, type IRNode, type WorkflowIR
 import {
   type DagAgentNode,
   type DagCallWorkflowNode,
+  type DagReplyNode,
   type DagForEachNode,
   type DagNode,
   type DagPlan,
@@ -28,6 +29,7 @@ import {
   compileNativeCondition,
   isCodeNode,
   isIfNode,
+  isReplyNode,
   isTriggerNode,
   makeTranslator,
   mapNode,
@@ -130,21 +132,78 @@ export function compileWorkflowIrDag(
   room: PlanRoom | null = new PlanRoom(),
   errorOutputs: ErrorOutputs = 'paths',
 ): DagPlan {
-  return compileFilling(ir, enclosingWorkflowId, room, errorOutputs);
+  const { plan, refusal } = compileOnce(ir, enclosingWorkflowId, room, errorOutputs);
+  if (!plan) throw refusal;
+  return plan;
 }
 
 /** What an error output becomes: a plan of its own inside the step that fails, after which the run ends (`lanes`), or a path of the flow like any other. */
 export type ErrorOutputs = 'lanes' | 'ownLanes' | 'paths';
 
-/** What hands on a step's values: the compiler's own translator, or whoever wants to see them. */
-type FillerFor = (node: IRNode) => (value: unknown) => unknown;
+/** A step with the values a run fills references in. */
+export interface FilledIn {
+  node: IRNode;
+  values: unknown[];
+}
 
-function compileFilling(
+/** What compiling a document once finds out. */
+export interface CompiledOnce {
+  /** Null where it is refused, for `refusal`. */
+  plan: DagPlan | null;
+  refusal: unknown;
+  /** Each step with the values it fills in, also where only what one of them says is refused; null where the drawing is. */
+  filled: FilledIn[] | null;
+  /** Whether the drawing is refused for what it comes to. */
+  tooLarge: boolean;
+}
+
+/** {@link compileWorkflowIrDag}, with what else it finds out on the way. */
+export function compileOnce(
   ir: WorkflowIR,
   enclosingWorkflowId: string | undefined,
   room: PlanRoom | null,
   errorOutputs: ErrorOutputs,
-  seenBy?: FillerFor,
+): CompiledOnce {
+  const values = new Map<IRNode, unknown[]>();
+  const said: unknown[] = [];
+  // What a step says decides nothing about the drawing, so its refusal can wait until all of it is read.
+  const orLater = <T>(read: () => T, otherwise: T): T => {
+    if (said.length > 0) return otherwise;
+    try {
+      return read();
+    } catch (err) {
+      said.push(err);
+      return otherwise;
+    }
+  };
+  const seen = (node: IRNode, translate: Translate): Translate => {
+    const ofStep = values.get(node) ?? [];
+    values.set(node, ofStep);
+    return (value) => {
+      ofStep.push(value);
+      return orLater(() => translate(value), value);
+    };
+  };
+  const callsOther = (node: IRNode): void =>
+    orLater(() => assertCallsOther(node, enclosingWorkflowId), undefined);
+  try {
+    const plan = compileDrawing(ir, room, errorOutputs, seen, callsOther);
+    const filled = stepsOf(ir).map((node) => ({ node, values: values.get(node) ?? [] }));
+    return { plan: said.length > 0 ? null : plan, refusal: said[0], filled, tooLarge: false };
+  } catch (err) {
+    const refusal = said.length > 0 ? said[0] : err;
+    return { plan: null, refusal, filled: null, tooLarge: err instanceof PlanTooLarge };
+  }
+}
+
+type Translate = (value: unknown) => unknown;
+
+function compileDrawing(
+  ir: WorkflowIR,
+  room: PlanRoom | null,
+  errorOutputs: ErrorOutputs,
+  seen: (node: IRNode, translate: Translate) => Translate,
+  callsOther: (node: IRNode) => void,
 ): DagPlan {
   for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -186,9 +245,12 @@ function compileFilling(
       !skipped(e.target_node_id),
   );
   const toolEdges = ir.edges.filter((e) => bindsTool(e, byId));
-  const translatorFor: FillerFor = ({ id, name }) =>
-    makeTranslator(nameToId, triggerIds, jsonReferent(id), (text) => readFromRun(text, { id, name }));
-  const lowering = lowerOnce(seenBy ?? translatorFor, enclosingWorkflowId, room, errorOutputs);
+  const translatorFor = (node: IRNode): Translate =>
+    seen(
+      node,
+      makeTranslator(nameToId, triggerIds, jsonReferent(node.id), (text) => readFromRun(text, node)),
+    );
+  const lowering = lowerOnce(translatorFor, callsOther, room, errorOutputs);
 
   return buildScopedDag(
     ir.name || 'workflow',
@@ -220,13 +282,31 @@ function bindsTool(edge: IREdge, byId: ReadonlyMap<string, IRNode>): boolean {
   return !!from && !!to && !isTriggerNode(from) && !isTriggerNode(to) && isAgentNode(from);
 }
 
-/** Each step of a document with the values a run fills references in, as compiling it hands them on. Of a document that can't be compiled, each step on its own, but for those that can't be; and of one too large for a run too, a tool there as the step it may be as well: no value a run fills is missed, though one it doesn't may be among them. */
-export function valuesFilledIn(ir: {
+/** A workflow document, whole or not. */
+export interface Doc {
   nodes?: unknown;
   edges?: unknown;
-}): Array<{ node: IRNode; values: unknown[] }> {
+}
+
+const recordsIn = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+const stepsOf = (ir: Doc): IRNode[] => recordsIn(ir.nodes) as IRNode[];
+
+/** Each step of a document with the values a run fills references in, as compiling it hands them on; {@link filledOneByOne} for one that can't be compiled. */
+export function valuesFilledIn(ir: Doc): FilledIn[] {
+  let tooLarge = false;
+  for (const errorOutputs of ['paths', 'lanes'] as const) {
+    const once = compileOnce(ir as WorkflowIR, undefined, new PlanRoom(), errorOutputs);
+    if (once.filled) return once.filled;
+    tooLarge = once.tooLarge;
+  }
+  return filledOneByOne(ir, tooLarge);
+}
+
+/** {@link valuesFilledIn} of a document whose drawing is refused: each step on its own, but for those that can't be compiled so. Of one `tooLarge` for a run, a tool as the step it may be as well: no value a run fills is missed, though one it doesn't may be among them. */
+export function filledOneByOne(ir: Doc, tooLarge: boolean): FilledIn[] {
+  const nodes = stepsOf(ir);
   const filled = new Map<IRNode, unknown[]>();
-  const recorderFor: FillerFor = (node) => {
+  const recorderFor = (node: IRNode): Translate => {
     const values = filled.get(node) ?? [];
     filled.set(node, values);
     return (value) => {
@@ -234,22 +314,10 @@ export function valuesFilledIn(ir: {
       return value;
     };
   };
-  const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
-  const nodes = records(ir.nodes) as IRNode[];
-  let tooLarge = false;
-  for (const errorOutputs of ['paths', 'lanes'] as const) {
-    try {
-      compileFilling(ir as WorkflowIR, undefined, new PlanRoom(), errorOutputs, recorderFor);
-      return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
-    } catch (err) {
-      filled.clear();
-      tooLarge = err instanceof PlanTooLarge;
-    }
-  }
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
+  const toolEdges = (recordsIn(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
   const tools = new Set(toolEdges.map((e) => e.target_node_id));
-  const lowering = lowerOnce(recorderFor, undefined, null, 'paths');
+  const lowering = lowerOnce(recorderFor, () => undefined, null, 'paths');
   return nodes.flatMap((node) => {
     // Nothing of these two is filled, and a Code step's text would be translated for nothing.
     if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values: [] }];
@@ -269,28 +337,36 @@ function lowers(lower: () => unknown): boolean {
   }
 }
 
-/** `node`, refused in words when a hand-written document left out the settings every step is read from. */
-function withSettings(node: IRNode): IRNode {
-  if ((node.parameters ?? null) !== null) return node;
-  throw new DomainError(
-    `The step "${nameSaid(node.name || node.id)}" has no "parameters". Add its settings there, or {} if it has none.`,
-    400,
-    { node_id: node.id },
-  );
+/** What a sentence calls a step, whose name in a hand-written document may be no text. */
+export const calledSaid = ({ id, name }: { id: string; name: unknown }): string =>
+  nameSaid(typeof name === 'string' && name ? name : id);
+
+/** `node` as a step is built from it: in a hand-written document its name may be no text, and one without settings is refused in words. */
+function readable(node: IRNode): IRNode {
+  if ((node.parameters ?? null) === null) {
+    throw new DomainError(
+      `The step "${calledSaid(node)}" has no "parameters". Add its settings there, or {} if it has none.`,
+      400,
+      { node_id: node.id },
+    );
+  }
+  return typeof (node.name ?? '') === 'string' ? node : { ...node, name: node.id };
 }
 
 /** What each step and agent tool compiles to, wherever in the plan it stands. */
 interface Lowering {
   step(node: IRNode, guards: Guard[]): DagNode;
   tool(node: IRNode): DagAgentTool;
+  /** Compiles a scope that stands inside another, if there is room. */
+  inside(scope: () => DagPlan): DagPlan;
   room: PlanRoom | null;
   errorOutputs: ErrorOutputs;
 }
 
 // Error lanes repeat every step they share, so each is worked out once and only its own guards, body, tools and lane differ.
 function lowerOnce(
-  translatorFor: FillerFor,
-  enclosingWorkflowId: string | undefined,
+  translatorFor: (node: IRNode) => Translate,
+  callsOther: (node: IRNode) => void,
   room: PlanRoom | null,
   errorOutputs: ErrorOutputs,
 ): Lowering {
@@ -298,19 +374,28 @@ function lowerOnce(
   const tools = new Map<IRNode, DagAgentTool>();
   return {
     step(node, guards) {
-      const known = steps.get(node) ?? {
-        ...buildDagNode(withSettings(node), translatorFor(node), [], enclosingWorkflowId),
-        ...(node.name ? { name: node.name } : {}),
-      };
-      steps.set(node, known);
+      let known = steps.get(node);
+      if (!known) {
+        const read = readable(node);
+        known = {
+          ...buildDagNode(read, translatorFor(node), []),
+          ...(read.name ? { name: read.name } : {}),
+        };
+        callsOther(node);
+        steps.set(node, known);
+      }
       return { ...known, guards };
     },
     tool(node) {
-      const known =
-        tools.get(node) ?? buildAgentTool(withSettings(node), translatorFor(node), enclosingWorkflowId);
-      tools.set(node, known);
+      let known = tools.get(node);
+      if (!known) {
+        known = buildAgentTool(readable(node), translatorFor(node));
+        callsOther(node);
+        tools.set(node, known);
+      }
       return { ...known };
     },
+    inside: (scope) => (room ? room.inside(scope) : scope()),
     room,
     errorOutputs,
   };
@@ -329,17 +414,16 @@ function addTarget(targets: Map<string, string[]>, edge: IREdge): void {
   else targets.set(edge.source_node_id, [edge.target_node_id]);
 }
 
-/** Breadth-first reachable set from `starts` over an adjacency map (starts included). */
-export function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
+/** Breadth-first reachable set from `starts` over an adjacency map (starts included), going no further from one that is `closed`. */
+export function reachable(
+  starts: string[],
+  succ: Map<string, string[]>,
+  closed?: (id: string) => boolean,
+): Set<string> {
   const seen = new Set<string>(starts);
-  const queue = [...seen];
-  while (queue.length > 0) {
-    for (const next of succ.get(queue.shift()!) ?? []) {
-      if (!seen.has(next)) {
-        seen.add(next);
-        queue.push(next);
-      }
-    }
+  for (const id of seen) {
+    if (closed?.(id)) continue;
+    for (const next of succ.get(id) ?? []) seen.add(next);
   }
   return seen;
 }
@@ -403,7 +487,8 @@ function leavingBody(
   const round = [...back.slice(at + 1), ...back.slice(1, at + 1)];
   const before = reachable(
     entries.filter((id) => id !== loop),
-    withoutThose(fullSucc, (id) => id === loop),
+    fullSucc,
+    (id) => id === loop,
   );
   const out = round.findIndex((id, i) => i > 0 && (id === loop || before.has(id)));
   return round.slice(out - 1, out + 1);
@@ -446,67 +531,105 @@ interface Lane {
   wires: number;
 }
 
-const withoutThose = (succ: Map<string, string[]>, gone: (id: string) => boolean): Map<string, string[]> =>
-  new Map([...succ].filter(([id]) => !gone(id)));
+/** Some loops for each step of a scope, a bit each: a word per step for the first 32 loops, then one per step for the next 32. */
+type LoopsAt = Uint32Array;
 
-/** The error wires that lead from the body of a loop back to it, where a run comes to the loop without them: the next item comes anyway. `begun` are the steps a scope can start with. */
-function idleWiresBack(
-  scopeErr: IREdge[],
-  mainOnly: IREdge[],
-  begun: readonly string[],
-  bodyStartsByLoop: Map<string, string[]>,
-  fullSucc: Map<string, string[]>,
-): Set<IREdge> {
-  const idle = new Set<IREdge>();
-  const mainSucc = successorsOf(mainOnly);
-  for (const [loopId, first] of bodyStartsByLoop) {
-    const toLoop = scopeErr.filter((e) => e.target_node_id === loopId);
-    if (toLoop.length === 0) continue;
-    const past = reachable([loopId], mainSucc);
-    const inside = reachable(
-      first,
-      withoutThose(fullSucc, (id) => past.has(id)),
-    );
-    const isInside = (id: string): boolean => inside.has(id) && !past.has(id);
-    const before = reachable(
-      begun.filter((id) => !isInside(id)),
-      withoutThose(fullSucc, isInside),
-    );
-    if (before.has(loopId)) toLoop.filter((e) => isInside(e.source_node_id)).forEach((e) => idle.add(e));
+/** For each step the loops of `from` that lead to it, each going no further at a step that stops it. */
+function follow(from: LoopsAt, next: ReadonlyArray<readonly number[]>, stops: LoopsAt): LoopsAt {
+  const size = next.length;
+  const at = new Uint32Array(from.length);
+  // A ring in which a step waits again only for loops that are new to it: each loop goes along each wire once at most.
+  const waiting = new Uint32Array(size);
+  for (let word = 0; word < from.length; word += size) {
+    const closed = stops.slice(word, word + size);
+    const open = from.slice(word, word + size).map((loops, step) => loops & ~closed[step]!);
+    let [first, count] = [0, 0];
+    for (let step = 0; step < size; step++) if (open[step] !== 0) waiting[count++] = step;
+    while (count > 0) {
+      const step = waiting[first]!;
+      const loops = open[step]!;
+      first = (first + 1) % size;
+      count--;
+      open[step] = 0;
+      closed[step] = closed[step]! | loops;
+      at[word + step] = at[word + step]! | loops;
+      for (const to of next[step]!) {
+        const more = loops & ~closed[to]!;
+        if (more === 0) continue;
+        if (open[to] === 0) waiting[(first + count++) % size] = to;
+        open[to] = open[to]! | more;
+      }
+    }
   }
-  return idle;
+  return at;
 }
 
-/** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none. */
+/** The error wires a run follows: of those a saved drawing may hold, one that crosses the edge of a loop's body is none, nor is one from there back to the loop where a run comes to it without them: the next item comes anyway. */
 function withinTheirLoops(
   scopeErr: IREdge[],
   nodes: IRNode[],
   scopeMain: IREdge[],
+  mainOnly: IREdge[],
   scopeTool: IREdge[],
   bodyStartsByLoop: Map<string, string[]>,
   entries: readonly string[],
 ): IREdge[] {
-  const mainOnly = scopeMain.filter((e) => !isLoopBodyEdge(e, new Set(bodyStartsByLoop.keys())));
+  if (scopeErr.length === 0 || bodyStartsByLoop.size === 0) return scopeErr;
+  const size = nodes.length;
+  const steps = new Map(nodes.map(({ id }, i) => [id, i]));
+  const loops = new Map([...bodyStartsByLoop.keys()].map((id, i) => [id, i]));
+  const words = Array.from({ length: Math.ceil(loops.size / 32) }, (_, i) => i * size);
+  const none = (): LoopsAt => new Uint32Array(words.length * size);
+  const add = (to: LoopsAt, id: string, loop: number): void => {
+    const at = (loop >> 5) * size + steps.get(id)!;
+    to[at] = to[at]! | (1 << (loop & 31));
+  };
+  const has = (loopsAt: LoopsAt, id: string, loop: number): boolean =>
+    ((loopsAt[(loop >> 5) * size + steps.get(id)!]! >>> (loop & 31)) & 1) === 1;
+  const withAllAt = (loopsAt: LoopsAt, ids: Iterable<string>): LoopsAt => {
+    const more = loopsAt.slice();
+    for (const id of ids) {
+      const step = steps.get(id);
+      if (step !== undefined) for (const word of words) more[word + step] = ~0;
+    }
+    return more;
+  };
+  const nextBy = (edges: IREdge[]): number[][] => {
+    const next = nodes.map((): number[] => []);
+    for (const e of edges) next[steps.get(e.source_node_id)!]!.push(steps.get(e.target_node_id)!);
+    return next;
+  };
+
   const starts = new Set([...bodyStartsByLoop.values()].flat());
-  const succWith = (errors: IREdge[]) => successorsOf([...scopeMain, ...errors, ...scopeTool]);
   const rootsWith = (errors: IREdge[]): string[] => {
     const led = new Set([...mainOnly, ...errors].map((e) => e.target_node_id));
     return nodes.map((n) => n.id).filter((id) => !led.has(id) && !starts.has(id));
   };
-  const begun = [...entries, ...rootsWith(scopeErr)];
-  const idle = idleWiresBack(scopeErr, mainOnly, begun, bodyStartsByLoop, succWith(scopeErr));
-  const followed = scopeErr.filter((e) => !idle.has(e));
-  const succ = succWith(followed);
-  const mainSucc = successorsOf(mainOnly);
-  const outside = reachable(rootsWith(followed), mainSucc);
-  const bodies = [...bodyStartsByLoop].map(([loopId, first]) => {
-    const past = reachable([loopId], mainSucc);
-    const beyond = (id: string): boolean => past.has(id) || outside.has(id);
-    return new Set([...reachable(first, withoutThose(succ, beyond))].filter((id) => !beyond(id)));
-  });
-  const within = new Set(
-    followed.filter((e) => bodies.every((body) => body.has(e.source_node_id) === body.has(e.target_node_id))),
-  );
+  const itself = none();
+  const intoBodies = none();
+  for (const [id, loop] of loops) {
+    add(itself, id, loop);
+    for (const first of bodyStartsByLoop.get(id)!) add(intoBodies, first, loop);
+  }
+  const past = follow(itself, nextBy(mainOnly), none());
+
+  const fullNext = nextBy([...scopeMain, ...scopeErr, ...scopeTool]);
+  const inside = follow(intoBodies, fullNext, past);
+  const before = follow(withAllAt(none(), [...entries, ...rootsWith(scopeErr)]), fullNext, inside);
+  const isIdle = ({ source_node_id: from, target_node_id: to }: IREdge): boolean => {
+    const loop = loops.get(to);
+    return loop !== undefined && has(before, to, loop) && has(inside, from, loop);
+  };
+  const followed = scopeErr.filter((e) => !isIdle(e));
+
+  const outside = reachable(rootsWith(followed), successorsOf(mainOnly));
+  const followedNext = nextBy([...scopeMain, ...followed, ...scopeTool]);
+  const around = follow(intoBodies, followedNext, withAllAt(past, outside));
+  const isWithin = ({ source_node_id, target_node_id }: IREdge): boolean => {
+    const [from, to] = [steps.get(source_node_id)!, steps.get(target_node_id)!];
+    return words.every((word) => around[word + from] === around[word + to]);
+  };
+  const within = new Set(followed.filter(isWithin));
   // Where none is left that leads to a step, all stay: such a drawing is refused, and its step never starts by itself.
   const ledStill = [...mainOnly, ...within, ...scopeTool].map((e) => e.target_node_id);
   const still = new Set([...entries, ...starts, ...ledStill]);
@@ -586,10 +709,11 @@ function buildScopedDag(
   const fullSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
   const asPaths = lowering.errorOutputs === 'paths';
   // Gathered through a step of the flow around it, a sub-graph takes that step's own handler along.
-  const gatheredBy = (isAround: (id: string) => boolean): Map<string, string[]> =>
-    lowering.errorOutputs === 'ownLanes' ? withoutThose(fullSucc, isAround) : fullSucc;
+  const gathered = (starts: string[], isAround: (id: string) => boolean): string[] => [
+    ...reachable(starts, fullSucc, lowering.errorOutputs === 'ownLanes' ? isAround : undefined),
+  ];
   const paths = asPaths
-    ? withinTheirLoops(scopeErr, nodes, scopeMain, scopeTool, bodyStartsByLoop, entries)
+    ? withinTheirLoops(scopeErr, nodes, scopeMain, mainOnly, scopeTool, bodyStartsByLoop, entries)
     : [];
   const structuralMain = [...mainOnly, ...paths];
   const structuralSucc = successorsOf(structuralMain);
@@ -619,7 +743,7 @@ function buildScopedDag(
       }
     }
     const isAround = (bid: string): boolean => mainReachable.has(bid) || bid === loopId;
-    const bodyIds = new Set([...reachable(starts, gatheredBy(isAround))].filter((bid) => !isAround(bid)));
+    const bodyIds = new Set(gathered(starts, isAround).filter((bid) => !isAround(bid)));
     reachable(starts, fullSucc).forEach((bid) => behindBodies.add(bid));
     for (const bid of bodyIds) {
       if (allBodyLaneIds.has(bid)) {
@@ -737,16 +861,18 @@ function buildScopedDag(
       throw new Error(`Loop node "${byId.get(loopId)?.name ?? loopId}" did not lower to a loop step`);
     }
     const bodyNodes = nodes.filter((n) => bodyIds.has(n.id));
-    loopNode.body = buildScopedDag(
-      `${id}#${loopId}:body`,
-      bodyNodes,
-      scopeMain,
-      scopeErr,
-      scopeTool,
-      byId,
-      irIndex,
-      lowering,
-      bodyStartsByLoop.get(loopId)!,
+    loopNode.body = lowering.inside(() =>
+      buildScopedDag(
+        `${id}#${loopId}:body`,
+        bodyNodes,
+        scopeMain,
+        scopeErr,
+        scopeTool,
+        byId,
+        irIndex,
+        lowering,
+        bodyStartsByLoop.get(loopId)!,
+      ),
     );
   }
 
@@ -785,12 +911,12 @@ function buildScopedDag(
   const errorSources = asPaths ? [] : canFail;
   // Sources wired to the same first steps share one lane: what is in it is gathered once.
   const lanes = new Map<string, Lane>();
-  const laneSucc = gatheredBy((lid) => mainReachable.has(lid) || allBodyLaneIds.has(lid));
+  const isAroundLanes = (lid: string): boolean => mainReachable.has(lid) || allBodyLaneIds.has(lid);
   const laneOf = (starts: string[]): Lane => {
     const key = JSON.stringify(starts);
     const known = lanes.get(key);
     if (known) return known;
-    const ids = new Set([...reachable(starts, laneSucc)].filter((lid) => errorLaneIds.has(lid)));
+    const ids = new Set(gathered(starts, isAroundLanes).filter((lid) => errorLaneIds.has(lid)));
     const within = (e: IREdge): boolean => ids.has(e.source_node_id) && ids.has(e.target_node_id);
     const main = scopeMain.filter(within);
     const lane = {
@@ -813,16 +939,18 @@ function buildScopedDag(
     return { source, lane };
   });
   for (const { source, lane } of laneBySource) {
-    source.onErrorBranch = buildScopedDag(
-      `${id}#${source.id}:error`,
-      lane.nodes,
-      lane.main,
-      lane.error,
-      lane.tool,
-      byId,
-      irIndex,
-      lowering,
-      lane.starts,
+    source.onErrorBranch = lowering.inside(() =>
+      buildScopedDag(
+        `${id}#${source.id}:error`,
+        lane.nodes,
+        lane.main,
+        lane.error,
+        lane.tool,
+        byId,
+        irIndex,
+        lowering,
+        lane.starts,
+      ),
     );
   }
 
@@ -891,15 +1019,8 @@ function flattenDag(
 }
 
 /** One IR node → one flat `DagNode`, reusing compile-ir.ts's per-node mapping. */
-function buildDagNode(
-  node: IRNode,
-  translate: (value: unknown) => unknown,
-  guards: Guard[],
-  enclosingWorkflowId: string | undefined,
-): DagNode {
-  if (node.node_type === ORCHESTR_CALL_WORKFLOW) {
-    return buildCallWorkflowNode(node, translate, guards, enclosingWorkflowId);
-  }
+function buildDagNode(node: IRNode, translate: Translate, guards: Guard[]): DagNode {
+  if (node.node_type === ORCHESTR_CALL_WORKFLOW) return buildCallWorkflowNode(node, translate, guards);
   if (isLoopNode(node)) {
     return loopModeOf(node) === 'while'
       ? buildWhileNode(node, translate, guards)
@@ -910,6 +1031,7 @@ function buildDagNode(
   if (isIfNode(node)) {
     return { kind: 'if', id: node.id, condition: compileIfCondition(node, translate), guards };
   }
+  if (isReplyNode(node)) return buildReplyNode(node, translate, guards);
   // mapNode only ever emits action / code / delay / waitForEvent from IR (IF + switch +
   // loop are handled above; parallel has no IR source yet).
   const run = mapNode(node, translate);
@@ -991,6 +1113,7 @@ function buildWhileNode(node: IRNode, translate: (value: unknown) => unknown, gu
   return {
     kind: 'while',
     id: node.id,
+    name: node.name,
     condition,
     maxIterations: rawMax,
     body: { id: `${node.id}:body`, nodes: [] },
@@ -1122,44 +1245,61 @@ function dedupeToolNames(tools: DagAgentTool[]): void {
   }
 }
 
-/**
- * The workflow an `orchestr:call_workflow` node targets — the ONE definition site of both target
- * guards, so the agent-tool path and the authored-step path can never disagree. Calling
- * ITSELF is an immediate infinite loop; the run-time depth guard is the backstop that also bounds
- * an indirect cycle (A→B→A).
- */
-function calledWorkflowId(node: IRNode, enclosingWorkflowId: string | undefined): string {
+/** The workflow an `orchestr:call_workflow` node targets, as an agent's tool and as a step. */
+function calledWorkflowId(node: IRNode): string {
   const raw = node.parameters.workflow_id;
   if (typeof raw !== 'string' || raw.trim() === '') {
     throw new DomainError(`Call workflow "${node.name}" needs a workflow to call — pick one.`);
   }
-  const workflowId = raw.trim();
-  if (enclosingWorkflowId !== undefined && workflowId === enclosingWorkflowId) {
-    throw new DomainError(
-      `Call workflow "${node.name}" can't call its own workflow — that is an infinite loop. Point it at a different workflow.`,
-    );
-  }
-  return workflowId;
+  return raw.trim();
+}
+
+/** Refuses a call of the very workflow it is in, an immediate infinite loop; the run-time depth guard also bounds an indirect one (A→B→A). */
+function assertCallsOther(node: IRNode, enclosingWorkflowId: string | undefined): void {
+  if (enclosingWorkflowId === undefined || node.node_type !== ORCHESTR_CALL_WORKFLOW) return;
+  if (calledWorkflowId(node) !== enclosingWorkflowId) return;
+  throw new DomainError(
+    `Call workflow "${node.name}" can't call its own workflow — that is an infinite loop. Point it at a different workflow.`,
+  );
+}
+
+/** Whether a step of `document`, an AI Agent's tool included, calls the workflow `workflowId`. */
+export function callsWorkflow(document: Partial<WorkflowIR> | null, workflowId: string): boolean {
+  return (document?.nodes ?? []).some(
+    ({ node_type, parameters }) =>
+      node_type === ORCHESTR_CALL_WORKFLOW &&
+      typeof parameters.workflow_id === 'string' &&
+      parameters.workflow_id.trim() === workflowId,
+  );
 }
 
 /**
  * Lower a main-path `orchestr:call_workflow` to a runnable step. Its `input` parameters
  * become the child's firing event, so `{{trigger.<field>}}` inside the child reads them.
  */
-function buildCallWorkflowNode(
-  node: IRNode,
-  translate: (value: unknown) => unknown,
-  guards: Guard[],
-  enclosingWorkflowId: string | undefined,
-): DagCallWorkflowNode {
+function buildCallWorkflowNode(node: IRNode, translate: Translate, guards: Guard[]): DagCallWorkflowNode {
   const rawInput = node.parameters.input;
   const input = isRecord(rawInput) ? (translate(rawInput) as Record<string, unknown>) : {};
   return {
     kind: 'callWorkflow',
     id: node.id,
-    workflowId: calledWorkflowId(node, enclosingWorkflowId),
+    workflowId: calledWorkflowId(node),
     input,
     ...(node.parameters.onError === 'continue' ? { onError: 'continue' as const } : {}),
+    guards,
+  };
+}
+
+function buildReplyNode(node: IRNode, translate: (value: unknown) => unknown, guards: Guard[]): DagReplyNode {
+  const { answer, onError } = node.parameters;
+  if (answer === undefined || answer === null || (typeof answer === 'string' && answer.trim() === '')) {
+    throw new Error(`Reply "${node.name}" needs an "answer": what the visitor gets`);
+  }
+  return {
+    kind: 'reply',
+    id: node.id,
+    answer: translate(answer),
+    ...(onError === 'continue' ? { onError } : {}),
     guards,
   };
 }
@@ -1168,17 +1308,13 @@ function buildCallWorkflowNode(
  * Lower ONE bound tool node to a `DagAgentTool` descriptor (/§4): `orchestr:call_workflow`
  * becomes a sub-workflow tool, anything else an action tool whose params become the call's base props.
  */
-function buildAgentTool(
-  node: IRNode,
-  translate: (value: unknown) => unknown,
-  enclosingWorkflowId: string | undefined,
-): DagAgentTool {
+function buildAgentTool(node: IRNode, translate: Translate): DagAgentTool {
   const alias = typeof node.parameters.tool_name === 'string' ? node.parameters.tool_name.trim() : '';
   const description =
     typeof node.parameters.tool_description === 'string' ? node.parameters.tool_description : undefined;
 
   if (node.node_type === ORCHESTR_CALL_WORKFLOW) {
-    const workflowId = calledWorkflowId(node, enclosingWorkflowId);
+    const workflowId = calledWorkflowId(node);
     return {
       kind: 'workflow',
       name: sanitizeToolName(alias || node.name || workflowId),

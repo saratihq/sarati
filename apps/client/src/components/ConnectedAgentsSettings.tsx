@@ -18,7 +18,7 @@ import { toast } from "@/lib/toast";
 
 const mayDo = ({ scopes, workspace }: ConnectedAgent): string => {
   if (workspace) {
-    const where = `Works in ${workspace.name}${workspace.agents_paused ? ", where agents are turned off now" : ""}`;
+    const where = `Works in ${workspace.name}${workspace.agents_paused ? ", where assistants are turned off now" : ""}`;
     return [where, ...teamAgentDoes(scopes, "your")].join(" · ");
   }
   const choice = choiceOf(scopes);
@@ -30,7 +30,7 @@ function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (
     return (
       <SettingsCard>
         <p className="text-xs m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          None yet. An agent that signs in to Sarati, rather than use a key, shows here once you approve it.
+          None yet. An assistant that signs in to Sarati, rather than use a key, shows here once you approve it.
         </p>
       </SettingsCard>
     );
@@ -62,7 +62,7 @@ function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (
   );
 }
 
-/** Keys → Connected agents: the agents you approved when they signed in, what each may do, and Revoke. */
+/** Keys → Connected assistants: the agents you approved when they signed in, what each may do, and Revoke. */
 export default function ConnectedAgentsSettings() {
   const [agents, setAgents] = useState<ConnectedAgent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +73,7 @@ export default function ConnectedAgentsSettings() {
       setAgents((await api.listConnectedAgents()).connected_agents);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't load your connected agents");
+      setError(e instanceof Error ? e.message : "Couldn't load your connected assistants");
     }
   }, []);
 
@@ -88,23 +88,23 @@ export default function ConnectedAgentsSettings() {
       toast.success(`Revoked "${agentName(agent)}"`);
       await load();
     } catch (e) {
-      toast.error("Couldn't revoke agent", e instanceof Error ? e.message : undefined);
+      toast.error("Couldn't revoke assistant", e instanceof Error ? e.message : undefined);
     }
   };
 
   return (
     <SettingsSection
       id="connected-agents"
-      title="Connected agents"
-      description="Agents you approved when they signed in. Each acts as you until you revoke it."
+      title="Connected assistants"
+      description="Assistants you approved when they signed in. Each acts as you until you revoke it."
     >
       <RetryRegion error={error} onRetry={load}>
-        {agents === null ? <SettingsSkeleton label="Loading your connected agents" /> : <AgentList agents={agents} onRevoke={setConfirmRevoke} />}
+        {agents === null ? <SettingsSkeleton label="Loading your connected assistants" /> : <AgentList agents={agents} onRevoke={setConfirmRevoke} />}
       </RetryRegion>
 
       <ConfirmDialog
         open={confirmRevoke !== null}
-        title="Revoke agent?"
+        title="Revoke assistant?"
         message={`"${confirmRevoke ? agentName(confirmRevoke) : ""}" will stop working immediately. To use it again, approve it when it next signs in.`}
         confirmLabel="Revoke"
         destructive

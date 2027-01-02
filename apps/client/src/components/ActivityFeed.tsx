@@ -30,7 +30,8 @@ import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { newestVersion } from "@/lib/branchChanges";
 import { timeAgo } from "@/lib/format";
-import { getTagColor, isProtectedEnv } from "@/lib/envPresentation";
+import { getTagColor, isProtectedEnv, OFF_TAG_COLOR } from "@/lib/envPresentation";
+import { goneBranches } from "@/lib/goneBranch";
 import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/reviewCard";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
@@ -38,6 +39,7 @@ import { FOCUS_ROWS } from "@/lib/useKeepFocus";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import ActedThrough from "./ActedThrough";
 import ConflictResolver from "./ConflictResolver";
+import BranchVariables, { type WorkflowPlace } from "./BranchVariables";
 import DiffView from "./DiffView";
 import { SaratiLoader } from "./SaratiLogo";
 import MergeBlockedNote from "./MergeBlockedNote";
@@ -70,7 +72,7 @@ const LAPSED_BECAUSE: Record<NonNullable<ReviewApproval["lapsed"]>, string> = {
 function mergedDetail(source: string, target: string, result: MergeResultResponse): string {
   return result.cleaned_up
     ? `"${source}" merged into "${target}" and was deleted`
-    : `"${source}" merged into "${target}"`;
+    : `"${source}" merged into "${target}" and was kept`;
 }
 
 const CARD_STYLE = {
@@ -208,8 +210,8 @@ interface ReviewFeedCardProps {
   review: ReviewSummary;
   initiallyExpanded: boolean;
   busy: boolean;
-  /** Named environments for the pre-merge test's env picker. */
-  environments: EnvironmentSummary[] | null;
+  /** Where the workflow lives: its environments for the pre-merge test, and the values of the variables the branch reads. */
+  place: WorkflowPlace;
   /** `shownVersionId` is the source head the card showed, so a branch that moved since is refused rather than approved unseen; answers whether it was recorded. */
   onApproval: (
     review: ReviewSummary,
@@ -316,7 +318,7 @@ function ReviewFeedCard({
   review,
   initiallyExpanded,
   busy,
-  environments,
+  place,
   onApproval,
   onMergeRequest,
   updateOffer,
@@ -527,6 +529,7 @@ function ReviewFeedCard({
                 toVersionId={shown?.source}
                 fromBranch={review.target_branch}
                 toBranch={review.source_branch}
+                below={(diff) => actionable && <BranchVariables diff={diff} place={place} />}
               />
             )}
           </div>
@@ -538,7 +541,7 @@ function ReviewFeedCard({
               reviewId={review.id}
               sourceBranch={review.source_branch}
               shown={shown}
-              environments={environments}
+              environments={place.environments}
               result={testResult}
               current={testIsCurrent(testResult, detail)}
               gate={
@@ -728,12 +731,16 @@ interface ActivityFeedProps {
   branch: string;
   /** Bumped by the parent after a mutation elsewhere — triggers a refetch. */
   refreshKey: number;
+  /** The workflow is switched off, so no environment starts what it holds. */
+  off?: boolean;
   /** Called after any mutation in the feed so siblings (environments rail) refetch too. */
   onChanged: () => void;
   /** Called once a branch test has its result. */
   onTested?: () => void;
   /** Called after a successful merge so the parent lands the view on the target branch. */
   onMerged: (targetBranch: string) => void;
+  /** Called when the workflow no longer has `branch`, for the parent to open another; without it the feed says why it couldn't load. Kept the same between renders. */
+  onBranchGone?: (branch: string) => void;
   /** Deep link (?review=) — scroll that review card into view once loaded. */
   initialReviewId?: string | null;
   /** Deep link (?v=) — scroll that version card into view once loaded. */
@@ -744,9 +751,11 @@ export default function ActivityFeed({
   workflowId,
   branch,
   refreshKey,
+  off = false,
   onChanged,
   onTested,
   onMerged,
+  onBranchGone,
   initialReviewId,
   initialVersion,
 }: ActivityFeedProps) {
@@ -775,10 +784,8 @@ export default function ActivityFeed({
   const [warning, setWarning] = useState<string | null>(null);
   // When this branch was forked (branch row created_at) — null on main/unknown.
   const [branchedAt, setBranchedAt] = useState<string | null>(null);
-  // A protected branch is kept after a merge into main.
-  const [branchProtected, setBranchProtected] = useState(false);
-  // What of the page couldn't be loaded, with the reason unless only the branch's protection is missing.
-  const [failedLoad, setFailedLoad] = useState<{ reason: string | null } | null>(null);
+  // Why the page couldn't be loaded.
+  const [failedLoad, setFailedLoad] = useState<string | null>(null);
 
   // Active conflict-resolution modal; `onResolve` re-POSTs the merge endpoint with the resolutions.
   const [resolver, setResolver] = useState<{
@@ -807,7 +814,6 @@ export default function ActivityFeed({
     setResolver(null);
     setUpdateOffer(null);
     setBranchedAt(null);
-    setBranchProtected(false);
     setFailedLoad(null);
   }
 
@@ -826,14 +832,15 @@ export default function ActivityFeed({
       setNothingNew(v.up_to_date === true);
       setEnvPointers(v.env_pointers ?? []);
       setReviews(r.reviews);
-      const row = b?.branches.find((entry) => entry.name === branch);
-      setBranchedAt(row?.created_at ?? null);
-      setBranchProtected(row?.is_protected ?? false);
-      setFailedLoad(isMain || b ? null : { reason: null });
+      setBranchedAt(b?.branches.find((entry) => entry.name === branch)?.created_at ?? null);
+      setFailedLoad(null);
     } catch (e) {
-      if (mine === asked.current) setFailedLoad({ reason: e instanceof Error ? e.message : "Something went wrong" });
+      const [gone] = onBranchGone ? await goneBranches(e, workflowId, [branch]) : [];
+      if (mine !== asked.current) return;
+      if (gone) onBranchGone?.(gone);
+      else setFailedLoad(e instanceof Error ? e.message : "Something went wrong");
     }
-  }, [workflowId, branch, isMain]);
+  }, [workflowId, branch, isMain, onBranchGone]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- its state is set only once the fetch answers
@@ -845,8 +852,7 @@ export default function ActivityFeed({
 
   // The error row replaces the spinner — a failed load must not sit under one forever.
   const loading = failedLoad === null && (versions === null || reviews === null);
-  const loadError = (reason: string | null) => {
-    if (reason === null) return `Couldn't check whether "${branch}" is protected, so you can't merge it yet.`;
+  const loadError = (reason: string) => {
     if (isMain) return `Couldn't load the activity on main: ${reason}`;
     return versions === null
       ? `Couldn't load "${branch}", so you can't review or merge it yet: ${reason}`
@@ -916,6 +922,7 @@ export default function ActivityFeed({
 
   // The environments of the workflow's own workspace, not the active one; kept across refetches so a failure never blanks it.
   const [environments, setEnvironments] = useState<EnvironmentSummary[] | null>(null);
+  const [orgId, setOrgId] = useState<string | null>(null);
   const [orgless, setOrgless] = useState(false);
   const [envsFailed, setEnvsFailed] = useState(false);
   const envsAsked = useRef(0);
@@ -926,6 +933,7 @@ export default function ActivityFeed({
       const wf = await api.getWorkflow(workflowId);
       const res = await listEnvironments(wf.org_id);
       if (asked !== envsAsked.current) return;
+      setOrgId(wf.org_id ?? null);
       setOrgless(!wf.org_id);
       setEnvironments(res.environments);
       setEnvsFailed(false);
@@ -945,6 +953,10 @@ export default function ActivityFeed({
   const sortedEnvs = useMemo(
     () => (environments ? [...environments].sort((a, b) => Number(b.is_prod) - Number(a.is_prod)) : null),
     [environments],
+  );
+  const place = useMemo(
+    () => ({ orgId, environments: sortedEnvs, liveIn: new Set(envPointers.map((pointer) => pointer.environment)) }),
+    [orgId, sortedEnvs, envPointers],
   );
 
   useEffect(() => {
@@ -1192,15 +1204,14 @@ export default function ActivityFeed({
   };
 
   /** What a merge of this branch names as its source; none until the page has loaded all that merge and its dialog rely on. */
-  const shownVersionId = nothingNew || failedLoad ? undefined : newestVersion(versions ?? [])?.id;
+  const shownVersionId = nothingNew || failedLoad !== null ? undefined : newestVersion(versions ?? [])?.id;
 
   const handleMergeBranchRequest = (source: string) => {
     showConfirm(
       {
         title: "Merge into main?",
-        message: branchProtected
-          ? `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. "${branch}" is protected, so it is kept.`
-          : `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. Then "${branch}" is deleted along with its reviews — unless a review of it into "main" is still under way; that review is marked merged and the branch is kept.`,
+        // The rule, not whether the branch is protected now: anybody can change that until the press.
+        message: `"${branch}" merges into "main" as one new version. Nothing goes live until a version is published. After the merge, "${branch}" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way. Such a review is marked merged.`,
         consequence: "There is no undo. To go back, open the version of main before it and save that again.",
         confirmLabel: "Merge",
         landOnCancel: true,
@@ -1410,9 +1421,10 @@ export default function ActivityFeed({
             <TagChip key={tag} tag={tag} inactive={v.inactive_tags?.includes(tag) ?? false} />
           ))}
           {pointedEnvs.map((p) => {
-            const color = getTagColor(p.environment);
+            const color = off ? OFF_TAG_COLOR : getTagColor(p.environment);
+            const runs = off ? "comes back to once the workflow is switched on" : "runs right now";
             return (
-              <Tooltip key={p.environment} content={`This is what ${p.environment} runs right now`}>
+              <Tooltip key={p.environment} content={`This is what ${p.environment} ${runs}`}>
                 <span
                   className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase inline-flex items-center gap-1"
                   style={{ background: color.bg, color: color.text }}
@@ -1434,12 +1446,14 @@ export default function ActivityFeed({
             </Tooltip>
           )}
           <span className="ml-auto inline-flex items-center gap-2.5 shrink-0">
-            <span
-              className="text-[10px] opacity-0 group-hover/vcard:opacity-100 transition-opacity"
-              style={{ color: "var(--orchestr-ink-subtle)" }}
-            >
-              {isHead ? "click to open in the editor" : `click to edit from v${v.version_number}`}
-            </span>
+            {!isHead && (
+              <span
+                className="text-[10px] opacity-0 group-hover/vcard:opacity-100 transition-opacity"
+                style={{ color: "var(--orchestr-ink-subtle)" }}
+              >
+                click to edit from v{v.version_number}
+              </span>
+            )}
             {hasParent && (
               <button
                 onClick={() => toggleDiff(v.id)}
@@ -1469,6 +1483,11 @@ export default function ActivityFeed({
 
         {/* Actions row */}
         <div className="flex items-center gap-1.5 mt-2.5 flex-wrap">
+          {isHead && (
+            <Button variant="secondary" size="sm" asChild>
+              <Link href={editHref}>Open in the editor</Link>
+            </Button>
+          )}
           {/* Promote: points an environment at this version, via the field-diff confirm. */}
           {!canMovePointers && (
             <Tooltip content={ENV_POINTER_GATE.promote}>
@@ -1727,9 +1746,9 @@ export default function ActivityFeed({
         </div>
       )}
 
-      {failedLoad && (
+      {failedLoad !== null && (
         <div className="mb-4">
-          <InlineError message={loadError(failedLoad.reason)} retry={{ handBack: loadBack, load }} />
+          <InlineError message={loadError(failedLoad)} retry={{ handBack: loadBack, load }} />
         </div>
       )}
 
@@ -1768,7 +1787,7 @@ export default function ActivityFeed({
                   review={item.review}
                   initiallyExpanded={item.review.id === initialReviewId}
                   busy={busy}
-                  environments={sortedEnvs}
+                  place={place}
                   onApproval={handleApproval}
                   onMergeRequest={handleMergeRequest}
                   updateOffer={updateOffer?.reviewId === item.review.id ? updateOffer : null}
@@ -1808,6 +1827,7 @@ export default function ActivityFeed({
           currentVersion={promotedNow?.version_number ?? null}
           currentVersionId={promotedNow?.version_id ?? null}
           targetBranch={isMain ? undefined : branch}
+          off={off}
           onClose={() => setPendingPromote(null)}
           onPromoted={() => {
             setPendingPromote(null);

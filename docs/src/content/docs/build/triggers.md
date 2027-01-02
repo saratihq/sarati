@@ -18,7 +18,8 @@ events in an app. One that signs in listens as the account each environment assi
 ([how](/run/environments/#triggers-listen-as-the-environments-account)); an RSS or HTTP feed signs
 in to nothing. The count depends on your
 instance: the built-in actions bring a few dozen, and configuring
-[managed connections](/build/connections/) takes it into the hundreds.
+[managed connections](/build/connections/) takes it into the hundreds. Slack's triggers for messages need
+[the older of Composio's two Slack apps](/build/connections/#which-slack-app-you-connect).
 
 <img class="shot shot-dark" src="/shots/trigger-picker-dark.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
 <img class="shot shot-light" src="/shots/trigger-picker-light.webp" alt="The trigger picker listing manual, incoming webhook, schedule, chat and called by another workflow." />
@@ -55,6 +56,7 @@ Other answers:
 | | |
 |---|---|
 | `404 Webhook not found` | No version carrying this trigger is live in that environment — or the id is wrong. |
+| `404 This workflow is switched off.` | Somebody [switched it off](/version-control/save-version-publish/#switching-a-workflow-off). Nothing ran, and the call isn't kept for later. |
 | `202` with `"fired": 0` | Accepted, but nothing ran: a duplicate delivery, or a handshake. Not an error. |
 | `415` | Sarati can't read the body: its `Content-Type`, `charset` or `Content-Encoding` is not one of those below. Nothing ran. See [A webhook returns 415](/operate/troubleshooting/#a-webhook-returns-415). |
 | `400 The request body is not valid JSON` | Sent as JSON, but it does not parse. Nothing ran. |
@@ -82,6 +84,56 @@ nothing in `{{trigger.body}}`.
 A GitHub delivery is its event whichever **Content type** the GitHub webhook is set to: sent as form
 fields, the event GitHub puts in the field `payload` arrives as `{{trigger.body}}`, just as it does
 sent as JSON.
+
+### A form on your website
+
+Point your form at the workflow's address, and each time somebody sends it, a run starts with its fields. This is
+a whole form to copy. Put your workflow's address in it: open its **Webhook** trigger in the editor and press
+**Copy URL**.
+
+```html
+<form id="contact">
+  <label>Your name <input name="name" required></label>
+  <label>Your email <input name="email" type="email" required></label>
+  <label>Your message <textarea name="message" required></textarea></label>
+  <button>Send</button>
+  <p role="status"></p>
+</form>
+<script>
+  const form = document.getElementById("contact");
+  const status = form.querySelector("[role=status]");
+  const send = form.querySelector("button");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = new URLSearchParams(new FormData(form));
+    fields.set("page", location.href);
+    status.textContent = "Sending...";
+    send.disabled = true;
+    try {
+      const answer = await fetch("https://sarati.example.com/api/hooks/<workflow-id>/production", { method: "POST", body: fields });
+      if (!answer.ok) throw new Error();
+      form.reset();
+      status.textContent = "Thank you, we'll be in touch.";
+    } catch {
+      status.textContent = "That didn't go through. Please try again.";
+    } finally {
+      send.disabled = false;
+    }
+  });
+</script>
+```
+
+- **The visitor stays on your page** and reads there how it went. "Thank you" comes only once Sarati has
+  taken the form. This needs v0.2.46 or later: before that, the page can't read the answer.
+- **Any page can read that Sarati took a call**, and the ids of the runs it started. It can't read anything else: a
+  refusal, a workflow that is switched off and an address that doesn't exist look the same to it.
+- **The names of the fields** are what your steps use: `name="email"` is `{{trigger.email}}`.
+- **Without the script**, a form with this address as its `action` works too, but the visitor then lands on
+  Sarati's short technical answer.
+- **A form builder** that can send to a webhook needs no script: give it the address, send one form and look at
+  the run to see what its fields are called.
+- **The address is visible** to anyone who reads your page, as with any form. Whoever has it can send you forms, so
+  [signatures](#verify-signatures) don't fit here: a page can't keep a secret. Files can't be sent this way.
 
 ### Verify signatures
 
@@ -131,11 +183,14 @@ the trigger as a run would see it: the body at `body`, and an object's fields be
 handy? Paste a sample event instead: it is read as a delivery's body and shaped the same way.
 **Clear**, or a paste, stays until another event arrives.
 
-Catching a sample does not run the workflow.
+Catching a sample does not run the workflow. **From v0.2.46 on**, [**Run** and **Dry run**](/build/testing/#the-whole-workflow)
+in the editor start with it, and every other trigger but a schedule and a start by hand takes a pasted one too.
+It is kept in this browser tab only, and goes when you reload the page or open another workflow.
 
 ## Chat
 
-A chat has its own address in each environment, and answers with what the workflow's last step gave.
+A chat has its own address in each environment. It answers with what the workflow's **Reply** step says, or
+with what its last step gave when it has none.
 Anyone who knows the address can send it a message.
 
 ```bash
@@ -157,33 +212,37 @@ Other answers:
 |---|---|
 | `400` | There is no message in the request. |
 | `404 Chat workflow not found` | No version with a Chat trigger is live in that environment, or the id is wrong. |
-| `422` with a `run_id` | The run failed, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
+| `404 This workflow is switched off.` | Somebody [switched it off](/version-control/save-version-publish/#switching-a-workflow-off). The chat answers again once it is on. |
+| `422` with a `run_id` | The run failed before it answered, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
-| `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
+| `504` | No answer came within 30 seconds. The run goes on, and its result is in Runs. |
 
-A chat replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
+**To answer before the run is over, add a [Reply step](/build/steps/#with-a-reply-step).** The visitor has the
+answer as soon as it runs, and what comes after it takes as long as it needs.
+
+A chat without one replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
 you when Waits of 30 seconds or more, or a **Wait for event** that can take that long, leave a visitor
 without a reply. It adds up those that follow one another, an event at the longest it can take, but not the
 rounds of a loop, and it doesn't look into workflows the chat calls.
 
 ### What a visitor reads
 
-`reply` is what the last step returned, or `null` when that step didn't run or returned nothing. A
+`reply` is what the Reply step says, or `null` when the run came to none. Without a Reply step it is what the
+last step returned, or `null` when that step didn't run or returned nothing, and a
 loop with nothing after it gives [a list with an entry for each
-round](/build/steps/#what-a-workflow-answers-with): draw the step that answers after the loop. Of the
-other steps, `reply` holds only what that last step puts into it, so look at that step before you give
+round](/build/steps/#without-one). Of the
+other steps, `reply` holds only what the step that answers puts into it, so look at that step before you give
 the address to anyone:
 
-- **An AI Agent's answer comes without the tool calls it made.** A text that holds the whole answer,
-  `{{agent}}`, has them in it: write `{{agent.text}}`.
+- **An AI Agent's answer comes without the tool calls it made.** With other words around it, `{{agent}}` becomes a
+  text that has them in it: write `{{agent.text}}` there.
 - **A step that failed and is set to *Continue* reads `{"__errored":true}`**, without its error. The
   error does reach the visitor when you write it into a text, as `{{risky}}` does, or copy it into
   something new in a Code step.
 
 **With more than one last step, the one that ends last answers.** When two ways run side by side,
 that can be another one for each message, and the visitor may read what a step that saves a record
-returned. To have one step always answer, make it the only last one: draw the other steps before it,
-or lead every way into it. The two ways of an If are no problem, since only one of them runs, nor is a
+returned. To always give the same answer, add a Reply step. The two ways of an If are no problem, since only one of them runs, nor is a
 **Wait** with nothing after it, which returns nothing and never answers beside another step. Saving
 warns you when two last steps are sure to run together.
 
@@ -203,6 +262,25 @@ conversation from one message to the next, but a workflow that saves or looks up
 The editor's **Try it** shows each tool an AI Agent calls while it works. Those steps carry what the
 tools were sent and what they returned, so only a signed-in person who may open the workflow can
 follow them. A visitor to the chat address can't, and neither can an API key.
+
+## Setting a schedule
+
+Under **Repeats**, choose how a schedule comes round:
+
+| Repeats | Runs |
+|---|---|
+| Every few minutes | At the distance you set, day and night. |
+| Every day at | Once a day, at the time you set. |
+| Every week on | At the time you set, on the days you pick. |
+| On a cron schedule | Whenever the [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) says, for anything else, such as the first of each month. |
+
+A time holds in the timezone you choose, and goes on holding there when the clocks change. On the day they go
+forward, a time that is skipped runs an hour later: 02:30 runs at 03:30, and where they change at midnight, as in
+Cairo, 00:30 runs at 01:30. On the day they go back, a time that comes twice runs once, the first time.
+
+The step on the canvas says when it runs, such as *Weekdays at 9:00 AM*, with the city behind it where the clocks
+aren't yours: *Weekdays 9:00 AM London*. Once it is live, the workflow's overview says it in full, for example
+*Every day at 9:00 AM, Asia/Dubai*, and when its next run is, by your own clock.
 
 ## Schedules and polled app triggers
 
@@ -266,14 +344,13 @@ such as GitHub, gets that delete first when a trigger is registered again at the
 the old webhook's account isn't active, that delete is made with the account registering the new
 one, if it can reach the webhook, and counts only once the app answers that it deleted it.
 A webhook that a live trigger has registered again is never deleted: Typeform keeps one webhook per
-form for each workflow environment, and a new trigger on that form takes it over. A webhook that no
-live trigger holds is given up when the account that created it has been removed, or when the app
-rejects its credential (a rate limit is not a rejection): the service log then names the webhook
-and the repository or form it is on (at warn level), and you delete it in the app yourself.
+form for each workflow environment, and a new trigger on that form takes it over.
 
-Linear is the exception: the Linear trigger does not report a failed delete, so a webhook it could
-not delete stays in Linear and nothing retries it. The service log names every Linear webhook it
-deletes, with its address (at warn level), so one still in Linear can be found and deleted there.
+If the app refuses the delete, because the key may not delete webhooks or no longer works, Sarati keeps it and
+sends it again after you [replace the key](/build/connections/#replace-a-key). Until then the service log names the
+webhook and the repository or form it is on (at warn level), so you can also delete it in the app yourself. Your
+trigger runs either way. Only once the account that created the webhook is removed is its delete given up, which the
+log says too.
 
 A registration that failed to start shows its error on the workflow overview, which reads **Not
 listening**, and is retried every fifteen minutes, when you publish or promote again, and when the
@@ -296,7 +373,8 @@ Composio pauses a one-click trigger when its account expires. Sarati looks every
 has expired, it reads as expired everywhere, and the overview reads **Not listening** until you connect it again
 and assign it. If the account still works, Sarati first tries to set the trigger up again. If that doesn't
 help, the overview reads **Live, but its trigger is failing** until Composio runs the trigger again. Events from
-the time in between are not caught up.
+the time in between are not caught up. In an organization that uses a Composio key of its own, Sarati
+notices neither the pause nor the expired account yet.
 
 Calls turned away for a wrong signature don't show here, as anybody who knows the address can send them.
 
@@ -316,7 +394,8 @@ start in the order they came, on the version that is live by then.
   same account again and assigning it, for GitHub, Gmail, Google Sheets and Google Drive. Other apps don't
   tell Sarati whose account it is, so there the events are thrown away.
 - **Changing the trigger's settings, or its account,** throws them away. The overview then says how many and
-  when. Removing the trigger or its connection, taking the workflow offline and deleting it remove them too.
+  when. Removing the trigger or its connection, [switching the workflow off](/version-control/save-version-publish/#switching-a-workflow-off),
+  taking it offline and deleting it remove them too.
 - **After 24 hours** an event is recorded as a failed run: *This event couldn't start for 24 hours.* It
   says when the event came, so you can look it up in the app, and it counts for the
   [failure emails](/run/runs/#when-a-workflow-fails-youre-emailed).

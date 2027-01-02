@@ -20,10 +20,10 @@ import { useRetryHandBack } from "@/lib/useRetryHandBack";
 /** The flag a confirm-it's-you round trip comes back with, to approve with the choice it carries. */
 export const APPROVE_FLAG = "approve-agent";
 
-const WHY_REVERIFY = "An agent you approve acts as you until you revoke it, so approving one needs you to confirm it's you.";
+const WHY_REVERIFY = "An assistant you approve acts as you until you revoke it, so approving one needs you to confirm it's you.";
 
-const HEADLINE = "Let an agent use Sarati?";
-const SUBTITLE = "Approve only an agent you started just now.";
+const HEADLINE = "Let an assistant use Sarati?";
+const SUBTITLE = "Approve only an assistant you started just now.";
 
 const MUTED = { color: "var(--orchestr-ink-muted)" };
 const INK = { color: "var(--orchestr-ink)" };
@@ -33,23 +33,23 @@ type Problem = "client" | "redirect" | "request" | "unavailable" | "missing" | "
 
 const PROBLEM: Record<Problem, { title: string; line: string }> = {
   client: {
-    title: "This agent can’t connect",
-    line: "Sarati couldn’t confirm which agent this is. Start again from your agent, or connect it with an API key.",
+    title: "This assistant can’t connect",
+    line: "Sarati couldn’t confirm which assistant this is. Start again from your assistant, or connect it with an API key.",
   },
   redirect: {
-    title: "This agent can’t connect",
-    line: "The agent asked to send you somewhere it never registered. Start again from your agent, or connect it with an API key.",
+    title: "This assistant can’t connect",
+    line: "The assistant asked to send you somewhere it never registered. Start again from your assistant, or connect it with an API key.",
   },
   request: {
-    title: "This agent can’t connect",
-    line: "The agent sent a sign-in request Sarati can’t accept. Start again from your agent, or connect it with an API key.",
+    title: "This assistant can’t connect",
+    line: "The assistant sent a sign-in request Sarati can’t accept. Start again from your assistant, or connect it with an API key.",
   },
   unavailable: {
-    title: "Agent sign-in is off",
-    line: "This Sarati has no public address set, so agents connect to it with an API key.",
+    title: "Assistant sign-in is off",
+    line: "This Sarati has no public address set, so assistants connect to it with an API key.",
   },
-  missing: { title: "This link is incomplete", line: "Start again from your agent." },
-  ended: { title: "This request has ended", line: "It was answered, or waited too long. Start again from your agent." },
+  missing: { title: "This link is incomplete", line: "Start again from your assistant." },
+  ended: { title: "This request has ended", line: "It was answered, or waited too long. Start again from your assistant." },
 };
 
 const isProblem = (value: string | null): value is Problem => value !== null && Object.hasOwn(PROBLEM, value);
@@ -86,7 +86,7 @@ function AgentCard({ request }: { request: api.AgentRequest }) {
       <Bot size={16} aria-hidden className="shrink-0 mt-0.5" style={MUTED} />
       <div className="min-w-0">
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 m-0 text-sm font-medium [overflow-wrap:anywhere]" style={INK}>
-          {request.client_name ?? "An unnamed agent"}
+          {request.client_name ?? "An unnamed assistant"}
           <span
             className="rounded-full px-1.5 py-px text-[10px] font-medium"
             style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
@@ -191,7 +191,7 @@ function useConsentLoad(handle: string | null, problem: string | null) {
     try {
       setLoad({ kind: "ready", request: await api.readAgentRequest(handle) });
     } catch (e) {
-      setLoad(ended(e) ? { kind: "problem", problem: "ended" } : { kind: "failed", message: messageOf(e, "Couldn’t load the agent’s request") });
+      setLoad(ended(e) ? { kind: "problem", problem: "ended" } : { kind: "failed", message: messageOf(e, "Couldn’t load the assistant’s request") });
     }
   }, [handle]);
   useEffect(() => {
@@ -240,7 +240,7 @@ function Consent({
     } catch (e) {
       if (ended(e)) return onEnded();
       if (e instanceof api.ApiError && e.code === "reauth_required") return setReverifying(true);
-      setProblem(messageOf(e, approved ? "Couldn’t approve the agent" : "Couldn’t deny the agent"));
+      setProblem(messageOf(e, approved ? "Couldn’t approve the assistant" : "Couldn’t deny the assistant"));
     } finally {
       setBusy(null);
     }
@@ -270,7 +270,7 @@ function Consent({
         )}
         {shared?.agents_paused && (
           <p role="status" className="text-xs m-0" style={MUTED}>
-            An owner or admin of {shared.name} has turned agents off there, so none can be let in.
+            An owner or admin of {shared.name} has turned assistants off there, so none can be let in.
           </p>
         )}
         {shared && !shared.agents_paused && (
@@ -279,7 +279,7 @@ function Consent({
       </fieldset>
       {note && (
         <p role="status" className="text-xs m-0 mt-4" style={MUTED}>
-          You confirmed it’s you. Press Approve to connect the agent.
+          You confirmed it’s you. Press Approve to connect the assistant.
         </p>
       )}
       {problem && (
@@ -306,7 +306,7 @@ function Consent({
         open={reverifying}
         why={WHY_REVERIFY}
         returnTo={resumeHref(here, APPROVE_FLAG, shared ? { workspace: shared.id, may: keptTicks(ticked) } : { choice })}
-        back={{ to: here, label: "Back to the agent’s request" }}
+        back={{ to: here, label: "Back to the assistant’s request" }}
         onConfirmed={() => {
           setReverifying(false);
           void answer(true);
@@ -335,11 +335,11 @@ export default function AgentConsentPage() {
   const end = () => setLoad({ kind: "problem", problem: "ended" });
 
   return (
-    <AuthShell title="Connect an agent">
+    <AuthShell title="Connect your AI assistant">
       <div ref={body}>
         {load.kind === "loading" && (
           <p role="status" className="text-sm text-center m-0" style={MUTED}>
-            Loading the agent’s request…
+            Loading the assistant’s request…
           </p>
         )}
         {load.kind === "failed" && (
@@ -352,7 +352,7 @@ export default function AgentConsentPage() {
         {load.kind === "leaving" && (
           <AuthHeading
             title={load.approved ? "Approved" : "Denied"}
-            subtitle="Taking you back to your agent. You can close this tab once it says it’s done."
+            subtitle="Taking you back to your assistant. You can close this tab once it says it’s done."
             focus
           />
         )}

@@ -1,5 +1,7 @@
 import { DomainError } from '../common/domain-error';
-import { compileForRun } from '../compiler/compile-for-run';
+import { compileForCall, compileForRun } from '../compiler/compile-for-run';
+import * as stepKeyId from '../compiler/step-key-id';
+import * as varsRef from '../compiler/vars-ref';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagPlan } from '../runtime/dag-plan';
@@ -20,6 +22,7 @@ import {
   validateForSave,
   verdictSince,
   warnedOf,
+  warningsAtSteps,
   type AuthoringFacts,
 } from './author-validation';
 
@@ -43,6 +46,8 @@ const FACTS: AuthoringFacts = {
     'orchestr:code',
     'orchestr:wait_for_duration',
     'orchestr:wait_for_event',
+    'orchestr:respond',
+    'orchestr:call_workflow',
   ]),
   authOf: (type) => (type === 'slack.send_channel_message' ? 'oauth2' : 'none'),
   isTriggerType: (type) => type === 'rss.new_item',
@@ -63,6 +68,9 @@ const KEYLESS: AuthoringFacts = {
   oneClick: false,
   offersTrigger: (type) => (OFFERED.has(type) && type !== 'gmail.new_email' ? true : 'no_composio_key'),
 };
+
+/** What is said of `ir` when it goes live where every app has a one-click account. */
+const liveVerdict = (ir: Record<string, unknown>) => runVerdict(ir, () => true);
 
 const unchecked = (type: string, why: 'no_composio_key' | 'listing_unavailable'): string =>
   why === 'no_composio_key'
@@ -274,6 +282,19 @@ describe('the one author-time gate', () => {
       },
     ]);
     expect(unknownTriggerTypeHint(type)).toBe(notServed);
+  });
+
+  it('refuses a trigger for Slack messages where it is not offered, saying that it starts no runs', () => {
+    const type = 'slack.slack_receive_message';
+    expect(FACTS.offersTrigger(type)).toBe(false);
+    const trigger = node({ id: 'start', node_type: type, metadata: { trigger: true } });
+    expect(validateAuthoredIr(doc({ nodes: [trigger, node()] }), FACTS).errors).toMatchObject([
+      {
+        code: 'unknown_trigger_type',
+        message:
+          'Node "start" is this workflow\'s trigger. The one-click Slack app in use here isn\'t sent messages, so this trigger starts no runs. Pick another trigger.',
+      },
+    ]);
   });
 
   it('accepts every trigger the listing offers, flagging none', () => {
@@ -624,10 +645,51 @@ describe('the one author-time gate', () => {
     expect(report).toMatchObject({
       valid: true,
       ref_warnings: [
-        '"Post it" uses {{$vars.chanel}}, but this workspace has no variable "chanel" — write the value itself',
+        '"Post it" uses {{$vars.chanel}}, but this workspace has no variable "chanel" — add it, or write the value itself',
       ],
     });
     expect(validateAuthoredIr(post('{{$vars.channel}}'), FACTS).ref_warnings).toEqual([]);
+  });
+
+  it('says at its step what a save warns of, a broken reference too, and nothing of layout', () => {
+    const wire = (id: string, source: string, target: string): Record<string, unknown> => ({
+      id,
+      source_node_id: source,
+      target_node_id: target,
+      source_port: 0,
+      target_port: 0,
+      port_type: 'main',
+    });
+    const ir = doc({
+      nodes: [
+        node({ parameters: { texts: ['{{gone.x}} {{$vars.chanel}} {{$account.name}}'] }, position: null }),
+        node({ id: 'each', name: 'Each', node_type: 'orchestr:loop', parameters: { items: 'rows' } }),
+      ],
+      edges: [wire('e1', 'say', 'each')],
+    });
+    const { warnings, ref_warnings } = validateForSave(ir, FACTS);
+    expect(warnings.map(({ code }) => code)).toEqual(['loop_without_list', 'invalid_node_position']);
+    const at = warningsAtSteps(ir, FACTS);
+    expect(at.map(({ code, node_id }) => [code, node_id])).toEqual([
+      ['loop_without_list', 'each'],
+      ['broken_reference', 'say'],
+      ['broken_reference', 'say'],
+      ['broken_reference', 'say'],
+    ]);
+    expect(at.slice(1).map(({ message }) => message)).toEqual(ref_warnings);
+  });
+
+  it('cuts what it says at the steps as a save does, and says nothing of one too large to read', () => {
+    const uses = (count: number): Record<string, unknown> =>
+      doc({
+        nodes: Array.from({ length: count }, (_, i) =>
+          node({ id: `s${i}`, parameters: { texts: ['{{gone.x}}'] } }),
+        ),
+      });
+    const at = warningsAtSteps(uses(150), FACTS);
+    expect(at).toHaveLength(101);
+    expect(at.at(-1)).toEqual({ code: 'and_more', message: 'And 50 more.' });
+    expect(warningsAtSteps(uses(1_001), FACTS)).toEqual([]);
   });
 
   it('throws the first error as a 422 carrying its machine code, for the commit path', () => {
@@ -778,6 +840,26 @@ describe('the maximum size of a saved workflow', () => {
     expect(sizeProblem(withKey(1_001))?.message).toContain("In the workflow's settings, the keys");
   });
 
+  it('checks the nesting limit before anything else', () => {
+    const loops = Array.from({ length: 400 }, (_, i) =>
+      node({ id: `l${i}`, node_type: 'orchestr:loop', parameters: { items: '{{trigger.rows}}' } }),
+    );
+    const nodes = [...loops, node({ id: 'in' }), node({ id: 'handler' })];
+    const edges = nodes.slice(1).map(({ id }, i) => ({
+      source_node_id: nodes[i]!.id,
+      source_port: 0,
+      target_node_id: id,
+      target_port: 0,
+      port_type: id === 'handler' ? 'error' : 'main',
+    }));
+    const began = performance.now();
+    const { errors } = validateForSave(doc({ nodes, edges }), FACTS);
+    expect(performance.now() - began).toBeLessThan(2_000);
+    expect(errors).toEqual([
+      { code: 'data_too_deep', message: 'This data is nested too deeply: more than 200 levels.' },
+    ]);
+  });
+
   it('counts keys however deep they are, and only those above one another', () => {
     let deep: unknown = 1;
     for (let i = 0; i < 100_000; i += 1) deep = [deep];
@@ -804,7 +886,7 @@ describe('the maximum size of a saved workflow', () => {
     const long = doc({ nodes: [node({ name: 'N'.repeat(201), parameters: { ['k'.repeat(1_000)]: 1 } })] });
     expect(validateForSave(long, FACTS).errors.map((e) => e.code)).toEqual(['name_too_long']);
     expect(validateAuthoredIr(long, FACTS).valid).toBe(true);
-    expect(runVerdict(long)).toEqual({ problem: null, warnings: [] });
+    expect(liveVerdict(long)).toEqual({ problem: null, warnings: [] });
   });
 
   it('refuses a save whose steps share an error path too often to run, beside what else is wrong, and runs are asked at their start', () => {
@@ -872,7 +954,7 @@ describe('a chat that ends in a loop', () => {
         node_name: 'Each order',
         node_type: 'orchestr:loop',
         message:
-          'This chat ends in the loop "Each order", so visitors read a raw list. Connect a step to the loop\'s "after" output that writes the reply.',
+          'This chat ends in the loop "Each order", so visitors read a raw list. Connect a Reply step to the loop\'s "after" output and write the answer there.',
       },
     ]);
   });
@@ -1058,7 +1140,7 @@ describe('a chat with two last steps', () => {
         node_name: 'Save order',
         node_type: 'text.concat',
         message:
-          'This chat has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that writes the reply.',
+          'This chat has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. To always give the same answer, add a Reply step.',
       },
     ]);
   });
@@ -1066,7 +1148,7 @@ describe('a chat with two last steps', () => {
   it('warns alike for a workflow others call, and not for one nobody waits for', () => {
     const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
     expect(started('orchestr:tool_trigger', tool).map((w) => w.message)).toEqual([
-      'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that returns the answer.',
+      'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. To always give the same answer, add a Reply step.',
     ]);
     expect(started('orchestr:webhook')).toEqual([]);
   });
@@ -1294,6 +1376,81 @@ describe('an error output wired to a step that is not its own', () => {
     expect(warned(drawing, `${beside} alert>log ok>log`)).toEqual([]);
   });
 
+  describe('in a version that goes live', () => {
+    const says = (id: string, text: string) => node({ id, name: id, parameters: { texts: [text] } });
+    const drawn = (nodes: object[], edges: string, start = 'orchestr:webhook', parameters = {}) =>
+      doc({
+        nodes: [node({ id: 'start', name: 'Start', node_type: start, parameters }), ...nodes],
+        edges: wires(edges),
+      });
+    const reading = [says('pay', 'a'), says('fix', 'b'), says('ship', '{{pay.id}}')];
+    const rejoined = 'start>pay pay>ship pay>fix:0:error fix>ship';
+
+    it.each([
+      [
+        'ends the run',
+        'error_outputs_end_the_run',
+        [...steps('pay', 'send', 'fix'), loop],
+        'start>pay pay>send pay>fix:0:error fix>loop loop>send',
+      ],
+      [
+        'is not followed',
+        'error_wire_not_followed',
+        [...steps('pay', 'send', 'alert'), loop],
+        'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error',
+      ],
+      ['leads to a step that fails too', 'reads_failed_step', reading, rejoined],
+      [
+        'makes a step wait',
+        'waits_when_nothing_fails',
+        [
+          ...steps('get', 'log', 'pay', 'alert'),
+          node({
+            id: 'ok',
+            name: 'ok',
+            node_type: 'orchestr:wait_for_event',
+            parameters: { topic: 'approval' },
+          }),
+        ],
+        'start>get get>log start>ok ok>pay pay>alert:0:error alert>log',
+      ],
+    ])(
+      'is told of as at its save, and keeps no version from going live, where it %s',
+      (_, code, nodes, edges) => {
+        const ir = drawn(nodes, edges);
+        const { warnings } = validateForSave(ir, FACTS);
+        expect(warnings.map((w) => w.code)).toContain(code);
+        expect(liveVerdict(ir)).toEqual({ problem: null, warnings });
+      },
+    );
+
+    it('is told of for a workflow others call too', () => {
+      const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+      const { problem, warnings } = liveVerdict(drawn(reading, rejoined, 'orchestr:tool_trigger', tool));
+      expect([problem, warnings.map((w) => w.code)]).toEqual([null, ['reads_failed_step']]);
+    });
+
+    it('says itself that a run ends there where a save says it of the tool that is why', () => {
+      const agent = node({
+        id: 'agent',
+        name: 'agent',
+        node_type: 'orchestr:agent',
+        parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+      });
+      const ir = doc({
+        nodes: [...steps('pay', 'mail', 'alert'), agent],
+        edges: wires('pay>agent agent>pay:0:tool mail>alert:0:error'),
+      });
+      expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.code)).toEqual(['tool_not_given']);
+      expect(liveVerdict(ir).warnings.map((w) => [w.code, w.node_id, w.message])).toEqual([
+        endsTheRun(
+          'mail',
+          '"pay" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
+        ),
+      ]);
+    });
+  });
+
   it('is fine with steps of its own, also shared by steps beside each other, with a loop in them', () => {
     expect(
       warned(steps('pay', 'ship', 'fix', 'tell'), 'start>pay pay>ship pay>fix:0:error fix>tell'),
@@ -1304,8 +1461,7 @@ describe('an error output wired to a step that is not its own', () => {
     expect(warned([...steps('pay', 'fix', 'send', 'done'), loop], inLane)).toEqual([]);
   });
 
-  it('says nothing of a step the trigger or a loop is wired to beside the error output it belongs to', () => {
-    expect(warned(steps('pay', 'fix'), 'start>pay start>fix pay>fix:0:error')).toEqual([]);
+  it('says nothing of a step a loop is wired to beside the error output it belongs to', () => {
     expect(warned([...steps('pay', 'fix'), loop], 'start>loop loop>pay loop>fix pay>fix:0:error')).toEqual(
       [],
     );
@@ -1847,11 +2003,11 @@ describe('a step whose id is a name the run fills in', () => {
 
   it('keeps a version from going live only where every live run reaches it', () => {
     const { warnings } = validateForSave(always, FACTS);
-    expect(runVerdict(always)).toEqual({ problem: warnings[0], warnings });
+    expect(liveVerdict(always)).toEqual({ problem: warnings[0], warnings });
     for (const ir of [seldom, inLoop]) {
-      expect(runVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
+      expect(liveVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
     }
-    expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
+    expect(liveVerdict(doc())).toEqual({ problem: null, warnings: [] });
   });
 });
 
@@ -2319,7 +2475,8 @@ describe('the warnings an edit brings', () => {
   it('are counted when the document gave them before', () => {
     const olderIn = (before: Record<string, unknown>, after: Record<string, unknown>) =>
       verdictSince(warnedOf(before, FACTS), after, FACTS).older_warnings;
-    const more = { ...chat, nodes: [start('orchestr:chat'), long, say('a', '{{gone.x}}')] };
+    const nodes = [start('orchestr:chat'), long, say('a', '{{gone.x}}')];
+    const more = { ...chat, nodes, edges: [wire('start', 'wait'), wire('start', 'a')] };
     expect([olderIn(chat, chat), olderIn(chat, more), olderIn(more, more)]).toEqual([1, 1, 2]);
     expect(olderIn(doc(), doc())).toBe(0);
   });
@@ -2470,7 +2627,7 @@ describe('what a report says of a large document', () => {
       target_port: 0,
       port_type: 'main',
     }));
-    const { problem, warnings } = runVerdict(doc({ nodes: [start, ...loops], edges: wires }));
+    const { problem, warnings } = liveVerdict(doc({ nodes: [start, ...loops], edges: wires }));
     expect([problem, warnings.length]).toEqual([null, 101]);
     expect(warnings[0]).toMatchObject({ code: 'reserved_node_id', node_name: SAID });
     expect(sizeOf(warnings)).toBeLessThan(100_000);
@@ -2499,8 +2656,8 @@ describe('what a report says of a large document', () => {
 
   it('counts the whole of a name in what a run has to keep', () => {
     const named = (length: number) => doc({ nodes: [node({ name: 'N'.repeat(length) })] });
-    expect(runVerdict(named(4_000_000)).problem).toBeNull();
-    expect(runVerdict(named(4_200_000)).problem?.code).toBe('plan_too_large');
+    expect(liveVerdict(named(4_000_000)).problem).toBeNull();
+    expect(liveVerdict(named(4_200_000)).problem?.code).toBe('plan_too_large');
   });
 
   it('tells two steps apart whose names begin alike', () => {
@@ -2512,6 +2669,175 @@ describe('what a report says of a large document', () => {
       FACTS,
     );
     expect(ref_warnings).toHaveLength(1);
+  });
+});
+
+describe('how often a document is compiled', () => {
+  const step = (id: string, parameters: object = {}, node_type = 'text.concat') =>
+    node({ id, name: id, node_type, parameters });
+  const wire = (source: string, target: string, port_type = 'main') => ({
+    id: `${source}-${port_type}-${target}`,
+    source_node_id: source,
+    source_port: 0,
+    target_node_id: target,
+    target_port: 0,
+    port_type,
+  });
+  const drawn = (edges: unknown[], start = 'orchestr:webhook', last: object = {}) =>
+    doc({
+      nodes: [
+        step('start', { tool_name: 'order', description: 'Takes an order', inputs: [] }, start),
+        step('pay', { texts: ['{{$vars.channel}} {{ship.text}} {{start.x ?? }}'] }),
+        step('ship', { texts: ['{{$vars.gone}}'] }),
+        { ...step('fix', { texts: ['{{gone.x}}'] }), ...last },
+      ],
+      edges,
+    });
+  const good = [wire('start', 'pay'), wire('pay', 'ship'), wire('pay', 'fix', 'error')];
+  const circle = [...good, wire('ship', 'pay')];
+  const compilesOf = (judge: () => unknown): number => {
+    const checked = jest.spyOn(stepKeyId, 'assertStepKeyId');
+    judge();
+    const compiles = checked.mock.calls.filter(([id]) => id === 'ship').length;
+    checked.mockRestore();
+    return compiles;
+  };
+
+  it('is once when it is saved, whatever is said of it, and once more for each rule that refuses it', () => {
+    const [saved, refused] = [validateForSave(drawn(good), FACTS), validateForSave(drawn(circle), FACTS)];
+    expect([saved.valid, saved.ref_warnings.length, refused.valid]).toEqual([true, 4, false]);
+    expect(compilesOf(() => validateForSave(drawn(good), FACTS))).toBe(1);
+    expect(compilesOf(() => validateForSave(drawn(circle), FACTS))).toBe(2);
+    expect(compilesOf(() => validateForSave(drawn(circle), FACTS, 'w1'))).toBe(2);
+  });
+
+  it('is twice when it is edited, before and after', () => {
+    const edited = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+      compilesOf(() => verdictSince(warnedOf(before, FACTS), after, FACTS));
+    expect(edited(drawn(good), drawn(good, 'orchestr:chat'))).toBe(2);
+    expect(edited(drawn(circle), drawn(circle, 'orchestr:chat'))).toBe(4);
+  });
+
+  it('is once when a run starts, and once more where others call it, whose room is another', () => {
+    expect(compilesOf(() => compileForRun(drawn(good) as unknown as WorkflowIR))).toBe(1);
+    expect(compilesOf(() => liveVerdict(drawn(good)))).toBe(1);
+    expect(compilesOf(() => liveVerdict(drawn(good, 'orchestr:tool_trigger')))).toBe(2);
+  });
+
+  it('is once for each rule that refuses it where others call it or one step is tried, as nobody asks what it fills in', () => {
+    const called = (edges: unknown[]) => (): unknown => {
+      try {
+        return compileForCall(drawn(edges) as unknown as WorkflowIR, undefined);
+      } catch (err) {
+        return err;
+      }
+    };
+    expect(called(circle)()).toBeInstanceOf(Error);
+    expect(compilesOf(called(circle))).toBe(2);
+    expect(compilesOf(called(good))).toBe(2);
+  });
+
+  it('is once when only what a step says is refused, for its references too', () => {
+    const says = drawn(good, 'orchestr:webhook', { parameters: { texts: ['{{$vars}}'] } });
+    expect(validateForSave(says, FACTS).errors).toMatchObject([
+      { code: 'names_no_variable', node_id: 'fix' },
+    ]);
+    expect(compilesOf(() => refWarningsOf(says, FACTS))).toBe(1);
+  });
+
+  it("is refused for what stands first, a step that says what can't be or one that can't be built", () => {
+    const says = step('says', { texts: ['{{$vars}}'] });
+    const odd = step('odd', { mode: 'odd' }, 'orchestr:loop');
+    const refusedOf = (first: { id?: unknown }, next: { id?: unknown }) =>
+      validateForSave(
+        doc({
+          nodes: [step('start', {}, 'orchestr:webhook'), first, next],
+          edges: [wire('start', String(first.id)), wire(String(first.id), String(next.id))],
+        }),
+        FACTS,
+      ).errors.map(({ message }) => message);
+    expect(refusedOf(says, odd)).toEqual([expect.stringContaining('names no variable')]);
+    expect(refusedOf(odd, says)).toEqual([expect.stringContaining('unknown mode')]);
+  });
+
+  it('is refused where an agent has the workflow itself as a tool', () => {
+    const ir = doc({
+      nodes: [
+        step('start', {}, 'orchestr:webhook'),
+        step('ai', { prompt: 'Help' }, 'orchestr:agent'),
+        step('me', { workflow_id: 'w1' }, 'orchestr:call_workflow'),
+      ],
+      edges: [wire('start', 'ai'), wire('ai', 'me', 'tool')],
+    });
+    const errorsOf = (id: string) => validateForSave(ir, FACTS, id).errors.map(({ message }) => message);
+    expect(errorsOf('w2')).toEqual([]);
+    expect(errorsOf('w1')).toEqual([expect.stringContaining("can't call its own workflow")]);
+  });
+
+  it('reads no further value once one is refused, under each rule', () => {
+    const many = Array.from({ length: 50 }, (_, i) => step(`s${i}`, { texts: [`{{$vars.v${i} ?? }}`] }));
+    const document = drawn(good);
+    const nodes = [...(document.nodes as unknown[]), ...many];
+    const read = jest.spyOn(varsRef, 'readFromRun');
+    const { errors } = validateForSave({ ...document, nodes }, FACTS);
+    const refused = read.mock.results.filter(({ type }) => type === 'throw').length;
+    read.mockRestore();
+    expect(errors.map(({ message }) => message)).toEqual([expect.stringContaining('$vars.v0 ??')]);
+    expect(refused).toBe(2);
+  });
+
+  it('leaves what is said of each step to that step, one without settings and an entry that is none included', () => {
+    const before = drawn(good, 'orchestr:webhook', { parameters: undefined });
+    for (const nodes of [before.nodes as unknown[], [null, ...(before.nodes as unknown[]), 'text']]) {
+      const same = verdictSince(warnedOf({ ...before, nodes }, FACTS), { ...before, nodes }, FACTS);
+      expect([same.warnings, same.ref_warnings]).toEqual([[], []]);
+      const { ref_warnings } = validateForSave({ ...before, nodes }, FACTS);
+      expect(ref_warnings).toEqual(validateForSave(before, FACTS).ref_warnings);
+      expect(same.older_warnings).toBe(ref_warnings.length);
+    }
+  });
+
+  it.each([
+    ['an empty step', 'nodes', null, 'is empty. Remove it, or give it an "id" and a "node_type".'],
+    [
+      'a text for a step',
+      'nodes',
+      'pay',
+      'is not an object. Remove it, or give it an "id" and a "node_type".',
+    ],
+    [
+      'an empty connection',
+      'edges',
+      null,
+      'is empty. Remove it, or give it a "source_node_id" and a "target_node_id".',
+    ],
+  ])('says in words which entry is none: %s', (_, list, entry, said) => {
+    const document = drawn(good) as Record<string, unknown> & Record<string, unknown[]>;
+    const entries = document[list]!;
+    const { valid, errors } = validateForSave({ ...document, [list]: [...entries, entry] }, FACTS);
+    expect([valid, errors[0]!.message]).toEqual([false, `Entry ${entries.length + 1} of "${list}" ${said}`]);
+    expect(errors.map(({ message }) => message).join()).not.toContain('Cannot read');
+  });
+
+  it.each([
+    ['a variable', { parameters: { texts: ['{{$vars.gone}}'] } }],
+    ['a ?? nothing can read', { parameters: { texts: ['{{start.x ?? }}'] } }],
+    ['no settings', { parameters: undefined }],
+  ])('says in words that a name is no text, of a step with %s too', (_, settings) => {
+    const { errors } = validateForSave(drawn(good, 'orchestr:webhook', { name: 5, ...settings }), FACTS);
+    expect(errors[0]).toMatchObject({ code: 'invalid_node_name', node_id: 'fix' });
+    expect(errors.map(({ message }) => message).join()).not.toContain('is not a function');
+  });
+
+  it('calls a step whose name is no text by its id in what is said of a live version', () => {
+    const rejoined = drawn([...good, wire('fix', 'ship')]);
+    const nodes = (rejoined.nodes as Record<string, unknown>[]).map((one) =>
+      one.id === 'ship' ? { ...one, name: 5, parameters: { texts: ['{{pay.text}}'] } } : one,
+    );
+    const { problem, warnings } = liveVerdict({ ...rejoined, nodes });
+    expect(problem).toBeNull();
+    expect(warnings).toMatchObject([{ code: 'reads_failed_step', node_id: 'ship' }]);
+    expect(warnings[0]!.message).toContain('"ship"');
   });
 });
 
@@ -2586,9 +2912,673 @@ describe('a setting that a one-click account cannot carry out', () => {
     );
   });
 
+  it('is told of a version that goes live, for each app whose account there is a one-click one', () => {
+    const ir = doc({
+      nodes: [change('Sheet1'), invite({ sendUpdates: 'externalOnly', attendees: ['a@b.c'] })],
+    });
+    const toldFor = (...apps: string[]) =>
+      runVerdict(ir, (app) => apps.includes(app)).warnings.map(({ code, message }) => [code, message]);
+    const [row, guests] = [NO_CELL, SOME_GUESTS].map((message) => ['fails_on_one_click', message]);
+    expect(toldFor('sheets', 'calendar')).toEqual([row, guests]);
+    expect(toldFor('calendar')).toEqual([guests]);
+    expect(toldFor()).toEqual([]);
+  });
+
+  it('comes before what does no harm, however much of that there is, and so does a loop without a list', () => {
+    const waits = Array.from({ length: 120 }, (_, i) =>
+      node({
+        id: `w${i}`,
+        name: `Wait ${i}`,
+        node_type: 'orchestr:wait_for_event',
+        parameters: { topic: 'approval', timeout_ms: 'soon' },
+      }),
+    );
+    const loop = node({
+      id: 'each',
+      name: 'Each',
+      node_type: 'orchestr:loop',
+      parameters: { items: 'a, b' },
+    });
+    const ir = doc({ nodes: [...waits, loop, change('Sheet1')] });
+    const { warnings } = validateForSave(ir, FACTS);
+    expect(
+      warnings
+        .slice(0, 3)
+        .map(({ code }) => code)
+        .sort(),
+    ).toEqual(['fails_on_one_click', 'loop_without_list', 'time_limit_not_used']);
+    expect(warnings[2]).toMatchObject({ code: 'time_limit_not_used', node_id: 'w0' });
+    expect(warnings.at(-1)).toMatchObject({ code: 'and_more' });
+    expect(liveVerdict(ir).warnings.map(({ node_id }) => node_id)).toEqual(['fix', 'each']);
+  });
+
   it('is told once while the workflow is edited, whatever the step is called then', () => {
     const known = warnedOf(doc({ nodes: [change('Sheet1')] }), FACTS);
     const renamed = verdictSince(known, doc({ nodes: [{ ...change('Sheet1'), name: 'Row' }] }), FACTS);
     expect(renamed).toMatchObject({ warnings: [], older_warnings: 1 });
+  });
+});
+
+describe('a workflow with a Reply step', () => {
+  const step = (id: string, node_type = 'text.concat', parameters?: object) =>
+    node({ id, name: id, node_type, ...(parameters && { parameters }) });
+  const reply = (id = 'reply') => step(id, 'orchestr:respond', { answer: 'Hello' });
+  const router = (id = 'if') =>
+    step(id, 'orchestr:if', { left: '{{trigger.chatInput}}', op: 'eq', right: 'a' });
+  const wait = (id: string, seconds: number) =>
+    step(id, 'orchestr:wait_for_duration', { amount: seconds / 60, unit: 'minutes' });
+  const loop = step('loop', 'orchestr:loop', { items: '["a", "b"]' });
+  const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+  const save = (nodes: object[], edges: string, type = 'orchestr:chat', parameters: object = {}) => {
+    const start = step('start', type, parameters);
+    return validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+  };
+  const told = (...args: Parameters<typeof save>): [string, string | undefined, string][] => {
+    const report = save(...args);
+    expect(report.errors).toEqual([]);
+    return report.warnings.map((w) => [w.code, w.node_id, w.message]);
+  };
+  const codes = (...args: Parameters<typeof save>) => told(...args).map(([code, id]) => `${code} ${id}`);
+
+  it('is fine as drawn on its page: the reply, a day of waiting, an email', () => {
+    const steps = [step('answer'), reply(), wait('wait', 86_400), step('email')];
+    expect(told(steps, 'start>answer answer>reply reply>wait wait>email')).toEqual([]);
+  });
+
+  it('needs what to answer with', () => {
+    const { errors } = save([step('reply', 'orchestr:respond', { answer: ' ' })], 'start>reply');
+    expect(errors.map((e) => e.message)).toEqual([
+      expect.stringContaining('Reply "reply" needs an "answer": what the visitor gets'),
+    ]);
+  });
+
+  it('warns of a second one after the first, and of two side by side', () => {
+    expect(told([reply('one'), reply('two')], 'start>one one>two')).toEqual([
+      [
+        'two_replies',
+        'two',
+        '"two" comes after "one", which has answered by then, so nobody gets what "two" says. Remove one of them.',
+      ],
+    ]);
+    expect(told([reply('one'), reply('two')], 'start>one start>two')).toEqual([
+      [
+        'two_replies',
+        'two',
+        '"one" and "two" both run, and the one that is ready first answers. Nobody gets what the other says. Keep one, or put them on different ways of an If.',
+      ],
+    ]);
+    expect(codes([router(), reply('one'), reply('two')], 'start>if if>one if>two if>one:1')).toEqual([
+      'two_replies two',
+    ]);
+  });
+
+  it('is quiet with one on each way, before or after the ways meet, a failure being a way too', () => {
+    expect(told([router(), reply('one'), reply('two')], 'start>if if>one if>two:1')).toEqual([]);
+    const met = [router(), reply('one'), step('other'), reply('two')];
+    expect(told(met, 'start>if if>one if>other:1 one>two other>two')).toEqual([]);
+    const failing = [step('ask'), reply('one'), reply('sorry')];
+    expect(told(failing, 'start>ask ask>one ask>sorry:0:error')).toEqual([]);
+  });
+
+  it('warns of one that only comes after others that have answered', () => {
+    const met = [router(), reply('one'), reply('two'), reply('three')];
+    expect(told(met, 'start>if if>one if>two:1 one>three two>three')).toEqual([
+      [
+        'two_replies',
+        'three',
+        '"three" comes after "one" and "two", one of which has always answered by then, so nobody gets what "three" says. Remove it.',
+      ],
+    ]);
+    const past = [router(), reply('one'), reply('two'), step('other'), router('if2'), reply('three')];
+    const edges = 'start>if if>one if>if2:1 if2>two if2>other:1 one>three two>three other>three';
+    expect(told(past, edges)).toEqual([]);
+  });
+
+  describe('that answers with another step', () => {
+    const says = (answer: string) => step('reply', 'orchestr:respond', { answer });
+    const said = (why: string, what: string) => ['reply_too_soon', 'reply', `"reply" ${why}. ${what}`];
+    const wireFrom = (read: string, to = '"reply"') => `Draw a wire from "${read}" to ${to}.`;
+    const canFail = (read: string) =>
+      `can fail, and then nobody gets an answer: it uses "${read}" but doesn't wait for it`;
+    const early = (read: string, to?: string) => said(canFail(read), wireFrom(read, to));
+    const another = 'Answer with a step that comes before "reply".';
+
+    it.each([
+      ['beside it', 'start>ask start>reply'],
+      ['with no wire to it', 'start>ask'],
+    ])('is told that it stands %s', (_where, edges) => {
+      expect(told([step('ask'), says('Hi: {{ask.text}}')], edges)).toEqual([early('ask')]);
+    });
+
+    it('is told of each such step once, a fallback too', () => {
+      const steps = [
+        step('ask'),
+        step('look'),
+        step('log'),
+        says('{{ask.text}} {{ask.usage}} {{look.a ?? log.b}}'),
+      ];
+      expect(told(steps, 'start>ask ask>reply start>look start>log')).toEqual([
+        early('look'),
+        said('may answer without "log": it doesn\'t wait for it', wireFrom('log')),
+      ]);
+    });
+
+    it('is told nothing where each comes before it, on whichever way, a failure being one', () => {
+      expect(told([step('ask'), says('{{ask.text}}')], 'start>ask ask>reply')).toEqual([]);
+      // An If returns nothing, which every step that reads one is told.
+      expect(told([router(), says('{{if.a}}')], 'start>if start>reply')).toEqual([]);
+      const either = [
+        router(),
+        step('a'),
+        step('b'),
+        says('{{a ?? b}} {{trigger.chatInput}} {{$vars.name}}'),
+      ];
+      expect(told(either, 'start>if if>a if>b:1 a>reply b>reply')).toEqual([]);
+      const failing = [step('look'), step('ask'), step('sorry'), says('{{look.a}} {{sorry.b ?? ask.text}}')];
+      expect(told(failing, 'start>look look>ask ask>sorry:0:error ask>reply sorry>reply')).toEqual([]);
+    });
+
+    it('names the step before an If, so that it answers no more often than now', () => {
+      expect(
+        told(
+          [router(), step('ask'), says('{{ask.text}}'), reply('other')],
+          'start>ask start>if if>reply if>other:1',
+        ),
+      ).toEqual([early('ask', '"if", which comes before "reply"')]);
+    });
+
+    it('is told to answer with another step where no wire helps', () => {
+      const fails = (read: string) =>
+        said(`fails, and nobody gets an answer: it never sees what "${read}" returned`, another);
+      expect(
+        told([loop, step('each'), says('{{each.a}} {{loop}}')], 'start>loop loop>each loop>reply:1'),
+      ).toEqual([fails('each')]);
+      expect(told([step('ask'), says('{{ask.text}}')], 'start>reply reply>ask')).toEqual([fails('ask')]);
+      expect(told([step('ask'), says('{{trigger.a ?? ask.text}}')], 'start>reply reply>ask')).toEqual([
+        said('gets nothing from "ask": it never sees what that returned', another),
+      ]);
+    });
+
+    it("is told that it can't use a step on the other way of an If", () => {
+      const nodes = [router(), step('ask'), says('{{ask.text}}'), reply('other')];
+      expect(told(nodes, 'start>if if>ask ask>other if>reply:1')).toEqual([
+        said('can\'t use "ask": each run does only one of the two', 'Use a step that comes before "reply".'),
+      ]);
+    });
+
+    it('is told nothing of a Wait, which returns nothing', () => {
+      expect(told([wait('wait', 60), says('{{wait.a}}')], 'start>wait start>reply')).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['if', 'start>if if>reply', "doesn't hold", [router(), reply()]],
+    ['if', 'start>if if>reply:1 if>save', 'holds', [router(), reply(), step('save')]],
+    ['ask', 'start>ask ask>reply ask>save:0:error', 'fails', [step('ask'), reply(), step('save')]],
+    ['ask', 'start>ask ask>save ask>reply:0:error', "doesn't fail", [step('ask'), reply(), step('save')]],
+  ])('warns of a way without one, at %s: %s', (at, edges, when, nodes) => {
+    expect(told(nodes, edges)).toEqual([
+      [
+        'way_without_reply',
+        at,
+        `This way has no answer: when "${at}" ${when}, the run comes to no Reply step, and visitors get an empty reply. Add one on that way.`,
+      ],
+    ]);
+  });
+
+  it('names the case of a Switch without one, the last being none of them', () => {
+    const cases = ['a', 'b'].map((right) => ({ left: '{{trigger.chatInput}}', op: 'eq', right }));
+    const choose = step('choose', 'orchestr:switch', { cases });
+    const said = (edges: string) =>
+      told([choose, reply('one'), reply('two')], edges).map(([, , text]) => text);
+    expect(said('start>choose choose>one choose>two:2')[0]).toContain('when "choose" takes case 2,');
+    expect(said('start>choose choose>one choose>two:1')[0]).toContain(
+      'when "choose" takes none of its cases,',
+    );
+    expect(said('start>choose choose>one choose>two:1 choose>two:2')).toEqual([]);
+  });
+
+  it('doesn’t ask for one after the reply, whichever way the run then takes', () => {
+    expect(told([reply(), router(), step('save')], 'start>reply reply>if if>save')).toEqual([]);
+  });
+
+  it('warns of one inside a loop, and only of that', () => {
+    expect(told([loop, reply()], 'start>loop loop>reply')).toEqual([
+      [
+        'reply_in_loop',
+        'reply',
+        '"reply" is inside the loop "loop", so the first round to get there answers, and nobody gets what the others say. Put it after the loop.',
+      ],
+    ]);
+    expect(told([loop, step('each'), reply()], 'start>loop loop>each loop>reply:1')).toEqual([]);
+  });
+
+  it('counts only the time before the reply', () => {
+    expect(told([wait('wait', 60), reply()], 'start>wait wait>reply')).toEqual([
+      [
+        'chat_waits_too_long',
+        'wait',
+        'When this chat reaches "wait", visitors get no reply: "reply" comes after it, and a chat stops waiting after 30 seconds. The run goes on.',
+      ],
+    ]);
+    expect(told([wait('wait', 60), reply()], 'start>wait start>reply')).toEqual([]);
+    expect(codes([reply('one'), wait('wait', 60), reply('two')], 'start>one one>wait wait>two')).toEqual([
+      'two_replies two',
+    ]);
+  });
+
+  it('says that nobody hears it where nobody waits for an answer', () => {
+    expect(told([reply()], 'start>reply', 'orchestr:webhook')).toEqual([
+      [
+        'reply_unheard',
+        'reply',
+        'Nobody hears "reply": a webhook is answered at once, before the run begins. The run goes on as if the step weren\'t there.',
+      ],
+    ]);
+    expect(told([reply()], 'start>reply', 'orchestr:schedule')[0]![2]).toBe(
+      'Nobody hears "reply": only a chat, an agent, an API call or another workflow waits for an answer. The run goes on as if the step weren\'t there.',
+    );
+    expect(told([reply()], 'start>reply', 'orchestr:tool_trigger', tool)).toEqual([]);
+  });
+
+  it('says that a workflow that calls this one waits for a Wait after the reply', () => {
+    const steps = [reply(), wait('wait', 60)];
+    expect(told(steps, 'start>reply reply>wait', 'orchestr:tool_trigger', tool)).toEqual([
+      [
+        'reply_then_waits',
+        'wait',
+        '"wait" waits after "reply" has answered. An agent or an API call has the answer by then, but another workflow that calls this one goes on only once this run is over.',
+      ],
+    ]);
+    expect(told(steps, 'start>wait wait>reply', 'orchestr:tool_trigger', tool)).toEqual([]);
+  });
+
+  it('is said nothing of two last steps, nor of a loop at the end', () => {
+    expect(told([reply(), step('save'), step('log')], 'start>reply reply>save reply>log')).toEqual([]);
+    expect(told([reply(), loop, step('each')], 'start>reply reply>loop loop>each')).toEqual([]);
+  });
+
+  it('can’t be an agent’s tool', () => {
+    expect(isToolEligibleTarget({ node_type: 'orchestr:respond' })).toBe(false);
+  });
+
+  it('works out nothing where there are too many ways to tell', () => {
+    const ids = Array.from({ length: 6 }, (_, i) => i);
+    const nodes = ids.flatMap((i) => [router(`if${i}`), step(`a${i}`), step(`b${i}`)]);
+    const edges = ids.flatMap((i) => [
+      ...(i === 0 ? ['start>if0'] : [`a${i - 1}>if${i}`, `b${i - 1}>if${i}`]),
+      `if${i}>a${i}`,
+      `if${i}>b${i}:1`,
+    ]);
+    expect(told([...nodes, reply()], `${edges.join(' ')} a5>reply b5>reply`)).toEqual([]);
+  });
+});
+
+describe('a drawing a run takes otherwise than it looks', () => {
+  const step = (id: string, uses = 'hi', node_type = 'text.concat') =>
+    node({ id, name: id, node_type, parameters: { texts: [uses] } });
+  const loop = (id: string, parameters: object = { items: '["a"]' }) =>
+    node({ id, name: id, node_type: 'orchestr:loop', parameters });
+  const router = (left = 'a') =>
+    node({ id: 'if', name: 'if', node_type: 'orchestr:if', parameters: { left, op: 'eq', right: 'a' } });
+  const agent = (id = 'agent') =>
+    node({
+      ...{ id, name: id, node_type: 'orchestr:agent' },
+      parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+    });
+  const reply = (answer: string) =>
+    node({ id: 'reply', name: 'reply', node_type: 'orchestr:respond', parameters: { answer } });
+  const told = (nodes: object[], edges: string, trigger = 'orchestr:webhook') => {
+    const start = node({ id: 'start', name: 'Start', node_type: trigger, parameters: {} });
+    const report = validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+    expect(report.errors).toEqual([]);
+    expect(report.ref_warnings).toEqual([]);
+    return report.warnings.map(({ code, node_id, message }) => [code, node_id, message]);
+  };
+
+  describe('by a wire from the trigger that does nothing', () => {
+    const idle = (to: string, does: string) => [
+      'wire_not_followed',
+      'start',
+      `The wire from "Start" to "${to}" does nothing: "${to}" ${does}. Remove it. To run "${to}" at the start too, wire "Start" to a copy of it.`,
+    ];
+
+    it.each([
+      ['on an error output', 'start>pay start>log pay>log:0:error', ['"pay"']],
+      ['further along one', 'start>pay start>log pay>fix:0:error fix>log', ['"pay"']],
+      ['on two', 'start>pay start>log pay>log:0:error start>fix fix>log:0:error', ['"pay" or "fix"']],
+    ])('is told of a step %s', (_where, edges, [failing]) => {
+      expect(told([step('pay'), step('fix'), step('log')], edges)).toEqual(
+        expect.arrayContaining([idle('log', `runs only when ${failing} fails`)]),
+      );
+    });
+
+    it('names no more than three of many steps that may fail', () => {
+      const failing = ['a', 'b', 'c', 'd', 'e'];
+      const edges = failing.map((id) => `start>${id} ${id}>log:0:error`).join(' ');
+      expect(told([...failing.map((id) => step(id)), step('log')], `${edges} start>log`)).toEqual([
+        idle('log', 'runs only when "a", "b", "c" or one of 2 more fails'),
+      ]);
+    });
+
+    it('is told of a step in a loop, with the loop right around it', () => {
+      const nodes = [loop('outer'), loop('inner'), step('log')];
+      expect(told(nodes, 'start>outer outer>inner inner>log start>log')).toEqual([
+        idle('log', 'runs once per round of "inner"'),
+      ]);
+    });
+
+    it('is told once of a tool, whose agent runs only after a failure or in a loop', () => {
+      const said = (first: object, edges: string) =>
+        told([first, agent(), step('log')], edges).map(([, , message]) => message);
+      const notFollowed = [
+        expect.stringContaining('"log" is a tool of "agent" and runs only when the agent asks'),
+      ];
+      expect(said(step('pay'), 'start>pay pay>agent:0:error agent>log:0:tool start>log')).toEqual(
+        notFollowed,
+      );
+      expect(said(loop('each'), 'start>each each>agent agent>log:0:tool start>log')).toEqual(notFollowed);
+    });
+
+    it('is not told of one that starts its step', () => {
+      expect(told([router(), step('log')], 'start>if start>log if>log')).toEqual([]);
+      expect(told([step('pay'), step('log')], 'start>pay start>log pay>log')).toEqual([]);
+      const both = 'start>pay start>log pay>log pay>fix:0:error fix>log';
+      expect(told([step('pay'), step('fix'), step('log')], both)).toEqual([]);
+    });
+  });
+
+  describe('by a step nothing leads to', () => {
+    const alone = (id: string) => [
+      'nothing_leads_here',
+      id,
+      `Nothing leads to "${id}", so it runs at the start of every run. Draw a wire to it from the step it should follow, or delete it.`,
+    ];
+
+    it('is told of the first of those that hang together', () => {
+      const nodes = [step('pay'), step('nina'), step('mail')];
+      expect(told(nodes, 'start>pay')).toEqual([alone('nina'), alone('mail')]);
+      expect(told(nodes, 'start>pay nina>mail')).toEqual([alone('nina')]);
+    });
+
+    it('is never told of steps that all start on purpose', () => {
+      const ids = ['a', 'b', 'c', 'd'];
+      const edges = ids.map((id) => `start>${id}`).join(' ');
+      const nodes = ids.map((id) => step(id));
+      expect(told(nodes, edges)).toEqual([]);
+      expect(told([...nodes, step('last')], `${edges} a>last b>last`)).toEqual([]);
+    });
+
+    it('is not told while the trigger leads nowhere, nor of a tool', () => {
+      expect(told([step('pay'), step('nina')], 'pay>nina')).toEqual([]);
+      expect(told([agent(), step('nina')], 'start>agent agent>nina:0:tool')).toEqual([]);
+    });
+
+    it('is not told where the step has a warning that says how to connect it', () => {
+      const codes = told([step('pay'), step('nina', '{{pay.text}}')], 'start>pay').map(([code]) => code);
+      expect(codes).toEqual(['reads_too_soon']);
+      const said = told([step('pay'), reply('{{pay.text}}')], 'start>pay', 'orchestr:chat');
+      expect(said.map(([code]) => code)).toEqual(['reply_too_soon']);
+    });
+  });
+
+  describe('by a step that uses another without waiting for it', () => {
+    const early = (id: string, uses: string, to = `"${id}"`, from = `"${uses}"`) => [
+      'reads_too_soon',
+      id,
+      `"${id}" can fail: it uses "${uses}" but doesn't wait for it. Draw a wire from ${from} to ${to}.`,
+    ];
+    const elsewhere = (id: string, why: string) => [
+      'reads_too_soon',
+      id,
+      `"${id}" ${why}. Use a step that comes before "${id}".`,
+    ];
+    const unseen = (id: string, uses: string) =>
+      elsewhere(id, `fails: it never sees what "${uses}" returned`);
+    const never = (id: string, uses: string) =>
+      elsewhere(id, `can't use "${uses}": each run does only one of the two`);
+    const unread = (id: string, uses: string, why: string, instead: string) => [
+      'reads_too_soon',
+      id,
+      `"${id}" fails: it can't read "${uses}"${why}. Use "${instead}" instead${instead === 'agent' ? '.' : ': it has the results of all rounds.'}`,
+    ];
+
+    it.each([
+      ['beside it', 'start>get start>send'],
+      ['behind the same output of an If', 'start>if if>get if>send'],
+      ['further along the same way', 'start>if if>a a>get if>send'],
+      ['on a way where it always runs as well', 'start>get start>send start>if if>send'],
+    ])('says to wire it to a step that stands %s, once', (_where, edges) => {
+      const nodes = [router(), step('a'), step('get'), step('send', '{{get.a}} {{get.b ?? "none"}}')];
+      const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
+      expect(told(drawn, edges)).toEqual([early('send', 'get')]);
+    });
+
+    it.each([
+      ['an If', 'start>get start>if if>send', '"if"'],
+      ['two', 'start>get start>if if>other other>pick pick>send', '"if"'],
+      ['one that itself stands behind the other step’s', 'start>if if>get if>pick pick>send', '"pick"'],
+      ['a failure', 'start>get start>other other>send:0:error', '"other"'],
+      ['a step that handles failures', 'start>get start>other other>send other>fix:0:error', '"other"'],
+    ])('names the step before %s, so that it runs no more often than now', (_what, edges, to) => {
+      const pick = node({ ...router(), id: 'pick', name: 'pick' });
+      const nodes = [router(), pick, step('get'), step('other'), step('fix'), step('send', '{{get.a}}')];
+      const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
+      expect(told(drawn, edges)).toEqual([early('send', 'get', `${to}, which comes before "send"`)]);
+    });
+
+    it.each([
+      ['comes after it', 'start>send send>get', unseen],
+      ['stands on the other way of an If', 'start>if if>get if>send:1', never],
+      ['stands further along the other way', 'start>if if>a a>get if>send:1', never],
+      ['runs only when it fails', 'start>send send>get:0:error', unseen],
+      ['runs where the step before it failed', 'start>a a>get:0:error a>send', never],
+    ])('says to use another step where the one it uses %s', (_where, edges, said) => {
+      const nodes = [router(), step('a'), step('get'), step('send', '{{get.a}}')];
+      const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
+      expect(told(drawn, edges)).toEqual([said('send', 'get')]);
+    });
+
+    it.each([
+      ['itself', 'start>get start>send get>log:0:error', '"send"'],
+      [
+        'the step before an If',
+        'start>if start>get if>send if>other:1 get>log:0:error',
+        '"if", which comes before "send"',
+      ],
+      ['itself, a step before the one it uses failing', 'start>a a>get start>send a>log:0:error', '"send"'],
+      [
+        'itself, more than one step handling the failure',
+        'start>get start>send get>a:0:error a>log',
+        '"send"',
+      ],
+    ])('names a wire from what handles a failure as well, to %s', (_what, edges, to) => {
+      const nodes = [
+        router(),
+        ...['a', 'get', 'other', 'log'].map((id) => step(id)),
+        step('send', '{{get.a ?? 0}}'),
+      ];
+      const drawn = nodes.filter(({ id }) => edges.includes(`>${String(id)}`));
+      const both = `"send" can fail: it uses "get" but doesn't wait for it. Draw wires from "get" and from "log" to ${to}.`;
+      expect(told(drawn, edges)).toEqual([['reads_too_soon', 'send', both]]);
+    });
+
+    it('names no wire where a failure would keep a step from running all the same', () => {
+      const others = ['get', 'log', 'tell'].map((id) => step(id));
+      const nodes = [router(), ...others, step('send', '{{get.a ?? 0}}')];
+      expect(told(nodes, 'start>get start>send get>if:0:error if>log if>tell:1')).toEqual([
+        elsewhere('send', 'can fail: it uses "get" but doesn\'t wait for it'),
+      ]);
+    });
+
+    it('is told only that a Wait returns nothing, and not to wait for it', () => {
+      const pause = node({
+        id: 'pause',
+        name: 'pause',
+        node_type: 'orchestr:wait_for_duration',
+        parameters: { amount: 1, unit: 'minutes' },
+      });
+      const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+      const nodes = [start, pause, step('send', '{{pause.a}}')];
+      const report = validateAuthoredIr(doc({ nodes, edges: wires('start>pause start>send') }), FACTS);
+      expect([report.warnings, report.ref_warnings]).toEqual([
+        [],
+        ['"send" references "pause", which produces no output — reference a step before it'],
+      ]);
+    });
+
+    it('is told of a tool by each agent that has it', () => {
+      const second = node({ ...agent(), id: 'second', name: 'second' });
+      const nodes = [step('get'), agent(), second, step('look', '{{get.a}}')];
+      const tools = 'agent>look:0:tool second>look:0:tool';
+      const wire = (to: string) => early('look', 'get', `"${to}", which uses "look"`);
+      expect(told(nodes, `start>get get>agent start>second ${tools}`)).toEqual([wire('second')]);
+      expect(told(nodes, `start>get get>second start>agent ${tools}`)).toEqual([wire('agent')]);
+      expect(told(nodes, `start>get start>agent start>second ${tools}`)).toEqual([wire('agent')]);
+      expect(told(nodes, `start>get get>agent get>second ${tools}`)).toEqual([]);
+    });
+
+    it('is told before what fails nothing, and after what fails in every run', () => {
+      const wait = node({
+        id: 'wait',
+        name: 'wait',
+        node_type: 'orchestr:wait_for_event',
+        parameters: { topic: 'approval', timeout_ms: 'soon' },
+      });
+      const nodes = [wait, step('get'), step('send', '{{get.a}}'), loop('each', { items: 'a, b' })];
+      const codes = told(nodes, 'start>wait start>get start>send start>each').map(([code]) => code);
+      expect(codes).toEqual(['loop_without_list', 'reads_too_soon', 'time_limit_not_used']);
+    });
+
+    it('says that it can fail where no wire helps and the other may be done by chance', () => {
+      const nodes = [router(), step('a'), step('get'), step('send', '{{get.a}}')];
+      expect(told(nodes, 'start>if if>send if>a if>a:1 a>get')).toEqual([
+        [
+          'reads_too_soon',
+          'send',
+          '"send" can fail: it uses "get" but doesn\'t wait for it. Use a step that comes before "send".',
+        ],
+      ]);
+    });
+
+    it('names the output of a loop to draw the wire from', () => {
+      const nodes = [loop('each'), step('get'), step('send', '{{each}}')];
+      expect(told(nodes, 'start>each each>get start>send')).toEqual([
+        early('send', 'each', '"send"', 'the "after" output of "each"'),
+      ]);
+    });
+
+    it('is told of an If too, and not of what stands behind a ??', () => {
+      expect(told([step('get'), router('{{get.a}}')], 'start>get start>if')).toEqual([early('if', 'get')]);
+      const nodes = [step('get'), step('other'), step('send', '{{get.a ?? other.b}}')];
+      expect(told(nodes, 'start>get start>other get>send')).toEqual([]);
+    });
+
+    it('is not told of an If that is read, which has a warning of its own', () => {
+      const nodes = [node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} })];
+      const drawn = doc({
+        nodes: [...nodes, router(), step('send', '{{if.x}}')],
+        edges: wires('start>if start>send'),
+      });
+      const { warnings, ref_warnings } = validateAuthoredIr(drawn, FACTS);
+      expect([warnings, ref_warnings]).toEqual([
+        [],
+        ['"send" references "if", which produces no output — reference a step before it'],
+      ]);
+    });
+
+    it('says to wire it to the loop or the agent, where the step is inside of one', () => {
+      const inLoop = [step('get'), loop('each'), step('send', '{{get.a}} {{item}}')];
+      expect(told(inLoop, 'start>get start>each each>send')).toEqual([
+        early('send', 'get', '"each", which "send" is in'),
+      ]);
+      expect(told(inLoop, 'start>get get>each each>send')).toEqual([]);
+      const asTool = [step('get'), agent(), step('send', '{{get.a}}')];
+      expect(told(asTool, 'start>get start>agent agent>send:0:tool')).toEqual([
+        early('send', 'get', '"agent", which uses "send"'),
+      ]);
+      expect(told(asTool, 'start>get get>agent agent>send:0:tool')).toEqual([]);
+      expect(told([router(), ...inLoop], 'start>get start>if if>each each>send')).toEqual([
+        early('send', 'get', '"if", which comes before "send"'),
+      ]);
+      expect(told([router(), ...asTool], 'start>get start>if if>agent agent>send:0:tool')).toEqual([
+        early('send', 'get', '"if", which comes before "send"'),
+      ]);
+    });
+
+    it('says to use the loop instead of a step in its rounds', () => {
+      const rounds = [loop('each'), step('get'), step('send', '{{get.a}} {{each}}')];
+      const instead = unread('send', 'get', ' inside "each"', 'each');
+      expect(told(rounds, 'start>each each>get each>send:1')).toEqual([instead]);
+      const twice = [loop('outer'), loop('inner'), step('get'), step('send', '{{get.a}}')];
+      expect(told(twice, 'start>outer outer>inner inner>get inner>send:1')).toEqual([
+        unread('send', 'get', ' inside "inner"', 'inner'),
+      ]);
+      expect(told(twice, 'start>outer outer>inner inner>get outer>send:1')).toEqual([
+        unread('send', 'get', ' inside "outer"', 'outer'),
+      ]);
+    });
+
+    it('says to use the agent instead of its tool', () => {
+      const tool = [agent(), step('get'), step('send', '{{get.a}}')];
+      const instead = unread('send', 'get', ', a tool of "agent"', 'agent');
+      expect(told(tool, 'start>agent agent>get:0:tool agent>send')).toEqual([instead]);
+      const inLoop = [loop('each'), ...tool];
+      expect(told(inLoop, 'start>each each>agent agent>get:0:tool each>send:1')).toEqual([
+        unread('send', 'get', ' inside "each"', 'each'),
+      ]);
+      const handled = [...tool, step('fix')];
+      expect(told(handled, 'start>agent agent>get:0:tool agent>send agent>fix:0:error')).toEqual([instead]);
+    });
+
+    it('names no loop or agent that has returned nothing by then either', () => {
+      expect(told([loop('each'), step('get', '{{each}}')], 'start>each each>get')).toEqual([
+        unseen('get', 'each'),
+      ]);
+      expect(told([agent(), step('get', '{{agent.text}}')], 'start>agent agent>get:0:tool')).toEqual([
+        unseen('get', 'agent'),
+      ]);
+      const before = [step('send', '{{get.a}}'), loop('each'), step('get')];
+      expect(told(before, 'start>send send>each each>get')).toEqual([unseen('send', 'get')]);
+      const condition = { left: '1', op: 'eq', right: '1' };
+      const again = loop('again', { mode: 'while', condition, max_iterations: 3 });
+      expect(told([again, before[0]!, step('get')], 'start>again again>send send>get')).toEqual([
+        unseen('send', 'get'),
+      ]);
+      const tools = [agent(), step('get'), step('send', '{{get.a}}')];
+      expect(told(tools, 'start>agent agent>get:0:tool agent>send:0:tool')).toEqual([unseen('send', 'get')]);
+    });
+
+    it('is not told of a step behind the agent whose tool it is as well, which is refused for that', () => {
+      const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+      const nodes = [start, agent(), step('send', '{{agent.text}}')];
+      const edges = wires('start>agent agent>send agent>send:0:tool');
+      const { errors, warnings } = validateForSave(doc({ nodes, edges }), FACTS);
+      expect(errors.map(({ message }) => message)).toEqual([
+        '"send" can\'t be an agent\'s tool: it is a step of the flow too. Give the agent its own copy.',
+      ]);
+      expect(warnings).toEqual([]);
+    });
+
+    it('is not told of what a run has by then', () => {
+      const failed = [
+        step('pay'),
+        step('fix', '{{pay.error.message}}'),
+        step('mail', '{{pay.id ?? "none"}}'),
+      ];
+      expect(told(failed, 'start>pay pay>mail pay>fix:0:error fix>mail')).toEqual([]);
+      const twice = [
+        loop('outer'),
+        loop('inner'),
+        step('get'),
+        step('send', '{{get.a}} {{item}} {{itemIndex}}'),
+      ];
+      expect(told(twice, 'start>get get>outer outer>inner inner>send')).toEqual([]);
+      const sameName = [loop('each'), step('item'), step('send', '{{item}}')];
+      expect(told(sameName, 'start>each start>item each>send')).toEqual([]);
+      const condition = { left: '{{get.more}}', op: 'eq', right: 'yes' };
+      const again = loop('again', { mode: 'while', condition, max_iterations: 3 });
+      expect(told([again, step('get', '{{loopRound}}')], 'start>again again>get')).toEqual([]);
+    });
   });
 });

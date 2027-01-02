@@ -14,6 +14,7 @@ import {
   type Pause,
 } from '../providers/durable-step';
 import type { RunRecorder } from './run-recorder.service';
+import { beforeSending } from './what-was-sent';
 
 /** A run tree's one budget: each op takes a step from it, or is refused by the limit it reached, worded for a run another one `called` or a top-level one. */
 export interface RunMeter {
@@ -75,7 +76,7 @@ export class MeteredDurableStep extends ForwardingDurableStep {
 
   override run<T>(name: string, fn: () => Promise<T>): Promise<T> {
     return this.inner.run(name, async () => {
-      await this.meter.charge(this.called);
+      await beforeSending(() => this.meter.charge(this.called));
       return fn();
     });
   }

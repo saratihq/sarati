@@ -15,7 +15,7 @@ import { teamAgentDoes } from "@/lib/teamAgent";
 import { toast } from "@/lib/toast";
 import { useKeptSwitch } from "@/lib/useKeptSwitch";
 
-const nameOf = (agent: WorkspaceAgent): string => agent.name || "Unnamed agent";
+const nameOf = (agent: WorkspaceAgent): string => agent.name || "Unnamed assistant";
 
 function AgentRow({ agent, onRevoke }: { agent: WorkspaceAgent; onRevoke: () => void }) {
   const whose = `${agent.user_name}’s`;
@@ -26,7 +26,7 @@ function AgentRow({ agent, onRevoke }: { agent: WorkspaceAgent; onRevoke: () => 
         label={nameOf(agent)}
         detail={
           <>
-            <span className="block text-[11px]">{[`${whose} agent`, ...teamAgentDoes(agent.scopes, whose)].join(" · ")}</span>
+            <span className="block text-[11px]">{[`${whose} assistant`, ...teamAgentDoes(agent.scopes, whose)].join(" · ")}</span>
             <span className="block text-[11px] mt-0.5">
               connected {formatDate(agent.connected_at)} · {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : "never used"}
             </span>
@@ -34,7 +34,7 @@ function AgentRow({ agent, onRevoke }: { agent: WorkspaceAgent; onRevoke: () => 
         }
       >
         {agent.can_revoke && (
-          <Button variant="ghost" size="sm" aria-label={`Revoke ${whose} agent ${nameOf(agent)}`} onClick={onRevoke}>
+          <Button variant="ghost" size="sm" aria-label={`Revoke ${whose} assistant ${nameOf(agent)}`} onClick={onRevoke}>
             Revoke
           </Button>
         )}
@@ -61,7 +61,7 @@ function AgentsSwitch({
   if (!canManage) {
     return on ? null : (
       <li className={`${ROW_PADDING} text-xs`} style={{ color: "var(--orchestr-ink-muted)" }}>
-        An owner or admin has turned agents off here. Each works again once they are turned back on.
+        An owner or admin has turned assistants off here. Each works again once they are turned back on.
       </li>
     );
   }
@@ -69,12 +69,12 @@ function AgentsSwitch({
     <li className={`${ROW_PADDING} flex items-center justify-between gap-4`}>
       <div className="min-w-0">
         <label htmlFor={id} className="text-sm font-medium" style={{ color: "var(--orchestr-ink)" }}>
-          Members may let agents work here
+          Members may let assistants work here
         </label>
         <SettingsRowLine failed={failed !== null} className="text-xs mt-0.5 m-0">
           {failed !== null
             ? `Couldn't save that. ${failed}`
-            : "Off: every agent here stops until you turn it on again. Runs already started carry on."}
+            : "Off: every assistant here stops until you turn it on again. Runs already started carry on."}
         </SettingsRowLine>
       </div>
       <Switch id={id} checked={on} pending={saving} onCheckedChange={onTurn} />
@@ -85,10 +85,10 @@ function AgentsSwitch({
 function revokeMessage(agent: WorkspaceAgent, myUserId: string | null): string {
   const mine = agent.user_id === myUserId;
   const again = mine ? "You can let it in again" : `${agent.user_name} can let it in again`;
-  return `${mine ? "Your" : `${agent.user_name}’s`} agent will stop working immediately. The branches and reviews it made stay. ${again} while the switch is on.`;
+  return `${mine ? "Your" : `${agent.user_name}’s`} assistant will stop working immediately. The branches and reviews it made stay. ${again} while the switch is on.`;
 }
 
-/** Organization → Agents: those members let work here, seen by every member, with the switch that stops them all and Revoke for whoever may; nothing at all while the workspace is closed to agents and has none. */
+/** Organization → Assistants: those members let work here, seen by every member, with the switch that stops them all and Revoke for whoever may; nothing at all while the workspace is closed to agents and has none. */
 export function OrgAgents({ org, myUserId }: { org: OrgSummary; myUserId: string | null }) {
   const canManage = org.role === "owner" || org.role === "admin";
   const load = useCallback(async () => {
@@ -107,12 +107,12 @@ export function OrgAgents({ org, myUserId }: { org: OrgSummary; myUserId: string
       toast.success(`Revoked "${nameOf(agent)}"`);
       await read();
     } catch (e) {
-      toast.error("Couldn't revoke agent", e instanceof Error ? e.message : undefined);
+      toast.error("Couldn't revoke assistant", e instanceof Error ? e.message : undefined);
     }
   };
 
   return (
-    <SettingsSection id="agents" title="Agents" description="Agents that members let work here. None of them can merge or publish.">
+    <SettingsSection id="agents" title="Assistants" description="AI assistants that members let work here. None of them can merge or publish.">
       <RetryRegion error={error} onRetry={read}>
         {kept && (
           <SettingsList as="ul">
@@ -122,7 +122,7 @@ export function OrgAgents({ org, myUserId }: { org: OrgSummary; myUserId: string
             ))}
             {kept.agents.length === 0 && (
               <li className={`${ROW_PADDING} text-xs`} style={{ color: "var(--orchestr-ink-subtle)" }}>
-                None yet. An agent shows here once a member lets it work in {org.name}.
+                None yet. An assistant shows here once a member lets it work in {org.name}.
               </li>
             )}
           </SettingsList>
@@ -131,7 +131,7 @@ export function OrgAgents({ org, myUserId }: { org: OrgSummary; myUserId: string
 
       <ConfirmDialog
         open={confirmRevoke !== null}
-        title="Revoke agent?"
+        title="Revoke assistant?"
         message={confirmRevoke ? revokeMessage(confirmRevoke, myUserId) : ""}
         confirmLabel="Revoke"
         destructive

@@ -335,7 +335,7 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
   computer, sign out there too.
 - **Offboarding:** removing someone at the provider does not touch what they already hold here. To
   end their access to an organization at once, remove them from it in Settings → Organization → Members: that
-  covers a session still open, and [their agents there](/agents/team-workspaces/). Their [API keys](/agents/api-keys/) act only in their personal
+  covers a session still open, and [their AI assistants there](/agents/team-workspaces/). Their [API keys](/agents/api-keys/) act only in their personal
   workspace, never in an organization, and keep working there until revoked; only their owner sees
   them, in Settings → Keys → API keys.
 
@@ -453,11 +453,13 @@ Three: `owner`, `admin`, `member`.
 | Read workflows and runs | ✅ | ✅ |
 | Create branches, commit, open reviews | ✅ | ✅ |
 | Approve a review | ✅ | ✅ |
+| Cancel a run, a teammate's too | ✅ | ✅ |
 | **Publish, promote or un-promote — to any environment** | ❌ | ✅ |
+| [Switch a workflow off](/version-control/save-version-publish/#switching-a-workflow-off) or on again | ❌ | ✅ |
 | [Test a branch](/version-control/reviews/#review-it) under an environment — on Default, anyone can | ❌ | ✅ |
 | Delete a workflow, protect or unprotect a branch | ❌ | ✅ |
-| [Let their own agent work here](/agents/team-workspaces/), and end it | ✅ | ✅ |
-| Turn all agents off here, end somebody else's | ❌ | ✅ |
+| [Let their own AI assistant work here](/agents/team-workspaces/), and end it | ✅ | ✅ |
+| Turn all assistants off here, end somebody else's | ❌ | ✅ |
 | Invite and remove people, org settings | ❌ | ✅ |
 | Change roles, transfer ownership, invite or remove an owner, delete the organization | ❌ | owner only |
 
@@ -703,7 +705,7 @@ isn't, so a password would be no way in.
 Given the id of an account an invite only vouched for while no other account holds its address
 confirmed, it hands the account over: it says so before it asks for the password, and as it sets the
 password it disconnects Google, GitHub, single sign-on and every
-[agent that signed in](/agents/mcp/#sign-in-from-the-agent) from the account and revokes every API
+[assistant that signed in](/agents/mcp/#sign-in-from-the-assistant) from the account and revokes every API
 key of it, so the password you set is its only way in and nothing whoever made the account connected
 still signs in. What it made in its workspaces, connected apps included, stays. If whoever asked
 didn't make the account, delete it instead with
@@ -891,7 +893,7 @@ minute after, the service:
 - removes it from every other workspace. A workflow it created there passes to that workspace's
   earliest-joined owner and keeps running on its triggers;
 - keeps what it did in shared workspaces — versions, reviews, comments, approvals and run history —
-  shown as **Deleted user**, with no email and without the names of its API keys and connected agents.
+  shown as **Deleted user**, with no email and without the names of its API keys and connected assistants.
   A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
   (see [v0.2.30](/operate/upgrades/#v0230));

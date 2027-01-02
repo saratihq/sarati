@@ -1,5 +1,6 @@
 import { Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
+import type { RefusedKeyMark } from '../../connections/refused-key';
 import type { VariableValue } from '../../runtime/variable-rules';
 import type { MakerKind } from './made-by';
 
@@ -12,7 +13,7 @@ export const ENDED_RUN_STATUSES = [
 ] as const satisfies readonly RuntimeRunStatus[];
 export type RuntimeStepStatus = 'running' | 'completed' | 'error';
 export type RuntimeStepKind =
-  'action' | 'code' | 'delay' | 'waitForEvent' | 'agent' | 'callWorkflow' | 'if' | 'switch';
+  'action' | 'code' | 'delay' | 'waitForEvent' | 'agent' | 'callWorkflow' | 'reply' | 'if' | 'switch';
 /**
  * What started the run (best-effort provenance for the runs panel); `mcp` = an agent invoked a
  * published workflow, `sub_workflow` = another workflow called it.
@@ -100,6 +101,14 @@ export class RuntimeRunEntity {
   @Column({ name: 'org_id', type: 'uuid', nullable: true })
   orgId!: string | null;
 
+  /** The `step_key` of the Reply step that answered whoever waits for the run, its output being the answer; null while none has. */
+  @Column({ name: 'answered_by', type: 'varchar', length: 500, nullable: true, insert: false, update: false })
+  answeredBy!: string | null;
+
+  /** The run this one runs again, which may be deleted by now. */
+  @Column({ name: 'again_of', type: 'varchar', length: 200, nullable: true })
+  againOf!: string | null;
+
   /** The variables the run was given as it was admitted, by name; null for one that uses none. */
   @Column({ type: 'jsonb', nullable: true })
   vars!: Record<string, VariableValue> | null;
@@ -146,9 +155,17 @@ export class RuntimeRunStepEntity {
   @Column({ type: 'text', nullable: true })
   error!: string | null;
 
+  /** The pasted key it failed for, told to the key's owner only. */
+  @Column({ name: 'refused_key', type: 'jsonb', nullable: true })
+  refusedKey!: RefusedKeyMark | null;
+
   /** True pinning: this step replayed a pinned sample, so no side effect fired. */
   @Column({ type: 'boolean', default: false })
   pinned!: boolean;
+
+  /** Its result is the one of the run this run goes on from: it didn't run here. */
+  @Column({ name: 'taken_over', type: 'boolean', default: false })
+  takenOver!: boolean;
 
   /** Continue-on-fail: this step errored but the run went on (with `status = 'error'`). */
   @Column({ type: 'boolean', default: false })

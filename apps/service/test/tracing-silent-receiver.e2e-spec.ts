@@ -111,6 +111,6 @@ describe('runs while the receiver takes the connection and never answers (e2e, s
     // Every entry it ever made, those of its runs included, and none left uncounted.
     expect(sum(1)).toBe(sum(2));
     expect(sum(1)).toBeGreaterThan(60_000);
-    expect(sum(3)).toBeGreaterThan(50_000);
+    expect(sum(3)).toBeGreaterThan(sum(1) / 2);
   }, 240_000);
 });

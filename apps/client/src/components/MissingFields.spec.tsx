@@ -12,13 +12,13 @@ const line = () => screen.getByRole("button");
 
 describe("the header's line on what a save still waits for", () => {
   it.each([
-    ["one field", [to], "Send mail: To"],
-    ["two of one step", [to, subject], "Send mail: To, Subject"],
-    ["one each of two steps", [to, url], "Send mail: To · Call it: URL"],
-  ])("names %s", (_, missing, text) => {
+    ["one field", [to], "Fill in to save: Send mail: To"],
+    ["two of one step", [to, subject], "Fill in to save: Send mail: To, Subject"],
+    ["one each of two steps", [to, url], "Fill in to save: Send mail: To · Call it: URL"],
+  ])("says what to do and names %s", (_, missing, text) => {
     render(<MissingFields missing={missing} onOpen={() => {}} />);
     expect(line()).toHaveTextContent(new RegExp(`^${text}$`));
-    expect(line()).toHaveAccessibleName(`Fill in to save: ${text}`);
+    expect(line()).toHaveAccessibleName(text);
   });
 
   it("gives the number beyond two, and every field by name on hover", () => {
@@ -31,7 +31,7 @@ describe("the header's line on what a save still waits for", () => {
     const name = "Send the report ".repeat(13);
     const long: MissingField = { nodeId: "mail", nodeName: name, field: STEP_NAME, label: "shorter name" };
     const { rerender } = render(<MissingFields missing={[long]} onOpen={() => {}} />);
-    expect(line()).toHaveTextContent(/^Send the report Sen…: shorter name$/);
+    expect(line()).toHaveTextContent(/^Fill in to save: Send the report Sen…: shorter name$/);
     rerender(<MissingFields missing={[long, to, url]} onOpen={() => {}} />);
     expect(line()).toHaveTextContent(/^3 fields to fix$/);
   });
@@ -39,14 +39,14 @@ describe("the header's line on what a save still waits for", () => {
   it("cuts a long step name, never the field after it, and still says the whole name", () => {
     const name = "🎉 Send the weekly report to everyone";
     render(<MissingFields missing={[gap("mail", name, "To")]} onOpen={() => {}} />);
-    expect(line()).toHaveTextContent(/^🎉 Send the weekly r…: To$/);
+    expect(line()).toHaveTextContent(/^Fill in to save: 🎉 Send the weekly r…: To$/);
     expect(line()).toHaveAccessibleName(`Fill in to save: ${name}: To`);
     expect(line().title).toContain(name);
   });
 
   it("keeps two steps of the same name apart", () => {
     render(<MissingFields missing={[to, gap("other", "Send mail", "To")]} onOpen={() => {}} />);
-    expect(line()).toHaveTextContent(/^Send mail: To · Send mail: To$/);
+    expect(line()).toHaveTextContent(/^Fill in to save: Send mail: To · Send mail: To$/);
   });
 
   it.each([["by click"], ["by key"]])("opens the first step with a gap, %s", async (how) => {

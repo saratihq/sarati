@@ -17,7 +17,7 @@ import {
   type VariableValue,
 } from '../runtime/variable-rules';
 import { forgetRecordedValues, VALUE_CHANGED } from './recorded-values';
-import { assertNotInUse } from './variable-in-use';
+import { assertNotInUse, liveCodeStepsWithVars, type LiveCodeStep } from './variable-in-use';
 import type { WorkspaceCaller } from './workspace-caller';
 
 /** One variable and its values. */
@@ -75,6 +75,11 @@ export class VariablesService {
       `SELECT name, type FROM workspace_vars WHERE org_id = $1 ORDER BY name`,
       [orgId],
     );
+  }
+
+  /** The live Code steps that mention `$vars`, which neither a change nor a delete is refused for. */
+  codeSteps(orgId: string): Promise<LiveCodeStep[]> {
+    return liveCodeStepsWithVars(this.dataSource.manager, orgId);
   }
 
   /** Adds a variable with the values given; 409 when the name is taken or the workspace has as many as it can. */

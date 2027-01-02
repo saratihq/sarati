@@ -3,7 +3,8 @@ title: The canvas
 description: Add steps, wire them, and handle errors per step.
 ---
 
-The canvas is the editor. Open a workflow and click its newest version, or create a new one.
+The canvas is the editor. Open a workflow and click its newest version, or create a new one. From v0.2.46 on, that
+version has an **Open in the editor** button.
 
 Every new workflow starts with a **Trigger** step already placed. It is the one way in: to start the workflow
 another way, [change what kind it is](/build/triggers/). Don't delete it. Without it nothing but you starts the
@@ -17,11 +18,8 @@ workflow, and the catalog has no other. **Undo** brings it back, and so does an 
 **+ Add step** opens the catalog. Picking a step drops it on the canvas and wires it to the step
 you had selected.
 
-To wire by hand, drag from one step's output port to another's input port.
-
-```
-Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire
-```
+To wire by hand, drag from one step's output port to another's input port. Drag a card to move its step.
+**Delete** removes the selected step or wire.
 
 A step with several wires into it runs once. It waits until every step before it has run or been
 skipped, and runs if at least one wire was taken. So a step wired straight from the trigger always runs,
@@ -30,10 +28,20 @@ starting: see [When a step fails](#when-a-step-fails).
 
 Some steps belong to another one, and a wire from the trigger as well doesn't change that. The steps of a
 loop run only in its rounds, an agent's tools only when the agent calls them, and the steps of an error
-output only after that failure.
+output only after that failure. Saving warns you about such a wire: remove it. To run the step at the start
+too, connect the trigger to a copy of it.
+
+A step without a wire to it runs at the start of every run. **From v0.2.46 on**, the editor
+[warns you](#warnings) about one, once the trigger is connected to another step. To start several steps at once,
+connect the trigger to each.
+
+A step can use what another one returned only if it waits for it. **From v0.2.46 on**, the editor warns you about one that
+doesn't, and names the wire to draw. That isn't always a wire to the step itself: one straight to a step behind an
+**If** would make it run whichever way the **If** goes, so the warning names the **If**. Where the step you use has an
+error output, it can name a second wire, from the end of that path, so that a failure skips nothing.
 
 With a loop inside another, a wire from the outer loop straight to a step of the inner one isn't
-followed: that step runs only in the inner loop's rounds. Saving warns you about it.
+followed: that step runs only in the inner loop's rounds. The editor [warns you](#warnings) about it.
 
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
@@ -128,8 +136,9 @@ them comes after a long **Wait**, the other's failure is told only then. Give ea
 
 ### Where an error output can't lead
 
-Saving warns you about each of these or refuses it, and says what to change. With some of them a run ends
-once any error output of that workflow has handled a failure. The warning then says so.
+The editor [warns you](#warnings) about each of these, or saving refuses it, and either says what to change.
+Publishing, restoring or promoting a version warns you again about most of them. With some of them a run ends once
+any error output of that workflow has handled a failure. The warning then says so.
 
 - **Into a loop, or out of one.** A step can't handle failures both inside a loop and outside it: the wire
   isn't followed. Nor can it handle those of two loops: saving refuses that. Give each loop its own copy of
@@ -138,6 +147,18 @@ once any error output of that workflow has handled a failure. The warning then s
   can't use a step of the flow around it as its tool: give it a copy.
 - **Back to the failed step, or to one before it.** Saving mostly refuses this. To try a step again, use
   *Retry on failure*.
+
+## Warnings
+
+While you edit, Sarati checks what a run would trip over: a reference to a step that is gone, a wire nothing
+follows, a step that waits longer than you'd think. It asks a moment after you stop typing, and nothing is saved.
+
+- Under the step's card, a few words in amber, such as *Value may be missing*.
+- On top of the step's settings, the whole sentence, with what to change.
+- Beside the save button, how many there are and at which steps. Press it to open the first.
+
+A warning never stops you from saving. It goes once the step is right. When Sarati can't be asked, say while you
+are offline, the save tells you instead.
 
 ## Save
 
@@ -155,8 +176,12 @@ They are kept as a draft in this browser, and offered when you open the workflow
 draft** or **Start fresh**. The draft stays when a save fails after you left, or when your session
 ends. Each tab keeps its own. It goes once nothing is unsaved, or when the workflow is deleted.
 
+**From v0.2.46 on**, workflows you never saved stand on the dashboard, one line each: click one to go on with it, or
+its bin to delete it. **New workflow** always opens an empty canvas, and each unsaved workflow has its own conversation
+with the composer. Up to v0.2.44, **New workflow** asks about the newest of them first, and **Start fresh** deletes it.
+
 Edits you made on a branch, or starting from an older version, are offered only when you open that
-branch or that version again.
+branch or that version again. If the branch has been deleted since, they are offered on main.
 
 A draft is not a version, and no other browser or device sees it. If someone saved a newer version
 since, saving the draft asks before it merges the two.

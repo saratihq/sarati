@@ -4,10 +4,11 @@ import { DomainError } from '../common/domain-error';
 import type { RunActionResult } from '../providers/managed-integration-provider';
 import { ComposioProvider } from './composio.provider';
 import { directOverride, type DirectToolOverride } from './composio-direct-overrides';
-import { upstreamRejection } from './composio-upstream-rejection';
+import { failureReason, upstreamRejection } from './composio-upstream-rejection';
+import { oneClickRefusal } from './one-click-refusals';
 import { requiredConstraintsFor } from './composio-required-constraints';
 import {
-  fieldLabel,
+  fieldName,
   fillDeclared,
   isBlank,
   matchTool,
@@ -149,16 +150,21 @@ export class ComposioExecutionProvider {
     dropped: string[],
   ): string[] {
     const warnings: string[] = [];
+    const declared = declaredProps(publicType);
     if (dropped.length > 0) {
       this.logger.warn(
         `Composio ${publicType} → ${toolSlug}: unmapped prop(s) dropped: ${dropped.join(', ')}`,
       );
       for (const name of dropped) {
-        warnings.push(`Input "${name}" has no matching argument on ${toolSlug} and was ignored.`);
+        warnings.push(
+          `Input "${fieldName(name, declared)}" has no matching argument on ${toolSlug} and was ignored.`,
+        );
       }
     }
     for (const name of translation.coercionSkipped) {
-      warnings.push(`Input "${name}" couldn't be converted to its declared type; ${toolSlug} may reject it.`);
+      warnings.push(
+        `Input "${fieldName(name, declared)}" couldn't be converted to its declared type; ${toolSlug} may reject it.`,
+      );
     }
     return warnings;
   }
@@ -178,12 +184,16 @@ export class ComposioExecutionProvider {
     const unmetGroups = requiredConstraintsFor(publicType).filter((group) => group.oneOf.every(notGiven));
     const frozen = frozenClockArguments(toolSlug).filter(notGiven);
     if (missing.length === 0 && unmetGroups.length === 0 && frozen.length === 0) return;
+    const declared = declaredProps(publicType);
+    const named = (fields: string[]): string[] => fields.map((field) => fieldName(field, declared));
     const parts: string[] = [];
-    if (missing.length > 0) parts.push(`missing required input(s): ${missing.map(fieldLabel).join(', ')}`);
+    if (missing.length > 0) parts.push(`missing required input(s): ${named(missing).join(', ')}`);
     for (const group of unmetGroups) parts.push(`provide at least one of: ${group.label}`);
     if (frozen.length > 0) {
       parts.push(
-        `set ${frozen.join(' and ')} — left empty, the provider fills in a fixed past date and silently hides results`,
+        `set ${named(frozen)
+          .map((name) => `"${name}"`)
+          .join(' and ')} — left empty, the provider fills in a fixed past date and silently hides results`,
       );
     }
     throw new DomainError(`"${publicType}" can't run — ${parts.join('; ')}`, 400);
@@ -212,11 +222,14 @@ export class ComposioExecutionProvider {
   ): Promise<unknown> {
     const result = await this.composio.executeTool(scope, toolSlug, params);
     if (!result.successful) {
-      throw new DomainError(`${label} failed: ${result.error ?? 'the managed action reported failure'}`, 422);
+      throw failedWith(
+        label,
+        result.error ?? failureReason(result.data) ?? 'the managed action reported failure',
+      );
     }
     // `successful` covers the HTTP call, not the API's answer to it.
     const rejected = upstreamRejection(result.data);
-    if (rejected) throw new DomainError(`${label} failed: ${rejected}`, 422);
+    if (rejected) throw failedWith(label, rejected);
     return result.data;
   }
 
@@ -238,6 +251,11 @@ export class ComposioExecutionProvider {
     this.toolCache.set(key, match);
     return match;
   }
+}
+
+function failedWith(label: string, reason: string): DomainError {
+  const plain = oneClickRefusal(label, reason);
+  return new DomainError(`${label} failed: ${plain?.message ?? reason}`, 422, plain?.details);
 }
 
 function isAbsent(value: unknown): boolean {

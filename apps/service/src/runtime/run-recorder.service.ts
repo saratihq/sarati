@@ -5,6 +5,7 @@ import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 import { errorMessage } from '../common/error-message';
 import { nameSaid } from '../common/said';
 import { cutText, whole, wholeJson } from '../common/whole-json';
+import type { RefusedKeyMark } from '../connections/refused-key';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -25,6 +26,7 @@ import { planRefusal } from './plan-size';
 import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
+import { assertSwitchedOn } from './workflow-switch';
 import type { Maker } from '../database/entities/made-by';
 import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
@@ -34,10 +36,11 @@ const MAX_STORED_JSON_CHARS = 16_000;
 /** How much of an oversized value's JSON is kept as a readable head. */
 const TRUNCATED_HEAD_CHARS = 2_000;
 /** What a step reads as when a cancel interrupted it, in place of the engine's own wording. */
-const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
+export const CANCELLED_STEP_ERROR = 'Cancelled before it finished';
 // What a step reads as when a stop for a limit interrupted it.
 const STOPPED_STEP_ERROR = 'Stopped before it finished — the run reached a limit.';
-const CUT_OFF_STEP_ERROR =
+/** What a step reads as when a restart cut it off and the run, started over, had no use for it. */
+export const CUT_OFF_STEP_ERROR =
   'Cut off when the service restarted. The run then started over and ended without this step.';
 // A run a limit ended: final, so nothing it does afterwards rewrites it.
 const LIMIT_ENDED = `(status = 'error' AND starts_with(COALESCE(error, ''), '${RUN_LIMIT_PREFIX}'))`;
@@ -122,6 +125,10 @@ export const REFUSED_RUN_ERROR_PREFIX = "Workflow can't run: ";
 // A run that took no step: its workflow never began, so nothing it did is undone or repeated.
 const NO_STEP = 'NOT EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = runtime_runs.id)';
 
+/** SQL for whether the run `run`, a table, was cancelled before it began a step itself: a step's row is written before it sends anything. */
+export const cancelledIdleSql = (run: string): string =>
+  `(${run}.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = ${run}.id AND NOT s.taken_over))`;
+
 /** An oversized stored value: the head of its JSON, plus the size it actually had. */
 export interface TruncatedValue {
   truncated: true;
@@ -172,7 +179,21 @@ export interface RunStartMeta {
   vars?: Record<string, VariableValue> | null;
   /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
   startedBy?: Maker | null;
+  /** The run this one runs again; whoever asked keeps the answer that one gave, so no Reply step answers a second time. */
+  againOf?: string | null;
 }
+
+/** What a run that never began would have started with, kept so that it can be run again. */
+export interface StartData {
+  scope: Record<string, unknown>;
+  pins?: Record<string, unknown>;
+}
+
+/** What is kept of a run that never began: what it would have started with, or the id of the run it was to run again, which has all of that itself. */
+export type KeptStart = StartData | { again_of: string };
+
+/** The index that keeps a run from being run again twice. */
+export const AGAIN_OF_INDEX = 'uq_runtime_runs_again_of';
 
 /** What follows a failed try of a step. */
 export type AfterFailedTry = { againInMs: number } | { error: string };
@@ -200,16 +221,29 @@ export interface RunRecorder {
     plan: unknown,
     meta?: RunStartMeta,
   ): Promise<void>;
+  /** Records that a step begins, or that its result is `takenOver` from an earlier run: true at its first start, false at a later one or where that can't be told. */
   stepStarted(
     scopedRunId: string,
     stepKey: string,
     nodeId: string,
     kind: RuntimeStepKind,
     pinned?: boolean,
+    takenOver?: boolean,
+  ): Promise<boolean>;
+  /** `refusedKey` marks the pasted key a failed step had, for the key's owner. */
+  stepFinished(
+    scopedRunId: string,
+    stepKey: string,
+    output: unknown,
+    error: string | null,
+    refusedKey?: RefusedKeyMark | null,
   ): Promise<void>;
-  stepFinished(scopedRunId: string, stepKey: string, output: unknown, error: string | null): Promise<void>;
+  /** The run's end interrupted the step, which reads whether a cancel or a limit did. */
+  stepInterrupted(scopedRunId: string, stepKey: string): Promise<void>;
   /** The run went on from a step that failed, whose later steps read `handedOn` of it. */
   stepContinued(scopedRunId: string, stepKey: string, handedOn: HandedOn): Promise<void>;
+  /** Has the Reply step `stepKey` answer for the run if none has yet: the step that does, or null when it can't be recorded. */
+  runAnswered(scopedRunId: string, stepKey: string): Promise<string | null>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
   /** Record a failed try of a step: how long until its next one, or its error where it has none left. */
@@ -237,7 +271,7 @@ export interface RunRecorder {
   stepResumed(scopedRunId: string, stepKey: string, answered?: boolean): Promise<void>;
   runFinished(scopedRunId: string, outputs: unknown, error: string | null): Promise<void>;
   /** A cancel unwinds the run as a failure `runFinished` has just recorded; restore what actually ended it. */
-  runUnwoundByCancel(scopedRunId: string, unwindError: string): Promise<void>;
+  runUnwoundByCancel(scopedRunId: string): Promise<void>;
   /** Whether the run's row says a cancel or a limit ended it, so none of its steps is tried again. */
   isStopped(scopedRunId: string): Promise<boolean>;
   /** The run row's status; null when there is none or it cannot be read, which never stops a run. */
@@ -337,7 +371,19 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.called_vars ?? null;
   }
 
-  /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room or `assertRoom`, told which it recorded, throws. */
+  /** The variables the runs that `scopedRunIds` called may have read, their callers' and their own, with the value each had; one in two of them is the later's. None where nothing was called. */
+  async variablesOfCalls(scopedRunIds: readonly string[]): Promise<Record<string, VariableValue>> {
+    const rows = await rawQuery<{ had: Record<string, VariableValue> }>(
+      this.dataSource.manager,
+      `SELECT COALESCE(vars, '{}') || COALESCE(called_vars, '{}') AS had FROM runtime_runs
+        WHERE id = ANY($1) AND EXISTS (SELECT 1 FROM runtime_runs called WHERE called.parent_run_id = ANY($1))
+        ORDER BY started_at`,
+      [scopedRunIds],
+    );
+    return Object.assign({}, ...rows.map((row) => row.had)) as Record<string, VariableValue>;
+  }
+
+  /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when a workflow of theirs is switched off, it has no room or `assertRoom`, told which it recorded, throws. */
   async runsAdmitted(
     runs: readonly RunAdmission[],
     assertRoom?: (recorded: readonly boolean[]) => void,
@@ -366,6 +412,11 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           ),
         );
       }
+      // An id already holding a run was admitted before, so its resend is acknowledged whatever the switch says now.
+      await assertSwitchedOn(
+        tx,
+        runs.filter((_, i) => recorded[i]).map((run) => run.meta),
+      );
       const caps = first.limits?.workspace;
       // Counted after the inserts, so an id already holding a run is never counted, and under the lock, so every admission counted before has committed.
       if (recorded.includes(true) && hasCaps(caps)) {
@@ -390,7 +441,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.org_id ?? null;
   }
 
-  /** Record a run refused before any step ran, as already failed; it replaces an earlier refusal on the id, and leaves any run on it as it was, which answers false. */
+  /** Record a run refused before any step ran, as already failed, with what it would have started with; it replaces an earlier refusal on the id, and leaves any run on it as it was, which answers false. */
   runRefused(
     scopedRunId: string,
     runId: string,
@@ -398,8 +449,24 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     error: string,
     meta?: RunStartMeta,
     failOpen = true,
+    startData: KeptStart | null = null,
   ): Promise<boolean> {
-    return this.insertRun('runRefused', scopedRunId, runId, userId, null, meta, error, failOpen);
+    // It leaves the run it would have run again as it is, to be run again.
+    const refused = { ...meta, againOf: null };
+    const em = this.dataSource.manager;
+    return this.insertRun(
+      'runRefused',
+      scopedRunId,
+      runId,
+      userId,
+      null,
+      refused,
+      error,
+      failOpen,
+      null,
+      em,
+      startData,
+    );
   }
 
   private async insertRun(
@@ -413,19 +480,21 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     failOpen = true,
     limits: RunLimits | null = null,
     em: EntityManager = this.dataSource.manager,
+    startData: KeptStart | null = null,
   ): Promise<boolean> {
     const recorded = await this.write<unknown[]>(
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name, again_of, answered_by, start_data)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
                ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
                ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')},
-               ${starterSql('started_by_name', '$22::varchar')})
+               ${starterSql('started_by_name', '$22::varchar')}, $23::varchar,
+               (SELECT earlier.answered_by FROM runtime_runs earlier WHERE earlier.id = $23::varchar), CAST($24 AS json))
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -437,7 +506,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL, failure_counted = false,
               vars = EXCLUDED.vars,
               started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id,
-              started_by_name = EXCLUDED.started_by_name
+              started_by_name = EXCLUDED.started_by_name, again_of = EXCLUDED.again_of,
+              answered_by = EXCLUDED.answered_by, start_data = EXCLUDED.start_data
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -465,6 +535,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           meta?.startedBy?.kind ?? null,
           meta?.startedBy?.id ?? null,
           meta?.startedBy?.name ?? null,
+          meta?.againOf ?? null,
+          startData ? JSON.stringify(startData) : null,
         ],
       ],
       failOpen,
@@ -479,21 +551,24 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     nodeId: string,
     kind: RuntimeStepKind,
     pinned = false,
-  ): Promise<void> {
+    takenOver = false,
+  ): Promise<boolean> {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
     // A row still running was cut off: its failed tries count on, an error on it is its last try's, and it waits on for its next, but for an agent, whose turn begins anew.
     // One given up keeps the start it was cut off in, which says what was lost at the same time.
-    await this.write('stepStarted', scopedRunId, [
-      `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
-       VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
+    const started = await this.write<Array<{ first: boolean }>>('stepStarted', scopedRunId, [
+      `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in, taken_over)
+       VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7, $8)
        ON CONFLICT (run_id, step_key)
        DO UPDATE SET status = 'running', pinned = $6, continued = false, handed_on = NULL, begun_in = CASE WHEN s.given_up THEN s.begun_in ELSE $7 END,
                      error = CASE WHEN s.status = 'running' THEN s.error END,
                      failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END,
-                     next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END`,
-      [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart],
+                     next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END
+       RETURNING xmax = 0 AS first`,
+      [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart, takenOver],
     ]);
+    return started?.[0]?.first === true;
   }
 
   stepRefusal(at: StepAt): Promise<string | null> {
@@ -509,16 +584,25 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     stepKey: string,
     output: unknown,
     error: string | null,
+    refusedKey: RefusedKeyMark | null = null,
   ): Promise<void> {
     // A replay finishes each step again: its first end stays.
     const finished = await this.write<
       [Array<{ kind: string; waiting_topic: string | null; claimed: boolean }>, number]
     >('stepFinished', scopedRunId, [
       `UPDATE runtime_run_steps
-          SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now())
+          SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now()),
+              refused_key = CAST($6 AS jsonb)
         WHERE run_id = $1 AND step_key = $2
         RETURNING kind, waiting_topic, claimed_at IS NOT NULL AS claimed`,
-      [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), whole(error)],
+      [
+        scopedRunId,
+        stepKey,
+        error === null ? 'completed' : 'error',
+        cappedJson(output),
+        whole(error),
+        refusedKey && JSON.stringify(refusedKey),
+      ],
     ]);
     // A wait or claim still set here lost its resume write; recording it now credits a decision the step took.
     const step = finished?.[0][0];
@@ -534,6 +618,22 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     await this.write('stepContinued', scopedRunId, [
       `UPDATE runtime_run_steps SET continued = true, handed_on = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
       [scopedRunId, stepKey, cappedJson(fittingHandedOn(handedOn))],
+    ]);
+  }
+
+  async runAnswered(scopedRunId: string, stepKey: string): Promise<string | null> {
+    const updated = await this.write<[Array<{ answered_by: string }>, number]>('runAnswered', scopedRunId, [
+      `UPDATE runtime_runs SET answered_by = COALESCE(answered_by, $2) WHERE id = $1 RETURNING answered_by`,
+      [scopedRunId, stepKey],
+    ]);
+    return updated?.[0][0]?.answered_by ?? null;
+  }
+
+  /** A called run that runs again whole answers anew: its caller never had the earlier answer. */
+  async forgetAnswer(scopedRunId: string): Promise<void> {
+    await this.write('forgetAnswer', scopedRunId, [
+      `UPDATE runtime_runs SET answered_by = NULL WHERE id = $1 AND answered_by IS NOT NULL`,
+      [scopedRunId],
     ]);
   }
 
@@ -578,6 +678,24 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     // Run again though it had ended, as when the workflow it is in starts over; a replay doesn't come here.
     if (row && row.attempts > 1) await this.stepAttempts(scopedRunId, stepKey, 1);
     return null;
+  }
+
+  async stepInterrupted(scopedRunId: string, stepKey: string): Promise<void> {
+    const error = (await this.endedByLimit(scopedRunId)) ? STOPPED_STEP_ERROR : CANCELLED_STEP_ERROR;
+    await this.stepFinished(scopedRunId, stepKey, null, error);
+  }
+
+  // Under the run's lock: DBOS hears of an end before the row that says which it was is committed.
+  private async endedByLimit(scopedRunId: string): Promise<boolean> {
+    try {
+      const rows = await withRunLock(this.dataSource.manager, scopedRunId, (em) =>
+        rawQuery(em, `SELECT 1 FROM runtime_runs WHERE id = $1 AND ${LIMIT_ENDED}`, [scopedRunId]),
+      );
+      return rows.length > 0;
+    } catch (err) {
+      this.logger.warn(`run history stepInterrupted failed for ${scopedRunId}: ${errorMessage(err)}`);
+      return false;
+    }
   }
 
   async stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void> {
@@ -659,7 +777,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     await this.clearWaits('runFinished', scopedRunId);
   }
 
-  async runUnwoundByCancel(scopedRunId: string, unwindError: string): Promise<void> {
+  async runUnwoundByCancel(scopedRunId: string): Promise<void> {
     await this.endCutOffSteps('runUnwoundByCancel', scopedRunId);
     await this.write('runUnwoundByCancel', scopedRunId, [
       `UPDATE runtime_runs
@@ -668,13 +786,6 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       [scopedRunId],
     ]);
     await this.clearWaits('runUnwoundByCancel', scopedRunId);
-    // Only the step that carried this very error: the one the cancel, or a stop for a limit, interrupted.
-    await this.write('runUnwoundByCancel', scopedRunId, [
-      `UPDATE runtime_run_steps
-          SET error = CASE WHEN EXISTS (SELECT 1 FROM runtime_runs WHERE id = $1 AND ${LIMIT_ENDED}) THEN $4 ELSE $3 END
-        WHERE run_id = $1 AND error = $2`,
-      [scopedRunId, whole(unwindError), CANCELLED_STEP_ERROR, STOPPED_STEP_ERROR],
-    ]);
   }
 
   /** Whether the run's row reads cancelled — the one answer to whether a cancel has landed, on either rail. */
@@ -826,6 +937,18 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
+  /** The steps of a run that ended which are at work still, as a cancel lets them be, by id; one that the service went down with is none. */
+  async stillAtWork(scopedRunId: string): Promise<string[]> {
+    const rows = await rawQuery<{ node_id: string }>(
+      this.dataSource.manager,
+      `SELECT node_id FROM runtime_run_steps
+        WHERE run_id = $1 AND status = 'running' AND ($2::bigint IS NULL OR COALESCE(begun_in, 0) >= $2::bigint)
+        GROUP BY node_id ORDER BY min(started_at)`,
+      [scopedRunId, this.ends.thisStart],
+    );
+    return rows.map(({ node_id }) => node_id);
+  }
+
   /** The outputs a run's row holds; throws when they can't be read. */
   async runOutputs(scopedRunId: string): Promise<Record<string, unknown>> {
     const [row] = await rawQuery<{ outputs: Record<string, unknown> | null }>(
@@ -952,7 +1075,7 @@ export async function rearmUnstarted(
   const rearmed = await rawMutate(
     em,
     `UPDATE runtime_runs
-        SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(),
+        SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(), start_data = NULL,
             plan_id = $2, plan = CAST($3 AS json), source = $4, environment = $5, workflow_version_id = $6,
             review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL,
             failure_counted = false, ${CLEAR_SLOT},
@@ -981,13 +1104,61 @@ export async function rearmUnstarted(
   return rearmed === 1;
 }
 
-/** Under {@link lockRunRow}: a run whose workflow was never saved reads as refused, for `reason`, so a resend of its id takes it over. */
-export async function refuseUnstarted(em: EntityManager, scopedRunId: string, reason: string): Promise<void> {
+/** Under {@link lockRunRow}: a run whose workflow was never saved reads as refused, for `reason`, so a resend of its id takes it over; the run it would have run again can be run again. */
+export async function refuseUnstarted(
+  em: EntityManager,
+  scopedRunId: string,
+  reason: string,
+  startData: KeptStart | null,
+): Promise<void> {
   await em.query(
-    `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), ${CLEAR_SLOT}
+    `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), again_of = NULL,
+            start_data = CAST($3 AS json), ${CLEAR_SLOT}
       WHERE id = $1 AND status = 'running' AND ${NO_STEP}`,
-    [scopedRunId, whole(`${REFUSED_RUN_ERROR_PREFIX}${reason}`)],
+    [
+      scopedRunId,
+      whole(`${REFUSED_RUN_ERROR_PREFIX}${reason}`),
+      startData ? JSON.stringify(startData) : null,
+    ],
   );
+}
+
+/** A run that runs another again: `idle` where it was cancelled before it began a step itself, `unbegun` where it failed before any. */
+export interface NewerRun {
+  id: string;
+  run_id: string;
+  idle: boolean;
+  unbegun: boolean;
+}
+
+/** The run that runs `scopedRunId` again. */
+export async function runAgainOf(em: EntityManager, scopedRunId: string): Promise<NewerRun | null> {
+  const [row] = await rawQuery<NewerRun>(
+    em,
+    `SELECT id, run_id, ${cancelledIdleSql('runtime_runs')} AS idle, status = 'error' AND ${NO_STEP} AS unbegun
+       FROM runtime_runs WHERE again_of = $1`,
+    [scopedRunId],
+  );
+  return row ?? null;
+}
+
+/** Leaves the run that `scopedRunId` was to run again to be run again by another: `scopedRunId` ended before it did anything. */
+export async function forgetAgain(em: EntityManager, scopedRunId: string): Promise<void> {
+  await em.query(
+    `UPDATE runtime_runs SET again_of = NULL, start_data = json_build_object('again_of', again_of)
+      WHERE id = $1 AND again_of IS NOT NULL AND ((status = 'error' AND ${NO_STEP}) OR ${cancelledIdleSql('runtime_runs')})`,
+    [scopedRunId],
+  );
+}
+
+/** What was kept of the run `scopedRunId`, which never began; null where nothing was. */
+export async function keptStartOf(em: EntityManager, scopedRunId: string): Promise<KeptStart | null> {
+  const [row] = await rawQuery<{ start_data: KeptStart | null }>(
+    em,
+    `SELECT start_data FROM runtime_runs WHERE id = $1`,
+    [scopedRunId],
+  );
+  return row?.start_data ?? null;
 }
 
 /** Mark a non-terminal run `cancelled` and unpark its steps; run it holding {@link lockRunRow}. */

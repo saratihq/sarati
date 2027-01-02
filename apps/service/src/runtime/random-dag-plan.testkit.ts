@@ -1,6 +1,7 @@
 import type { DagAgentTool } from './agent';
 import type { CompareOp, Condition } from './condition';
 import { type DagNode, type DagPlan, errorPortOf, failureOf, type Guard } from './dag-plan';
+import { childPlans } from './event-wait';
 import { frozen } from './frozen.testkit';
 
 /** Test support, not in the production bundle: seeded random DAG plans covering every shape a durable replay meets. */
@@ -177,6 +178,122 @@ export function randomDagPlan(rand: () => number, id = 'fuzz', mix: PlanMix = FU
     features: builder.features,
     fatal: builder.fatal,
   };
+}
+
+/** `plan` as somebody may have changed it: with the new step `step` before one of its steps or behind one's failure, without a step nothing else needs, with other settings of some, or several of these. */
+export function changedPlan(plan: DagPlan, rand: () => number, step: string): DagPlan {
+  const next = structuredClone(plan);
+  const scopes: DagPlan[] = [];
+  const collect = (scope: DagPlan): void => {
+    scopes.push(scope);
+    scope.nodes.flatMap(childPlans).forEach(collect);
+  };
+  collect(next);
+  const one = <T>(of: T[]): T => of[Math.floor(rand() * of.length)]!;
+  const adds = rand() < 0.8;
+  if (!adds || rand() < 0.4) {
+    const mentions = (id: string): number => JSON.stringify(next).split(new RegExp(`\\b${id}\\b`)).length - 1;
+    const loose = scopes.flatMap((scope) =>
+      scope.nodes.length > 1
+        ? scope.nodes.filter(({ id }) => mentions(id) === 1).map((node) => ({ scope, node }))
+        : [],
+    );
+    if (loose.length > 0) {
+      const { scope, node } = one(loose);
+      scope.nodes.splice(scope.nodes.indexOf(node), 1);
+    }
+  }
+  for (const { nodes } of scopes) for (const node of nodes) if (rand() < 0.3) setOtherwise(node, nodes, rand);
+  const failing = scopes.flatMap(({ nodes }) =>
+    nodes.filter((node) => canFail(node) && !('onErrorBranch' in node)).map((node) => ({ nodes, node })),
+  );
+  if (adds && failing.length > 0 && rand() < 0.3) {
+    const { nodes, node } = one(failing);
+    nodes.push({
+      ...{ kind: 'action', id: step, actionId: FUZZ_ACTION },
+      ...{ props: { latencyMs: 5, behaviour: 'ok' }, guards: [{ source: errorPortOf(node.id), port: 0 }] },
+    });
+  } else if (adds) {
+    const { nodes } = one(scopes);
+    const at = Math.floor(rand() * nodes.length);
+    const { guards } = nodes[at]!;
+    const props: FuzzActionProps = { latencyMs: 5, behaviour: rand() < 0.7 ? 'fails' : 'ok' };
+    nodes[at]!.guards = [{ source: step, port: 0 }];
+    nodes.splice(at, 0, {
+      ...{ kind: 'action', id: step, actionId: FUZZ_ACTION },
+      ...{ props: { ...props }, guards },
+    });
+  }
+  return frozen(next);
+}
+
+// Gives an AI Agent another limit or takes a tool from it, and lets an action go on after its failure, or no longer, or use any step beside it.
+function setOtherwise(node: DagNode, beside: readonly DagNode[], rand: () => number): void {
+  if (node.kind === 'agent') {
+    if (rand() < 0.7) node.maxSteps = 1 + Math.floor(rand() * 4);
+    else node.tools = node.tools.slice(1);
+  } else if (node.kind === 'action' && rand() < 0.5) {
+    if (node.onError) delete node.onError;
+    else node.onError = 'continue';
+  } else if (node.kind === 'action') {
+    const { id } = beside[Math.floor(rand() * beside.length)]!;
+    if (id !== node.id) node.props = { ...node.props, reads: `{{${id}.v}}` };
+  }
+}
+
+/**
+ * `fuzz` as somebody drew it who added its steps in another order, some of its routers, loops and actions reading any step
+ * of their scope or of one around it, most of all one on another way of the router they come right after.
+ */
+export function readingOtherWays(fuzz: FuzzPlan, rand: () => number): FuzzPlan {
+  const plan = structuredClone(fuzz.plan);
+  readAcross(plan, [], rand);
+  return { ...fuzz, plan: frozen(plan) };
+}
+
+function readAcross(scope: DagPlan, outer: readonly string[], rand: () => number): void {
+  const one = <T>(of: readonly T[]): T | undefined => of[Math.floor(rand() * of.length)];
+  const routers = new Set(scope.nodes.filter(isRouter).map(({ id }) => id));
+  const readable = scope.nodes.filter((node) => !isRouter(node) && node.kind !== 'delay');
+  const ids = [...readable.map(({ id }) => id), ...outer];
+  for (const node of scope.nodes) {
+    const others = ids.filter((id) => id !== node.id);
+    for (const child of childPlans(node)) readAcross(child, others, rand);
+    const [after] = node.guards.filter(({ source }) => routers.has(source));
+    const elsewhere = ({ source, port }: Guard): boolean => source === after?.source && port !== after.port;
+    const other = one(readable.filter(({ guards }) => guards.length > 0 && guards.every(elsewhere)));
+    const id = other?.id ?? one(others);
+    if (id && rand() < (other ? 0.7 : 0.03)) readsStep(node, `{{${id}.v}}`, one(OPS)!);
+  }
+  scope.nodes = inAnotherOrder(scope.nodes, one);
+}
+
+const isRouter = ({ kind }: DagNode): boolean => kind === 'if' || kind === 'switch';
+
+function readsStep(node: DagNode, reference: string, op: CompareOp): void {
+  const condition: Condition = { left: reference, op, right: 1 };
+  if (node.kind === 'if' || node.kind === 'while') node.condition = condition;
+  else if (node.kind === 'switch') node.cases[0]!.condition = condition;
+  else if (node.kind === 'forEach') node.items = reference;
+  else if (node.kind === 'action') node.props = { ...node.props, reads: reference };
+}
+
+// Any order in which each step still stands after its sources.
+function inAnotherOrder(
+  nodes: readonly DagNode[],
+  one: (of: readonly DagNode[]) => DagNode | undefined,
+): DagNode[] {
+  const left = new Map(nodes.map((node) => [node.id, node]));
+  const ordered: DagNode[] = [];
+  while (left.size > 0) {
+    const free = [...left.values()].filter(({ guards }) =>
+      guards.every(({ source }) => !left.has(failureOf(source) ?? source)),
+    );
+    const next = one(free)!;
+    left.delete(next.id);
+    ordered.push(next);
+  }
+  return ordered;
 }
 
 class PlanBuilder {

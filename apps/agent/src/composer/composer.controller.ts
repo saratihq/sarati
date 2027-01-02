@@ -13,7 +13,7 @@ import {
 import type { Request, Response } from 'express';
 
 import { callerSubOf, ComposerAuthGuard } from './composer-auth.guard';
-import { ComposerEnabledGuard } from './composer-enabled.guard';
+import { ComposerEnabledGuard, WithoutKey } from './composer-enabled.guard';
 import { ComposerService } from './composer.service';
 import type { AttachEvent, WorkflowIr } from './protocol';
 import { verifiedCaller } from './caller-context';
@@ -34,6 +34,11 @@ class StreamDto {
   @IsOptional()
   @IsString()
   workflow_id?: string;
+
+  /** The unsaved workflow's draft; with `workflow_id`, the one that was saved from. */
+  @IsOptional()
+  @IsUUID()
+  draft_id?: string;
 
   /** The editor's current canvas document. */
   @IsOptional()
@@ -59,6 +64,21 @@ class AnswerDto {
   answer!: string;
 }
 
+class ClearDto {
+  @IsOptional()
+  @IsString()
+  workflow_id?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  scratch?: boolean;
+
+  /** With `scratch`: the draft; omitted for one from before drafts had an id. */
+  @IsOptional()
+  @IsUUID()
+  draft_id?: string;
+}
+
 class TokenDto {
   @IsUUID()
   session_id!: string;
@@ -75,10 +95,15 @@ class AttachDto {
   @IsUUID()
   workflow_id?: string;
 
-  /** Identity keying for the pre-save compose page: the user's ONE scratch thread. */
+  /** Identity keying for the pre-save compose page: the thread about `draft_id`. */
   @IsOptional()
   @IsBoolean()
   scratch?: boolean;
+
+  /** With `scratch`: the draft; omitted for one from before drafts had an id. With `workflow_id`: the one that was saved from. */
+  @IsOptional()
+  @IsUUID()
+  draft_id?: string;
 
   /** Replay everything after this seq (omit/0 = the full thread, from seq 1). */
   @IsOptional()
@@ -112,18 +137,19 @@ export class ComposerController {
     );
   }
 
-  /** Clear the caller's conversation for a workflow (or the scratch thread). */
+  /** Clear the caller's conversation about a workflow, or about an unsaved one. */
+  @WithoutKey()
   @Post('clear')
-  async clear(
-    @Req() req: Request,
-    @Body() body: { workflow_id?: string; scratch?: boolean },
-  ): Promise<{ cleared: boolean }> {
+  async clear(@Req() req: Request, @Body() body: ClearDto): Promise<{ cleared: boolean }> {
     if (!body.workflow_id && body.scratch !== true) {
       throw new HttpException({ message: 'One of workflow_id or scratch is required.' }, 400);
     }
     const sub = callerSubOf(req);
     if (!sub) return { cleared: false }; // unkeyed caller (mock-auth off-path) — nothing durable to clear
-    return this.composer.clearThread(sub, body.workflow_id ?? null);
+    return this.composer.clearThread(sub, {
+      workflowId: body.workflow_id ?? null,
+      draftId: body.draft_id ?? null,
+    });
   }
 
   /** Reattach after a refresh/restart: replay the thread, then continue a live turn. */
@@ -140,6 +166,7 @@ export class ComposerController {
           sessionId: body.session_id,
           workflowId: body.workflow_id ?? null,
           scratch: body.scratch === true,
+          draftId: body.draft_id ?? null,
           lastSeq: body.last_event_seq ?? 0,
         },
         this.gone(req).signal,

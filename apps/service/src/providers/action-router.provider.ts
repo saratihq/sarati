@@ -15,8 +15,10 @@ import {
   resolveRunAs,
 } from '../connections/run-as-account';
 import { isComposioDirectApp } from '../connections/managed-app-rails';
+import { credentialRefusal } from '../connections/refused-key';
 import { accountRefText, isAccountRefField } from '../runtime/account-ref';
 import { holdsAccountsBack } from '../runtime/dry-run';
+import { beforeSending, havingSent } from '../runtime/what-was-sent';
 import { accountProbeFor, type AccountTarget, identityFrom } from './account-probes';
 import {
   composioTriggerSpec,
@@ -35,6 +37,7 @@ import {
   validatedAppSlug,
 } from './sdk-actions.registry';
 import { SdkActionsProvider } from './sdk-actions.provider';
+import { refusedKeyError } from './sdk-auth';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
 import { stepIs } from '../tracing/load';
@@ -65,18 +68,21 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   }
 
   async runAction(input: RunActionInput): Promise<RunActionResult> {
+    const ready = await beforeSending(() => this.readyToRun(input));
+    return ready ? this.route(ready) : { output: withheldAccount() };
+  }
+
+  /** The step as it runs, its account decided and its fields filled; null for one a dry run may not look up an account for. */
+  private async readyToRun(input: RunActionInput): Promise<RunActionInput | null> {
     // The commit check's own gate, before any connection lookup or provider call: commit-reject ⟺ run-400.
     const appSlug = this.routableAppSlug(input.actionId);
     stepIs('action', input.actionId);
     // Asked before an account is looked up, so nothing about the person's accounts is read, not even that there is one.
-    if (holdsAccountsBack(input.dryRun) && actionNeedsAccount(input.actionId)) {
-      return { output: withheldAccount() };
-    }
+    if (holdsAccountsBack(input.dryRun) && actionNeedsAccount(input.actionId)) return null;
     // The account is decided BEFORE routing, so every rail runs as the same one (#18).
-    input = await this.runAs(input, appSlug);
+    const decided = await this.runAs(input, appSlug);
     // Only now is the connection the step runs as decided, so only now can `{{$account…}}` be filled (#17).
-    input = await this.fillAccount(input);
-    return this.route(input);
+    return this.fillAccount(decided);
   }
 
   /** Ask the app which account a connection is, on the rail its actions run on; null when it has no way to say. */
@@ -96,8 +102,10 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   /** Ask, and store the answer on the connection; a provider that errors stores nothing, so a good answer survives. */
   async refreshAccount(target: AccountTarget): Promise<AccountIdentity | null> {
     if (!accountProbeFor(target.provider)) return null;
+    const revisions = await this.connections.keyRevisionsOf([target.connectionId]);
     const account = await this.probeAccount(target);
-    await this.connections.recordAccount(target.connectionId, account);
+    const keyRevision = revisions.get(target.connectionId)?.key ?? 0;
+    await this.connections.recordAccount(target.connectionId, account, { keyRevision });
     return account;
   }
 
@@ -121,7 +129,9 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
         ownerUserId: input.externalUserId,
         provider: stored.provider,
         orgId: input.orgId ?? null,
-      }).catch((err: unknown) => {
+      }).catch(async (err: unknown) => {
+        const refused = await this.refusedKey(err, connectionId, input);
+        if (refused) throw refused;
         const limit = monthlyLimitOf(err);
         const tooLarge = refusalDetails(err, ANSWER_TOO_LARGE);
         const reason = tooLarge ? 'its answer is too large to read' : errorMessage(err);
@@ -174,6 +184,37 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
     if (input.dryRun) {
       return { output: withheldManagedStep() };
     }
+    const { scope, ref } = await beforeSending(() => this.composioAccount(appSlug, input, resolvedRef));
+    this.logger.log(
+      `Routing ${appSlug}.${this.actionNameOf(input.actionId)} through the Composio fallback rail`,
+    );
+    // `input.idempotencyKey` is DELIBERATELY not forwarded: Composio's typed execute API has no
+    // idempotency parameter, so this rail is an accepted at-least-once exception and must never error for lacking a key.
+    const result = await this.composio
+      .execute({
+        scope,
+        appSlug,
+        actionName: this.actionNameOf(input.actionId),
+        props: input.props,
+        connectedAccountId: ref.connectedAccountId,
+        userId: input.externalUserId,
+        // The EXACT tool this action was built from, so execution routes by slug rather than re-deriving it from the name.
+        tool: composioToolFor(input.actionId),
+      })
+      .catch((err: unknown) => {
+        // A failure that came back from Composio never says whether the app did it; one of our own limit was never sent.
+        throw monthlyLimitOf(err) ? havingSent(err, 'nothing') : err;
+      });
+    // One output shape per action whichever rail ran it — the catalog documents our SDK action's,
+    // so a step's `{{refs}}` must not depend on how the user happened to connect.
+    return { ...result, output: alignComposioOutput(input.actionId, result.output, input.props) };
+  }
+
+  private async composioAccount(
+    appSlug: string,
+    input: RunActionInput,
+    resolvedRef?: ManagedConnectionRef,
+  ): Promise<{ scope: PlatformKeyScope; ref: ManagedConnectionRef & { connectedAccountId: string } }> {
     const connectionId = connectionIdOf(input.auth);
     if (!connectionId) {
       throw new DomainError(
@@ -195,24 +236,7 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
         `"${appSlug}" runs through a managed connection, but no Composio API key is set for this workspace`,
       );
     }
-    this.logger.log(
-      `Routing ${appSlug}.${this.actionNameOf(input.actionId)} through the Composio fallback rail`,
-    );
-    // `input.idempotencyKey` is DELIBERATELY not forwarded: Composio's typed execute API has no
-    // idempotency parameter, so this rail is an accepted at-least-once exception and must never error for lacking a key.
-    const result = await this.composio.execute({
-      scope,
-      appSlug,
-      actionName: this.actionNameOf(input.actionId),
-      props: input.props,
-      connectedAccountId: ref.connectedAccountId,
-      userId: input.externalUserId,
-      // The EXACT tool this action was built from, so execution routes by slug rather than re-deriving it from the name.
-      tool: composioToolFor(input.actionId),
-    });
-    // One output shape per action whichever rail ran it — the catalog documents our SDK action's,
-    // so a step's `{{refs}}` must not depend on how the user happened to connect.
-    return { ...result, output: alignComposioOutput(input.actionId, result.output, input.props) };
+    return { scope, ref: { ...ref, connectedAccountId: ref.connectedAccountId } };
   }
 
   // ─── Triggers: a MANAGED connection with a Composio-poll registry spec; anything else is unsupported. ───
@@ -289,6 +313,20 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   private async lost(lost: 'removed' | 'inactive', input: RunActionInput): Promise<DomainError> {
     const message = await lostAccountMessage(lost, actionStep(input), input, this.connections);
     return new DomainError(message, lost === 'removed' ? 404 : 422);
+  }
+
+  // Asked with the key the connection has now, as only a run after a replacement knows no account yet.
+  private async refusedKey(
+    err: unknown,
+    connectionId: string,
+    input: RunActionInput,
+  ): Promise<DomainError | null> {
+    const ref =
+      credentialRefusal(err) === null
+        ? null
+        : await this.connections.managedRef(input.externalUserId, connectionId);
+    const key = ref?.authType === 'token' ? { connectionId, revision: ref.keyRevision } : null;
+    return refusedKeyError(err, key, { step: actionStep(input), where: input }, this.connections);
   }
 
   /** The step/trigger connection's managed ref, or null (no/foreign connection). */

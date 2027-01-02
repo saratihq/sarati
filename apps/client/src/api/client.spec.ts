@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  checkWorkflow,
   deployWorkflow,
   ApiError,
   absoluteApiUrl,
@@ -104,6 +105,24 @@ afterEach(() => {
   setActiveOrgId(null);
 });
 
+describe("checkWorkflow", () => {
+  it.each([
+    ["wf-1", `${API}/workflows/wf-1/check`],
+    [null, `${API}/workflows/check`],
+  ])("asks about %s at its own address", async (id, url) => {
+    const fetchMock = mockFetch(jsonResponse(200, { warnings: [] }));
+    expect(await checkWorkflow(id, { nodes: [] })).toEqual({ warnings: [] });
+    expect(requestedUrl(fetchMock)).toBe(url);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST", body: '{"workflow_json":{"nodes":[]}}' });
+  });
+
+  it("never takes the person typing to the sign-in page", async () => {
+    mockFetch(jsonResponse(401, { detail: "Signed out" }));
+    await expect(checkWorkflow("wf-1", {})).rejects.toMatchObject({ status: 401 });
+    expect(navigatedTo).toEqual([]);
+  });
+});
+
 describe("absoluteApiUrl", () => {
   it("hangs a service-relative path off the API HOST, not off /api", () => {
     expect(absoluteApiUrl("/api/hooks/catch/abc")).toBe("http://localhost:8001/api/hooks/catch/abc");
@@ -116,7 +135,7 @@ describe("absoluteApiUrl", () => {
 
 describe("apiOrigin", () => {
   it.each([
-    ["a same-origin build", "", "https://try.sarati.io", "https://try.sarati.io"],
+    ["a same-origin build", "", "https://app.sarati.io", "https://app.sarati.io"],
     ["an API on its own origin", "https://api.example.com", "https://app.example.com", "https://api.example.com"],
     ["an API under a path on this origin", "/sarati", "http://192.168.1.20:8080", "http://192.168.1.20:8080/sarati"],
     ["the dev fallback", "http://localhost:8001", "http://localhost:3100", "http://localhost:8001"],

@@ -11,6 +11,7 @@ import { TriggerTroubleWatch } from '../src/failure-emails/trigger-trouble-watch
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import type { ActivationFault, FaultCause, FaultMoment } from '../src/triggers/activation-fault';
 import type { ActivationHealth } from '../src/triggers/activation-health';
+import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { addMember, type Account } from './support/accounts';
 import { failureEmailFixtures, type Flow } from './support/failure-emails';
@@ -235,7 +236,8 @@ describe('trigger emails (e2e)', () => {
         'You get this email because you made the workflow. It comes at most once a day.',
       );
       expect(mail!.text).toContain(`${FRONTEND_URL}/workflows/${id}/runs?focus=failure-emails`);
-      expect(`${mail!.text}${mail!.html}`).not.toMatch(/MARKED|404/);
+      // Without the workflow's random id, which may hold a 404 of its own.
+      expect(`${mail!.text}${mail!.html}`.replaceAll(id, '')).not.toMatch(/MARKED|404/);
 
       status = 200;
       await checkAll();
@@ -243,6 +245,36 @@ describe('trigger emails (e2e)', () => {
       await later(2 * DAY);
       await pass();
       expect(subjectsTo(maker)).toHaveLength(1);
+    }, 60_000);
+
+    it('and that is switched off is no trouble: its alert ends, nothing more comes, and one not told of yet never is', async () => {
+      const maker = await person('off');
+      const [told, untold] = [await deploy(maker, 'Told of'), await deploy(maker, 'Not told of')];
+      const switchOff = (id: string) =>
+        http()
+          .put(`/api/workflows/${id}/switch`)
+          .set('Authorization', `Bearer ${maker.session}`)
+          .set('X-Org-Id', maker.personalOrg)
+          .send({ on: false })
+          .expect(200);
+      // What its app still has to be told takes a while: the row stands until then.
+      const held = jest.spyOn(app.get(TriggerReconcilerService), 'reconcile').mockResolvedValue();
+      status = 404;
+      await checkAll();
+      await goOn(3 * HOUR);
+      await switchOff(untold);
+      await pass();
+      expect(subjectsTo(maker)).toEqual([about({ name: 'Told of' })]);
+      expect(await alertsOf({ id: told } as Flow)).toMatchObject([{ ended: false }]);
+
+      await switchOff(told);
+      await pass();
+      expect(await alertsOf({ id: told } as Flow)).toMatchObject([{ ended: true }]);
+      expect(await alertsOf({ id: untold } as Flow)).toEqual([]);
+      await later(2 * DAY);
+      await pass();
+      expect(subjectsTo(maker)).toHaveLength(1);
+      held.mockRestore();
     }, 60_000);
 
     it('that answers nothing useful is emailed about only once no check has worked for a day', async () => {

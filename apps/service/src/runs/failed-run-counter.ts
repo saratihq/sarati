@@ -11,9 +11,9 @@ const BATCH = 1000;
 /** How long a workflow goes without failing before its failures are forgotten and the next one is a first again. */
 export const FORGOTTEN_AFTER = `interval '7 days'`;
 
-/** SQL true for a run that counts as its workflow failing and is not counted yet, spelled as migration 079's index spells it: one a trigger or a webhook started, called by no other run. */
+/** SQL true for a run that counts as its workflow failing and is not counted yet, spelled as migration 079's index spells it: one a trigger or a webhook started, called by no other run. One a person ran again is theirs to watch. */
 export const uncountedFailure = (run: string): string =>
-  `NOT ${run}.failure_counted AND ${run}.status = 'error' AND ${run}.source IN ('trigger', 'webhook') AND ${run}.parent_run_id IS NULL AND NOT ${run}.dry_run AND ${run}.workflow_id IS NOT NULL`;
+  `NOT ${run}.failure_counted AND ${run}.status = 'error' AND ${run}.source IN ('trigger', 'webhook') AND ${run}.parent_run_id IS NULL AND NOT ${run}.dry_run AND ${run}.workflow_id IS NOT NULL AND ${run}.started_by_kind IS NULL`;
 
 // A run that took no step begins anew when its event is delivered again, so it is a failure only once that had its chance.
 const MAY_BEGIN_ANEW = `COALESCE(r.finished_at, r.started_at) > now() - interval '10 minutes'

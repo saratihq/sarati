@@ -47,7 +47,7 @@ curl -X POST http://localhost:8080/api/api-keys/revoke-by-idempotency-key \
 ```
 
 It answers `{"status":"revoked"}`, or `{"status":"none"}` when that create made no key, or its key is
-already revoked. Then mint a new one. Settings and **Connect an agent** do this for you when a
+already revoked. Then mint a new one. Settings and **Connect your AI assistant** do this for you when a
 connection drops mid-create.
 
 ## Scopes
@@ -59,7 +59,7 @@ scope strings.
 |---|---|
 | Read workflows | `workflow:read` |
 | Create and edit workflows | `workflow:write` |
-| Publish, promote and merge | `workflow:deploy` |
+| Publish, promote and merge, and switch a workflow on or off | `workflow:deploy` |
 | [Dry runs](/build/testing/#the-whole-workflow) — reads run for real | `run:dry` |
 | Run for real | `run:execute` |
 | Call published workflows | `workflow:invoke` |
@@ -103,7 +103,7 @@ A missing scope is refused by name, so the fix is obvious:
 ```
 
 A key acts only in the one workspace it is made for: your personal workspace. (In one you share, let
-[an agent sign in](/agents/team-workspaces/) instead.) A request with it acts
+[an AI assistant sign in](/agents/team-workspaces/) instead.) A request with it acts
 there, with or without `X-Org-Id`; one whose `X-Org-Id` names another workspace is refused, a team
 organization you belong to included. That organization's workflows answer `404` as if they did not
 exist, even ones you can open yourself. Its organization routes refuse, and so do creating an

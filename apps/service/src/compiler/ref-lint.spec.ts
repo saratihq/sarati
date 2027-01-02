@@ -1,4 +1,7 @@
-import { lintDataRefs } from './ref-lint';
+import * as refLint from './ref-lint';
+
+const lintDataRefs = (...args: Parameters<typeof refLint.lintDataRefs>): string[] =>
+  refLint.lintDataRefs(...args).map(({ message }) => message);
 
 function doc(nodes: Array<Record<string, unknown>>): Record<string, unknown> {
   return { version: '1.0', name: 'wf', nodes, edges: [], settings: {}, metadata: {} };
@@ -63,6 +66,20 @@ describe('lintDataRefs', () => {
       '"Notify" uses {{trigger.name??1st.name}}. Put a space on each side of ??: {{trigger.name ?? 1st.name}}',
     ]);
     expect(uses('{{trigger.Any more??}} {{trigger.What??no}}')).toEqual([]);
+  });
+
+  it('gives only the start of a long reference, however it is broken', () => {
+    const long = 'x'.repeat(100_000);
+    for (const text of [`{{trigger.${long}??1st.name}}`, `{{1st.name ?? ${long} + 1}}`]) {
+      const said = lintDataRefs(
+        doc([
+          node('1st', 'Fetch', 'sheets.get_row', {}),
+          node('aaa', 'Notify', 'slack.send_message', { text }),
+        ]),
+      );
+      expect(said.map((warning) => warning.length < 1_000)).toEqual([true]);
+      expect(said[0]).toMatch(/^"Notify" uses \{\{.{199}…\}\}/);
+    }
   });
 
   it('reads a step saved without a name like any other, and calls it by its id', () => {

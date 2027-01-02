@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { dropEveryDraft, unsavedWorkflows } from "@/lib/drafts";
+import { dropEveryDraft, editedWorkflows, nameOfDraft, newWorkflowDrafts } from "@/lib/drafts";
 import { localSessionUserId } from "@/lib/localSession";
 import { signOut } from "@/lib/signOut";
 import { toast } from "@/lib/toast";
@@ -12,14 +12,30 @@ const NAMED = 3;
 
 /** The workflows as a sentence reads them: the first three by name, the rest counted. */
 function listed(names: string[]): string {
-  const unnamed = names.filter((name) => !name).length;
-  const items = names.filter(Boolean).map((name) => `“${name}”`);
-  if (unnamed > 0) items.push(unnamed === 1 ? "a new workflow" : `${unnamed} new workflows`);
+  const items = names.map((name) => `“${name}”`);
   if (items.length > NAMED) {
     const more = names.length - NAMED;
     items.splice(NAMED, Infinity, `${more} more ${more === 1 ? "workflow" : "workflows"}`);
   }
   return new Intl.ListFormat("en").format(items);
+}
+
+/** What this browser alone holds of this person's work, by name. */
+interface OnlyHere {
+  drafts: string[];
+  edits: string[];
+}
+
+function onlyHere(userId: string | null): OnlyHere | null {
+  const held = { drafts: newWorkflowDrafts(userId).map(nameOfDraft), edits: editedWorkflows(userId) };
+  return held.drafts.length + held.edits.length > 0 ? held : null;
+}
+
+function whatGoes({ drafts, edits }: OnlyHere): string {
+  if (drafts.length === 0) return `Your unsaved edits to ${listed(edits)} will be deleted from this browser.`;
+  const drafted = drafts.length === 1 ? `Your draft “${drafts[0]}”` : `Your ${drafts.length} drafts`;
+  if (edits.length > 0) return `${drafted} and your unsaved edits to ${listed(edits)} will be deleted. They're only in this browser.`;
+  return `${drafted} will be deleted. ${drafts.length === 1 ? "It's" : "They're"} only in this browser.`;
 }
 
 interface SigningOut {
@@ -33,7 +49,7 @@ interface SigningOut {
 /** Signing out on purpose, which deletes this person's drafts from the browser; so it asks first when there are any. It ends at sign-in, or on `landOn`. */
 export function useSignOut(returnFocusTo?: () => HTMLElement | null, landOn?: string): SigningOut {
   // Whose edits, read as it is asked: by the answer another tab may have ended this session.
-  const [asked, setAsked] = useState<{ of: string | null; names: string[] } | null>(null);
+  const [asked, setAsked] = useState<{ of: string | null; held: OnlyHere } | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const of = asked?.of;
 
@@ -41,8 +57,8 @@ export function useSignOut(returnFocusTo?: () => HTMLElement | null, landOn?: st
   useEffect(() => {
     if (!of) return;
     const reread = () => {
-      const names = unsavedWorkflows(of);
-      if (names.length > 0) setAsked({ of, names });
+      const held = onlyHere(of);
+      if (held) setAsked({ of, held });
     };
     window.addEventListener("storage", reread);
     return () => window.removeEventListener("storage", reread);
@@ -71,8 +87,8 @@ export function useSignOut(returnFocusTo?: () => HTMLElement | null, landOn?: st
     if (signingOut) return returnFocusTo?.()?.focus();
     // Who the page is of: their session may have ended, or somebody else may have signed in from another tab.
     const userId = useAuth.getState().user?.id ?? localSessionUserId();
-    const names = unsavedWorkflows(userId);
-    if (names.length > 0) return setAsked({ of: userId, names });
+    const held = onlyHere(userId);
+    if (held) return setAsked({ of: userId, held });
     returnFocusTo?.()?.focus();
     await leave(userId);
   };
@@ -86,7 +102,7 @@ export function useSignOut(returnFocusTo?: () => HTMLElement | null, landOn?: st
         <ConfirmDialog
           open
           title="Sign out?"
-          message={`Your unsaved edits to ${listed(asked.names)} will be deleted from this browser.`}
+          message={whatGoes(asked.held)}
           destructive
           busy={signingOut}
           confirmLabel={signingOut ? "Signing out…" : "Sign out and delete"}

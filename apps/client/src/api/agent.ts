@@ -143,6 +143,8 @@ export interface ComposerStreamParams {
   message: string;
   sessionId?: string;
   workflowId?: string;
+  /** The unsaved workflow's draft, while there is no `workflowId`. */
+  draftId?: string;
   /** The current canvas document — sent every message so manual edits win. */
   ir?: Record<string, unknown> | null;
   /** The branch that canvas belongs to. */
@@ -160,18 +162,19 @@ export function composerStream(
     message: params.message,
     session_id: params.sessionId,
     workflow_id: params.workflowId,
+    draft_id: params.draftId,
     ir: params.ir ?? undefined,
     branch: params.branch,
     surface: params.surface,
   }, signal);
 }
 
-/** Clear the caller's conversation for a workflow (or the pre-save scratch thread). */
-export async function composerClear(opts: { workflowId?: string; scratch?: boolean }): Promise<{ cleared: boolean }> {
+/** Clear the caller's conversation about a workflow, or, with `scratch`, about the unsaved one that draft is. */
+export async function composerClear(opts: { workflowId?: string; scratch?: boolean; draftId?: string }): Promise<{ cleared: boolean }> {
   const res = await fetch(`${AGENT_BASE}/composer/clear`, {
     method: "POST",
     headers: await agentHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ workflow_id: opts.workflowId, scratch: opts.scratch === true }),
+    body: JSON.stringify({ workflow_id: opts.workflowId, scratch: opts.scratch === true, draft_id: opts.draftId }),
   });
   if (!res.ok) throw new Error(`clear failed (${res.status})`);
   return (await res.json()) as { cleared: boolean };
@@ -179,13 +182,14 @@ export async function composerClear(opts: { workflowId?: string; scratch?: boole
 
 /** Reattach a thread (by session id, or by identity) and replay its transcript after `lastEventSeq`. */
 export function composerAttach(
-  params: { sessionId?: string; workflowId?: string; scratch?: boolean; lastEventSeq?: number },
+  params: { sessionId?: string; workflowId?: string; scratch?: boolean; draftId?: string; lastEventSeq?: number },
   signal?: AbortSignal,
 ): AsyncGenerator<SequencedComposerEvent> {
   return sse(`${AGENT_BASE}/composer/attach`, {
     session_id: params.sessionId,
     workflow_id: params.workflowId,
     scratch: params.scratch || undefined,
+    draft_id: params.draftId,
     last_event_seq: params.lastEventSeq ?? 0,
   }, signal);
 }

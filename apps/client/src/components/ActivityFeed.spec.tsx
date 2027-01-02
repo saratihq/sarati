@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as environments from "@/api/environments";
+import * as variables from "@/api/variables";
 import ActivityFeed from "@/components/ActivityFeed";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { toast } from "@/lib/toast";
@@ -31,6 +32,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
 vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn() },
 }));
+vi.mock("@/api/variables", async (importOriginal) => ({ ...(await importOriginal<typeof variables>()), listVariables: vi.fn() }));
 vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof environments>()),
   listEnvironments: vi.fn(),
@@ -96,6 +98,51 @@ const ready = async (name: string) => {
   return screen.getByRole("button", { name });
 };
 
+describe("ActivityFeed on a branch that is gone", () => {
+  const refused = new api.ApiError("Branch not found: second", 404);
+  const list = (...names: string[]) => ({ workflow_id: "wf", branches: names.map((name) => ({ id: name, name, is_default: name === "main", is_protected: false })) });
+  const onBranchGone = vi.fn();
+  const feed = (branch = "second") => (
+    <ActivityFeed workflowId="wf" branch={branch} refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} onBranchGone={onBranchGone} />
+  );
+  beforeEach(() => {
+    onBranchGone.mockReset();
+    vi.mocked(api.listVersions).mockRejectedValue(refused);
+    vi.mocked(api.listBranches).mockResolvedValue(list("main", "lane"));
+  });
+
+  it("has the page open another, and calls it no failure on the way", async () => {
+    const added = alertsAdded();
+    render(feed());
+    await waitFor(() => expect(onBranchGone).toHaveBeenCalledExactlyOnceWith("second"));
+    expect(added).toEqual([]);
+  });
+
+  it.each([
+    ["the branch is there", refused, () => list("main", "second")],
+    ["nobody can tell which there are", refused, () => Promise.reject(new Error("offline"))],
+    ["something else went wrong", new Error("Branch not found: second"), () => list("main")],
+  ])("says what failed when %s", async (_, failure, branches) => {
+    vi.mocked(api.listVersions).mockRejectedValue(failure);
+    vi.mocked(api.listBranches).mockImplementation(async () => branches());
+    render(feed());
+    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t load "second", so you can\'t review or merge it yet: Branch not found: second');
+    expect(onBranchGone).not.toHaveBeenCalled();
+  });
+
+  it("leaves the page on a branch picked while it was finding out", async () => {
+    const asked = Promise.withResolvers<ReturnType<typeof list>>();
+    vi.mocked(api.listBranches).mockReturnValue(asked.promise);
+    const { rerender } = render(feed());
+    await act(async () => {});
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
+    rerender(feed("lane"));
+    await act(async () => asked.resolve(list("main", "lane")));
+    expect(onBranchGone).not.toHaveBeenCalled();
+    expect(await ready("Merge into main")).toBeInTheDocument();
+  });
+});
+
 describe("ActivityFeed review card", () => {
   it("shows a review's whole title, and wraps the line under it, at every width", async () => {
     vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, author_name: "Ada" }] });
@@ -130,11 +177,11 @@ describe("ActivityFeed review card", () => {
 
     const line = (text: RegExp): string | null => screen.getByText((_, el) => text.test(el?.textContent ?? "") && !Array.from(el!.children).some((c) => text.test(c.textContent ?? ""))).textContent;
     expect(await screen.findByText("Looks good")).toBeInTheDocument();
-    expect(line(/^by Maya/)).toBe("by Maya via Agent agent.example");
+    expect(line(/^by Maya/)).toBe("by Maya via Assistant agent.example");
     expect(line(/^by Ada 3/)).toBe("by Ada 3 via Key Nightly CI");
     expect(line(/^by Ada 2/)).toBe("by Ada 2");
     expect(line(/^by Ada 1/)).toBe("by Ada 1");
-    expect(screen.getByText("Bo").parentElement).toHaveTextContent(/^Bo via Agent(?! agent)/);
+    expect(screen.getByText("Bo").parentElement).toHaveTextContent(/^Bo via Assistant(?! agent)/);
   });
 
   it.each([
@@ -187,6 +234,54 @@ describe("ActivityFeed review card", () => {
     expect(screen.getByText("closed")).toBeInTheDocument();
     expect(screen.queryByText(/no longer blocks merging/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test this branch" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the variables a review's branch starts to use", () => {
+  const added = [{ name: "channel", node_id: "post", node_name: "Post" }];
+  const entries = [{ operation: "modify_node", target_id: "post", target_name: "Post", path: "parameters.channel", old_value: "#sales", new_value: "{{$vars.channel}}" }];
+  const open = (variables_added: api.DiffResponse["variables_added"], detail: Partial<api.ReviewDetail> = {}) => {
+    vi.mocked(api.listVersions).mockResolvedValue({ ...laneVersions, env_pointers: [{ environment: "staging", version_id: "v-main", version_number: 1 }] });
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, ...detail });
+    vi.mocked(api.getVersionDiff).mockResolvedValue({ from_version: 1, to_version: 2, entries, summary: "", variables_added } as api.DiffResponse);
+    vi.mocked(environments.listEnvironments).mockResolvedValue({
+      environments: [
+        { id: "e-uat", name: "uat", is_prod: false },
+        { id: "e-prod", name: "production", is_prod: true },
+        { id: "e-stag", name: "staging", is_prod: false },
+      ],
+    } as never);
+    vi.mocked(variables.listVariables).mockResolvedValue([{ name: "channel", type: "text", default_value: null, values: {} }]);
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+  };
+
+  beforeEach(() => void vi.mocked(variables.listVariables).mockReset());
+
+  it("are listed under its changes with their workspace's values, and where the branch can't go live for want of one", async () => {
+    open(added);
+    const table = await screen.findByRole("table", { name: "Variables this branch starts to use" });
+    expect(screen.getByRole("group", { name: "Changes" })).toContainElement(table);
+    expect(variables.listVariables).toHaveBeenCalledExactlyOnceWith("org-a");
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Name", "Default", "production", "uat", "staging"]);
+    // uat runs no version of it, so nothing is said of it.
+    expect(screen.getAllByText(/has no value for/).map((line) => line.textContent)).toEqual([
+      "production has no value for channel, so this can't go live there until it is set. Set it in Variables",
+      "staging has no value for channel, so this can't go live there until it is set. Set it in Variables",
+    ]);
+  });
+
+  it("aren't asked for when it starts to use none, or by a service that doesn't say", async () => {
+    open([]);
+    expect(await screen.findByText("Channel")).toBeInTheDocument();
+    expect(screen.queryByText("Variables this branch starts to use")).not.toBeInTheDocument();
+    expect(variables.listVariables).not.toHaveBeenCalled();
+  });
+
+  it("aren't shown on a closed one", async () => {
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, status: "closed" }] });
+    open(added, { status: "closed" });
+    expect(await screen.findByText("Channel")).toBeInTheDocument();
+    expect(variables.listVariables).not.toHaveBeenCalled();
   });
 });
 
@@ -311,6 +406,21 @@ describe("ActivityFeed on a merged review", () => {
   });
 });
 
+describe("ActivityFeed's newest version", () => {
+  it("has a button that opens it in the editor, and no older one has", async () => {
+    const version = (n: number, tags: string[]) => ({ id: `v-${n}`, version_number: n, workflow_json: {}, tags, parent_id: null, branch_name: "main" });
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf", env_pointers: [], versions: [version(2, ["latest"]), version(1, [])] } as never);
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+
+    const button = await screen.findByRole("link", { name: "Open in the editor" });
+    expect(button).toHaveAttribute("href", "/workflows/wf/edit");
+    expect(button).toHaveAttribute("data-variant", "secondary");
+    expect(screen.getByRole("link", { name: "Open v2 in the editor" })).toContainElement(button);
+    expect(screen.getByRole("link", { name: "Edit from v1" })).toBeInTheDocument();
+  });
+});
+
 describe("ActivityFeed on a branch", () => {
   const forkPoint = {
     id: "v-main",
@@ -377,7 +487,8 @@ describe("ActivityFeed on a branch", () => {
 
   it("with a version of its own opens that one, so where it started has no button", async () => {
     await open([{ ...laneVersions.versions[0], branch_name: "my lane" }, forkPoint]);
-    expect(screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual(["Open v1 in the editor"]);
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("aria-label") ?? link.textContent)).toEqual(["Open v1 in the editor", "Open in the editor"]);
+    expect(screen.getByRole("link", { name: "Open in the editor" })).toHaveAttribute("href", "/workflows/wf/edit?branch=my%20lane");
     expect(screen.getByText(/^"my lane" starts/)).toHaveTextContent(/^"my lane" starts from main v3\.$/);
   });
 });
@@ -550,7 +661,7 @@ describe("ActivityFeed promote menu", () => {
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment_id: "env-staging" }, "v-lane");
+    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment_id: "env-staging" }, "v-lane", []);
   });
 
   it("lists the environments of the workflow's own workspace, not the active one", async () => {
@@ -586,7 +697,7 @@ describe("ActivityFeed promote menu", () => {
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Promote to staging" }));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment: "staging" }, "v-lane");
+    expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment: "staging" }, "v-lane", []);
   });
 
   const askTwice = async () => {
@@ -670,7 +781,7 @@ describe("ActivityFeed merge into main", () => {
     render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={onMerged} />);
 
     await user.click(await ready("Merge into main"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent('Then "lane" is deleted along with its reviews');
+    expect(await screen.findByRole("dialog")).toHaveTextContent('After the merge, "lane" is deleted along with its reviews');
     await user.click(screen.getByRole("button", { name: "Merge" }));
 
     await vi.waitFor(() => expect(onMerged).toHaveBeenCalledWith("main"));
@@ -708,7 +819,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
   );
   const merge = () => screen.getByRole("button", { name: "Merge into main" });
   const review = () => screen.getByRole("button", { name: "New review" });
-  const KEPT = '"lane" is protected, so it is kept.';
+  const RULE = 'After the merge, "lane" is deleted along with its reviews, unless it is protected or a review of it into "main" is still under way. Such a review is marked merged.';
 
   beforeEach(() => {
     vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
@@ -719,7 +830,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
 
   it.each([
     ["the versions are", ["versions"]],
-    ["whether it is protected is", ["branches"]],
+    ["when it was branched is", ["branches"]],
     ["both are", ["branches", "versions"]],
   ])("not while %s still on the way, saying so; the press right after names what it showed", async (_, slow) => {
     const [versions, list] = [later<typeof laneVersions>(), later<ReturnType<typeof branches>>()];
@@ -737,7 +848,7 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
     expect(screen.queryByText('Loading "lane"…')).not.toBeInTheDocument();
     fireEvent.click(merge());
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent(KEPT);
+    expect(dialog).toHaveTextContent(RULE);
     fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
     expect(api.mergeBranch).toHaveBeenCalledExactlyOnceWith("wf", "lane", "main", { source: "v-lane" });
     await act(async () => {});
@@ -758,19 +869,31 @@ describe("ActivityFeed offers a branch's merge once it knows what it merges", ()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("not when only whether it is protected couldn't be read, though its versions and a review of it are offered", async () => {
+  it("though when it was branched couldn't be read, which a merge doesn't rely on", async () => {
     vi.mocked(api.listBranches).mockRejectedValueOnce(new Error("down"));
-    const user = userEvent.setup();
     render(feed());
 
-    expect(await screen.findByRole("alert")).toHaveTextContent('Couldn\'t check whether "lane" is protected, so you can\'t merge it yet.');
-    expect(screen.getByRole("button", { name: /^Promote v\d+$/ })).toBeInTheDocument();
-    expect(review()).toBeEnabled();
-    expect(merge()).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await ready("Merge into main")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 
-    await user.click(await ready("Merge into main"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent(KEPT);
+  it.each([
+    ["protected", "it no longer is", true],
+    ["not protected", "it is", false],
+  ])("a branch that was %s when the page loaded, saying only what still holds once %s", async (_, __, was) => {
+    vi.mocked(api.listBranches).mockResolvedValue(branches(was));
+    const { rerender } = render(feed());
+    await ready("Merge into main");
+    const list = later<ReturnType<typeof branches>>();
+    vi.mocked(api.listBranches).mockReturnValue(list.answer);
+    rerender(feed(1));
+
+    fireEvent.click(merge());
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(RULE);
+    expect(dialog).not.toHaveTextContent("so it is kept");
+    await list.resolve(branches(!was));
+    expect(dialog).toHaveTextContent(RULE);
   });
 
   it.each([
@@ -1472,23 +1595,6 @@ describe("ActivityFeed protected merges", () => {
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(...said);
     expect(toast[kind === "info" ? "success" : "info"]).not.toHaveBeenCalled();
-  });
-
-  it("keeps a protected branch after merging it into main, and says so", async () => {
-    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
-    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
-    vi.mocked(api.listBranches).mockResolvedValue({
-      workflow_id: "wf",
-      branches: [{ id: "b-lane", name: "lane", is_default: false, is_protected: true }],
-    });
-    const user = userEvent.setup();
-    render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
-
-    await user.click(await ready("Merge into main"));
-
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent('"lane" is protected, so it is kept.');
-    expect(dialog).not.toHaveTextContent("is deleted");
   });
 
   it("offers no update when the source is protected too, since it takes changes only through a review", async () => {

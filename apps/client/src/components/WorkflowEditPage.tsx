@@ -13,16 +13,20 @@ import { leaveFocusTo, takeFocusOver } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { dropDraft, dropDraftsOf, loadDrafts, withBase, type StoredDraft } from "@/lib/drafts";
+import { draftsOfGoneBranches, dropDraft, dropDraftsOf, loadDrafts, withBase, type OrphanDraft, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
+import { sayBranchGone } from "@/lib/goneBranch";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { useEditedVariables } from "@/lib/useEditedVariables";
+import { useWarningCheck } from "@/lib/useWarningCheck";
 import { useMissingToSave } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { composerCovers } from "@/lib/composerCovers";
 import { SaratiLoader } from "./SaratiLogo";
 import ComposerCanvas from "./ComposerCanvas";
 import MissingFields from "./MissingFields";
+import { WarningsInHeader } from "./StepWarnings";
 import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
 import ExampleStrip from "@/components/ExampleStrip";
 import SetupChecklist from "./SetupChecklist";
@@ -71,6 +75,7 @@ export default function WorkflowEditPage() {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowName = useWorkflow((s) => s.workflowName);
   const liveVersion = useWorkflow((s) => s.editLiveVersion);
+  const switchedOff = useWorkflow((s) => s.editSwitchedOff);
   const isExample = useWorkflow((s) => s.editIsExample);
   const dirty = useWorkflow((s) => s.dirty);
   const isLoading = useWorkflow((s) => s.isLoading);
@@ -83,14 +88,14 @@ export default function WorkflowEditPage() {
   const [loadedId, setLoadedId] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ id: string; gone: boolean; reason: string; retry: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [resumeDraft, setResumeDraft] = useState<StoredDraft | null>(null);
+  const [resumeDraft, setResumeDraft] = useState<StoredDraft | OrphanDraft | null>(null);
   // Collapsible, never unmounted: display-toggling keeps the composer's SSE
   // stream and thread alive.
   const [panelOpen, setPanelOpen] = useState(false);
   const state = failed?.id === id ? "error" : loadedId === id ? "ready" : "loading";
   // The store loads while it opens a workflow, too.
   const saving = isLoading && state === "ready";
-  // The composer serves every canvas; an instance without one gets the classic surface, and while the probe is out we assume present.
+  // The composer serves every canvas; an instance without one keeps the row for the canvas, and while the probe is out we assume present.
   const composer = useComposerAvailable();
   const composerHere = state === "ready" && composer?.available !== false;
   useDocumentTitle("Edit", workflowName ?? undefined);
@@ -107,8 +112,15 @@ export default function WorkflowEditPage() {
     const openedVersion = opened.fromVersion;
     const draftKey = `${branch === "main" ? id : `${id}@${branch}`}${openedVersion ? `#v${openedVersion}` : ""}`;
     let active = true;
-    loadForEdit(id, branch, openedVersion).then((opening) => {
+    // The list only says which branches there are and which are protected, so the editor opens without it.
+    const listed = api.listBranches(id).then((res) => res.branches, () => null);
+    void Promise.all([loadForEdit(id, branch, openedVersion), listed]).then(([opening, branches]) => {
       if (!active) return;
+      if (branch !== "main" && branches && !branches.some((b) => b.name === branch)) {
+        sayBranchGone(branch);
+        router.replace(`/workflows/${id}/edit`);
+        return;
+      }
       const uid = userIdRef.current;
       if (opening.kind === "failed") {
         // Signed out or offline, the drafts stay: only those of a workflow nobody can open here again go.
@@ -119,12 +131,20 @@ export default function WorkflowEditPage() {
       if (attempt > 0) leaveFocusTo();
       setFailed(null);
       setLoadedId(id);
+      // The server refuses a commit to a protected branch; say so before the edit, not after it.
+      useWorkflow.setState({ editBranchProtected: branches?.some((b) => b.name === branch && b.is_protected) ?? false });
       // A draft that changes nothing, on what is open or on what it was made on, is dropped silently.
       // The newest other one is asked about.
-      const canvas = useWorkflow.getState().workflowJson!;
+      const { workflowJson: canvas, baseVersionId: newestId } = useWorkflow.getState() as { workflowJson: Record<string, unknown>; baseVersionId: string };
+      const orphans = draftKey === id && branches ? draftsOfGoneBranches(uid, id, branches.map((b) => b.name)) : [];
+      const found = [...loadDrafts(uid, draftKey), ...orphans].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
       const unsaved: StoredDraft[] = [];
-      for (const stored of loadDrafts(uid, draftKey)) {
+      for (const stored of found) {
         const kept = withBase(stored, opening.versions, openedVersion ? canvas : undefined);
+        // What a gone branch held is what main holds now, so there is nothing to merge with.
+        if ("goneBranch" in stored && kept.base && irContentKey(kept.base.ir) === irContentKey(canvas)) {
+          kept.base = { versionId: newestId, ir: canvas };
+        }
         const changes = [canvas, kept.base?.ir].every((doc) => irContentKey(doc) !== irContentKey(kept.ir));
         if (changes) unsaved.push(kept);
         else dropDraft(uid, kept.key);
@@ -137,7 +157,7 @@ export default function WorkflowEditPage() {
       active = false;
       reset();
     };
-  }, [id, branch, opened, attempt, loadForEdit, reset]);
+  }, [id, branch, opened, attempt, loadForEdit, reset, router]);
 
   const overview = `/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`;
 
@@ -161,9 +181,10 @@ export default function WorkflowEditPage() {
   // Deploy gate: the same per-node required-field walk the compose page's
   // Create gate uses, so an incomplete node is caught here, not at run time.
   const missing = useMissingToSave(workflowJson);
+  useWarningCheck(id ?? null, state === "ready" ? workflowJson : null);
+  useEditedVariables(useWorkflow((s) => s.editOrgId));
   const canvas = useRef<CanvasHandle>(null);
 
-  // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
   const branchInText = onMain ? branch : `"${branch}"`;
   // An older version can be brought back as it is, even on a protected branch and with a field empty that is required by now.
@@ -171,23 +192,6 @@ export default function WorkflowEditPage() {
   const asItIs = state === "ready" && !dirty && olderVersion !== null;
   const savable = dirty || asItIs;
   const saveBlocked = branchProtected && !asItIs ? `${branchInText} is protected — changes come in through a review` : null;
-  useEffect(() => {
-    if (!id) return;
-    let cancelled = false;
-    void api
-      .listBranches(id)
-      .then((res) => {
-        if (!cancelled) {
-          useWorkflow.setState({
-            editBranchProtected: res.branches.some((b) => b.name === branch && b.is_protected),
-          });
-        }
-      })
-      .catch(() => undefined); // the save still fails closed on the server
-    return () => {
-      cancelled = true;
-    };
-  }, [id, branch]);
 
   // A save that found nothing new says so here, for as long as the canvas it judged stays on screen.
   const [unchanged, setUnchanged] = useState<{ text: string; doc: Record<string, unknown> | null } | null>(null);
@@ -259,7 +263,7 @@ export default function WorkflowEditPage() {
 
   return (
     <div
-      className={`${composerHere ? "h-dvh" : "min-h-screen"} flex flex-col`}
+      className="h-dvh flex flex-col"
       style={{ background: "var(--orchestr-surface)" }}
     >
       <header
@@ -298,6 +302,16 @@ export default function WorkflowEditPage() {
                 {branch}
               </span>
             )}
+            {state === "ready" && switchedOff && (
+              <span
+                className="shrink-0 inline-flex items-center gap-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                style={{ background: "var(--orchestr-accent-tint-strong)", color: "var(--orchestr-ink-muted)" }}
+                title="Nothing starts this workflow until it is switched on, on its Overview page"
+              >
+                <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--orchestr-ink-subtle)" }} aria-hidden />
+                Off
+              </span>
+            )}
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {state !== "ready"
@@ -312,6 +326,8 @@ export default function WorkflowEditPage() {
               ? `Editing branch ${branchInText} · what you save stays on this branch, and what is live doesn't change`
               : liveVersion === null
               ? "Editing a draft · saving makes a new version, which runs on its own once published"
+              : switchedOff
+              ? `Editing main · v${liveVersion} comes back when the workflow is switched on, on the Overview page`
               : `Editing main · v${liveVersion} stays live until a newer version is published on the Overview page`}
           </p>
         </div>
@@ -341,8 +357,10 @@ export default function WorkflowEditPage() {
               }}
             />
           )}
-          {dirty && missing.length > 0 && !branchProtected && (
+          {dirty && missing.length > 0 && !branchProtected ? (
             <MissingFields missing={missing} onOpen={openStep} />
+          ) : (
+            state === "ready" && <WarningsInHeader onOpen={openStep} />
           )}
           <Button
             ref={saveButton}
@@ -389,13 +407,18 @@ export default function WorkflowEditPage() {
         />
       )}
 
-      {/* Body — composer-first when the composer serves this canvas, the classic editor otherwise. */}
-      {composerHere && workflowJson ? (
-        <ComposerCanvas open={panelOpen} onOpenChange={setPanelOpen} workflowId={id} saveBlocked={saveBlocked}>
-          <PreviewPanel ref={canvas} bare />
+      {state === "ready" && workflowJson ? (
+        <ComposerCanvas
+          here={composerHere}
+          open={panelOpen}
+          onOpenChange={setPanelOpen}
+          workflowId={id}
+          saveBlocked={saveBlocked}
+        >
+          <PreviewPanel ref={canvas} />
         </ComposerCanvas>
       ) : (
-        <main className="flex-1 min-h-0 w-full max-w-[1400px] mx-auto px-6 py-5 flex flex-col gap-3">
+        <main className="flex-1 min-h-0 px-6 py-5 flex flex-col">
           {state === "loading" && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">
               <SaratiLoader size={40} />
@@ -426,18 +449,17 @@ export default function WorkflowEditPage() {
               </div>
             </div>
           )}
-          {state === "ready" && workflowJson && (
-            <div className="flex-1 min-h-0">
-              <PreviewPanel ref={canvas} />
-            </div>
-          )}
         </main>
       )}
 
       {state === "ready" && resumeDraft && (
         <ResumeDraftModal
           title="Resume your draft?"
-          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the saved version.`}
+          message={
+            "goneBranch" in resumeDraft
+              ? `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}, made on “${resumeDraft.goneBranch}”, which is gone. ${branchProtected ? "Main is protected, so you can open them there but not save them." : "Continue them on main, or start fresh from main's saved version."}`
+              : `You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Start fresh deletes them and opens the saved version.`
+          }
           onContinue={handleResume}
           onStartFresh={handleStartFresh}
         />

@@ -38,6 +38,7 @@ const OPEN = [
   'GET /api/workflows/:workflowId/versions/:versionNumber',
   'GET /api/workflows/callable',
   'PATCH /api/workflows/:workflowId/layout',
+  'POST /api/runs/:runId/loop-rounds',
   'POST /api/workflows/:workflowId/branches',
   'POST /api/workflows/:workflowId/commit',
   'POST /api/workflows/:workflowId/invoke',

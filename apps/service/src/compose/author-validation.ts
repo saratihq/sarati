@@ -1,23 +1,40 @@
-import { isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
-import { compileForCall, compileForRun, whyNotAsPaths } from '../compiler/compile-for-run';
-import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES, ToolInTheFlow } from '../compiler/compile-ir-dag';
+import { isReplyNode, isTriggerNode, unusedTimeLimit } from '../compiler/compile-ir';
+import { type Read, readForCall, readForRun, whyNotAsPaths } from '../compiler/compile-for-run';
+import {
+  AGENT_TOOL_PORT_TYPE,
+  type FilledIn,
+  filledOneByOne,
+  ROUTED_PORT_TYPES,
+  ToolInTheFlow,
+  valuesFilledIn,
+} from '../compiler/compile-ir-dag';
 import { readsOfFailed, stepsMadeLate, TooManyWays, wiresLeftOut } from '../compiler/failure-changes';
 import { whyLeftOut } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
-import { lintDataRefs, writtenIn } from '../compiler/ref-lint';
+import {
+  lintDataRefs,
+  NO_OUTPUT_TYPES,
+  type RefWarning,
+  rootsReadFirst,
+  rootsReadIn,
+  writtenIn,
+} from '../compiler/ref-lint';
+import { RunOrder } from '../compiler/run-order';
 import { VARS_ROOT } from '../runtime/variable-rules';
-import { varsUsedBy } from '../compiler/vars-used';
+import { varsUsedIn } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { cut, nameSaid } from '../common/said';
 import { failsOnManaged } from '../connections/composio-direct-overrides';
-import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
+import { firesOnSlackMessages, NO_SLACK_MESSAGES } from '../connections/composio-slack-app';
+import { edgePortType, type IRNode, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
-import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
+import { appSlugOf, isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import {
   type DagDelayNode,
+  type DagNode,
   type DagPlan,
   type DagWaitForEventNode,
   failureOf,
@@ -27,9 +44,16 @@ import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { usesText } from '../runtime/reference-grammar';
 import { wholeReference } from '../runtime/reference-scan';
-import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
+import {
+  clashMessage,
+  namesFilledInBy,
+  nameClashes,
+  neverFinishes,
+  TRIGGER_NAME,
+} from '../runtime/run-names';
+import { ReplyWays, repliesInLoops, type Turn } from '../runtime/reply-ways';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
-import { contractOfDocument } from '../runtime/workflow-tool-contract';
+import { AGENT_TOOL_PUBLIC, contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
   CHAT_RUN_TIMEOUT_MS,
   INCOMING_CHAT_PUBLIC,
@@ -84,7 +108,8 @@ export function hasTools(node: { node_type: string }): boolean {
 
 /** Can a `port_type:'tool'` edge bind this target as an agent tool (invariant #14)? */
 export function isToolEligibleTarget(node: CategorizableNode): boolean {
-  return node.node_type !== 'orchestr:agent' && getNodeCategory(node.node_type, node.metadata) === 'action';
+  if (node.node_type === 'orchestr:agent' || isReplyNode(node)) return false;
+  return getNodeCategory(node.node_type, node.metadata) === 'action';
 }
 
 /** One thing wrong with a document, named precisely enough for a caller to fix it. */
@@ -167,12 +192,30 @@ function hasUsablePosition(position: unknown): boolean {
 }
 
 /** `ir` with its steps called as a report calls them: what is said of a document is read from this one. */
-function withNamesSaid(ir: Record<string, unknown>): Record<string, unknown> {
+const withNamesSaid = (ir: Record<string, unknown>): Record<string, unknown> =>
+  withNames(ir, ({ name }) => (typeof name === 'string' ? nameSaid(name) : name));
+
+function withNames(
+  ir: Record<string, unknown>,
+  nameOf: (node: Record<string, unknown>) => unknown,
+): Record<string, unknown> {
   if (!Array.isArray(ir.nodes)) return ir;
-  const nodes = ir.nodes.map((node: unknown) =>
-    isRecord(node) && typeof node.name === 'string' ? { ...node, name: nameSaid(node.name) } : node,
-  );
-  return { ...ir, nodes };
+  return {
+    ...ir,
+    nodes: ir.nodes.map((node: unknown) => (isRecord(node) ? { ...node, name: nameOf(node) } : node)),
+  };
+}
+
+/** What the steps of `ir` fill in, for `renamed`, which is `ir` under {@link withNames}: a name changes nothing of it. */
+function filledUnder(
+  renamed: Record<string, unknown>,
+  ir: Record<string, unknown>,
+  filled: FilledIn[],
+): FilledIn[] {
+  if (renamed === ir) return filled;
+  const called = renamed.nodes as IRNode[];
+  const at = new Map((ir.nodes as IRNode[]).map((node, i) => [node, called[i]!]));
+  return filled.map(({ node, values }) => ({ node: at.get(node)!, values }));
 }
 
 const MOST_TOLD = 100;
@@ -180,6 +223,21 @@ const MOST_TOLD = 100;
 function firstOf<T>(list: T[], more: (text: string) => T): T[] {
   if (list.length <= MOST_TOLD) return list;
   return [...list.slice(0, MOST_TOLD), more(`And ${counted(list.length - MOST_TOLD)} more.`)];
+}
+
+/** What a run fails at whenever it gets there, then what it can fail at; all else that is warned of comes after. */
+const WORST: readonly ReadonlySet<string>[] = [
+  new Set(['fails_on_one_click', 'loop_without_list']),
+  new Set(['reads_too_soon', 'reply_too_soon']),
+];
+
+/** `warnings` with those of a step that fails first, as a reader may see only the first. */
+function worstFirst(warnings: ValidationError[]): ValidationError[] {
+  const rank = ({ code }: ValidationError): number => {
+    const at = WORST.findIndex((codes) => codes.has(code));
+    return at < 0 ? WORST.length : at;
+  };
+  return warnings.toSorted((a, b) => rank(a) - rank(b));
 }
 
 const firstProblems = (list: ValidationError[]): ValidationError[] =>
@@ -195,15 +253,36 @@ function answered(report: ValidationReport): ValidationReport {
 }
 
 function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
-  return Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
+  const raw = Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
+  return raw.filter((edge) => edge !== null);
 }
+
+/** The first entry among the steps that is none, else the first empty one among the connections; null where there is neither. */
+function strayIn(ir: Record<string, unknown>): ValidationError | null {
+  const stray = (list: string, needs: string, isOne: (entry: unknown) => boolean): ValidationError | null => {
+    const entries = ir[list] as unknown[];
+    const at = entries.findIndex((entry) => !isOne(entry));
+    if (at < 0) return null;
+    const is = entries[at] === null ? 'empty' : 'not an object';
+    return {
+      code: 'invalid_workflow_structure',
+      message: `Entry ${at + 1} of "${list}" is ${is}. Remove it, or give it ${needs}.`,
+    };
+  };
+  return (
+    stray('nodes', 'an "id" and a "node_type"', isRecord) ??
+    stray('edges', 'a "source_node_id" and a "target_node_id"', (entry) => entry !== null)
+  );
+}
+
+const NO_POSITION = 'invalid_node_position';
 
 /** Layout is presentation, not history: a run does fine without, so this never blocks, and is said after all else. */
 function withoutPosition(nodes: DocNode[]): ValidationError[] {
   return nodes
     .filter((node) => !hasUsablePosition(node.position))
     .map((node) => ({
-      code: 'invalid_node_position',
+      code: NO_POSITION,
       node_id: node.id,
       node_name: node.name,
       message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
@@ -258,15 +337,23 @@ function checkNodes(
 
 /** Why the trigger list offers no `type`, worded once for this gate and the composer's retype. */
 export function unknownTriggerTypeHint(type: string): string {
+  return (
+    whyNotOffered(type) ??
+    `"${type}" is not a known trigger type — pick one from the trigger picker, or search the catalog for kind "trigger" and copy its exact "type"; the built-in ones are ${NATIVE_TRIGGER_TYPES.join(', ')}`
+  );
+}
+
+/** Why the list leaves out `type`, a trigger that exists; null for any other. */
+function whyNotOffered(type: string): string | null {
   // Hand-polled types are left out of the list only where the instance provides its own Composio account.
   const handPolled = composioTriggerSpec(type);
   if (handPolled) return pollNotServedMessage(handPolled);
-  return `"${type}" is not a known trigger type — pick one from the trigger picker, or search the catalog for kind "trigger" and copy its exact "type"; the built-in ones are ${NATIVE_TRIGGER_TYPES.join(', ')}`;
+  return firesOnSlackMessages(type) ? NO_SLACK_MESSAGES : null;
 }
 
 function unknownTriggerMessage(node: DocNode): string {
   const hint = unknownTriggerTypeHint(node.node_type);
-  return composioTriggerSpec(node.node_type)
+  return whyNotOffered(node.node_type)
     ? `Node "${node.id}" is this workflow's trigger. ${hint}.`
     : `Node "${node.id}" is this workflow's trigger, but ${hint}. As it is, the trigger never fires.`;
 }
@@ -400,15 +487,21 @@ function checkEdges(
 /** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
+  onOneClick: OnOneClick,
   workflowId?: string,
 ): { problem: ValidationError | null; warnings: ValidationError[] } {
   const called = contractOfDocument(ir, 'workflow') !== null;
-  const { plan, problem } = compiled(ir, workflowId, called ? compileForCall : compileForRun);
+  const { plan, problem } = compiled(ir, workflowId, called ? readForCall : readForRun);
   if (!plan) return { problem, warnings: [] };
   const tooLarge = called ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
-  const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
-  const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
+  const said = withNamesSaid(ir);
+  const clashes = nameClashWarnings(said, plan).map(([warning]) => warning);
+  const stuck = neverFinishes(plan) && clashes.find((warning) => warning.node_id === TRIGGER_NAME);
+  const nodes = nodesOf(said);
+  const ofErrors = wrongIdIn(said) ? [] : ofErrorOutputs(said, plan, nodes, [], []);
+  const failing = [...failingOnOneClick(nodes, onOneClick), ...loopsWithoutList(plan, nodes)];
+  const warnings = [...failing, ...ofErrors.map(([warning]) => warning), ...clashes];
   return { problem: stuck || null, warnings: firstProblems(warnings) };
 }
 
@@ -430,14 +523,14 @@ function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): Validati
     nodes.filter((node) => loops.has(node.id)),
     'chat_ends_in_loop',
     (name) =>
-      `This chat ends in the loop "${name}", so visitors read a raw list. Connect a step to the loop's "after" output that writes the reply.`,
+      `This chat ends in the loop "${name}", so visitors read a raw list. Connect a Reply step to the loop's "after" output and write the answer there.`,
   );
 }
 
 /** Two last steps of a chat, or of a workflow others call, that both run: which one answers is then a matter of time. */
 function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
-  if (!chat && !contractOfDocument(ir, 'workflow')) return [];
+  if ((!chat && !contractOfDocument(ir, 'workflow')) || nodes.some(isReplyNode)) return [];
   const [first, second] = (lastStepsRunTogether(plan) ?? []).map((id) => nodes.find((n) => n.id === id));
   if (!first || !second) return [];
   const what = chat ? 'chat' : 'workflow';
@@ -445,13 +538,18 @@ function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
     [first],
     'two_last_steps',
     (name) =>
-      `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. Lead both into one step that ${chat ? 'writes the reply' : 'returns the answer'}.`,
+      `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. To always give the same answer, add a Reply step.`,
   ).map((warning) => [warning, second.id]);
 }
 
 /** The Wait or decision a chat's visitor gets no reply after: the intake stops waiting for a run that takes this long. */
 function repliesTooLate(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
+  if (nodes.some(isReplyNode)) return waitsBeforeReply(plan, nodes);
+  return tooLateAt(plan, nodes, 'a chat replies when its whole run is over, and stops waiting');
+}
+
+function tooLateAt(plan: DagPlan, nodes: DocNode[], because: string): ValidationError[] {
   const surely = waitPast(CHAT_RUN_TIMEOUT_MS, plan, false);
   const wait = surely ?? waitPast(CHAT_RUN_TIMEOUT_MS, plan, true);
   if (!wait) return [];
@@ -465,8 +563,162 @@ function repliesTooLate(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
     nodes.filter((node) => node.id === wait.id),
     'chat_waits_too_long',
     (name) =>
-      `When this chat reaches "${name}", visitors get ${gets}: a chat replies when its whole run is over, and stops waiting after ${CHAT_RUN_TIMEOUT_MS / 1000} seconds.${addsUp ? ` The ${before} before it count too.` : ''} The run goes on.`,
+      `When this chat reaches "${name}", visitors get ${gets}: ${because} after ${CHAT_RUN_TIMEOUT_MS / 1000} seconds.${addsUp ? ` The ${before} before it count too.` : ''} The run goes on.`,
   );
+}
+
+// What comes after the reply holds nobody up, nor does what comes before one that another has always answered ahead of.
+function waitsBeforeReply(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const ways = new ReplyWays(plan);
+  const heldUp = ways.replies.map(({ id }) => {
+    const before = ways.before(id);
+    const steps = plan.nodes.filter((node) => before.has(node.id));
+    const name = nodes.find((node) => node.id === id)?.name ?? id;
+    const because = `"${name}" comes after it, and a chat stops waiting`;
+    return { id, warnings: tooLateAt({ ...plan, nodes: steps }, nodes, because) };
+  });
+  const inTime = heldUp.filter(({ warnings }) => warnings.length === 0);
+  const onTime = inTime.map(({ id }) => id);
+  const [late] = heldUp.filter(({ id, warnings }) => warnings.length > 0 && !ways.bringsAlong(id, onTime));
+  return late?.warnings ?? [];
+}
+
+/** What a Reply step does otherwise than whoever drew it may think, each about the other step or the turn it names. */
+function repliesAstray(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  order: RunOrder,
+  nodes: DocNode[],
+): Told[] {
+  const replies = nodes.filter(isReplyNode);
+  if (replies.length === 0) return [];
+  const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
+  const called = nodes.some((node) => node.node_type === AGENT_TOOL_PUBLIC);
+  if (!chat && !called) return nobodyHears(replies, nodes);
+  const ways = new ReplyWays(plan);
+  return [
+    ...secondReply(ways, nodes),
+    ...repliesTooSoon(ways, plan, order, nodes),
+    ...repliesInRounds(plan, nodes),
+    ...wayWithoutReply(ways, nodes, chat),
+    ...(contractOfDocument(ir, 'workflow') ? waitsAfterReply(plan, ways, nodes) : []),
+  ];
+}
+
+function nobodyHears(replies: DocNode[], nodes: DocNode[]): Told[] {
+  const hook = nodes.some((node) => node.node_type === 'orchestr:webhook');
+  const why = hook
+    ? 'a webhook is answered at once, before the run begins'
+    : 'only a chat, an agent, an API call or another workflow waits for an answer';
+  return warnAt(
+    replies,
+    'reply_unheard',
+    (name) => `Nobody hears "${name}": ${why}. The run goes on as if the step weren't there.`,
+  ).map((warning) => [warning, null]);
+}
+
+function secondReply(ways: ReplyWays, nodes: DocNode[]): Told[] {
+  const pair = ways.runTogether();
+  if (!pair) return [];
+  const earlier = pair.first.map((first) => `"${nodes.find(({ id }) => id === first)?.name ?? first}"`);
+  return warnAt(
+    nodes.filter(({ id }) => id === pair.second),
+    'two_replies',
+    (name) => {
+      const unheard = `so nobody gets what "${name}" says`;
+      if (earlier.length > 1) {
+        return `"${name}" comes after ${inOneSentence(earlier)}, one of which has always answered by then, ${unheard}. Remove it.`;
+      }
+      return pair.follows
+        ? `"${name}" comes after ${earlier[0]}, which has answered by then, ${unheard}. Remove one of them.`
+        : `${earlier[0]} and "${name}" both run, and the one that is ready first answers. Nobody gets what the other says. Keep one, or put them on different ways of an If.`;
+    },
+  ).map((warning) => [warning, pair.first]);
+}
+
+/** Each step a Reply step answers with that a run need not have done by then. */
+function repliesTooSoon(ways: ReplyWays, plan: DagPlan, order: RunOrder, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const others = nodes.filter((node) => !isTriggerNode(node) && !NO_OUTPUT_TYPES.has(node.node_type));
+  return nodes
+    .filter((node) => ways.replies.some(({ id }) => id === node.id))
+    .flatMap((reply) => {
+      const before = ways.before(reply.id);
+      const read = rootsReadIn(reply.parameters);
+      const readFirst = rootsReadFirst(reply.parameters);
+      return others
+        .filter(({ id }) => read.has(id) && !before.has(id) && id !== reply.id)
+        .flatMap((other) =>
+          warnAt([reply], 'reply_too_soon', (name) => {
+            const used = `"${stepName(other)}"`;
+            const wire = wireToDraw(order, reply, reply.id, other, byId);
+            const instead = `Answer with a step that comes before "${name}".`;
+            const finds = wire === null ? order.finds(reply.id, other.id) : 'perhaps';
+            if (finds === 'nothing') return usesOtherWay(`"${name}"`, used);
+            const why = readFirst.has(other.id)
+              ? {
+                  perhaps: `can fail, and then nobody gets an answer: it uses ${used} but doesn't wait for it`,
+                  never: `fails, and nobody gets an answer: it never sees what ${used} returned`,
+                }
+              : {
+                  perhaps: `may answer without ${used}: it doesn't wait for it`,
+                  never: `gets nothing from ${used}: it never sees what that returned`,
+                };
+            return `"${name}" ${why[finds]}. ${wire ?? instead}`;
+          }).map((warning): Told => [warning, other.id]),
+        );
+    });
+}
+
+function repliesInRounds(plan: DagPlan, nodes: DocNode[]): Told[] {
+  return repliesInLoops(plan).flatMap(({ reply, loop }) => {
+    const around = nodes.find(({ id }) => id === loop)?.name ?? loop;
+    return warnAt(
+      nodes.filter(({ id }) => id === reply),
+      'reply_in_loop',
+      (name) =>
+        `"${name}" is inside the loop "${around}", so the first round to get there answers, and nobody gets what the others say. Put it after the loop.`,
+    ).map((warning): Told => [warning, loop]);
+  });
+}
+
+function wayWithoutReply(ways: ReplyWays, nodes: DocNode[], chat: boolean): Told[] {
+  const without = ways.wayWithout();
+  if (!without) return [];
+  const { turn } = without;
+  const gets = chat ? 'visitors get an empty reply' : 'whoever calls this workflow gets an empty answer';
+  const at = turn ? nodes.filter(({ id }) => id === turn.step) : nodes.filter(isReplyNode).slice(0, 1);
+  return warnAt(at, 'way_without_reply', (name) =>
+    turn
+      ? `This way has no answer: when "${name}" ${turnSaid(turn, nodes)}, the run comes to no Reply step, and ${gets}. Add one on that way.`
+      : `A run can end without coming to "${name}" or any other Reply step. Then ${gets}. Add one on the way it takes.`,
+  ).map((warning) => [warning, turn?.took ?? null]);
+}
+
+function turnSaid({ step, took }: Turn, nodes: DocNode[]): string {
+  if (took === 'failed') return 'fails';
+  if (took === 'went on') return "doesn't fail";
+  const node = nodes.find(({ id }) => id === step);
+  if (node?.node_type !== 'orchestr:switch') return took === 0 ? 'holds' : "doesn't hold";
+  const cases = Array.isArray(node.parameters.cases) ? node.parameters.cases.length : 0;
+  return took < cases ? `takes case ${took + 1}` : 'takes none of its cases';
+}
+
+/** The first Wait after a workflow's Reply step: another workflow that calls it goes on only once the run is over. */
+function waitsAfterReply(plan: DagPlan, ways: ReplyWays, nodes: DocNode[]): Told[] {
+  for (const { id } of plan.nodes.filter(holdsWait)) {
+    const before = ways.before(id);
+    const reply = ways.replies.find((step) => before.has(step.id));
+    if (!reply) continue;
+    const answered = nodes.find((node) => node.id === reply.id)?.name ?? reply.id;
+    return warnAt(
+      nodes.filter((node) => node.id === id),
+      'reply_then_waits',
+      (name) =>
+        `"${name}" waits after "${answered}" has answered. An agent or an API call has the answer by then, but another workflow that calls this one goes on only once this run is over.`,
+    ).map((warning) => [warning, reply.id]);
+  }
+  return [];
 }
 
 /**
@@ -498,6 +750,11 @@ function waitPast(limitMs: number, plan: DagPlan, decisions: boolean, start = 0)
   return null;
 }
 
+const holdsWait = (node: DagNode): boolean =>
+  node.kind === 'delay' ||
+  node.kind === 'waitForEvent' ||
+  childPlans(node).some((child) => child.nodes.some(holdsWait));
+
 type WaitNode = DagDelayNode | DagWaitForEventNode;
 
 const longestWait = (node: WaitNode): number => (node.kind === 'delay' ? node.ms : node.timeoutMs);
@@ -515,6 +772,22 @@ function wireWarning(
   const wire = [edgePortType(edge), edge.source_port, edge.target_node_id, edge.target_port];
   const about = endsRuns ? [...wire, 'ends runs'] : wire;
   return warnAt([source], code, message).map((warning) => [warning, about]);
+}
+
+/** What a run does on the error outputs of `plan` that its drawing may not show, told by a save and each time a version goes live; `ofTools` and `refWarnings` are what is told beside it. */
+function ofErrorOutputs(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  nodes: DocNode[],
+  ofTools: Told[],
+  refWarnings: string[],
+): Told[] {
+  return [
+    ...endsOnError(plan, nodes, ofTools),
+    ...wiresNotFollowed(ir, plan, nodes),
+    ...failedReads(plan, nodes, refWarnings),
+    ...lateSteps(plan, nodes),
+  ];
 }
 
 const RUNS_END = 'a run ends once an error output has handled a failure';
@@ -583,7 +856,7 @@ function failedReads(plan: DagPlan, nodes: DocNode[], refWarnings: string[]): To
 function lateSteps(plan: DagPlan, nodes: DocNode[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   return unlessTooMuch(() => stepsMadeLate(plan, MOST_FOR_A_SAVE)).flatMap(({ step, other, behind }) =>
     warnAt(
       [byId.get(step)!],
@@ -598,7 +871,7 @@ function lateSteps(plan: DagPlan, nodes: DocNode[]): Told[] {
 function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   if (whyNotAsPaths(plan) !== undefined) return wiresOutOfLanes(ir, plan, nodes);
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   // One into an agent's tool is told with every other wire into it.
   const leftOut = wiresLeftOut(ir as unknown as WorkflowIR, plan).filter(({ why }) => why !== 'agent tool');
   return leftOut.flatMap((left) => {
@@ -699,7 +972,7 @@ function wiresIntoTools(
   const ending = toolEndingRuns(plan);
   return edgesOf(ir).flatMap((edge) => {
     const [source, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
-    const agent = tool && byId.get(holders.get(tool.id) ?? '');
+    const agent = tool && byId.get(holders.get(tool.id)?.at(-1) ?? '');
     if (!source || !agent || edgePortType(edge) === AGENT_TOOL_PORT_TYPE) return [];
     const endsRuns = tool.id === ending;
     const change = endsRuns
@@ -757,13 +1030,165 @@ function loopsIn(plan: DagPlan): { loopsOf: Map<string, string[]>; followed: Set
   return { loopsOf, followed };
 }
 
+/** What of the drawing a run takes otherwise than it looks: a wire from the trigger that does nothing, a step nothing leads to, and one that uses another without waiting for it. `ofReplies` is what is told of the Reply steps. */
+function outOfOrder(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  order: RunOrder,
+  nodes: DocNode[],
+  filled: FilledIn[],
+  ofReplies: Told[],
+): Told[] {
+  const early = readsTooSoon(filled, order, nodes);
+  const named = new Set([...early, ...ofReplies].flatMap(([{ node_id }, about]) => [node_id, about].flat()));
+  return [
+    ...triggerWiresNotFollowed(ir, order, nodes),
+    ...stepsNothingLeadsTo(ir, plan, nodes).filter(([{ node_id }]) => !named.has(node_id)),
+    ...early,
+  ];
+}
+
+/** Each wire from the trigger to a step that runs only after another one fails, or in the rounds of a loop. */
+function triggerWiresNotFollowed(ir: Record<string, unknown>, order: RunOrder, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const named = namedIn(byId);
+  const does = (id: string): string | null => {
+    const [loop] = order.loopsAround(id);
+    if (loop !== undefined) return `runs once per round of ${named(loop)}`;
+    const failing = order.failuresBefore(id).map(named);
+    return failing.length > 0 ? `runs only when ${oneOf(failing)} fails` : null;
+  };
+  return wiresOfTrigger(ir, byId).flatMap(({ edge, trigger, target }) => {
+    const instead = order.isInFlow(target.id) ? does(target.id) : null;
+    if (instead === null) return [];
+    const [start, step] = [named(trigger.id), named(target.id)];
+    return wireWarning(
+      edge,
+      trigger,
+      'wire_not_followed',
+      () =>
+        `The wire from ${start} to ${step} does nothing: ${step} ${instead}. Remove it. To run ${step} at the start too, wire ${start} to a copy of it.`,
+    );
+  });
+}
+
+/** Each step without a wire to it, in a workflow whose trigger is wired to another one. */
+function stepsNothingLeadsTo(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  if (wiresOfTrigger(ir, byId).length === 0) return [];
+  const ledTo = new Set(edgesOf(ir).map((edge) => edge.target_node_id));
+  const inFlow = new Set(plan.nodes.map(({ id }) => id));
+  return warnAt(
+    nodes.filter(({ id }) => inFlow.has(id) && !ledTo.has(id)),
+    'nothing_leads_here',
+    (name) =>
+      `Nothing leads to "${name}", so it runs at the start of every run. Draw a wire to it from the step it should follow, or delete it.`,
+  ).map((warning) => [warning, null]);
+}
+
+function wiresOfTrigger(
+  ir: Record<string, unknown>,
+  byId: ReadonlyMap<string, DocNode>,
+): Array<{ edge: Record<string, unknown>; trigger: DocNode; target: DocNode }> {
+  return edgesOf(ir).flatMap((edge) => {
+    const trigger = byId.get(String(edge.source_node_id));
+    const target = byId.get(String(edge.target_node_id));
+    if (!trigger || !target || !isTriggerNode(trigger) || isTriggerNode(target)) return [];
+    return edgePortType(edge) === MAIN_PORT_TYPE ? [{ edge, trigger, target }] : [];
+  });
+}
+
+/** Each step that uses what another one returns and doesn't come after it; a Reply step has a warning of its own, {@link repliesTooSoon}. */
+function readsTooSoon(filled: FilledIn[], order: RunOrder, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const returns = (id: string): boolean => {
+    const node = byId.get(id);
+    return node !== undefined && !isTriggerNode(node) && !NO_OUTPUT_TYPES.has(node.node_type);
+  };
+  return filled.flatMap(({ node: { id }, values }) => {
+    const step = byId.get(id);
+    if (!step || isReplyNode(step)) return [];
+    const read = [...rootsReadFirst(values)].filter((other) => other !== id && returns(other));
+    // By the first of the agents it is too soon for, where it is a tool of several.
+    const early = new Map<string, string>();
+    for (const at of read.length > 0 ? order.runsAs(id) : []) {
+      const filled = order.loopsAround(at).flatMap((loop) => namesFilledInBy(byId.get(loop)!));
+      const known = new Set([...early.keys(), TRIGGER_NAME, ...filled, ...order.before(at)]);
+      for (const other of read) if (!known.has(other)) early.set(other, at);
+    }
+    return [...early].flatMap(([other, at]) =>
+      warnAt([step], 'reads_too_soon', () => whatToUse(order, step, at, byId.get(other)!, byId)).map(
+        (warning): Told => [warning, other],
+      ),
+    );
+  });
+}
+
+type StepsById = ReadonlyMap<string, DocNode>;
+
+const namedIn =
+  (byId: StepsById) =>
+  (id: string): string =>
+    `"${stepName(byId.get(id)!)}"`;
+
+/** A run finds nothing there, and goes on. */
+const usesOtherWay = (name: string, used: string): string =>
+  `${name} can't use ${used}: each run does only one of the two. Use a step that comes before ${name}.`;
+
+/** What is wrong where `step`, run as `at`, uses `other` without coming after it, and what to do. */
+function whatToUse(order: RunOrder, step: DocNode, at: string, other: DocNode, byId: StepsById): string {
+  const named = namedIn(byId);
+  const [name, used] = [named(step.id), named(other.id)];
+  const holder = order.holderToUse(at, other.id);
+  if (holder !== null) {
+    const instead = named(holder);
+    return order.agentsUsing(other.id).includes(holder)
+      ? `${name} fails: it can't read ${used}, a tool of ${instead}. Use ${instead} instead.`
+      : `${name} fails: it can't read ${used} inside ${instead}. Use ${instead} instead: it has the results of all rounds.`;
+  }
+  const wire = wireToDraw(order, step, at, other, byId);
+  const instead = `Use a step that comes before ${name}.`;
+  const finds = wire === null ? order.finds(at, other.id) : 'perhaps';
+  if (finds === 'nothing') return usesOtherWay(name, used);
+  return finds === 'never'
+    ? `${name} fails: it never sees what ${used} returned. ${instead}`
+    : `${name} can fail: it uses ${used} but doesn't wait for it. ${wire ?? instead}`;
+}
+
+/** The wires that make `step`, run as `at`, wait for `other` and change nothing about what runs; null where none do. */
+function wireToDraw(
+  order: RunOrder,
+  step: DocNode,
+  at: string,
+  other: DocNode,
+  byId: StepsById,
+): string | null {
+  const wire = order.whereToWire(at, other.id);
+  if (wire === null) return null;
+  const { to, alsoFrom } = wire;
+  const named = namedIn(byId);
+  const from = (id: string): string => {
+    const after = outputsOf(byId.get(id)!)?.[1];
+    return after === undefined ? named(id) : `the "${after}" output of ${named(id)}`;
+  };
+  const how = (): string => {
+    if (order.loopsAround(at).includes(to)) return `, which ${named(step.id)} is in`;
+    return `, which ${to === at ? 'uses' : 'comes before'} ${named(step.id)}`;
+  };
+  const draw =
+    alsoFrom === null
+      ? `Draw a wire from ${from(other.id)}`
+      : `Draw wires from ${from(other.id)} and from ${from(alsoFrom)}`;
+  return `${draw} to ${named(to)}${to === step.id ? '' : how()}.`;
+}
+
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
 function toolsNotGiven(plan: DagPlan, lost: LostTools[], nodes: DocNode[]): Told[] {
   if (lost.length === 0) return [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const ending = toolEndingRuns(plan);
   const runsEnd = (tool: string): string[] => (tool === ending ? [RUNS_END] : []);
-  const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
+  const named = namedIn(byId);
   return lost.flatMap(({ agent, steps, inLoop, astray }) => {
     const warn = (message: string, ...about: unknown[]): Told[] =>
       warnAt([byId.get(agent)!], 'tool_not_given', () => message).map((warning) => [warning, about]);
@@ -808,6 +1233,15 @@ function doesInstead(
 
 const untilThen = (does: string[]): string => (does.length > 0 ? ` Until then ${inOneSentence(does)}.` : '');
 
+const MOST_NAMED = 3;
+
+/** `"A", "B" or "C"`, the ones past the first few counted. */
+function oneOf(names: string[]): string {
+  const more = names.length - MOST_NAMED;
+  const shown = more > 1 ? [...names.slice(0, MOST_NAMED), `one of ${counted(more)} more`] : names;
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} or ${shown.at(-1)}`;
+}
+
 const inOneSentence = (parts: string[]): string =>
   parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
 
@@ -846,10 +1280,13 @@ function timeLimitsNotUsed(nodes: DocNode[]): ValidationError[] {
   });
 }
 
-/** Each step that a one-click account can't run, or not with its settings, wherever the workspace has those: which account runs it is decided when it runs. */
-function failingOnOneClick(nodes: DocNode[], facts: AuthoringFacts): ValidationError[] {
-  if (!facts.oneClick) return [];
+/** Whether a run's steps of `app` use a one-click account, or may where only the run decides that. */
+export type OnOneClick = (app: string) => boolean;
+
+/** Each step that a one-click account can't run, or not with its settings, where it may get one. */
+function failingOnOneClick(nodes: DocNode[], onOneClick: OnOneClick): ValidationError[] {
   return nodes.flatMap((node) => {
+    if (!onOneClick(appSlugOf(node.node_type))) return [];
     const fails = failsOnManaged(node.node_type, node.parameters, (setting) => writtenIn(setting).length > 0);
     if (!fails) return [];
     return warnAt([node], 'fails_on_one_click', (name) => `On a one-click account, "${name}" ${fails}.`);
@@ -862,37 +1299,46 @@ function warnAt(nodes: DocNode[], code: string, message: (name: string) => strin
     node_id: node.id,
     node_name: node.name,
     node_type: node.node_type,
-    message: message(node.name),
+    // Worked out as it is read, for no more than MOST_TOLD are, and what to do instead can take a walk through the whole drawing.
+    get message() {
+      return message(node.name);
+    },
   }));
 }
+
+type Compiled = Pick<Read, 'filled'> &
+  ({ plan: DagPlan; problem: null } | { plan: null; problem: ValidationError; tooLarge: boolean });
 
 function compiled(
   ir: Record<string, unknown>,
   workflowId: string | undefined,
-  compile: typeof compileForCall,
-): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError; tooLarge: boolean } {
-  const refused = (problem: ValidationError, tooLarge = false) => ({ plan: null, problem, tooLarge });
+  read: typeof readForCall,
+): Compiled {
   if (!Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) {
-    return refused({
+    const problem = {
       code: 'invalid_workflow_structure',
       message:
         'A workflow document needs a "nodes" array and an "edges" array — an empty "edges" when nothing is connected.',
-    });
+    };
+    return { plan: null, problem, tooLarge: false, filled: filledOneByOne(ir, false) };
   }
-  try {
-    return { plan: compile(ir as unknown as WorkflowIR, workflowId), problem: null };
-  } catch (err) {
-    if (err instanceof PlanTooLarge) return refused(sizeRefusal(err), true);
-    const details = err instanceof DomainError ? (err.details ?? {}) : {};
-    const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
-    const node = nodesOf(ir).find((candidate) => candidate.id === nodeId);
-    return refused({
-      code: typeof details.code === 'string' ? details.code : 'invalid_workflow_structure',
-      message: errorMessage(err),
-      ...(nodeId === undefined ? {} : { node_id: nodeId }),
-      ...(node ? { node_name: node.name, node_type: node.node_type } : {}),
-    });
+  const stray = strayIn(ir);
+  if (stray) return { plan: null, problem: stray, tooLarge: false, filled: filledOneByOne(ir, false) };
+  const { plan, refusal, filled } = read(ir as unknown as WorkflowIR, workflowId);
+  if (plan) return { plan, problem: null, filled };
+  if (refusal instanceof PlanTooLarge) {
+    return { plan, problem: sizeRefusal(refusal), tooLarge: true, filled };
   }
+  const details = refusal instanceof DomainError ? (refusal.details ?? {}) : {};
+  const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
+  const node = nodesOf(ir).find((candidate) => candidate.id === nodeId);
+  const problem = {
+    code: typeof details.code === 'string' ? details.code : 'invalid_workflow_structure',
+    message: errorMessage(refusal),
+    ...(nodeId === undefined ? {} : { node_id: nodeId }),
+    ...(node ? { node_name: node.name, node_type: node.node_type } : {}),
+  };
+  return { plan, problem, tooLarge: false, filled };
 }
 
 /** A warning for each step whose id is a name the run fills in too. */
@@ -939,26 +1385,32 @@ export function unconfiguredConnections(
 
 /** Every save-time warning about a document's data refs: {@link lintDataRefs}, one for `{{$account…}}` on a step whose action signs in to nothing, and one for a variable the workspace doesn't have. */
 export function refWarningsOf(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
-  return firstOf(everyRefWarning(withNamesSaid(ir), facts), String);
+  const said = withNamesSaid(ir);
+  return firstOf(everyRefWarning(said, valuesFilledIn(said), facts).map(sentenceOf), String);
 }
 
-function everyRefWarning(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
+const sentenceOf = ({ message }: RefWarning): string => message;
+
+function everyRefWarning(
+  ir: Record<string, unknown>,
+  filled: FilledIn[],
+  facts: AuthoringFacts,
+): RefWarning[] {
   const signsInToNothing = (node: Pick<DocNode, 'node_type' | 'metadata'>): boolean =>
     !isTriggerNode(node) && isRoutableActionType(node.node_type) && facts.authOf(node.node_type) === 'none';
   const accountless = nodesOf(ir).flatMap((node) => {
     const [field] = accountRefFields(node.parameters);
     if (field === undefined || !signsInToNothing(node)) return [];
-    return [
-      `"${node.name}" uses ${accountRefText(field)}, but its action signs in to nothing, so nothing can fill it`,
-    ];
+    const message = `"${node.name}" uses ${accountRefText(field)}, but its action signs in to nothing, so nothing can fill it`;
+    return [{ node_id: node.id, message }];
   });
-  const unknown = varsUsedBy(ir)
+  const unknown = varsUsedIn(filled)
     .filter(({ name }) => !facts.variables.has(name))
-    .map(
-      ({ name, node_name }) =>
-        `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — write the value itself`,
-    );
-  return [...lintDataRefs(ir, signsInToNothing), ...accountless, ...unknown];
+    .map(({ name, node_id, node_name }) => ({
+      node_id,
+      message: `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — add it, or write the value itself`,
+    }));
+  return [...lintDataRefs(ir, signsInToNothing, filled), ...accountless, ...unknown];
 }
 
 /** The most steps, the trigger included, and connections a saved workflow may hold, and cases one Switch may. */
@@ -1064,6 +1516,17 @@ export function validateForSave(
   return answered(judgedForSave(ir, facts, workflowId).report);
 }
 
+/** What a save of `ir` would warn of, a broken data reference included, each with the step it is about; nothing of layout, which the canvas shows itself. */
+export function warningsAtSteps(
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+  workflowId?: string,
+): ValidationError[] {
+  const { report, refs } = judgedForSave(ir, facts, workflowId);
+  const warnings = report.warnings.filter(({ code }) => code !== NO_POSITION);
+  return firstProblems([...warnings, ...refs.map((ref) => ({ code: 'broken_reference', ...ref }))]);
+}
+
 function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
   const tooLarge = sizeProblem(ir);
   // Nothing past the count reads the document.
@@ -1071,10 +1534,12 @@ function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workf
     const unread = { warnings: [], ref_warnings: [], unconfigured_connections: [] };
     return {
       report: { valid: false, errors: [tooLarge], ...unread },
+      refs: [],
       plan: null,
       tooLarge,
       toolOfNone: null,
       told: new Map(),
+      filled: [],
     };
   }
   const judged = gate(ir, facts, workflowId);
@@ -1095,12 +1560,16 @@ export function validateAuthoredIr(
 
 interface Judged {
   report: ValidationReport;
+  /** The report's `ref_warnings`, each with its step. */
+  refs: RefWarning[];
   plan: DagPlan | null;
   /** Why it has no plan, when it is only that it came to more than a run may start on: no fault of the document itself. */
   tooLarge: ValidationError | null;
   /** An agent's tool no new version may have, while a live one runs on without it. */
   toolOfNone: ValidationError | null;
   told: ReadonlyMap<ValidationError, unknown>;
+  /** What the document's steps fill in; none where nothing past its ids was read. */
+  filled: FilledIn[];
 }
 
 function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
@@ -1115,31 +1584,33 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   if (wrongIdIn(ir)) {
     warnings.push(...withoutPosition(nodes));
     const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
-    return { report, plan: null, tooLarge: null, toolOfNone: null, told: new Map() };
+    return { report, refs: [], plan: null, tooLarge: null, toolOfNone: null, told: new Map(), filled: [] };
   }
-  const outcome = compiled(document, workflowId, compileForRun);
-  const { plan, problem } = outcome;
+  const outcome = compiled(document, workflowId, readForRun);
+  const { plan, problem, filled } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
   const keptOut = plan && whyNotAsPaths(plan) !== undefined ? toolNoAgentMayHave(plan, lost) : null;
-  const ref_warnings = everyRefWarning(ir, facts);
+  const refs = everyRefWarning(ir, filledUnder(ir, document, filled), facts);
+  const ref_warnings = refs.map(sentenceOf);
   const [intoTools, notGiven] = plan
     ? [wiresIntoTools(ir, plan, lost, nodes), toolsNotGiven(plan, lost, nodes)]
     : [[], []];
+  const order = plan && new RunOrder(plan, onlyTools(ir as unknown as WorkflowIR, plan, lost));
+  const ofReplies = order ? repliesAstray(ir, plan, order, nodes) : [];
   const told = new Map<ValidationError, unknown>(
-    plan
+    order
       ? [
-          ...endsOnError(plan, nodes, [...intoTools, ...notGiven]),
-          ...wiresNotFollowed(ir, plan, nodes),
-          ...failedReads(plan, nodes, ref_warnings),
-          ...lateSteps(plan, nodes),
+          ...ofErrorOutputs(ir, plan, nodes, [...intoTools, ...notGiven], ref_warnings),
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
           ...intoTools,
           ...wiresIntoInnerLoops(ir, plan, nodes),
+          ...outOfOrder(ir, plan, order, nodes, filled, ofReplies),
           ...notGiven,
           ...racingAnswers(ir, plan, nodes),
+          ...ofReplies,
         ]
       : [],
   );
@@ -1148,8 +1619,8 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   } else {
     warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
-    warnings.push(...timeLimitsNotUsed(nodes), ...failingOnOneClick(nodes, facts));
-    warnings.push(...told.keys());
+    warnings.push(...timeLimitsNotUsed(nodes), ...failingOnOneClick(nodes, () => facts.oneClick));
+    for (const warning of told.keys()) warnings.push(warning);
   }
 
   warnings.push(...withoutPosition(nodes));
@@ -1157,7 +1628,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   const report = {
     valid: errors.length === 0,
     errors,
-    warnings,
+    warnings: worstFirst(warnings),
     ref_warnings,
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
@@ -1166,7 +1637,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     'invalid_workflow_structure',
     (name) => new ToolInTheFlow(keptOut!, name).message,
   );
-  return { report, plan, tooLarge, toolOfNone, told };
+  return { report, refs, plan, tooLarge, toolOfNone, told, filled };
 }
 
 /** What each warning a save of a document gives is about, however it is worded: what later edits of the document are judged against. */
@@ -1212,11 +1683,16 @@ export function verdictSince(
 }
 
 /** What each of a report's warnings, then each of its `ref_warnings`, is about: its kind, its step and what of it, never the step's name. */
-function aboutEach({ report, told }: Judged, ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
+function aboutEach(
+  { report, told, filled }: Judged,
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+): string[] {
   const about = report.warnings.map((one) => JSON.stringify([one.code, one.node_id, told.get(one)]));
   if (report.ref_warnings.length === 0) return about;
-  const byId = withNamesSaid({ ...ir, nodes: nodesOf(ir).map((node) => ({ ...node, name: node.id })) });
-  return [...about, ...everyRefWarning(byId, facts).map((text) => JSON.stringify([text]))];
+  const byId = withNames(ir, ({ id }) => id);
+  const refs = everyRefWarning(byId, filledUnder(byId, ir, filled), facts);
+  return [...about, ...refs.map((ref) => JSON.stringify([sentenceOf(ref)]))];
 }
 
 /** Where in `now` stands more than `before` had: one there twice before and three times now is there once. */

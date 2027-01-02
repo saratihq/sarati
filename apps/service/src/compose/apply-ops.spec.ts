@@ -79,7 +79,7 @@ describe('applyOps', () => {
   it('rejects a node_type outside the catalog allow-list (hallucination guard)', () => {
     expect(() =>
       applyOps(null, ops({ op: 'add_node', node: { id: 'x', node_type: 'slack.made_up_action' } }), ALLOWED),
-    ).toThrow(/ops\[0\] add_node "x": unknown action type "slack\.made_up_action"/);
+    ).toThrow(/ops\[0\] add_node "x": unknown type "slack\.made_up_action"/);
   });
 
   it('rejects the whole batch atomically on the first invalid op', () => {
@@ -147,6 +147,36 @@ describe('applyOps', () => {
         TRIGGERS,
       );
       expect(ir.nodes.find((n) => n.id === 'inbox')?.metadata).toEqual({ trigger: true });
+    });
+
+    it('adds every trigger the list offers as the start of a workflow, and no second one of any kind', () => {
+      const added = (id: string, nodeType: string) =>
+        ops({ op: 'add_node', node: { id, node_type: nodeType } });
+      for (const type of ['orchestr:webhook', 'orchestr:schedule', 'gmail.new_email']) {
+        const ir = applyOps(null, added('start', type), ALLOWED, TRIGGERS);
+        expect(ir.nodes[0]).toMatchObject({
+          node_type: type,
+          metadata: type === 'gmail.new_email' ? { trigger: true } : {},
+        });
+        for (const second of ['orchestr:trigger', 'orchestr:webhook', 'gmail.new_email']) {
+          expect(() => applyOps(ir, added('other', second), ALLOWED, TRIGGERS)).toThrow(
+            'ops[0] add_node "other": the workflow already has a trigger node, "start"',
+          );
+        }
+      }
+    });
+
+    it('refuses to add a type that is neither an action nor a trigger the list offers, a trigger it could not check included', () => {
+      for (const offers of [TRIGGERS, UNREAD('no_composio_key'), UNREAD('listing_unavailable')]) {
+        expect(() =>
+          applyOps(
+            null,
+            ops({ op: 'add_node', node: { id: 'start', node_type: 'gmail.new_emial' } }),
+            ALLOWED,
+            offers,
+          ),
+        ).toThrow('ops[0] add_node "start": unknown type "gmail.new_emial" — search the catalog');
+      }
     });
 
     it('does NOT stamp the marker on a plain action, nor on a native trigger kind', () => {

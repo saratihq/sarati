@@ -63,7 +63,7 @@ async function openEditor(wires: [from: string, to: string][] = []): Promise<voi
     const doc = { ...useWorkflow.getState().workflowJson, edges };
     useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc), lastGeneratedJson: structuredClone(doc) });
   }
-  render(<PreviewPanel ref={canvas} bare />);
+  render(<PreviewPanel ref={canvas} />);
   await waitFor(() => expect(step("shape").style.visibility).not.toBe("hidden"));
 }
 const canvas: { current: CanvasHandle | null } = { current: null };
@@ -642,6 +642,23 @@ describe("the page around the canvas opening a step", () => {
     await waitFor(() => expect(selected()).toEqual(["fetch"]));
     expect(title()).toHaveValue("fetch");
     expect(settings()).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("puts focus in the field it names, also an empty optional one and in a step already open", async () => {
+    vi.mocked(catalogEntryFor).mockResolvedValue({
+      type: "text.case", parameters: { text: { type: "LONG_TEXT", label: "Text" }, mode: { type: "SHORT_TEXT", label: "Mode" } },
+    } as unknown as api.NodeTypeEntry);
+    const { workflowJson } = useWorkflow.getState();
+    const nodes = (workflowJson!.nodes as Record<string, unknown>[]).map((n) => (n.id === "file" ? { ...n, node_type: "text.case", parameters: { text: "Hi" } } : n));
+    useWorkflow.setState({ workflowJson: { ...workflowJson, nodes }, workflowIr: { ...workflowJson, nodes } });
+    await openEditor();
+    act(() => canvas.current!.openStep("file", "mode"));
+    expect(await screen.findByLabelText(fieldNamed("Mode"))).toHaveFocus();
+
+    act(() => canvas.current!.openStep("file"));
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => canvas.current!.openStep("file", "mode"));
+    expect(screen.getByLabelText(fieldNamed("Mode"))).toHaveFocus();
   });
 
   it("puts focus back in the settings of a step already open", async () => {

@@ -22,6 +22,8 @@ export interface EnvironmentSlot {
   checkable?: boolean;
   /** As the pool list's: true where a test could tell and none has been made. */
   never_checked?: boolean;
+  /** Made with a pasted key, which its owner can replace where it is. */
+  pasted_key?: boolean;
   connected_at: string | null;
 }
 
@@ -44,6 +46,13 @@ export interface ConnectionReference {
   /** The workspace the environment is in; `Personal` for a person's own. */
   workspace: string;
   workflows_affected: number;
+}
+
+/** What uses a connection: each environment with its live workflows that have a step or trigger of its app. */
+export interface ConnectionUse {
+  references: Array<ConnectionReference & { workflows: Array<{ id: string; name: string }> }>;
+  /** How many more there are, in workspaces this person can't open. */
+  unlisted: number;
 }
 
 /** A connection delete 409 — carries the referencing env slots so the caller can warn and retry with force. */
@@ -138,24 +147,80 @@ export interface SlotGap {
   reason: string | null;
 }
 
-/** Whether an environment's accounts can run what Publish would release there; `refusal` is Publish's 428 body, or null. */
+/** The body Publish's 428 carries for the accounts an environment lacks. */
+export interface SlotRefusal {
+  code: string;
+  detail: string;
+  environment: string;
+  apps: string[];
+  steps: SlotGap[];
+  triggers?: SlotGap[];
+}
+
+/** A variable a step reads that has no value in an environment; `exists` is whether the workspace has one of that name at all. */
+export interface MissingVariable {
+  name: string;
+  node_id: string;
+  node_name: string;
+  exists: boolean;
+}
+
+/** An app whose account in an environment can't serve a version's steps, for one reason; `why` is the service's sentence for it. */
+export interface AccountGap {
+  app: string;
+  reason: string;
+  why: string;
+}
+
+/** A step as a message names it. */
+export interface StepSaid {
+  node_id: string;
+  node_name: string;
+}
+
+/** The account an environment runs one app of a version as, or what could become it. */
+export interface VersionAccount {
+  app: string;
+  /** What is set there; null for none. */
+  slot: EnvironmentSlot | null;
+  /** Why the version can't run there on that, in the service's sentence; null where it can. */
+  why: string | null;
+  /** Your own accounts that can run all of the version's steps and triggers of this app; none where you may not set one, or need not. */
+  choices: Connection[];
+  /** The one of them to start with; null where that is yours to say. */
+  chosen: string | null;
+  /** The steps name different accounts of this app, and an environment has one for it. */
+  steps_differ: boolean;
+  /** One of its triggers runs only on an account with its own credentials, which a one-click sign-in doesn't make. */
+  own_credentials: boolean;
+  /** How many other workflows there use the app, where what is set can't run this version. */
+  other_workflows: number;
+}
+
+/** Whether an environment has the accounts and the variables a version needs to go live there. */
 export interface EnvironmentReadiness {
   environment: { id: string; name: string };
   version_id: string;
   version_number: number;
-  refusal: {
-    code: string;
-    detail: string;
-    environment: string;
-    apps: string[];
-    steps: SlotGap[];
-    triggers?: SlotGap[];
-  } | null;
+  refusal: SlotRefusal | null;
+  /** What `refusal` says, one app and reason at a time. */
+  accounts_missing: AccountGap[];
+  /** Each app the version needs an account for there, in the order its steps come. */
+  accounts: VersionAccount[];
+  /** Whether you may set the environment's accounts. */
+  may_assign: boolean;
+  /** The workspace has other people, whose workflows run on these accounts too. */
+  shared: boolean;
+  variables_missing: MissingVariable[];
+  /** The Code steps that mention `$vars`: what they read is in none of the above. */
+  code_steps_with_variables: StepSaid[];
 }
 
-export async function getEnvironmentReadiness(workflowId: string, environmentId: string): Promise<EnvironmentReadiness> {
+/** Judges `versionId`, else the version Publish would release. */
+export async function getEnvironmentReadiness(workflowId: string, environmentId: string, versionId?: string): Promise<EnvironmentReadiness> {
+  const version = versionId ? `?${new URLSearchParams({ version_id: versionId }).toString()}` : "";
   return request(
-    `/workflows/${encodeURIComponent(workflowId)}/environments/${encodeURIComponent(environmentId)}/readiness`,
+    `/workflows/${encodeURIComponent(workflowId)}/environments/${encodeURIComponent(environmentId)}/readiness${version}`,
   );
 }
 
@@ -176,6 +241,11 @@ export async function emptySlot(environmentId: string, app: string): Promise<voi
   await request(`/environments/${encodeURIComponent(environmentId)}/slots/${encodeURIComponent(app)}`, {
     method: "DELETE",
   });
+}
+
+/** The environments and workflows that run as a connection — GET /connections/:id/references. */
+export async function connectionUse(connectionId: string): Promise<ConnectionUse> {
+  return request(`/connections/${encodeURIComponent(connectionId)}/references`);
 }
 
 /** Delete a pool connection, one already gone counting as deleted; throws ConnectionInUseError when env slots reference it — pass force to override. */

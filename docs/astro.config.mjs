@@ -56,6 +56,7 @@ export default defineConfig({
             { label: 'Steps', slug: 'build/steps' },
             { label: 'Connections', slug: 'build/connections' },
             { label: 'Data between steps', slug: 'build/data' },
+            { label: 'Variables', slug: 'build/variables' },
             { label: 'Test as you build', slug: 'build/testing' },
           ],
         },
@@ -80,8 +81,8 @@ export default defineConfig({
         {
           label: 'Agents & API',
           items: [
-            { label: 'MCP for agents', slug: 'agents/mcp' },
-            { label: 'Agents in a team workspace', slug: 'agents/team-workspaces' },
+            { label: 'Connect your AI assistant', slug: 'agents/mcp' },
+            { label: 'Assistants in a team workspace', slug: 'agents/team-workspaces' },
             { label: 'The AI composer', slug: 'agents/ai-composer' },
             { label: 'API keys', slug: 'agents/api-keys' },
           ],
@@ -93,6 +94,7 @@ export default defineConfig({
             { label: 'Configuration', slug: 'operate/configuration' },
             { label: 'Users and organizations', slug: 'operate/users' },
             { label: 'Upgrades and backups', slug: 'operate/upgrades' },
+            { label: 'Nightly backups', slug: 'operate/backups' },
             { label: 'Troubleshooting', slug: 'operate/troubleshooting' },
           ],
         },

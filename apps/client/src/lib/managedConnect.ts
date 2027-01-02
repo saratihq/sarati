@@ -1,7 +1,7 @@
 "use client";
 
 import * as api from "@/api/client";
-import { describeAccount } from "@/lib/connections";
+import { accountLabel } from "@/lib/connections";
 import { openSignInWindow } from "@/lib/signInWindow";
 
 // The hosted-OAuth connect dance behind every Connect button: open the popup synchronously (blockers
@@ -110,7 +110,7 @@ export async function connectAppWithFeedback(app: string, appName: string): Prom
     const named = await api.connectionAccount(outcome.connectionId).catch(() => null);
     toast.success(
       `Connected ${appName}`,
-      named?.account ? `Authorized against ${describeAccount(named.account)}.` : undefined,
+      named?.account ? `Connected as ${accountLabel(named.account)}.` : undefined,
     );
     return outcome.connectionId;
   }

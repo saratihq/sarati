@@ -19,6 +19,8 @@ let accounts: { steps: Record<string, StepAccount | null>; error: string | null;
 vi.mock("@/store/useStepAccounts", () => ({
   useStepAccounts: () => ({ ...accounts, connecting: {}, reload }),
 }));
+const NEXT = "To get real leads: save, publish, then put the address on your website.";
+const LIVE = "Put the address from “Website form” on your website.";
 vi.mock("@/components/PublishDialog", () => ({
   default: ({ latestVersion, onPublished }: { latestVersion: number; onPublished: (v: number) => void }) => (
     <button onClick={() => onPublished(latestVersion)}>Confirm publish v{latestVersion}</button>
@@ -34,12 +36,23 @@ vi.mock("@/api/environments", async (importOriginal) => ({
   getEnvironmentReadiness: vi.fn(),
 }));
 
-const readiness = (version: number, refusal: EnvironmentReadiness["refusal"]): EnvironmentReadiness => ({
+const readiness = (
+  version: number,
+  refusal: EnvironmentReadiness["refusal"],
+  variables_missing: envApi.MissingVariable[] = [],
+): EnvironmentReadiness => ({
   environment: { id: "env-prod", name: "production" },
   version_id: `v${version}`,
   version_number: version,
   refusal,
+  accounts_missing: [],
+  variables_missing,
+  code_steps_with_variables: [],
+  accounts: [],
+  may_assign: true,
+  shared: false,
 });
+const channel = { name: "channel", node_id: "post", node_name: "Post to Slack", exists: true };
 const refused = (gaps: { steps?: envApi.SlotGap[]; triggers?: envApi.SlotGap[] }): EnvironmentReadiness["refusal"] => ({
   code: "environment_slots_empty",
   detail: `production has no Slack account yet, so "Post to Slack" can't run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.`,
@@ -78,56 +91,67 @@ beforeEach(() => {
   });
 });
 
-describe("SetupChecklist — Production's accounts and Publish", () => {
-  it("names the apps Production still needs, links an owner to Integrations' slots, and holds Publish", async () => {
-    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ steps: [slackGap] })));
-    checklist();
-
-    expect(await screen.findByText(/Production needs Slack/)).toBeInTheDocument();
-    expect(envApi.getEnvironmentReadiness).toHaveBeenCalledWith("wf-1", "env-prod");
-    expect(screen.getByRole("link", { name: "Assign it under Integrations" })).toHaveAttribute(
-      "href",
-      "/integrations?picker=0",
-    );
-    expect(publish()).toBeDisabled();
-    expect(screen.getByText("Production needs its accounts first.")).toBeInTheDocument();
-  });
-
-  it("names an app trigger's missing account as it names a step's", async () => {
-    const watch = { node_id: "watch", node_name: "New customer", app: "stripe", reason: "empty_slot" };
-    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ triggers: [watch] })));
-    checklist();
-
-    expect(await screen.findByText(/Production needs Stripe/)).toBeInTheDocument();
-  });
-
-  it("asks again when the person comes back from assigning, and Publish then takes it live", async () => {
-    vi.mocked(envApi.getEnvironmentReadiness)
-      .mockResolvedValueOnce(readiness(1, refused({ steps: [slackGap] })))
-      .mockResolvedValue(readiness(1, null));
-    checklist();
-    await screen.findByText(/Production needs Slack/);
-
-    fireEvent.focus(window);
-    expect(await screen.findByText("Production has an account for every app it runs.")).toBeInTheDocument();
+describe("SetupChecklist — Publish", () => {
+  const opens = async (version = 1) => {
+    await waitFor(() => expect(publish()).toBeEnabled());
     fireEvent.click(publish());
-    fireEvent.click(screen.getByRole("button", { name: "Confirm publish v1" }));
+    return screen.getByRole("button", { name: `Confirm publish v${version}` });
+  };
+
+  it("leads to the publish window while production still lacks accounts and variables, which that window sees to", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ steps: [slackGap] }), [channel]));
+    checklist();
+
+    expect(await opens()).toBeInTheDocument();
+    expect(envApi.getEnvironmentReadiness).toHaveBeenCalledWith("wf-1", "env-prod", undefined);
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.queryByText(/Production/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("says it's live once published, and what comes next stays until then and after", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue({
+      title: "Website lead",
+      workflow: { nodes: [] },
+      setup: [],
+      first_run: { does: [], next: { says: NEXT, live: LIVE } },
+    } as unknown as templatesApi.TemplateDetail);
+    checklist();
+    expect(await screen.findByText(NEXT)).toBeInTheDocument();
+
+    fireEvent.click(await opens());
     expect(await screen.findByText("It's live")).toBeInTheDocument();
     expect(useWorkflow.getState().editLiveVersion).toBe(1);
+    expect(screen.queryByText(NEXT)).toBeNull();
+    expect(screen.getByText(LIVE)).toBeInTheDocument();
   });
 
-  it("judges the version the editor just saved, and publishes that one", async () => {
+  it("says nothing more once it is live where the template has nothing left to do then", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue({
+      title: "Website lead",
+      workflow: { nodes: [] },
+      setup: [],
+      first_run: { does: [], next: { says: NEXT } },
+    } as unknown as templatesApi.TemplateDetail);
+    checklist();
+    expect(await screen.findByText(NEXT)).toBeInTheDocument();
+    act(() => useWorkflow.setState({ editLiveVersion: 1 }));
+    expect(await screen.findByText("It's live")).toBeInTheDocument();
+    expect(screen.queryByText(NEXT)).toBeNull();
+  });
+
+  it("publishes the version the editor just saved, once it knows it", async () => {
     vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValueOnce(readiness(1, null));
     checklist();
-    await screen.findByText("Production has an account for every app it runs.");
+    await waitFor(() => expect(publish()).toBeEnabled());
 
     vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(2, null));
     act(() => useWorkflow.setState({ baseVersionId: "v2" }));
     expect(publish()).toBeDisabled();
-    await waitFor(() => expect(envApi.getEnvironmentReadiness).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(publish()).toBeEnabled());
-    fireEvent.click(publish());
-    expect(screen.getByRole("button", { name: "Confirm publish v2" })).toBeInTheDocument();
+    expect(screen.getByText("Checking…")).toBeInTheDocument();
+    expect(await opens(2)).toBeInTheDocument();
   });
 
   it("holds Publish while there are unsaved changes", async () => {
@@ -139,30 +163,16 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     expect(publish()).toBeDisabled();
   });
 
-  it("tells a member, in words on screen, who assigns Production's accounts and who publishes", async () => {
+  it("tells a member, in words on screen, who publishes", async () => {
     asRole("member");
     vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ steps: [slackGap] })));
     checklist();
 
-    expect(await screen.findByText(/An owner or admin assigns it under Integrations/)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /under Integrations/ })).toBeNull();
+    expect(await screen.findByText(ENV_POINTER_GATE.publish)).toBeInTheDocument();
     expect(publish()).toBeDisabled();
-    expect(screen.getByText(ENV_POINTER_GATE.publish)).toBeInTheDocument();
   });
 
-  it("says a failed first check failed and retries it", async () => {
-    vi.mocked(envApi.getEnvironmentReadiness)
-      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
-      .mockResolvedValue(readiness(1, null));
-    checklist();
-
-    expect(await screen.findByText(/Couldn't reach the server/)).toBeInTheDocument();
-    expect(screen.getByText("Couldn't check Production's accounts.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Production has an account for every app it runs.")).toBeInTheDocument();
-  });
-
-  it("holds its Retry, reading Retrying…, while Production is checked again, says so afresh when that fails, and hands focus to what it found", async () => {
+  it("holds its Retry, reading Retrying…, while it asks again, says so afresh when that fails, and hands focus to what it found", async () => {
     const again = Promise.withResolvers<EnvironmentReadiness>();
     const last = Promise.withResolvers<EnvironmentReadiness>();
     vi.mocked(envApi.getEnvironmentReadiness)
@@ -183,11 +193,11 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
 
     await user.keyboard("{Enter}");
     await act(async () => last.resolve(readiness(1, null)));
-    expect(document.activeElement).toContainElement(screen.getByText("Production has an account for every app it runs."));
+    expect(document.activeElement).toContainElement(publish());
     expect(document.activeElement).toHaveAttribute("tabindex", "-1");
   });
 
-  it("hands focus to what it found when coming back checks Production again while its Retry holds focus", async () => {
+  it("hands focus to what it found when coming back asks again while its Retry holds focus", async () => {
     vi.mocked(envApi.getEnvironmentReadiness)
       .mockRejectedValueOnce(new Error("Couldn't reach the server"))
       .mockResolvedValue(readiness(1, null));
@@ -196,8 +206,8 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     act(() => retry.focus());
 
     fireEvent.focus(window);
-    const found = await screen.findByText("Production has an account for every app it runs.");
-    expect(document.activeElement).toContainElement(found);
+    await waitFor(() => expect(publish()).toBeEnabled());
+    expect(document.activeElement).toContainElement(publish());
     expect(document.activeElement).toHaveAttribute("tabindex", "-1");
   });
 
@@ -212,43 +222,59 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     return { early, latest };
   };
 
-  it("judges Production on the head it saved last when the check of an earlier one answers after it", async () => {
+  it("publishes the head it saved last when the answer about an earlier one comes after it", async () => {
     const { early, latest } = await checkTwice();
 
     await act(async () => latest.resolve(readiness(2, null)));
     await act(async () => early.resolve(readiness(1, null)));
 
-    expect(screen.getByText("Production has an account for every app it runs.")).toBeInTheDocument();
-    expect(publish()).toBeEnabled();
+    expect(await opens(2)).toBeInTheDocument();
   });
 
-  it("says nothing failed when the check of an earlier head fails while the latest is still on its way", async () => {
+  it("says nothing failed when asking about an earlier head fails while the latest is still on its way", async () => {
     const { early, latest } = await checkTwice();
 
     await act(async () => early.reject(new Error("Couldn't reach the server")));
-    expect(screen.getByText("Checking Production…")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await act(async () => latest.resolve(readiness(2, null)));
 
     expect(publish()).toBeEnabled();
   });
 
-  it("keeps the last answer when a later check fails", async () => {
+  it("keeps Publish when asking again fails", async () => {
     vi.mocked(envApi.getEnvironmentReadiness)
       .mockResolvedValueOnce(readiness(1, null))
       .mockRejectedValue(new Error("Couldn't reach the server"));
     checklist();
-    await screen.findByText("Production has an account for every app it runs.");
+    await waitFor(() => expect(publish()).toBeEnabled());
 
     fireEvent.focus(window);
     await waitFor(() => expect(envApi.getEnvironmentReadiness).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("Production has an account for every app it runs.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(publish()).toBeEnabled();
   });
 });
 
 describe("SetupChecklist — your accounts for a test run", () => {
   beforeEach(() => vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null)));
+
+  it("repeats what a step with a refused key says, and never asks to connect its app again", async () => {
+    const message = 'Step "post" has no GitHub account to run as, because GitHub refused the key of yours — replace it under Integrations';
+    accounts = {
+      steps: {
+        post: {
+          ...step("post", "github", "none", message),
+          refused_key: { connection_id: "c1", app: "GitHub", account: "ana", trouble: "refused", replaced: false, note: null },
+        },
+      },
+      error: null,
+      pending: false,
+    };
+    checklist();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/Connect GitHub/)).toBeNull();
+  });
 
   it("says it is checking until every step has an answer, and never shows done meanwhile", async () => {
     accounts = { steps: {}, error: null, pending: true };

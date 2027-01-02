@@ -6,6 +6,7 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { whole } from '../common/whole-json';
 import { DeterminismError, type Lane, type Outcome } from '../providers/durable-step';
+import { type Sent, sentBefore } from '../runtime/what-was-sent';
 import { PARK_DELAY_ABOVE_MS, timerTopicFor, WAKE_POLL_MS } from '../runtime/timer-wait';
 
 /**
@@ -37,27 +38,33 @@ const STEP_BODY_ERROR = 'StepBodyError';
 
 /** A step body's own failure, recorded as its outcome: the only rejection a lane may branch on. */
 export class StepBodyError extends Error {
+  /** What is known of what the step sent; absent where some of it may have worked. */
+  declare readonly sent?: Sent;
+
   constructor(
     message: string,
     /** A domain refusal's status, which a run start answers with. */
     readonly status?: number,
     /** A domain refusal's details. */
     readonly details?: Record<string, unknown>,
+    sent?: Sent,
   ) {
     super(message);
     this.name = STEP_BODY_ERROR;
+    // Set to undefined, it would be recorded as null.
+    if (sent) this.sent = sent;
   }
 }
 
-// By name: DBOS replays a recorded error as a plain Error keeping its name, message and own fields.
-function isStepBodyFailure(error: unknown): error is StepBodyError {
+/** Whether `error` is a step body's own failure, by its name: DBOS replays a recorded one as a plain Error keeping its name, message and own fields. */
+export function isStepBodyFailure(error: unknown): error is StepBodyError {
   return error instanceof Error && error.name === STEP_BODY_ERROR;
 }
 
 function recordedFailure(error: unknown): StepBodyError {
   return error instanceof DomainError
-    ? new StepBodyError(whole(error.message), error.status, error.details)
-    : new StepBodyError(whole(errorMessage(error)));
+    ? new StepBodyError(whole(error.message), error.status, error.details, sentBefore(error))
+    : new StepBodyError(whole(errorMessage(error)), undefined, undefined, sentBefore(error));
 }
 
 // What a lane is handed for a body's recorded failure, built from the record alone so a replay hands it the same.

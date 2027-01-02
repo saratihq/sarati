@@ -7,6 +7,7 @@ import { useWorkflow } from "@/store/useWorkflow";
 import { useCanvasHistory } from "@/lib/useCanvasHistory";
 import { useCanvasClipboard } from "@/lib/useCanvasClipboard";
 import { focusContainer } from "@/lib/focusReturn";
+import { isIrDocument } from "@/lib/irGraph";
 import { useKeepFocus } from "@/lib/useKeepFocus";
 import { Button } from "@/components/ui/button";
 import ConnectCaptureBanner from "./ConnectCaptureBanner";
@@ -64,7 +65,7 @@ function FloatingPanel({ panel, label, children }: { panel: RefObject<HTMLDivEle
   );
 }
 
-type Slot = { kind: "inspector"; nodeId: string; byKey?: boolean } | { kind: "catalog" } | null;
+type Slot = { kind: "inspector"; nodeId: string; byKey?: boolean; field?: string } | { kind: "catalog" } | null;
 
 // A click on a modal's text also drops focus to the body, so the body counts only with no modal open.
 function escapeIsForSurface(
@@ -82,24 +83,20 @@ function escapeIsForSurface(
 /** What the page around the canvas can ask of it. */
 export interface CanvasHandle {
   /** Selects the step and opens its settings, with focus in them. */
-  openStep: (nodeId: string) => void;
+  openStep: (nodeId: string, field?: string) => void;
 }
 
-/** The Review workspace — a real editor: drag, wire ports, add steps, configure in the inspector. */
-// `scratch` (build page) speaks building rather than editing; `bare` (compose)
-// drops the AI chrome but keeps the manual editing tools.
+/** The canvas editor: drag, wire ports, add steps, configure in the inspector. Fills the box it is given. */
 export default function PreviewPanel({
-  scratch = false,
-  bare = false,
+  belowTrigger,
   ref,
 }: {
-  scratch?: boolean;
-  bare?: boolean;
+  /** What stands below the trigger of an otherwise empty canvas; memoize it. */
+  belowTrigger?: ReactNode;
   ref?: Ref<CanvasHandle>;
 }) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowIr = useWorkflow((s) => s.workflowIr);
-  const editorMode = useWorkflow((s) => s.editorMode);
   const setStripReady = useWorkflow((s) => s.setStripReady);
   const updateNodePositions = useWorkflow((s) => s.updateNodePositions);
   const addIrNodeFromCatalog = useWorkflow((s) => s.addIrNodeFromCatalog);
@@ -117,15 +114,10 @@ export default function PreviewPanel({
     setStripReady(true);
   }, [setStripReady]);
 
-  // The canvas edits the IR document directly (workflowJson IS the IR);
-  // non-IR documents — empty or loading — stay drag-only.
-  const irBacked = useMemo(() => {
-    const n = (workflowIr as { nodes?: unknown[] } | null)?.nodes;
-    return Array.isArray(n) && n.length > 0;
-  }, [workflowIr]);
-  const canEditIr =
-    irBacked &&
-    Array.isArray((workflowJson as { edges?: unknown[] } | null)?.edges);
+  // The canvas edits the IR document directly (workflowJson IS the IR), one whose last step was
+  // deleted too; a document that isn't IR stays drag-only.
+  const irBacked = Array.isArray(workflowIr?.nodes);
+  const canEditIr = irBacked && isIrDocument(workflowJson);
 
   // Undo/redo is live only while the canvas is editable, so the shortcut never
   // intercepts ⌘Z on a loading or preview-only surface.
@@ -168,11 +160,11 @@ export default function PreviewPanel({
     setSlot({ kind: "inspector", nodeId: id, byKey: true });
   }, []);
   const openStep = useCallback(
-    (id: string) => {
-      selectOnCanvas([id]);
-      handleNodeKeyOpen(id);
+    (nodeId: string, field?: string) => {
+      selectOnCanvas([nodeId]);
+      setSlot({ kind: "inspector", nodeId, byKey: true, field });
     },
-    [selectOnCanvas, handleNodeKeyOpen],
+    [selectOnCanvas],
   );
   useImperativeHandle(ref, () => ({ openStep }), [openStep]);
   const closeSlot = useCallback(() => setSlot(null), []);
@@ -210,7 +202,10 @@ export default function PreviewPanel({
   );
 
   useEffect(() => {
-    if (slot?.kind === "inspector" && slot.byKey && panelRef.current) focusContainer(panelRef.current);
+    if (slot?.kind !== "inspector" || !slot.byKey || !panelRef.current) return;
+    // The field it was opened at has the focus already, where its settings were known at once.
+    if (slot.field && panelRef.current.contains(document.activeElement)) return;
+    focusContainer(panelRef.current);
   }, [slot]);
 
   // Inner layers (the field menu, CodeMirror) claim their Escape first via preventDefault.
@@ -257,15 +252,9 @@ export default function PreviewPanel({
 
   if (!workflowJson) return null;
 
-  const helper = canEditIr
-    ? "Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire"
-    : irBacked
-      ? "Preview of your workflow — create it on the engine when it looks right."
-      : "Click a step to configure it · drag cards to rearrange · drag port → port to wire steps";
-
   return (
     <div ref={rootRef} className="flex flex-col h-full min-h-0">
-      {bare && canEditIr && (
+      {canEditIr && (
         // pr-3 keeps the toolbar off the edge while the canvas below runs edge-to-edge.
         <div className="relative flex justify-end items-center gap-2 mb-2 pr-3">
           <HistoryButtons
@@ -280,71 +269,10 @@ export default function PreviewPanel({
           </Button>
         </div>
       )}
-      {/* Canvas state, not AI chrome — it stays in bare mode. */}
-      {bare && canEditIr && <ConnectCaptureBanner />}
-      {!bare && (
-        <>
-          <div className="relative flex flex-wrap items-center justify-between gap-3 mb-1.5">
-            <div className="min-w-0">
-              <h3
-                className="text-[17px] font-semibold m-0"
-                style={{ color: "var(--orchestr-ink)" }}
-              >
-                {scratch
-                  ? "Build your workflow"
-                  : editorMode === "deployed"
-                    ? "Edit workflow"
-                    : "Review & refine"}
-              </h3>
-              <p
-                className="hidden sm:block text-[12px] m-0 mt-1"
-                style={{ color: "var(--orchestr-ink-muted)" }}
-              >
-                {helper}
-              </p>
-            </div>
-            {canEditIr && (
-              <div className="shrink-0 flex items-center gap-2">
-                <HistoryButtons
-                  undo={undo}
-                  redo={redo}
-                  canUndo={canUndo}
-                  canRedo={canRedo}
-                />
-                <EditorRunButton besidePanel={slotOpen} onOpenStep={openStep} />
-                <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
-                  {catalogOpen ? "Close catalog" : "+ Add step"}
-                </Button>
-              </div>
-            )}
-          </div>
+      {canEditIr && <ConnectCaptureBanner />}
 
-          {/* Post-generation capture — purely additive; Create/Deploy never gate on it. */}
-          {canEditIr && <ConnectCaptureBanner />}
-        </>
-      )}
-
-      {/* Non-bare hosts don't bound their flex chain, so the row needs a fixed height —
-          otherwise a long panel grows the row and the page scrolls instead of the panel.
-          Panels float over the canvas's right edge so opening one doesn't shrink it. */}
-      <div
-        className={`relative ${bare ? "flex-1 min-h-0" : "mt-3"}`}
-        style={
-          bare
-            ? undefined
-            : {
-                height: Math.max(
-                  440,
-                  Math.min(
-                    620,
-                    typeof window !== "undefined"
-                      ? window.innerHeight - 300
-                      : 500,
-                  ),
-                ),
-              }
-        }
-      >
+      {/* Panels float over the canvas's right edge so opening one doesn't shrink it. */}
+      <div className="relative flex-1 min-h-[280px]">
         <FlowCanvas
           workflowJson={workflowJson}
           workflowIr={workflowIr}
@@ -357,6 +285,7 @@ export default function PreviewPanel({
           onNodeKeyOpen={canEditIr ? handleNodeKeyOpen : undefined}
           coveredWidth={coveredWidth}
           onCanvasClick={closeSlot}
+          belowTrigger={belowTrigger}
           onNodesMoved={updateNodePositions}
           onConnectNodes={addWorkflowConnection}
           onDeleteNodes={handleDeleteNodes}
@@ -371,6 +300,7 @@ export default function PreviewPanel({
               <IrNodeInspector
                 key={irActiveSelection}
                 nodeId={irActiveSelection}
+                landOn={slot?.kind === "inspector" ? slot.field : undefined}
                 onClose={() => closeInspector(irActiveSelection)}
                 onOpenStep={openStep}
               />

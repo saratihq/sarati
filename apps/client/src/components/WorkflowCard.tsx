@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import type { WorkflowSummary } from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import NodeIcon from "@/components/NodeIcon";
-import { Button } from "@/components/ui/button";
 import { timeAgo } from "@/lib/format";
 import { healthView, troubleText } from "@/lib/triggerHealth";
 
@@ -33,9 +32,10 @@ function envChipColor(env: string) {
   );
 }
 
-// A live workflow whose trigger is in trouble says so in the trigger card's words.
+// Off comes before all else; a live workflow whose trigger is in trouble says so in the trigger card's words.
 function statusOf(workflow: WorkflowSummary): { dot: string; text: string } {
-  if (!workflow.active) return { dot: "var(--orchestr-ink-subtle)", text: "Paused" };
+  if (workflow.off_since) return { dot: "var(--orchestr-ink-subtle)", text: "Off" };
+  if (!workflow.active) return { dot: "var(--orchestr-ink-subtle)", text: "Not live yet" };
   const trouble = troubleText(healthView(workflow.triggers));
   return trouble
     ? { dot: "var(--orchestr-warning)", text: trouble }
@@ -43,7 +43,6 @@ function statusOf(workflow: WorkflowSummary): { dot: string; text: string } {
 }
 
 export default function WorkflowCard({ workflow }: WorkflowCardProps) {
-  const router = useRouter();
   const highlightedWorkflowId = useWorkflow((s) => s.highlightedWorkflowId);
   const clearHighlight = useWorkflow((s) => s.clearHighlight);
 
@@ -66,12 +65,11 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
 
   return (
     <div
-      className={`group h-full flex flex-col rounded-xl p-5 transition-all duration-200 cursor-pointer border hover:-translate-y-[1px] hover:shadow-[0_8px_24px_rgba(0,0,0,0.35)] ${
+      className={`relative h-full rounded-xl p-5 transition-all duration-200 border has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 outline-[var(--orchestr-focus)] hover:-translate-y-[1px] hover:shadow-[0_8px_24px_rgba(0,0,0,0.35)] ${
         highlighted
           ? "border-[var(--orchestr-accent-tint-strong)]"
           : "border-[var(--orchestr-line)] hover:border-[var(--orchestr-line-strong)]"
       }`}
-      onClick={() => router.push(`/workflows/${workflow.id}/overview`)}
       style={{ background: "var(--orchestr-surface-card)" }}
     >
       {/* Integration stack + freshness */}
@@ -132,7 +130,14 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
           className="text-[15px] font-semibold m-0 truncate"
           style={{ color: "var(--orchestr-ink)" }}
         >
-          {workflow.name}
+          {/* Its press area is the whole card. */}
+          <Link
+            href={`/workflows/${workflow.id}/overview`}
+            prefetch={false}
+            className="no-underline outline-none! text-inherit after:absolute after:inset-0 after:rounded-xl"
+          >
+            {workflow.name}
+          </Link>
         </h4>
         {sourceLabel && (
           <span
@@ -186,24 +191,6 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
             </span>
           </>
         )}
-      </div>
-
-      {/* Actions */}
-      <div
-        className="flex items-center justify-between gap-1 mt-4 pt-3 border-t border-[var(--orchestr-line)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Versions/executions/reviews all live on the one-page overview now. */}
-        <div className="flex items-center gap-1">
-          <Button
-            variant="secondary"
-            size="sm"
-            aria-label={`Open ${workflow.name}`}
-            onClick={() => router.push(`/workflows/${workflow.id}/overview`)}
-          >
-            Open
-          </Button>
-        </div>
       </div>
     </div>
   );

@@ -315,7 +315,7 @@ describe('an agent signing in to a shared workspace (e2e, isolated DB, real MCP 
       await turn(true);
       const refused = await approve(member, handle, { scopes: PROPOSE, workspace_id: team }).expect(403);
       expect(refused.body).toEqual({
-        detail: 'An owner or admin of Acme Studio has turned agents off there, so none can be let in.',
+        detail: 'An owner or admin of Acme Studio has turned assistants off there, so none can be let in.',
         code: 'agents_paused',
       });
       expect(await stored()).toEqual(before);

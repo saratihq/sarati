@@ -16,6 +16,7 @@ import { appDisplayName } from "@/lib/connections";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useNodeIcons } from "@/store/useNodeIcons";
+import { canMoveEnvPointers, useOrgs } from "@/store/useOrgs";
 
 const ACCOUNT_COPY: Record<TemplateAccountKind, string> = {
   one_click: "a one-click account",
@@ -58,6 +59,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 /** A template's page: what it does, a preview of its flow, what it needs, and the one way to start from it. */
 export default function TemplateDetailPage() {
+  const mayPublish = useOrgs(canMoveEnvPointers);
   const params = useParams();
   const slug = typeof params.slug === "string" ? params.slug : "";
   const router = useRouter();
@@ -235,8 +237,8 @@ export default function TemplateDetailPage() {
         )}
         {template.apps.length > 0 && (
           <p className="text-[12px] mt-3 m-0 leading-relaxed" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            Test runs use your own accounts. Once it&apos;s published, its trigger runs it with Production&apos;s
-            accounts, which an owner or admin assigns under Integrations.
+            Test runs use your own accounts.{" "}
+            {mayPublish ? "When you publish it, you pick the accounts it runs with." : "An owner or admin publishes it, and picks the accounts it runs with."}
           </p>
         )}
       </Section>
@@ -266,9 +268,11 @@ export default function TemplateDetailPage() {
         </Section>
       )}
 
-      <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        Run for real against live apps on {template.verified_at} (revision {template.revision}).
-      </p>
+      {template.verified_at && (
+        <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          Run for real against live apps on {template.verified_at} (revision {template.revision}).
+        </p>
+      )}
     </div>
   );
 }

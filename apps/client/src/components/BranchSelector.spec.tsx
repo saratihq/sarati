@@ -28,6 +28,17 @@ beforeEach(() => {
 });
 
 describe("BranchSelector", () => {
+  it("no longer offers a branch that a merge deleted", async () => {
+    listBranches.mockResolvedValue({ workflow_id: "wf-1", branches: [branch("main", { is_default: true }), branch("lane")] });
+    const user = userEvent.setup();
+    const { rerender } = render(<BranchSelector workflowId="wf-1" currentBranch="main" onBranchChange={vi.fn()} refreshKey={0} />);
+    await user.click(screen.getByRole("button", { name: "main" }));
+    await screen.findByText("lane");
+    listBranches.mockResolvedValue({ workflow_id: "wf-1", branches: [branch("main", { is_default: true })] });
+    rerender(<BranchSelector workflowId="wf-1" currentBranch="main" onBranchChange={vi.fn()} refreshKey={1} />);
+    await waitFor(() => expect(screen.queryByText("lane")).not.toBeInTheDocument());
+  });
+
   it("switches to a branch it just created and closes, the way picking one does", async () => {
     createBranch.mockResolvedValue(branch("fewer-stories"));
     const onBranchChange = vi.fn();

@@ -86,6 +86,8 @@ interface Kind {
   runId: (live: Live, event: string) => Promise<string>;
   /** Makes the next set-up at the app fail. */
   refuseOnce: () => void;
+  /** What its trigger says of an account that expired, and what mends it: a pasted key is replaced, a sign-in is not. */
+  expired: { says: string; fix: 'key' | 'account' };
 }
 
 /** What an app sends while its workspace has no room for the run is stored and started once there is (constitution row 23). */
@@ -155,6 +157,7 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
       runId: async ({ activation }, event) =>
         nameBasedId(activation, (await stored(activation, ADMISSION_EPOCH_KEY))!, event),
       refuseOnce: () => void setUpAnswers.push(400),
+      expired: { says: 'Typeform refused the key of the account for production', fix: 'key' },
     },
     'a Composio trigger': {
       app: 'acmecrm',
@@ -184,6 +187,7 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
       refuseOnce: () => {
         composio.refusesSetUp = true;
       },
+      expired: { says: 'The Acmecrm account for production no longer works', fix: 'account' },
     },
   };
 
@@ -547,12 +551,17 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
 
       it('a variable it reads has no value any more: it is used up as a failed run that names it', async () => {
         const live = await deploy(await newWorkspace(), kind);
-        const { body } = await inOrg(
-          live.at,
-          http().post('/api/variables').send({ name: 'greeting', type: 'text', default_value: 'hello' }),
+        const { rows } = await db.query<{ id: string }>(
+          `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
+          [live.at.org],
         );
-        expect(body).toMatchObject({ name: 'greeting' });
-        await publish(live, docOf(kind, 'a', '{{vars.greeting}}'));
+        await inOrg(
+          live.at,
+          http()
+            .post('/api/variables')
+            .send({ name: 'greeting', type: 'text', values: { [rows[0]!.id]: 'hello' } }),
+        ).expect(201);
+        await publish(live, docOf(kind, 'a', '{{$vars.greeting}}'));
         await fill(live.at);
         await kind.send(live, `one-${live.activation}`, 'one');
         expect(await waitingOf(live)).toHaveLength(1);
@@ -561,7 +570,10 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
         await check();
         expect(await waitingOf(live)).toEqual([]);
         const [run] = await ran(live);
-        expect(run).toMatchObject({ status: 'error', error: expect.stringContaining('greeting') as string });
+        expect(run).toMatchObject({
+          status: 'error',
+          error: expect.stringContaining('production has no value for the variable "greeting"') as string,
+        });
       });
 
       it('its environment gets another name: it runs under that one', async () => {
@@ -644,6 +656,87 @@ describe('app events waiting for room (e2e, isolated DB, DBOS on)', () => {
         });
         await startsAs(live, 'got one');
         expect(await healthOf(live)).toMatchObject({ held_back_by_slot: true });
+      });
+
+      describe('its workflow is switched off', () => {
+        const turn = (live: Live, on: boolean): request.Test =>
+          inOrg(live.at, http().put(`/api/workflows/${live.wf}/switch`).send({ on })).expect(200);
+        // What its app still has to be told takes a while: its rows stand until then.
+        const offWithItsRows = async (live: Live): Promise<void> => {
+          const held = jest.spyOn(app.get(TriggerReconcilerService), 'reconcile').mockResolvedValue();
+          await turn(live, false);
+          const late = await kind.send(live, `late-${live.activation}`, 'late');
+          expect(late.body).not.toMatchObject({ fired: 1 });
+          expect(late.body).not.toMatchObject({ waiting: 1 });
+          expect(await waitingOf(live)).toEqual([]);
+          held.mockRestore();
+        };
+        const onAgain = async (live: Live): Promise<Live> => {
+          const { body } = await turn(live, true);
+          expect(body.triggers).toEqual([expect.objectContaining({ listening: true, trouble: null })]);
+          const { rows } = await db.query<{ id: string }>(
+            `SELECT id FROM runtime_trigger_activations WHERE workflow_id = $1`,
+            [live.wf],
+          );
+          expect(rows).toHaveLength(1);
+          return { ...live, activation: rows[0]!.id };
+        };
+
+        it('they are counted before, thrown away with it and never a failed run, and on again only what comes after runs', async () => {
+          const live = await withWaiting(kind, 'one', 'two');
+          const effects = await inOrg(live.at, http().get(`/api/workflows/${live.wf}/switch`)).expect(200);
+          expect(effects.body).toEqual({ runs_under_way: 0, waiting_events: 2, callers: [] });
+          await offWithItsRows(live);
+          await empty(live.at);
+          await check();
+          await reconcile(live.wf);
+          await app.get(TriggersService).reapOrphanedComposioSubscriptions();
+          expect(await ran(live)).toEqual([]);
+
+          nextMinute();
+          const again = await onAgain(live);
+          await app.get(TriggersService).reapOrphanedComposioSubscriptions();
+          expect((await kind.send(again, `three-${again.activation}`, 'three')).body).toMatchObject({
+            fired: 1,
+          });
+          expect(await said(live, 1)).toEqual(['got three']);
+        });
+
+        it('one its expired account holds starts nothing either', async () => {
+          const live = await deploy(await newWorkspace(), kind);
+          await db.query(`UPDATE connections SET status = 'expired' WHERE id = $1`, [live.connection]);
+          await reconcile(live.wf);
+          expect(await healthOf(live)).toMatchObject({ held_back_by_slot: true });
+          expect((await kind.send(live, `one-${live.activation}`, 'one')).body).toMatchObject({ fired: 1 });
+          expect(await said(live, 1)).toEqual(['got one']);
+          await offWithItsRows(live);
+          await check();
+          expect(await said(live, 1)).toEqual(['got one']);
+        });
+
+        it('on again before its app was told, one its expired account held says that it starts none until that works', async () => {
+          const live = await deploy(await newWorkspace(), kind);
+          await db.query(`UPDATE connections SET status = 'expired' WHERE id = $1`, [live.connection]);
+          await reconcile(live.wf);
+          await offWithItsRows(live);
+          const { body } = await turn(live, true);
+          expect(body.triggers).toEqual([
+            expect.objectContaining({
+              listening: false,
+              held_back_by_slot: true,
+              trouble: expect.objectContaining({ kind: 'not_listening', fix: kind.expired.fix }) as unknown,
+              last_error: expect.stringContaining(
+                `${kind.expired.says}, so this trigger starts no runs`,
+              ) as string,
+            }),
+          ]);
+
+          await db.query(`UPDATE connections SET status = 'active' WHERE id = $1`, [live.connection]);
+          await reconcile(live.wf);
+          expect(await healthOf(live)).toMatchObject({ listening: true, trouble: null });
+          expect((await kind.send(live, `one-${live.activation}`, 'one')).body).toMatchObject({ fired: 1 });
+          expect(await said(live, 1)).toEqual(['got one']);
+        });
       });
 
       it.each<[string, (live: Live) => Promise<unknown>]>([

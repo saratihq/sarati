@@ -1,10 +1,11 @@
 import { Body, Controller, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsBoolean, IsObject, IsOptional } from 'class-validator';
+import { IsBoolean, IsObject, IsOptional, Matches, MaxLength } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal } from '../auth/principal';
+import { TEMPLATE_SLUG } from '../templates/template-slug';
 import { WorkflowAccessService } from './workflow-access.service';
 import { WorkflowLifecycleService } from './workflow-lifecycle.service';
 import { Scope } from '../auth/scope.decorator';
@@ -17,6 +18,12 @@ class DeployDto {
   @IsOptional()
   @IsBoolean()
   live?: boolean;
+
+  /** The template it starts from. */
+  @IsOptional()
+  @Matches(TEMPLATE_SLUG)
+  @MaxLength(80)
+  template_slug?: string;
 }
 
 /** Create a workflow from an IR document: v1 live for a creator who may publish, unless a draft is asked for. */
@@ -35,6 +42,9 @@ export class DeployController {
     const principal = requirePrincipal(req);
     const live = body.live !== false;
     await this.access.requireCreate(principal, live ? 'deploy' : 'propose');
-    return this.lifecycle.deployCreateOnSarati(principal, body.workflow_json, { live });
+    return this.lifecycle.deployCreateOnSarati(principal, body.workflow_json, {
+      live,
+      templateSlug: body.template_slug ?? null,
+    });
   }
 }

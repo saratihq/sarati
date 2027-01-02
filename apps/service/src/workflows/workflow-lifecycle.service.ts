@@ -41,12 +41,15 @@ export interface DraftCreateInput {
   description?: string | null;
   irDoc: Record<string, unknown>;
   commitMessage?: string | null;
+  templateSlug?: string | null;
 }
 
 /** How a `POST /api/deploy` create asks for its v1. */
 export interface DeployCreateOptions {
   /** False: v1 is a draft, whoever creates it. */
   live: boolean;
+  /** The template it starts from; null for none. */
+  templateSlug: string | null;
 }
 
 /** A workflow to create with its v1 live. */
@@ -56,6 +59,7 @@ export interface LiveCreateInput {
   irDoc: Record<string, unknown>;
   /** The server's own word for where it came from, never a request's; 'generated' when absent. */
   source?: WorkflowSource;
+  templateSlug?: string | null;
 }
 
 /** A created workflow, the default branch it lives on, and its v1. */
@@ -124,6 +128,7 @@ export class WorkflowLifecycleService {
         userId: user.id,
         orgId,
         source: 'generated',
+        templateSlug: input.templateSlug ?? null,
         createdAt: now(),
         updatedAt: now(),
       });
@@ -175,7 +180,7 @@ export class WorkflowLifecycleService {
     if (opts.live) {
       try {
         live = await this.dataSource.transaction(async (em) => {
-          return this.deployLiveIn(em, { principal, irDoc }, facts);
+          return this.deployLiveIn(em, { principal, irDoc, templateSlug: opts.templateSlug }, facts);
         });
       } catch (err) {
         if (!isValueMissing(err)) throw err;
@@ -185,7 +190,13 @@ export class WorkflowLifecycleService {
     const created =
       live ??
       (await this.createDraft(
-        { principal, name: nameOf(irDoc), irDoc, commitMessage: 'Initial version' },
+        {
+          principal,
+          name: nameOf(irDoc),
+          irDoc,
+          commitMessage: 'Initial version',
+          templateSlug: opts.templateSlug,
+        },
         facts,
       ));
     const activation = live
@@ -213,7 +224,7 @@ export class WorkflowLifecycleService {
    */
   async deployLiveIn(
     em: EntityManager,
-    { principal, irDoc, source = 'generated' }: LiveCreateInput,
+    { principal, irDoc, source = 'generated', templateSlug = null }: LiveCreateInput,
     facts: AuthoringFacts,
   ): Promise<CreateResult | null> {
     assertHasNodes(irDoc);
@@ -235,6 +246,7 @@ export class WorkflowLifecycleService {
       userId: principal.user.id,
       orgId,
       source,
+      templateSlug,
       createdAt: now(),
       updatedAt: now(),
     });

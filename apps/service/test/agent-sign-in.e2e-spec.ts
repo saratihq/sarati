@@ -306,7 +306,7 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       await client.connect(agentTransport(mcp, agent));
       const call = (): Promise<unknown> =>
         client.callTool({ name: 'orchestr_list_workflows', arguments: {} });
-      const told = /An owner or admin of Acme Studio has turned agents off there/;
+      const told = /An owner or admin of Acme Studio has turned assistants off there/;
       const asked = agent.authorizationUrl;
       try {
         expect(await call()).toMatchObject({ structuredContent: { workflows: [] } });

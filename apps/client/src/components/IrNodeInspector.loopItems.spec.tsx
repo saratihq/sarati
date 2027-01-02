@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeTypeEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useStepSamples } from "@/store/useStepSamples";
-import { useWorkflow } from "@/store/useWorkflow";
+import { sampleScopeOf, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -22,7 +22,7 @@ const open = async (reader: { node_type: string; parameters: Record<string, unkn
     ],
     edges: [{ id: "e1", source_node_id: "fetch", target_node_id: "read" }],
   });
-  act(() => useStepSamples.getState().setSample("Digest", "fetch", { 'say "hi"': "Ana" }));
+  act(() => useStepSamples.getState().setSample(sampleScopeOf(useWorkflow.getState()), "fetch", { 'say "hi"': "Ana" }));
   render(<IrNodeInspector nodeId="read" onClose={() => {}} />);
   return screen.findByRole<HTMLInputElement>("textbox", { name: field });
 };

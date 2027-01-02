@@ -278,7 +278,12 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
       ran: ['price', 'agent'],
     });
     const { warnings, offered } = await savedAndRun(price, wires('reply'));
-    expect([warnings, offered]).toEqual([[], [['lookup']]]);
+    expect([warnings, offered]).toEqual([
+      [
+        '"reply" can\'t use "agent": each run does only one of the two. Use a step that comes before "reply".',
+      ],
+      [['lookup']],
+    ]);
   }, 20_000);
 
   it('refuses to save an agent whose tool is the first step, whose other tool runs without being asked where it was saved before', async () => {

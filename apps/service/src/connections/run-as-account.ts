@@ -10,8 +10,15 @@ import {
 import { AGENT_PROVIDER_LABEL, type AgentProvider } from '../runtime/agent';
 import { holdsAccountsBack, type DryRun } from '../runtime/dry-run';
 import { appName } from './app-name';
-import { type AccountProblem, accountProblemText, anAccount, whoStops } from './environment-account-texts';
+import {
+  type AccountProblem,
+  accountProblemText,
+  anAccount,
+  endedAccount,
+  whoStops,
+} from './environment-account-texts';
 import type { EnvironmentPlace } from './environment-place';
+import { type KeyTrouble, type PastedKey, type RefusedKeyMark, refusedKeyMark } from './refused-key';
 
 /** Where a run is: an `environmentId` (or the legacy NAME + `orgId`) is an environment run; none is a Default run. */
 export interface RunAsWhere {
@@ -62,16 +69,20 @@ export interface OwnAccount {
   provider: string;
   status: string;
   managed: boolean;
+  /** Set of one made with a pasted key. */
+  key?: PastedKey;
 }
 
 /** An environment slot's account and its owner — it runs only while it serves the step and is `active`. */
 export interface SlotAccount extends OwnedConnection, OwnAccount {}
 
-/** One of the runner's active personal accounts: its id, the app it is for, and whether it is one-click (managed). */
+/** One of the runner's personal accounts: its id, the app it is for, and whether it is one-click (managed). */
 export interface ServingAccount {
   id: string;
   provider: string;
   managed: boolean;
+  /** Set of one made with a pasted key; one in trouble serves nothing until that is replaced. */
+  key?: PastedKey;
 }
 
 /** The connection-store slice the rule reads — structural, so this module imports no service. */
@@ -81,7 +92,7 @@ export interface RunAsAccounts {
   environmentPlaceOf(environmentId: string): Promise<EnvironmentPlace | null>;
   /** Those of `connectionIds` that are `userId`'s connections, by id, in one read; an id that isn't theirs is absent. */
   ownConnections(userId: string, connectionIds: readonly string[]): Promise<ReadonlyMap<string, OwnAccount>>;
-  /** The user's active personal accounts that serve any of `apps` (see {@link providersServing}), newest first, in one read. */
+  /** The user's personal accounts that serve any of `apps` (see {@link providersServing}), newest first, in one read: the active ones, and those whose pasted key is all that stops them. */
   accountsServing(userId: string, apps: readonly string[]): Promise<ServingAccount[]>;
 }
 
@@ -113,6 +124,8 @@ export type RunAsDecision =
       reason: RunAsRefusalReason;
       status: 422 | 428;
       message: string;
+      /** The pasted key whose replacement puts it right. */
+      refusedKey?: RefusedKeyMark;
     };
 
 /** Why a step can't run. */
@@ -192,7 +205,11 @@ export async function resolveRunAs(
 }
 
 function refusalError(refusal: RunAsRefusal): DomainError {
-  return new DomainError(refusal.message, refusal.status, { reason: refusal.reason });
+  const { reason, refusedKey } = refusal;
+  return new DomainError(refusal.message, refusal.status, {
+    reason,
+    ...(refusedKey ? { refused_key: refusedKey } : {}),
+  });
 }
 
 /** An action step as a message names it: its own name, else its action. */
@@ -242,6 +259,15 @@ function inactiveAccountMessage(step: NamedStep): string {
   return `Step "${step.name}" runs as ${anAccount(label)} that isn't active — pick another of your ${label} accounts on the step`;
 }
 
+// `answer` is what the app said to the key.
+function keyTroubleMessage(step: NamedStep, trouble: KeyTrouble, answer?: string): string {
+  const label = appOf(step);
+  return `Step "${step.name}" runs as ${anAccount(label)} whose key ${keyFact(label, trouble)}${answer ? ` (${answer})` : ''} — replace the key under Integrations, or pick another of your ${label} accounts on the step`;
+}
+
+const keyFact = (label: string, trouble: KeyTrouble): string =>
+  trouble === 'refused' ? `${label} refused` : 'can no longer be read';
+
 /** An account found not to be active when its credential was asked for, and marked so; its message is for where no step runs. */
 export class AccountInactiveError extends DomainError {
   constructor(provider: string) {
@@ -258,8 +284,13 @@ export interface CredentialGap {
   needs: string;
 }
 
-/** How an account decided for a step failed its rail: gone, not active, or its credential lacks what the step's sign-in needs. */
-export type LostAccount = 'removed' | 'inactive' | CredentialGap;
+/** An app's answer that it doesn't take the pasted key an account signs in with. */
+export interface RefusedAnswer {
+  refused: string;
+}
+
+/** How an account decided for a step failed its rail: gone, not active, its credential lacks what the step's sign-in needs, or its app refused its key. */
+export type LostAccount = 'removed' | 'inactive' | CredentialGap | RefusedAnswer;
 
 /** What a rail reports when the account decided for a step fails it by the time it asks — as the decision words it where the run is. */
 export async function lostAccountMessage(
@@ -271,12 +302,16 @@ export async function lostAccountMessage(
   const place = await environmentPlaced(where, accounts);
   const label = appOf(step);
   if (place === null) {
+    if (typeof lost === 'object' && 'refused' in lost)
+      return keyTroubleMessage(step, 'refused', lost.refused);
     if (typeof lost === 'object') {
       return `Step "${step.name}" runs as ${anAccount(label)} that ${lost.lacks} — reconnect it with ${lost.needs}, or pick another of your ${label} accounts on the step`;
     }
     return lost === 'removed' ? staleAccountMessage(step) : inactiveAccountMessage(step);
   }
   const apps = [label];
+  if (typeof lost === 'object' && 'refused' in lost)
+    return refusalText(place, step, { kind: 'key_refused', apps, answer: lost.refused });
   if (typeof lost === 'object') return refusalText(place, step, { kind: 'lacks_credential', apps, ...lost });
   return refusalText(place, step, { kind: lost === 'removed' ? 'missing' : 'ended', apps });
 }
@@ -306,7 +341,7 @@ function slotUnfitFor(step: SlotStep, slot: SlotAccount): Unfit | null {
 function refuseSlot(
   place: EnvironmentPlace,
   step: SlotStep,
-  slot: Pick<SlotAccount, 'provider'> | null,
+  slot: Pick<SlotAccount, 'id' | 'provider' | 'key'> | null,
   unfit: Unfit | null,
 ): RunAsRefusal {
   const apps = [appOf(step)];
@@ -325,8 +360,15 @@ function refuseSlot(
         runsOnly: [calledIn(step)],
       });
     default:
-      return refuse('inactive_slot', { kind: 'ended', apps });
+      return {
+        ...refuse('inactive_slot', endedAccount(appOf(step), slot.key)),
+        ...refusedKeyOf(slot),
+      };
   }
+}
+
+function refusedKeyOf({ id, key }: { id: string; key?: PastedKey }): Pick<RunAsRefusal, 'refusedKey'> {
+  return key?.trouble ? { refusedKey: refusedKeyMark(id, key.revision, key.trouble) } : {};
 }
 
 function calledIn(step: Pick<SlotStep, 'name' | 'isTrigger'>): string {
@@ -376,14 +418,34 @@ async function forRunner(step: RunAsStep, runner: string, accounts: RunAsAccount
         `Step "${step.name}" runs as an account that uses its own credentials, and it runs only on a one-click (managed) ${label} account — pick one on the step, or connect one under Integrations`,
       );
     }
-    if (own.status !== 'active') return refused('inactive', inactiveAccountMessage(step));
+    if (own.status !== 'active') {
+      const message = own.key?.trouble
+        ? keyTroubleMessage(step, own.key.trouble)
+        : inactiveAccountMessage(step);
+      return { ...refused('inactive', message), ...refusedKeyOf({ id: step.connectionId, key: own.key }) };
+    }
     return { kind: 'account', connectionId: step.connectionId, ownerUserId: runner, via: 'chosen' };
   }
   const managedOnly = step.managedOnly === true;
-  const candidates = fitting(await accounts.accountsServing(runner, [step.app]), step);
+  const serving = await accounts.accountsServing(runner, [step.app]);
+  const candidates = fitting(serving, step);
   const [only] = candidates;
   if (candidates.length === 1 && only) {
     return { kind: 'account', connectionId: only, ownerUserId: runner, via: 'only' };
+  }
+  const stopped = serving.find((account) => account.key?.trouble && unfitFor(step, account) === null);
+  if (candidates.length === 0 && stopped?.key?.trouble) {
+    const fact =
+      stopped.key.trouble === 'refused'
+        ? `${label} refused the key of yours`
+        : 'the key of yours can no longer be read';
+    return {
+      ...refused(
+        'none',
+        `Step "${step.name}" has no ${label} account to run as, because ${fact} — replace it under Integrations`,
+      ),
+      ...refusedKeyOf(stopped),
+    };
   }
   if (candidates.length === 0) {
     return refused(
@@ -405,7 +467,9 @@ function refused(reason: Exclude<RunAsRefusalReason, SlotRefusalReason>, message
 }
 
 function fitting(serving: readonly ServingAccount[], step: Pick<RunAsStep, 'app' | 'managedOnly'>): string[] {
-  return serving.filter((account) => unfitFor(step, account) === null).map((account) => account.id);
+  return serving
+    .filter((account) => !account.key?.trouble && unfitFor(step, account) === null)
+    .map((account) => account.id);
 }
 
 /** A step of a document that runs as an account. */

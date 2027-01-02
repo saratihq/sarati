@@ -28,6 +28,8 @@ import {
 import type { DagPlan } from '../runtime/dag-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import { answersWithRounds, extractChatReply } from '../runtime/terminal-output';
+import { beforeSending, havingSent } from '../runtime/what-was-sent';
+import { switchedOff } from '../runtime/workflow-switch';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { WorkflowToolContractService } from '../workflows/workflow-tool-contract.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
@@ -41,6 +43,14 @@ interface CalledVersion {
   plan: DagPlan;
 }
 
+/** All a call takes to start its run. */
+interface PreparedCall extends CalledVersion {
+  wf: WorkflowEntity;
+  runId: string;
+  versionId: string;
+  depth: number;
+}
+
 /**
  * The ONE way a workflow runs inside another — an AI agent picking it as a
  * tool and an authored `orchestr:call_workflow` step arrive here alike. It sits ABOVE the
@@ -51,7 +61,7 @@ interface CalledVersion {
  * DECLARES itself so; RUN-AS-CALLER, so its steps resolve connections through the parent's env
  * slots and never the target owner's; executed nested inside the parent's durable run, while
  * recording as a run in its own right; bounded by the run-time depth guard alongside the compiler's
- * author-time self-reference check; and the result is the terminal-node output via
+ * author-time self-reference check; and the result is the called run's answer via
  * {@link extractChatReply}. Any failure is an honest {@link DomainError} the caller surfaces.
  */
 @Injectable()
@@ -81,29 +91,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
   }
 
   async run(call: SubWorkflowCall, ctx: SubWorkflowContext): Promise<unknown> {
-    // DEPTH guard: every hop increments regardless of which workflow, bounding a deep chain
-    // AND an indirect cycle A→B→A. Resets per branch.
-    const depth = ctx.depth + 1;
-    if (depth > MAX_SUB_WORKFLOW_DEPTH) {
-      throw new DomainError(
-        `Workflows may call each other ${MAX_SUB_WORKFLOW_DEPTH} deep at most, and this call goes past that: the chain is too long, or it runs in a circle. Make it shorter.`,
-      );
-    }
-    // The BREADTH guard is charged by the agent path before it gets here; the counter
-    // rides along so every agent nested under this run shares one budget.
-    const em = this.dataSource.manager;
-    const wf = await this.resolveCallableWorkflow(em, call.workflowId, ctx);
-
-    // Resolve the LIVE version for the CALLER's env + load its document.
-    const versionId = await this.envPointers.resolveVersionIdForCaller(em, wf, ctx.environmentId);
-    if (!versionId) {
-      throw new DomainError(
-        `Workflow "${wf.name}" has no live version in the "${ctx.environment ?? 'production'}" environment — promote it there first.`,
-      );
-    }
-    const { ir, plan } = await this.versions.forceFetch(versionId, { context: wf });
-    // Asked of a kept one again, as the workflow's name may be a part of what it declares.
-    assertCallable(wf, ir);
+    const { wf, runId, versionId, depth, ir, plan } = await beforeSending(() => this.prepared(call, ctx));
 
     // Audit trail for a side-effecting shared-slot feature: what ran, which version, and as whom.
     this.logger.log(
@@ -113,7 +101,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     );
     const started = this.runs.runSubWorkflowNested(plan, {
       externalUserId: ctx.externalUserId,
-      runId: childRunId(ctx.parentRunId, ctx.callKey),
+      runId,
       workflowId: wf.id,
       workflowVersionId: versionId,
       parentRunId: ctx.parentRunId,
@@ -128,6 +116,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       // The legacy engine's in-memory counter, shared by reference across the whole tree.
       subWorkflowBudget: ctx.budget,
       ownErrorLanePaths: ctx.ownErrorLanePaths,
+      skippedStepsFirst: ctx.skippedStepsFirst,
       budgetCharged: ctx.budgetCharged,
       subWorkflowRoot: ctx.rootRunId,
       lineage: ctx.lineage,
@@ -136,17 +125,51 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       calledRunsData: ctx.calledRunsData,
       variables: { callers: ctx.variables, orgId: wf.orgId },
     });
-    const result = await started.catch((err: unknown) => {
-      throw isValueMissing(err) ? cannotRun(wf, err) : err;
+    const { result, given } = await started.catch((err: unknown) => {
+      // Refused before the run began; what a failed step of a run that did sent says nothing of the steps before that one.
+      throw isValueMissing(err) ? havingSent(cannotRun(wf, err), 'nothing') : havingSent(err, undefined);
     });
 
-    // The tool result is the terminal-node output, by the SAME rule the chat intake uses —
-    // never the whole scope.
-    const answer = extractChatReply(ir, result);
+    // The tool result is the run's answer, by the SAME rule the chat intake uses — never the whole
+    // scope. The call is one step of its caller's, so it has a Reply step's answer only as the run ends.
+    const answer = extractChatReply(ir, result, given);
     if (answersWithRounds(ir, result) && typeof stepOutputSize(answer, ctx.stepOutputMaxBytes) !== 'number') {
       throw calledLoopTooLarge();
     }
     return answer;
+  }
+
+  // What the call runs, or why it can't.
+  private async prepared(call: SubWorkflowCall, ctx: SubWorkflowContext): Promise<PreparedCall> {
+    // DEPTH guard: every hop increments regardless of which workflow, bounding a deep chain
+    // AND an indirect cycle A→B→A. Resets per branch.
+    const depth = ctx.depth + 1;
+    if (depth > MAX_SUB_WORKFLOW_DEPTH) {
+      throw new DomainError(
+        `Workflows may call each other ${MAX_SUB_WORKFLOW_DEPTH} deep at most, and this call goes past that: the chain is too long, or it runs in a circle. Make it shorter.`,
+      );
+    }
+    // The BREADTH guard is charged by the agent path before it gets here; the counter
+    // rides along so every agent nested under this run shares one budget.
+    const em = this.dataSource.manager;
+    const wf = await this.resolveCallableWorkflow(em, call.workflowId, ctx);
+    const runId = childRunId(ctx.parentRunId, ctx.callKey);
+    // A call that had begun before the switch goes on when a crash repeats it.
+    if (wf.switchedOffAt && !(await this.runs.holdsRun(ctx.externalUserId, runId))) {
+      throw switchedOff(wf.name);
+    }
+
+    // Resolve the LIVE version for the CALLER's env + load its document.
+    const versionId = await this.envPointers.resolveVersionIdForCaller(em, wf, ctx.environmentId);
+    if (!versionId) {
+      throw new DomainError(
+        `Workflow "${wf.name}" has no live version in the "${ctx.environment ?? 'production'}" environment — promote it there first.`,
+      );
+    }
+    const { ir, plan } = await this.versions.forceFetch(versionId, { context: wf });
+    // Asked of a kept one again, as the workflow's name may be a part of what it declares.
+    assertCallable(wf, ir);
+    return { wf, runId, versionId, depth, ir, plan };
   }
 
   private async loadVersion(versionId: string, wf: WorkflowEntity): Promise<CalledVersion> {

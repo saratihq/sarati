@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   Logger,
   Param,
   ParseIntPipe,
@@ -13,7 +14,10 @@ import {
   Patch,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsInt,
   IsObject,
@@ -24,6 +28,7 @@ import {
   Min,
   MinLength,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import type { Request } from 'express';
 
@@ -32,10 +37,12 @@ import { requirePrincipal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
+import type { SlotChange } from '../environments/environments.service';
 import type { PolicyAction } from '../policy/policy.service';
 import { EnvPointersService, type PromoteTarget } from './env-pointers.service';
 import { VersionsWriteService } from './versions-write.service';
 import { WorkflowLifecycleService } from './workflow-lifecycle.service';
+import { type SwitchOffEffects, WorkflowSwitchService } from './workflow-switch.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { versionResponse } from './workflow-responses';
 import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
@@ -105,18 +112,63 @@ class ProtectionDto {
   is_protected!: boolean;
 }
 
+/** The most accounts a release sets, one for each app its version uses. */
+const MOST_ACCOUNTS_SET = 200;
+
+/** An account the release sets in its environment, with it or not at all. */
+class AccountToSetDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  app!: string;
+
+  /** One of the caller's own connections. */
+  @IsUUID()
+  connection_id!: string;
+
+  /** What the environment had set for the app when the caller chose, null for nothing; another by now refuses the release (409). */
+  @ValidateIf((body: AccountToSetDto) => body.replaces !== null)
+  @IsUUID()
+  replaces!: string | null;
+}
+
+function slotChanges(accounts: AccountToSetDto[] | null | undefined): SlotChange[] {
+  const seen = new Set<string>();
+  for (const { app } of accounts ?? []) {
+    if (seen.has(app)) throw new DomainError(`accounts names ${app} twice`, 400);
+    seen.add(app);
+  }
+  return (accounts ?? []).map(({ app, connection_id: connectionId, replaces }) => ({
+    app,
+    connectionId: connectionId.toLowerCase(),
+    replaces: replaces?.toLowerCase() ?? null,
+  }));
+}
+
 class PublishDto {
   /** Absent → publish the default branch's head (the newest saved version). */
   @IsOptional()
   @IsInt()
   @Min(1)
   version_number?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MOST_ACCOUNTS_SET)
+  @ValidateNested({ each: true })
+  @Type(() => AccountToSetDto)
+  accounts?: AccountToSetDto[] | null;
 }
 
 class RestoreDto {
   @IsInt()
   @Min(1)
   version_number!: number;
+}
+
+class SwitchDto {
+  @IsIn([true, false])
+  on!: boolean;
 }
 
 class PromoteDto {
@@ -134,6 +186,13 @@ class PromoteDto {
 
   @IsString()
   version_id!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MOST_ACCOUNTS_SET)
+  @ValidateNested({ each: true })
+  @Type(() => AccountToSetDto)
+  accounts?: AccountToSetDto[] | null;
 }
 
 function promoteTarget({ environment_id: environmentId, environment }: PromoteDto): PromoteTarget {
@@ -158,6 +217,7 @@ export class WorkflowsWriteController {
     private readonly versionsWrite: VersionsWriteService,
     private readonly access: WorkflowAccessService,
     private readonly envPointers: EnvPointersService,
+    private readonly switches: WorkflowSwitchService,
   ) {}
 
   @Scope('workflow:write')
@@ -246,7 +306,12 @@ export class WorkflowsWriteController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'deploy');
-    return this.versionsWrite.publish(workflowId, body.version_number ?? null, principal);
+    return this.versionsWrite.publish(
+      workflowId,
+      body.version_number ?? null,
+      principal,
+      slotChanges(body.accounts),
+    );
   }
 
   /** Promote: point an ENVIRONMENT at a version (publish ≡ promote-to-prod). Org workflows also need an owner/admin, enforced in the service. */
@@ -261,7 +326,13 @@ export class WorkflowsWriteController {
     const principal = requirePrincipal(req);
     const target = promoteTarget(body);
     await this.authorize(req, workflowId, 'deploy');
-    return this.envPointers.promote(workflowId, target, body.version_id, principal);
+    return this.envPointers.promote(
+      workflowId,
+      target,
+      body.version_id,
+      principal,
+      slotChanges(body.accounts),
+    );
   }
 
   /** Layout patch: node moves are presentation, not history — the branch head is updated in place, no new version. */
@@ -290,6 +361,30 @@ export class WorkflowsWriteController {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'deploy');
     return this.envPointers.removePointer(workflowId, environmentId, principal);
+  }
+
+  /** What switching the workflow off now would leave running and throw away. */
+  @Scope('workflow:read')
+  @Get(':workflowId/switch')
+  async switchOffEffects(
+    @Req() req: Request,
+    @Param('workflowId') workflowId: string,
+  ): Promise<SwitchOffEffects> {
+    return this.switches.effectsOfOff(await this.authorize(req, workflowId, 'read'));
+  }
+
+  /** The on/off switch, one for every environment. Org workflows need an owner/admin, enforced in the service. */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Scope('workflow:deploy')
+  @Put(':workflowId/switch')
+  async turn(
+    @Req() req: Request,
+    @Param('workflowId') workflowId: string,
+    @Body() body: SwitchDto,
+  ): Promise<Record<string, unknown>> {
+    const principal = requirePrincipal(req);
+    await this.authorize(req, workflowId, 'deploy');
+    return this.switches.turn(workflowId, body.on, principal);
   }
 
   /** Restore: instant live-pointer move to an older version — distinct from rollback, which appends a new one. */

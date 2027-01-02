@@ -29,11 +29,33 @@ export function formatUtcDay(iso: string | null | undefined): string {
   return d.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 }
 
-/** "Oct 9, 3:05 PM" — a moment that is minutes or days away. */
-export function formatDateTime(iso: string | null | undefined): string {
+/** "Oct 9, 3:05 PM" — a moment that is minutes or days away, by the viewer's clock or that of `timeZone`. */
+export function formatDateTime(iso: string | null | undefined, timeZone?: string): string {
   const d = parse(iso);
   if (!d) return DASH;
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone });
+}
+
+/** "9:00 AM" — a time of day kept as "09:00", in the format every moment here is told in. */
+export function formatTimeOfDay(time: string): string {
+  return new Date(`2000-01-01T${time}Z`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+}
+
+/** "Dec 28, 12:04" — the day and the time on a 24-hour clock, for a narrow place; `exact` with the seconds. */
+export function formatShortMoment(iso: string | null | undefined, exact = false): string {
+  const d = parse(iso);
+  if (!d) return DASH;
+  const second = exact ? "2-digit" : undefined;
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second, hourCycle: "h23" });
+}
+
+const NAMED = 3;
+
+/** "a, b and c", and "a, b, c and 2 more" for five. */
+export function listed(names: string[]): string {
+  const more = names.length - NAMED;
+  if (more > 0) return `${names.slice(0, NAMED).join(", ")} and ${more} more`;
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /** "25,000" */
@@ -83,6 +105,16 @@ export function humanizeKey(key: string): string {
       return KEY_ACRONYMS[lower] ?? lower.charAt(0).toUpperCase() + lower.slice(1);
     })
     .join(" ");
+}
+
+/** A field's name on every screen: its own from the catalog, or one made from its key. */
+export function fieldName(key: string, spec: { label?: string } | undefined): string {
+  return spec?.label ?? humanizeKey(key);
+}
+
+/** `words`, which somebody else wrote, as a sentence others can follow. */
+export function sentenced(words: string): string {
+  return /[.!?]$/.test(words) ? words : `${words}.`;
 }
 
 /** "just now" / "5m ago" / "3h ago" / "2d ago", falling back to formatDate past a week. */
